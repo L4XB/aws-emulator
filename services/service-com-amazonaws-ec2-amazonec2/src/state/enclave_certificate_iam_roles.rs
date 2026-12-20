@@ -351,7 +351,8 @@ impl ComAmazonawsEc2Amazonec2State {
         Some(association)
     }
 
-    /// Disassociate `role_arn` from `certificate_arn`.
+    /// Disassociate `role_arn` from `certificate_arn`, and answer the Amazon S3 bucket the
+    /// bundle it removed was uploaded to — `None` for a pair this store does not hold.
     ///
     /// The ONE remover seam, the exact inverse of
     /// [`Self::associate_enclave_certificate_iam_role`]: the role goes, the bytes that
@@ -361,6 +362,9 @@ impl ComAmazonawsEc2Amazonec2State {
     /// encrypted private key from the Amazon S3 bucket" (`DisassociateEnclaveCertificateIamRole`),
     /// so a certificate no role is associated with has no bundle stored for it, and a later
     /// association of it uploads one again and decides its bucket and encryption key then.
+    /// The bucket is ANSWERED because that object lives in the service that owns it: the
+    /// caller is what removes it there ([`remove_enclave_certificate_bundle`]), and the bucket
+    /// the association uploaded into is this record's rather than the request's.
     ///
     /// A pair this store does not hold leaves it exactly as it was: there is no association
     /// to remove, and the state the request asks for — this role has no access to this
@@ -369,13 +373,12 @@ impl ComAmazonawsEc2Amazonec2State {
         &mut self,
         certificate_arn: &str,
         role_arn: &str,
-    ) {
-        let Some(record) = self.enclave_certificate_iam_roles.get_mut(certificate_arn) else {
-            return;
-        };
+    ) -> Option<String> {
+        let record = self.enclave_certificate_iam_roles.get_mut(certificate_arn)?;
         if !record.role_arns.remove(role_arn) {
-            return;
+            return None;
         }
+        let bucket = record.s3_bucket_name.clone();
         if record.role_arns.is_empty() {
             self.enclave_certificate_iam_roles.remove(certificate_arn);
         }
@@ -383,5 +386,6 @@ impl ComAmazonawsEc2Amazonec2State {
             enclave_certificate_iam_role_payload_bytes(certificate_arn, role_arn)
                 .saturating_add(STORED_RECORD_OVERHEAD_BYTES),
         );
+        Some(bucket)
     }
 }

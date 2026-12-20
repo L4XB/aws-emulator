@@ -31,6 +31,7 @@
 //! ceiling is refused rather than made room for.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fmt::Write as _;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use sha2::{Digest, Sha256};
@@ -214,8 +215,32 @@ pub const INVALID_BLUEPRINT_SCHEMA_MESSAGE: &str =
     "The provided blueprint schema is not valid. Blueprint has invalid schema";
 
 /// The detail line each counted violation is reported with, after the count.
+///
+/// What a JSON object that is not a document the Blueprint schema admits is reported with:
+/// the document parsed, and the schema it describes is not one Amazon Textract can extract
+/// under.
 pub const BLUEPRINT_SCHEMA_INCOMPATIBLE_DETAIL: &str =
     "JSON schema incompatible with Textract Blueprint schema";
+
+/// The detail line a `Schema` that is not a JSON object AT ALL is reported with.
+///
+/// A blueprint schema is a JSON Schema document, so one that does not parse as a JSON
+/// object describes no schema to compare against the Blueprint schema; that is a different
+/// violation from a schema the Blueprint schema does not admit, and it is reported as its
+/// own detail.
+pub const BLUEPRINT_SCHEMA_NOT_AN_OBJECT_DETAIL: &str =
+    "Blueprint schema is not a valid json object";
+
+/// The `ValidationException` message a version-less `DeleteBlueprint` answers while the
+/// blueprint still holds immutable versions.
+///
+/// A version is cut "so that projects can pin to a specific version"
+/// (`CreateBlueprintVersion`), so the versions are not swept away with the blueprint they
+/// were cut from: the delete is refused while any of them remains, and the caller removes
+/// them one by one first. The model states no message text, so this is recorded behaviour:
+/// the whole sentence is fixed text, since nothing of the request reaches it.
+pub const BLUEPRINT_HAS_VERSIONS_MESSAGE: &str =
+    "The blueprint cannot be deleted because one or more versions still exist.";
 
 /// The ARN of the project `project_id` names, built through the one ARN helper so the
 /// account segment is the emulator's canonical one.
@@ -312,6 +337,12 @@ pub fn blueprint_version_not_found() -> ResourceNotFoundException {
         message: Some(BLUEPRINT_VERSION_NOT_FOUND_MESSAGE.to_string()),
         code: None,
     }
+}
+
+/// The modelled refusal for a version-less delete of a blueprint that still holds versions.
+#[must_use]
+pub fn blueprint_has_versions() -> ValidationException {
+    invalid(BLUEPRINT_HAS_VERSIONS_MESSAGE)
 }
 
 /// A modelled `ValidationException` carrying `message`.
@@ -557,6 +588,24 @@ impl BlueprintRecord {
         }
     }
 
+    /// Whether `ListBlueprints` reports this blueprint.
+    ///
+    /// A blueprint is reported by the listing once there is an immutable version of it —
+    /// `CreateBlueprintVersion` cuts one "so that projects can pin to a specific version" —
+    /// so a blueprint that has never been versioned is not among the blueprints the listing
+    /// reports as available, while a read that names its ARN still resolves it. A blueprint
+    /// Amazon Textract PUBLISHES ([`PUBLIC_BLUEPRINTS`]) is published by definition, so it is
+    /// always reported.
+    ///
+    /// Nothing in the model states the membership, so this is recorded behaviour: a listing
+    /// taken right after a blueprint was created reports an EMPTY `Blueprints` list, while
+    /// one taken of a blueprint that has had a version cut reports that blueprint — the
+    /// difference between the two being the version.
+    #[must_use]
+    pub fn is_listed(&self) -> bool {
+        self.resource_owner() == RESOURCE_OWNER_SERVICE || !self.versions.is_empty()
+    }
+
     /// This blueprint as the modelled `BlueprintSummary`, which is how `ListBlueprints`
     /// reports it.
     ///
@@ -580,16 +629,14 @@ impl BlueprintRecord {
     /// The schema a document insights job extracts with when it pins `version` of this
     /// blueprint.
     ///
-    /// `BlueprintItem$BlueprintVersion`: "If omitted, the latest version is used" — and a
-    /// blueprint that has never been versioned has only its live schema.
+    /// `BlueprintItem$BlueprintVersion`: "If omitted, the latest version is used" — which is
+    /// the blueprint's own LIVE schema, the one an update replaces, as a read that names no
+    /// version reports too; a pinned version is the immutable cut of that number.
     #[must_use]
     pub fn schema_for(&self, version: Option<&str>) -> Option<&str> {
         match version {
             Some(wire) => self.version(wire).map(|version| version.schema.as_str()),
-            None => Some(
-                self.latest_version()
-                    .map_or(self.schema.as_str(), |version| version.schema.as_str()),
-            ),
+            None => Some(self.schema.as_str()),
         }
     }
 }
@@ -1114,7 +1161,10 @@ impl ComAmazonawsTextractTextractState {
     ///
     /// AWS, on `DeleteBlueprintRequest$BlueprintVersion`: "If omitted, the entire
     /// blueprint and all of its versions are deleted." — a version is a child of its
-    /// blueprint, so it goes away with it.
+    /// blueprint, so it goes away with it. The version-less delete is REFUSED while any
+    /// version remains ([`BLUEPRINT_HAS_VERSIONS_MESSAGE`]), so in practice this removes a
+    /// blueprint that holds none; the versions map is still cleared with the record, so no
+    /// version can outlive the blueprint it was cut from.
     pub fn remove_blueprint(&mut self, arn: &str) -> Option<BlueprintRecord> {
         let removed = self
             .blueprints
@@ -1284,6 +1334,10 @@ impl ComAmazonawsTextractTextractState {
     /// Order as in [`Self::listed_projects`] — oldest first, the identifier breaking ties,
     /// which orders the published catalogue by name, every entry of it having been published
     /// at one instant.
+    ///
+    /// Membership on top of the filters is [`BlueprintRecord::is_listed`]: a blueprint of
+    /// this account enters the listing when an immutable version of it is cut, so a
+    /// never-versioned one is absent from every page whatever the filters say.
     #[must_use]
     pub fn listed_blueprints(
         &self,
@@ -1293,9 +1347,10 @@ impl ComAmazonawsTextractTextractState {
         resource_owner: Option<&str>,
     ) -> Vec<BlueprintSummary> {
         let associated = project_filter.and_then(|filter| self.project_by_arn(&filter.project_arn));
-        let admitted = |arn: &str| {
-            blueprint_arn.is_none_or(|wanted| wanted == arn)
-                && associated.is_none_or(|project| project.associates(arn))
+        let admitted = |blueprint: &BlueprintRecord| {
+            blueprint.is_listed()
+                && blueprint_arn.is_none_or(|wanted| wanted == blueprint.blueprint_arn)
+                && associated.is_none_or(|project| project.associates(&blueprint.blueprint_arn))
         };
         let wants_account = resource_owner != Some(RESOURCE_OWNER_SERVICE);
         let wants_service = match resource_owner {
@@ -1307,7 +1362,7 @@ impl ComAmazonawsTextractTextractState {
             selected.extend(
                 self.blueprints
                     .values()
-                    .filter(|blueprint| admitted(&blueprint.blueprint_arn))
+                    .filter(|blueprint| admitted(blueprint))
                     .map(::std::borrow::Cow::Borrowed),
             );
         }
@@ -1316,7 +1371,7 @@ impl ComAmazonawsTextractTextractState {
                 PUBLIC_BLUEPRINTS
                     .iter()
                     .map(|entry| public_blueprint_record(region, entry))
-                    .filter(|blueprint| admitted(&blueprint.blueprint_arn))
+                    .filter(admitted)
                     .map(::std::borrow::Cow::Owned),
             );
         }
@@ -1477,7 +1532,8 @@ const SCHEMA_TYPE_KEY: &str = "type";
 /// The key a blueprint schema property states where its value comes from under.
 const SCHEMA_INFERENCE_TYPE_KEY: &str = "inferenceType";
 
-/// How many ways `schema` is not a Textract Blueprint schema; `0` for one that is.
+/// Every way `schema` is not a Textract Blueprint schema, one detail line per violation;
+/// empty for a document that IS one.
 ///
 /// A blueprint "defines the schema Amazon Textract uses to extract structured data"
 /// (`CreateBlueprint`) and its `Schema` "defines the fields to extract and their expected
@@ -1487,17 +1543,20 @@ const SCHEMA_INFERENCE_TYPE_KEY: &str = "inferenceType";
 /// it states one at all, an `inferenceType` from the schema's own vocabulary. The value is
 /// read with `serde_json` — nothing here hand-reads JSON.
 ///
-/// The count is what the refusal reports, so each way the document breaks the schema is
-/// counted once: a document that is not even a JSON object breaks it in exactly one way,
-/// and so does each property that declares a word outside the vocabulary.
+/// What the refusal reports is read off this list, so each way the document breaks the
+/// schema is reported once, under the detail for the KIND of violation it is: a document
+/// that does not parse as a JSON object describes no schema at all
+/// ([`BLUEPRINT_SCHEMA_NOT_AN_OBJECT_DETAIL`]), while a document that parses and describes a
+/// schema the Blueprint schema does not admit breaks it once per structure and per property
+/// it gets wrong ([`BLUEPRINT_SCHEMA_INCOMPATIBLE_DETAIL`]).
 #[must_use]
-pub fn blueprint_schema_violations(schema: &str) -> usize {
+pub fn blueprint_schema_violations(schema: &str) -> Vec<&'static str> {
     let Ok(::serde_json::Value::Object(document)) =
         ::serde_json::from_str::<::serde_json::Value>(schema)
     else {
-        return 1;
+        return vec![BLUEPRINT_SCHEMA_NOT_AN_OBJECT_DETAIL];
     };
-    let mut violations = 0;
+    let mut violations = Vec::new();
     // The class names the kind of document the blueprint extracts from; a schema naming
     // none describes no document.
     if !document
@@ -1505,61 +1564,73 @@ pub fn blueprint_schema_violations(schema: &str) -> usize {
         .and_then(::serde_json::Value::as_str)
         .is_some_and(|class| !class.trim().is_empty())
     {
-        violations += 1;
+        violations.push(BLUEPRINT_SCHEMA_INCOMPATIBLE_DETAIL);
     }
     match document.get(SCHEMA_PROPERTIES_KEY) {
         // The fields to extract; a schema naming none extracts nothing.
         Some(::serde_json::Value::Object(properties)) if !properties.is_empty() => {
             for property in properties.values() {
-                violations += property_violations(property);
+                property_violations(property, &mut violations);
             }
         }
-        _ => violations += 1,
+        _ => violations.push(BLUEPRINT_SCHEMA_INCOMPATIBLE_DETAIL),
     }
     violations
 }
 
-/// How many ways one property of a blueprint schema is not one the Blueprint schema admits.
-fn property_violations(property: &::serde_json::Value) -> usize {
+/// Every way one property of a blueprint schema is not one the Blueprint schema admits,
+/// appended to `violations`.
+fn property_violations(property: &::serde_json::Value, violations: &mut Vec<&'static str>) {
     let Some(property) = property.as_object() else {
-        return 1;
+        violations.push(BLUEPRINT_SCHEMA_INCOMPATIBLE_DETAIL);
+        return;
     };
-    let mut violations = 0;
     if !property
         .get(SCHEMA_TYPE_KEY)
         .and_then(::serde_json::Value::as_str)
         .is_some_and(|declared| BLUEPRINT_PROPERTY_TYPES.contains(&declared))
     {
-        violations += 1;
+        violations.push(BLUEPRINT_SCHEMA_INCOMPATIBLE_DETAIL);
     }
     if let Some(inference) = property.get(SCHEMA_INFERENCE_TYPE_KEY) {
         if !inference
             .as_str()
             .is_some_and(|stated| BLUEPRINT_INFERENCE_TYPES.contains(&stated))
         {
-            violations += 1;
+            violations.push(BLUEPRINT_SCHEMA_INCOMPATIBLE_DETAIL);
         }
     }
-    violations
 }
 
-/// The modelled refusal for a `Schema` that breaks the Blueprint schema in `violations`
-/// ways, worded as Amazon Textract words it: the fixed lead sentence, then the count of
-/// violations found in the SUBMITTED schema and the detail each of them is reported with.
+/// The modelled refusal for a `Schema` that breaks the Blueprint schema in the ways
+/// `violations` reports, worded as Amazon Textract words it: the fixed lead sentence, then
+/// one detail line per KIND of violation found in the SUBMITTED schema, each carrying how
+/// many of that kind were found.
 #[must_use]
-pub fn invalid_blueprint_schema(violations: usize) -> ValidationException {
-    invalid(&format!(
-        "{INVALID_BLUEPRINT_SCHEMA_MESSAGE}\n{violations} {BLUEPRINT_SCHEMA_INCOMPATIBLE_DETAIL}"
-    ))
+pub fn invalid_blueprint_schema(violations: &[&str]) -> ValidationException {
+    let mut message = INVALID_BLUEPRINT_SCHEMA_MESSAGE.to_string();
+    // One line per DETAIL, in the order the kinds were first found, each carrying how many
+    // violations of that kind the document holds wherever in the list they fell.
+    let mut reported: Vec<&str> = Vec::new();
+    for detail in violations {
+        if reported.contains(detail) {
+            continue;
+        }
+        reported.push(detail);
+        let counted = violations.iter().filter(|next| *next == detail).count();
+        let _ = write!(message, "\n{counted} {detail}");
+    }
+    invalid(&message)
 }
 
 /// Check a `Schema` against the Textract Blueprint schema, in ONE place so `CreateBlueprint`
 /// and `UpdateBlueprint` cannot store a schema the other would refuse.
 pub fn validate_blueprint_schema(schema: &str) -> Result<(), ValidationException> {
-    match blueprint_schema_violations(schema) {
-        0 => Ok(()),
-        violations => Err(invalid_blueprint_schema(violations)),
+    let violations = blueprint_schema_violations(schema);
+    if violations.is_empty() {
+        return Ok(());
     }
+    Err(invalid_blueprint_schema(&violations))
 }
 
 /// Check every configuration a project can carry, in one place, so `CreateProject` and

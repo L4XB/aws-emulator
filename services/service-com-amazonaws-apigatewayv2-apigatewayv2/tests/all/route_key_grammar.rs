@@ -765,8 +765,9 @@ async fn a_route_selection_expression_an_api_cannot_evaluate_is_refused() {
     // (the expression the request carries, the sentence a WEBSOCKET api refuses it with, or
     // `None` where the api is created). A WEBSOCKET api selects its routes with this
     // expression, so one it was not given — or one with nothing in it — is no selector; one
-    // that IS a selector but reads a variable the service does not evaluate, or a part of
-    // the request a frame does not have, names the reference back.
+    // that IS a selector but reads a namespace the service does not evaluate names the
+    // reference back, while one naming a part of the call a frame does not carry is stored and
+    // selects nothing, which is the `$default` route's case.
     let rows: Vec<(Option<&str>, Option<String>)> = vec![
         (None, Some(INVALID_ROUTE_SELECTION_EXPRESSION.to_string())),
         (Some(""), Some(INVALID_ROUTE_SELECTION_EXPRESSION.to_string())),
@@ -775,10 +776,8 @@ async fn a_route_selection_expression_an_api_cannot_evaluate_is_refused() {
             Some("$nonsense.action"),
             Some(unexpected_selection_variable_message("$nonsense")),
         ),
-        (
-            Some("$request.method"),
-            Some(unexpected_selection_variable_message("$request.method")),
-        ),
+        (Some("$request.method"), None),
+        (Some("$request.header.x"), None),
         (Some(WEBSOCKET_SELECTION), None),
         (Some("${request.body.route}"), None),
     ];

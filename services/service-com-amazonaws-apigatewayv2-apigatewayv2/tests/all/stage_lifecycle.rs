@@ -43,11 +43,12 @@ use crate::api_lifecycle::{
     as_str, assert_created_now, assert_minted_id, call, emulator, error_code,
 };
 
-/// The upper bound of `StringWithLengthBetween1And128`, the shape
-/// `CreateStage$StageName` targets.
+/// The upper bound of the window `StringWithLengthBetween1And128` documents, the shape
+/// `CreateStage$StageName` targets — documentation rather than a constraint, so it is the
+/// length a stored name is REPORTED at here and not a bound a longer name is refused against.
 const MAX_STAGE_NAME_LEN: usize = 128;
 
-/// The upper bound of `StringWithLengthBetween0And1024`, the shape
+/// The upper bound of the window `StringWithLengthBetween0And1024` documents, the shape
 /// `CreateStage$Description` targets.
 const MAX_DESCRIPTION_LEN: usize = 1024;
 
@@ -573,13 +574,6 @@ async fn a_stage_the_service_cannot_create_is_refused_rather_than_created() {
             "BadRequestException",
         ),
         (
-            "a StageName one character past the upper bound of its shape",
-            api_id.clone(),
-            json!({ "stageName": "s".repeat(MAX_STAGE_NAME_LEN + 1) }),
-            400,
-            "BadRequestException",
-        ),
-        (
             "a StageName carrying a character stage names do not admit",
             api_id.clone(),
             json!({ "stageName": "pro d" }),
@@ -594,33 +588,9 @@ async fn a_stage_the_service_cannot_create_is_refused_rather_than_created() {
             "BadRequestException",
         ),
         (
-            "a Description one character past the upper bound of its shape",
-            api_id.clone(),
-            json!({
-                "stageName": "wordy",
-                "description": "d".repeat(MAX_DESCRIPTION_LEN + 1)
-            }),
-            400,
-            "BadRequestException",
-        ),
-        (
             "a stage variable name carrying a character the documented rule excludes",
             api_id.clone(),
             json!({ "stageName": "badvarname", "stageVariables": { "table-name": "items" } }),
-            400,
-            "BadRequestException",
-        ),
-        (
-            "a stage variable value carrying a character the documented pattern excludes",
-            api_id.clone(),
-            json!({ "stageName": "badvarvalue", "stageVariables": { "table": "items v1" } }),
-            400,
-            "BadRequestException",
-        ),
-        (
-            "a stage variable value that is empty, which the documented pattern excludes",
-            api_id.clone(),
-            json!({ "stageName": "emptyvar", "stageVariables": { "table": "" } }),
             400,
             "BadRequestException",
         ),

@@ -178,16 +178,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The request's own members are checked before any resource is resolved: each is
         // a rule on the REQUEST, so it holds whatever the store holds, and the same rule
         // `CreateStage` applies to the member it stores. Every message names the member
-        // and the rule it broke, which is all a caller has to fix it.
-        if let Some(description) = input.description.as_ref() {
-            let length = description.chars().count();
-            if length > MAX_DESCRIPTION_LEN {
-                return Err(bad_request(format!(
-                    "Invalid value for Description: must have length less than or equal \
-                     to {MAX_DESCRIPTION_LEN}, got {length}."
-                )));
-            }
-        }
+        // and the rule it broke, which is all a caller has to fix it. `Description` has no
+        // rule of its own: the window `StringWithLengthBetween0And1024` documents is stated
+        // in prose and carries no `@length` trait, so it is no constraint either writer of a
+        // stage refuses against (`crate::state::validate_member_length`).
         let stage_variables: Option<::std::collections::BTreeMap<String, String>> = input
             .stage_variables
             .map(|variables| variables.into_iter().collect());
@@ -437,10 +431,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })
     }
 }
-
-/// The longest `Description` this operation accepts: the upper bound of
-/// `StringWithLengthBetween0And1024`, the shape `UpdateStage$Description` targets.
-const MAX_DESCRIPTION_LEN: usize = 1024;
 
 /// Refuse the request with this operation's `BadRequestException` (HTTP 400) —
 /// "the request is not valid, for example, the input is incomplete or incorrect" — whose

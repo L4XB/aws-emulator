@@ -719,16 +719,54 @@ impl ComAmazonawsBedrockAmazonbedrockcontrolplaneserviceState {
     /// The advanced prompt optimization job an `AdvancedPromptOptimizationJobIdentifier`
     /// names, with any status transition the clock has made due at `now` materialised first
     /// — so every caller reads the status the job holds at `now`, whichever operation asked.
+    ///
+    /// A job a batch delete accepted and whose removal the clock has since made due is gone
+    /// by the time it is asked for, so an identifier that named it names nothing — the one
+    /// transition of this resource that is swept here rather than inside
+    /// [`AdvancedPromptOptimizationJobRecord::settle`], which cannot reach the store the
+    /// record is held in.
     pub fn advanced_prompt_optimization_job(
         &mut self,
         identifier: &str,
         region: &str,
         now: SystemTime,
     ) -> Option<&mut AdvancedPromptOptimizationJobRecord> {
+        self.expire_deleted_advanced_prompt_optimization_jobs(now);
         let arn = self.advanced_prompt_optimization_job_arn_of(identifier, region)?;
         let record = self.advanced_prompt_optimization_jobs.get_mut(&arn)?;
         record.settle(now);
         Some(record)
+    }
+
+    /// Forget every advanced prompt optimization job whose removal the clock has already made
+    /// due at `now`.
+    ///
+    /// Swept over the whole family rather than over the one identifier asked for, for the
+    /// reason [`Self::expire_deleted_evaluation_jobs`] is: a removal frees the job's place
+    /// under the account's bound, which is read without an identifier in hand.
+    pub fn expire_deleted_advanced_prompt_optimization_jobs(&mut self, now: SystemTime) {
+        let due: Vec<String> = self
+            .advanced_prompt_optimization_jobs
+            .iter()
+            .filter(|(_, job)| job.is_removal_due(now))
+            .map(|(arn, _)| arn.clone())
+            .collect();
+        for arn in due {
+            self.remove_advanced_prompt_optimization_job(&arn);
+        }
+    }
+
+    /// Forget the advanced prompt optimization job `arn` names, together with the idempotency
+    /// tokens that minted it — so a deletion leaves nothing behind that a later create could
+    /// be answered from, exactly as [`Self::remove_evaluation_job`] does for that family.
+    pub fn remove_advanced_prompt_optimization_job(
+        &mut self,
+        arn: &str,
+    ) -> Option<AdvancedPromptOptimizationJobRecord> {
+        let job = self.advanced_prompt_optimization_jobs.remove(arn)?;
+        self.advanced_prompt_optimization_job_create_tokens
+            .retain(|_, minted| minted != arn);
+        Some(job)
     }
 
     /// Mint a fresh Provisioned Throughput id: the resource half of a
@@ -1156,6 +1194,7 @@ impl ComAmazonawsBedrockAmazonbedrockcontrolplaneserviceState {
     /// ([`AdvancedPromptOptimizationJobRecord::settle`]), for the reason
     /// [`Self::settle_model_invocation_jobs`] exists.
     pub fn settle_advanced_prompt_optimization_jobs(&mut self, now: SystemTime) {
+        self.expire_deleted_advanced_prompt_optimization_jobs(now);
         for record in self.advanced_prompt_optimization_jobs.values_mut() {
             record.settle(now);
         }

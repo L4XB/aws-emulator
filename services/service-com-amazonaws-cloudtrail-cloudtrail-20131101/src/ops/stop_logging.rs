@@ -259,12 +259,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> StopLogging<Eng> 
                 )
                 .into())
             }
-            crate::state::TrailForMutation::Absent { name } => {
+            crate::state::TrailForMutation::Absent {
+                name,
+                addressed_region,
+            } => {
                 // The model says 404 for a not-found trail; CloudTrail answers 400.
-                // See `crate::state::TRAIL_NOT_FOUND_STATUS`.
+                // See `crate::state::TRAIL_NOT_FOUND_STATUS`. The subject is the ARN in
+                // the Region the identifier ADDRESSED, so a call by a trail ARN is
+                // refused for the trail that ARN names.
                 Err(crate::scaffolded::Scaffolded::modeled_with_status(
                     StopLoggingErrorModeled::TrailNotFoundException(TrailNotFoundException {
-                        message: Some(crate::state::trail_not_found_arn_message(&region, &name)),
+                        message: Some(crate::state::trail_not_found_arn_message(
+                            &addressed_region,
+                            &name,
+                        )),
                     }),
                     crate::state::TRAIL_NOT_FOUND_STATUS,
                 ))

@@ -75,6 +75,33 @@ async fn create_trail(emulator: &Emulator, region: &str, name: &str) -> String {
         .to_string()
 }
 
+/// Configure the trail `name` in `region` to log DATA events, which "the trail must log
+/// read or write data events" (model doc for `PutInsightSelectors`) makes a prerequisite
+/// of Insights on that category.
+async fn log_data_events(emulator: &Emulator, region: &str, name: &str) {
+    let request = json!({
+        "TrailName": name,
+        "AdvancedEventSelectors": [
+            {
+                "Name": "management events",
+                "FieldSelectors": [
+                    {"Field": EVENT_CATEGORY_FIELD, "Equals": [DEFAULT_INSIGHTS_EVENT_CATEGORY]},
+                ],
+            },
+            {
+                "Name": "data events",
+                "FieldSelectors": [
+                    {"Field": EVENT_CATEGORY_FIELD, "Equals": [DATA_INSIGHTS_EVENT_CATEGORY]},
+                ],
+            },
+        ],
+    });
+    emulator
+        .call_in("PutEventSelectors", region, &request)
+        .await
+        .expect_ok(&format!("PutEventSelectors logging data events on {name}"));
+}
+
 /// An event data store that collects `categories`, in `region`.
 ///
 /// Which categories a store collects is what its advanced event selectors state, on
@@ -208,6 +235,14 @@ async fn a_statement_configured_on_a_trail_is_what_every_later_read_reports() {
         // A fresh emulator per row, so each row is read back on its own trail.
         let emulator = Emulator::new();
         let arn = create_trail(&emulator, HOME_REGION, "insights-trail").await;
+        // Insights on data events need a trail that logs data events, so a row naming
+        // that category configures the selectors it needs first.
+        if categories
+            .as_deref()
+            .is_some_and(|named| named.contains(&DATA_INSIGHTS_EVENT_CATEGORY))
+        {
+            log_data_events(&emulator, HOME_REGION, "insights-trail").await;
+        }
         let expected = stored(&types, categories.as_deref());
 
         let mut request = json!({"TrailName": "insights-trail"});
@@ -249,6 +284,9 @@ async fn a_statement_configured_on_a_trail_is_what_every_later_read_reports() {
 async fn a_statement_replaces_the_previous_one_and_an_empty_one_turns_insights_off() {
     let emulator = Emulator::new();
     create_trail(&emulator, HOME_REGION, "replaced-trail").await;
+    // One row enables Insights on data events, which the trail must log data events to
+    // carry, so the selectors are configured before the rows run.
+    log_data_events(&emulator, HOME_REGION, "replaced-trail").await;
 
     // Each row is applied in turn to the SAME trail, so a row that merged rather than
     // replaced would show up in the next read.

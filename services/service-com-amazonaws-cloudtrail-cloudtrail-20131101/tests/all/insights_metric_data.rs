@@ -15,14 +15,17 @@
 //! * `Period` is "60, 300, and 3600" seconds and "if you specify any other value, you
 //!   will get an error";
 //! * a data point sits on a multiple of `Period` since the epoch, inside the window
-//!   `[StartTime, EndTime)` — the start inclusive, the end exclusive;
+//!   `[StartTime, EndTime)` — the start inclusive, the end exclusive, so a window whose
+//!   start is not before its end is refused;
 //! * how far back data points reach is the `Period`'s documented cutoff (60s/15 days,
-//!   300s/63 days, 3600s/90 days), each cutoff inclusive;
+//!   300s/63 days, 3600s/90 days), each cutoff inclusive — a `StartTime` before the
+//!   requested period's cutoff is refused, naming that period;
 //! * `FillWithZeros` reports every period in the window and `NonZeroData` — the
 //!   default — only the periods that measured something, of which this emulator
 //!   records none: it observes no API traffic to generate an Insights event from;
 //! * `MaxResults` bounds the page and `NextToken` continues it, losing and repeating
-//!   no data point; a token this service did not issue is refused;
+//!   no data point; a token this service did not issue is refused, and so is one it
+//!   issued for another series or another `Period`;
 //! * `TrailName` is "the Amazon Resource Name(ARN) or name of the trail", resolved
 //!   through the trail registry every other trail operation reads — and a `TrailName`
 //!   naming no trail there is refused rather than served an empty series;
@@ -286,8 +289,10 @@ async fn only_a_served_period_is_accepted() {
 async fn fill_with_zeros_reports_every_period_in_the_window() {
     let emulator = Emulator::new();
 
-    // (period, how many periods the window spans)
-    let rows: [(i64, i64); 6] = [(60, 5), (60, 1), (300, 4), (3600, 3), (3600, 1), (60, 0)];
+    // (period, how many periods the window spans) — at least one, since a window whose
+    // start is not before its end is refused (see
+    // [`an_inverted_or_instant_wide_window_is_refused`]).
+    let rows: [(i64, i64); 5] = [(60, 5), (60, 1), (300, 4), (3600, 3), (3600, 1)];
 
     for (period, spans) in rows {
         let case = format!("period {period}, {spans} period(s)");
@@ -448,7 +453,8 @@ async fn max_results_pages_the_window_through_next_token() {
 }
 
 /// How far back a data point reaches is the `Period`'s documented cutoff: a window
-/// starting before it starts at it instead.
+/// starting before it asks for a granularity the service did not hold then, and is
+/// refused naming that `Period`; a window starting at or after it is served.
 #[tokio::test]
 async fn the_retention_cutoff_bounds_how_far_back_a_data_point_reaches() {
     let emulator = Emulator::new();
@@ -456,12 +462,10 @@ async fn the_retention_cutoff_bounds_how_far_back_a_data_point_reaches() {
     for (period, days) in PERIOD_RETENTION_DAYS {
         let case = format!("period {period}, {days} days of retention");
         let now = now_secs();
-        // The oldest start the service answers at all, kept an hour inside the bound so
-        // the clock moving between this line and the handler cannot push it past it: a
-        // start FURTHER back than the longest retention is refused rather than clamped
-        // (`request_validation.rs`), so what is clamped here is a start inside the
-        // queryable window but before THIS period's own cutoff.
-        let start = now - MAX_LOOKBACK_DAYS * SECONDS_PER_DAY + 3600;
+        // Inside this period's own cutoff — kept an hour inside it so the clock moving
+        // between this line and the handler cannot push it past — so the window is
+        // served.
+        let inside = now - days * SECONDS_PER_DAY + 3600;
         let reply = emulator
             .call(
                 "ListInsightsMetricData",
@@ -471,17 +475,13 @@ async fn the_retention_cutoff_bounds_how_far_back_a_data_point_reaches() {
                     "InsightType": "ApiCallRateInsight",
                     "Period": period,
                     "DataType": "FillWithZeros",
-                    "StartTime": start,
+                    "StartTime": inside,
                     "MaxResults": 1,
                 }),
             )
             .await;
         let body = reply.expect_ok(&case).clone();
         let reported = timestamps(&body);
-        let cutoff = now - days * SECONDS_PER_DAY;
-        // The oldest data point the window can hold: this period's cutoff, or the
-        // requested start where that is later than the cutoff.
-        let floor = cutoff.max(start);
         assert_eq!(
             reported.len(),
             1,
@@ -489,42 +489,76 @@ async fn the_retention_cutoff_bounds_how_far_back_a_data_point_reaches() {
         );
         let first = reported[0];
         assert!(
-            first >= floor - 2,
-            "case {case}: the oldest data point must not precede the floor {floor}, \
-             got {first}"
+            first >= inside,
+            "case {case}: the oldest data point must not precede the requested start \
+             {inside}, got {first}"
         );
-        // The first point is the first period boundary at or after the floor, plus
-        // whatever the clock moved between this test reading it and the handler.
+        // The first point is the first period boundary at or after the start.
         assert!(
-            first <= floor + period + 2,
+            first <= inside + period,
             "case {case}: the oldest data point must be the first period boundary at \
-             or after the floor {floor}, got {first}"
+             or after {inside}, got {first}"
         );
         assert!(
             body.get("NextToken").is_some(),
             "case {case}: a window wider than MaxResults must report where to resume, \
              got {body:?}"
         );
+
+        // An hour BEFORE this period's cutoff — and still inside the longest retention
+        // for every period but the longest — is refused for the period it asks for,
+        // naming it; the longest period's own cutoff is the overall lookback bound, so
+        // that row is refused as a start past the bound (`request_validation.rs`).
+        let outside = now - days * SECONDS_PER_DAY - 3600;
+        let refused = emulator
+            .call(
+                "ListInsightsMetricData",
+                &json!({
+                    "EventSource": "sts.amazonaws.com",
+                    "EventName": "AssumeRole",
+                    "InsightType": "ApiCallRateInsight",
+                    "Period": period,
+                    "DataType": "FillWithZeros",
+                    "StartTime": outside,
+                }),
+            )
+            .await;
+        let case = format!("{case}, a start before the cutoff");
+        refused.expect_error(&case, 400, "InvalidParameterException");
+        let expected = if days == MAX_LOOKBACK_DAYS {
+            format!("The start time cannot be greater than {MAX_LOOKBACK_DAYS} days in the past.")
+        } else {
+            format!(
+                "The Period {period} is not available for this time range. Please specify \
+                 a later StartTime to use this Period."
+            )
+        };
+        assert_eq!(
+            refused.message(),
+            expected,
+            "case {case}: expected {expected:?}, got {:?}",
+            refused.body
+        );
     }
 }
 
-/// A window that runs backwards is refused; an empty one holds no data point.
+/// A window whose start is not before its end is refused: `StartTime` is inclusive and
+/// `EndTime` exclusive, so such a window spans no instant at all.
 #[tokio::test]
-async fn an_inverted_window_is_refused_and_an_empty_one_is_empty() {
+async fn an_inverted_or_instant_wide_window_is_refused() {
     let emulator = Emulator::new();
     let now = now_secs();
 
-    // (case, StartTime, EndTime, expected error code — "" for a success)
-    let rows: [(&str, i64, i64, &str); 4] = [
-        ("one second backwards", now, now - 1, "InvalidParameterException"),
-        ("an hour backwards", now, now - 3600, "InvalidParameterException"),
-        ("a day backwards", now, now - SECONDS_PER_DAY, "InvalidParameterException"),
-        // `StartTime` is inclusive and `EndTime` exclusive, so an instant-wide
-        // window contains no period at all.
-        ("an instant-wide window", now, now, ""),
+    // (case, StartTime, EndTime)
+    let rows: [(&str, i64, i64); 5] = [
+        ("one second backwards", now, now - 1),
+        ("an hour backwards", now, now - 3600),
+        ("a day backwards", now, now - SECONDS_PER_DAY),
+        ("an instant-wide window", now, now),
+        ("an instant-wide window an hour ago", now - 3600, now - 3600),
     ];
 
-    for (case, start, end, expected) in rows {
+    for (case, start, end) in rows {
         let reply = emulator
             .call(
                 "ListInsightsMetricData",
@@ -539,16 +573,14 @@ async fn an_inverted_window_is_refused_and_an_empty_one_is_empty() {
                 }),
             )
             .await;
-        if expected.is_empty() {
-            let body = reply.expect_ok(case).clone();
-            assert_eq!(
-                (timestamps(&body), values(&body)),
-                (Vec::new(), Vec::new()),
-                "case {case}: an empty window holds no data point, got {body:?}"
-            );
-        } else {
-            reply.expect_error(case, 400, expected);
-        }
+        reply.expect_error(case, 400, "InvalidParameterException");
+        let expected = "The start time must be before the end time.";
+        assert_eq!(
+            reply.message(),
+            expected,
+            "case {case}: expected {expected:?}, got {:?}",
+            reply.body
+        );
     }
 }
 
@@ -643,8 +675,9 @@ async fn a_foreign_next_token_is_refused() {
     let now = now_secs();
     let end = now - now.rem_euclid(60);
 
-    // Each token is read against a `Period` of 60: a token this service issued names
-    // the epoch second of a data point, which is always on the period grid.
+    // None of these is a token this service could have minted: a token it issues is the
+    // hex coding of the position and the walk it resumes ([`series_token`] in the
+    // handler), so a bare number or a word is not one.
     for token in [" ", "not-a-number", "3.5", "1e9", "90061", "60.0", "0x3c"] {
         let case = format!("NextToken {token:?}");
         let reply = emulator
@@ -671,6 +704,90 @@ async fn a_foreign_next_token_is_refused() {
             reply.body
         );
     }
+}
+
+/// A `NextToken` names a position in ONE walk: the series the request named and the
+/// granularity it asked for. Replayed against any other walk it is refused, rather than
+/// continuing a series the caller never paged.
+#[tokio::test]
+async fn a_next_token_is_bound_to_the_series_and_period_it_was_issued_for() {
+    let emulator = Emulator::new();
+    let now = now_secs();
+    let end = now - now.rem_euclid(60);
+    // A trail, so the row that names one is refused for the token and not for a
+    // `TrailName` that names no trail.
+    emulator
+        .call(
+            "CreateTrail",
+            &json!({"Name": "token-bound-trail", "S3BucketName": "insights-bucket"}),
+        )
+        .await
+        .expect_ok("CreateTrail");
+
+    // The walk the token is issued for: one page of one minute-wide data point, so the
+    // reply carries a token for the rest of the window.
+    let issuing = json!({
+        "EventSource": "iam.amazonaws.com",
+        "EventName": "AddUserToGroup",
+        "InsightType": "ApiCallRateInsight",
+        "Period": 60,
+        "DataType": "FillWithZeros",
+        "StartTime": end - 600,
+        "EndTime": end,
+        "MaxResults": 1,
+    });
+    let issued = emulator.call("ListInsightsMetricData", &issuing).await;
+    let token = issued.expect_ok("the issuing page")["NextToken"]
+        .as_str()
+        .expect("a page bounded by MaxResults reports where to resume")
+        .to_string();
+
+    // (case, the member the replay changes, the value it changes it to) — one row per
+    // part of the walk a token belongs to: the series the request names, the error code
+    // that keys the error-rate series, the trail the series was resolved on, and the
+    // granularity its data points sit on.
+    let rows: Vec<(&str, &str, Value)> = vec![
+        ("another event name", "EventName", json!("GetTrailStatus")),
+        ("another event source", "EventSource", json!("s3.amazonaws.com")),
+        (
+            "another insight type, with the error code it requires",
+            "InsightType",
+            json!("ApiErrorRateInsight"),
+        ),
+        ("another period", "Period", json!(300)),
+        ("a trail the issuing page did not name", "TrailName", json!("token-bound-trail")),
+    ];
+
+    for (case, member, value) in rows {
+        let mut request = issuing.clone();
+        request[member] = value.clone();
+        if request["InsightType"] == json!("ApiErrorRateInsight") {
+            // "ErrorCode must be provided with the InsightType ApiErrorRateInsight", so
+            // the replay is otherwise well formed and the token is what refuses it.
+            request["ErrorCode"] = json!("AccessDenied");
+        }
+        request["NextToken"] = json!(token.clone());
+        let reply = emulator.call("ListInsightsMetricData", &request).await;
+        reply.expect_error(case, 400, "InvalidParameterException");
+        let expected = "NextToken is not valid.";
+        assert_eq!(
+            reply.message(),
+            expected,
+            "case {case}: expected {expected:?}, got {:?}",
+            reply.body
+        );
+    }
+
+    // The same token on the walk it WAS issued for still continues it.
+    let mut resumed = issuing.clone();
+    resumed["NextToken"] = json!(token);
+    let continued = emulator.call("ListInsightsMetricData", &resumed).await;
+    let body = continued.expect_ok("the walk the token was issued for").clone();
+    assert_eq!(
+        timestamps(&body).len(),
+        1,
+        "case the walk the token was issued for: expected the next data point, got {body:?}"
+    );
 }
 
 /// `TrailName` is a bare name or a trail ARN, resolved through the trail registry.

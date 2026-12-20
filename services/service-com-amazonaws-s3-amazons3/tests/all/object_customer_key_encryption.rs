@@ -79,7 +79,11 @@ pub(crate) const KEY_MD5_HEADER: &str = "x-amz-server-side-encryption-customer-k
 const ACCESS_DENIED: &str = "AccessDenied";
 const INVALID_REQUEST: &str = "InvalidRequest";
 const INVALID_ARGUMENT: &str = "InvalidArgument";
-const INVALID_DIGEST: &str = "InvalidDigest";
+
+/// The dedicated code S3 answers an encryption algorithm it does not serve with
+/// ("InvalidEncryptionAlgorithmError", Amazon S3 "Error responses"), which is a class of its
+/// own rather than the generic refusal of a value the request carried.
+const INVALID_ENCRYPTION_ALGORITHM: &str = "InvalidEncryptionAlgorithmError";
 
 /// The sentence S3 answers a read of an SSE-C object that presents no key.
 const KEY_REQUIRED_MESSAGE: &str =
@@ -460,7 +464,7 @@ async fn members_that_do_not_name_one_usable_key_are_refused_and_store_nothing()
                 (KEY_HEADER, key.clone()),
                 (KEY_MD5_HEADER, digest.clone()),
             ],
-            INVALID_ARGUMENT,
+            INVALID_ENCRYPTION_ALGORITHM,
         ),
         (
             "a key of the wrong length",
@@ -495,7 +499,7 @@ async fn members_that_do_not_name_one_usable_key_are_refused_and_store_nothing()
                 (KEY_HEADER, key.clone()),
                 (KEY_MD5_HEADER, other_digest.clone()),
             ],
-            INVALID_DIGEST,
+            INVALID_ARGUMENT,
         ),
         (
             "a customer key beside a request for an S3-managed algorithm",

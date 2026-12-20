@@ -1036,6 +1036,32 @@ pub fn age_evaluation_job(emu: &Emulator, arn: &str, by: Duration) {
     }
 }
 
+/// Age the stored advanced prompt optimization job `arn` names by `by`, as though it had been
+/// submitted that much earlier: its own timeline is untouched and only how much of it has
+/// elapsed changes, so a rule about a span of wall-clock time needs no sleep.
+///
+/// Beside [`age_evaluation_job`] for the reason that one is here: ONE shift of a job's
+/// instants is what keeps the suites that age this record from drifting apart when
+/// [`bedrock::state::AdvancedPromptOptimizationJobRecord`] gains another due instant.
+pub fn age_advanced_prompt_optimization_job(emu: &Emulator, arn: &str, by: Duration) {
+    let state = bedrock::state::service_state(&*emu.engine)
+        .expect("the shared engine carries this service's store");
+    let mut store = state.lock();
+    let job = store
+        .advanced_prompt_optimization_jobs
+        .get_mut(arn)
+        .unwrap_or_else(|| {
+            panic!("the store must hold the advanced prompt optimization job {arn}")
+        });
+    job.created_at -= by;
+    job.last_modified_at -= by;
+    for due in [&mut job.stopped_due_at, &mut job.deleted_due_at] {
+        if let Some(instant) = due.as_mut() {
+            *instant -= by;
+        }
+    }
+}
+
 /// The emulator under test: one shared engine, one registered service, dispatched
 /// in-process.
 pub struct Emulator {

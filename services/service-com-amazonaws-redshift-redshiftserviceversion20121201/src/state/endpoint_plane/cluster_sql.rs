@@ -310,7 +310,7 @@ impl ClusterSql {
             })
             .flatten()
             .as_deref()
-            .and_then(warehouse::namespace_identifier)
+            .and_then(warehouse::arn_resource_id)
     }
 
     /// The DATABASE USERS the cluster behind this endpoint holds, and `None`

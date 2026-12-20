@@ -315,6 +315,40 @@ impl Emulator {
         format!("service/{cluster}/{service}")
     }
 
+    /// Put a MONITORING configuration on the ECS service a `service/<cluster>/<service>`
+    /// resource id names, collecting both service-level metrics at `resolution_seconds`.
+    ///
+    /// `UpdateServiceRequest$monitoring` "defines the resolution for the service-level
+    /// `CPUUtilization` and `MemoryUtilization` Amazon CloudWatch metrics", so this is what
+    /// makes a service one a HIGH-RESOLUTION predefined metric can be tracked on.
+    pub async fn given_ecs_metric_resolution(&self, resource_id: &str, resolution_seconds: i64) {
+        let Some((cluster, service)) = resource_id
+            .strip_prefix("service/")
+            .and_then(|rest| rest.split_once('/'))
+        else {
+            return;
+        };
+        let (status, body) = self
+            .call_ecs(
+                "UpdateService",
+                json!({
+                    "cluster": cluster,
+                    "service": service,
+                    "monitoring": {
+                        "metricConfigurations": [{
+                            "metricNames": ["CPUUtilization", "MemoryUtilization"],
+                            "resolutionSeconds": resolution_seconds,
+                        }],
+                    },
+                }),
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {service:?}: expected UpdateService to answer 200, got {status} {body:?}"
+        );
+    }
+
     /// Register ONE container instance into `cluster`, the way the ECS agent does: the EC2
     /// instance identity document it reads off its own instance metadata, beside the
     /// signature it presents with it.

@@ -70,6 +70,10 @@ pub mod tag_constraints;
 /// The metric-math query set a target-tracking policy may track instead of one named series.
 pub mod metric_math_policy;
 
+/// The precondition a HIGH-RESOLUTION predefined metric puts on the resource it is tracked on:
+/// the resolution its owning service is collecting that metric at.
+pub mod high_resolution_metrics;
+
 /// What a `ResourceARN` the tagging family addresses resolves to, and the provenance record of
 /// the ARNs this service has minted.
 pub mod tag_target_arns;
@@ -2733,6 +2737,17 @@ pub fn predefined_metric_dimensions(metric_type: &str) -> Option<&'static [&'sta
 /// one. See [`PredefinedMetric::target_range`].
 pub fn predefined_metric_target_range(metric_type: &str) -> Option<(f64, f64)> {
     predefined_metric(metric_type).and_then(|metric| metric.target_range)
+}
+
+/// The CloudWatch series `metric_type` is tracked on and the resolution, in seconds, it is
+/// collected at, when it is a metric this service scales on.
+///
+/// The resolution is [`PredefinedMetric::period`]: the alarms a policy over this metric is
+/// evaluated by are evaluated per period, and a period is only evaluable where the series it
+/// covers is collected at least that often.
+pub fn predefined_metric_series(metric_type: &str) -> Option<(&'static str, &'static str, i32)> {
+    predefined_metric(metric_type)
+        .map(|metric| (metric.namespace, metric.metric_name, metric.period))
 }
 
 /// The series a provisioned-throughput service counts the requests its CURRENT provisioning

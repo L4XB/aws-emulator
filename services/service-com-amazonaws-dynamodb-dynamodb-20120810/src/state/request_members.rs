@@ -226,3 +226,37 @@ pub fn attribute_name_refusal(name: &str) -> Option<String> {
 pub fn compared_attribute_name_refusal(name: &str) -> Option<String> {
     (name.len() > MAX_ATTRIBUTE_NAME_BYTES).then(|| attribute_name_too_large_message(None))
 }
+
+/// The longest an attribute name a KEY SCHEMA declares may be, in UTF-8 BYTES.
+///
+/// A key attribute's name is bounded twice over. The model bounds the CHARACTERS the member
+/// may carry (`smithy_query(query="shape",
+/// shape="com.amazonaws.dynamodb#KeySchemaAttributeName")` gives `@length` 1..255), which the
+/// validating walk reports; the storage layer bounds the BYTES, at the same figure, and a
+/// character outside ASCII is more than one byte of them — so a name of 255 multi-byte
+/// characters is inside the modelled bound and past this one.
+pub const MAX_KEY_SCHEMA_ATTRIBUTE_NAME_BYTES: usize = 255;
+
+/// The sentence an attribute name a key schema declares past that bound earns: DynamoDB's own
+/// fixed text for the class, which states the ceiling and the UNIT it is counted in and
+/// nothing of the name, the schema or the index it was declared for.
+pub fn key_schema_attribute_name_too_large_message() -> String {
+    format!(
+        "Attribute name size has exceeded the maximum size (in utf-8 bytes) of \
+         {MAX_KEY_SCHEMA_ATTRIBUTE_NAME_BYTES}"
+    )
+}
+
+/// The sentence ONE attribute name a key schema declares earns, or `None` for a name a key
+/// schema may be declared on.
+///
+/// Only the byte bound: the character bound the same name is held to is the model's own, so a
+/// name past it is refused before any handler reads the declaration, and a handler that reads
+/// one is holding it to the bound no walk over the model can state
+/// ([`MAX_KEY_SCHEMA_ATTRIBUTE_NAME_BYTES`]). The rule is the attribute NAME's rather than any
+/// one schema's, so every key schema a request declares — a table's own primary key and each
+/// secondary index's, whichever operation declares it — is held to it.
+pub fn key_schema_attribute_name_refusal(name: &str) -> Option<String> {
+    (name.len() > MAX_KEY_SCHEMA_ATTRIBUTE_NAME_BYTES)
+        .then(key_schema_attribute_name_too_large_message)
+}

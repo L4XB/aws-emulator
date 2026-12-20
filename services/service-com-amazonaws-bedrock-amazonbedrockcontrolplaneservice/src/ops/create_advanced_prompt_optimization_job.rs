@@ -323,6 +323,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             status: crate::state::ADVANCED_PROMPT_OPTIMIZATION_JOB_STATUS_IN_PROGRESS,
             // Nothing has asked for a stop yet, so the clock owes this job no transition.
             stopped_due_at: None,
+            // Nothing has asked for a deletion either, so no removal is owed.
+            deleted_due_at: None,
             created_at: now,
             last_modified_at: now,
         };

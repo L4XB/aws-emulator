@@ -420,32 +420,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
-        // The ENCRYPTION HEADERS a WRITE names the configuration of the object it stores in
-        // are not this operation's input: this read REPORTS that configuration in headers of
-        // the same names, so one that CARRIES them is refused for the header, through the one
-        // rule every read of this service is judged by
-        // ([`crate::state::unsupported_read_encryption_header`]).
-        if let Some((header, value)) =
-            crate::state::unsupported_read_encryption_header(ctx.parts())
-        {
-            return Err(crate::scaffolded::Scaffolded::invalid_argument(
-                header,
-                Some(&value),
-                crate::state::unsupported_read_encryption_message(header),
-            ));
-        }
-
-        // The CUSTOMER-PROVIDED key this read presents, read through the one rule every call
-        // of this service reads the three members by
-        // ([`crate::state::requested_customer_key`]); whether it is the object's own is
-        // judged below, against the version the address resolves to.
-        let presented_key = crate::state::requested_customer_key(
-            input.sse_customer_algorithm.as_deref(),
-            input.sse_customer_key.as_deref(),
-            input.sse_customer_key_md5.as_deref(),
-            None,
-        )
-        .map_err(crate::scaffolded::Scaffolded::customer_key)?;
+        // The ENCRYPTION HEADERS a read may not carry at all, and the key it may, are judged
+        // where they can be judged AGAINST something — below, once the address has resolved to
+        // a version: what this read REPORTS is the encryption of the OBJECT it addressed, so a
+        // read that addresses nothing is answered about the object and not about the headers it
+        // carried (recorded response).
 
         // "If the account ID that you provide does not match the actual owner of the
         // bucket, the request fails with the HTTP status code 403 Forbidden (access
@@ -738,15 +717,42 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             (None, None) => None,
         };
 
+        // The ENCRYPTION HEADERS a WRITE names the configuration of the object it stores in
+        // are not this operation's input: this read REPORTS that configuration in headers of
+        // the same names, so one that CARRIES them is refused for the header, through the one
+        // rule every read of this service is judged by
+        // ([`crate::state::unsupported_read_encryption_header`]) — against the version the
+        // address resolved to, so a read that addresses nothing is answered about the object.
+        if let Some((header, value)) =
+            crate::state::unsupported_read_encryption_header(ctx.parts())
+        {
+            return Err(crate::scaffolded::Scaffolded::invalid_argument(
+                header,
+                Some(&value),
+                crate::state::unsupported_read_encryption_message(header),
+            ));
+        }
+
         // The object's plaintext comes of the CUSTOMER-PROVIDED key it was stored under, when
         // it was stored under one, so this read is decided by the key it presents through the
-        // one rule `GetObject` is decided by ([`crate::state::sse_customer::read_refusal`]) —
+        // one rule `GetObject` is decided by ([`crate::state::checked_against`]) —
         // a HEAD reports no bytes, but what it reports about such an object is reported only
-        // to a caller holding its key, which is what AWS answers a HEAD without one.
-        if let Some(refusal) =
-            crate::state::sse_customer::read_refusal(&object.encryption, presented_key.as_ref())
-        {
-            return Err(crate::scaffolded::Scaffolded::customer_key_read(refusal));
+        // to a caller holding its key, which is what AWS answers a HEAD without one. The three
+        // members are read here, against the version the address resolved to
+        // ([`crate::state::presented_customer_key`] judges their own form).
+        let presented_key = crate::state::presented_customer_key(
+            input.sse_customer_algorithm.as_deref(),
+            input.sse_customer_key.as_deref(),
+            input.sse_customer_key_md5.as_deref(),
+            crate::state::ManagedEncryptionAsk::default(),
+        )
+        .map_err(crate::scaffolded::Scaffolded::customer_key)?;
+        if let Err(refusal) = crate::state::checked_against(
+            &object.encryption,
+            presented_key,
+            crate::state::KeyUse::Read,
+        ) {
+            return Err(crate::scaffolded::Scaffolded::customer_key_refusal(refusal));
         }
 
         // The preconditions this read is subject to, judged against the version it

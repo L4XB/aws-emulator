@@ -507,8 +507,10 @@ async fn a_create_is_judged_against_its_family_collection() {
 /// decision precedes the constraint walk — so a call no statement allows is refused 403
 /// `AccessDeniedException` whether the identifier names a resource of the account, names
 /// none, or is outside the member's own modelled pattern. The sentence is the backend's own:
-/// every family but the runtime one states the member's ARN and the rule that withheld the
-/// grant, and the runtime family closes at the action.
+/// a call naming a resource of a family other than the runtime one states the member's ARN and
+/// the rule that withheld the grant, while the runtime family — and any call whose identifier no
+/// resource of its family can carry, so that the decision was taken on no resource — closes at
+/// the action.
 #[tokio::test]
 async fn a_call_naming_one_resource_is_judged_before_its_input_is_validated() {
     let harness = Harness::new();
@@ -516,7 +518,7 @@ async fn a_call_naming_one_resource_is_judged_before_its_input_is_validated() {
     let gateway_id = harness.create_gateway("heldgateway").await;
 
     // (case, operation, method, the URI the row addresses, the resource ARN the refusal
-    // states — `None` for the family whose sentence closes at the action). The identifiers
+    // states — `None` where the sentence closes at the action). The identifiers
     // span one the account HOLDS, one inside `GatewayIdentifier`'s pattern
     // (`^([0-9a-z][-]?){1,100}-[0-9a-z]{10}$`) that names nothing, one OUTSIDE it — which
     // the constraint walk would refuse 400 if it ran first — and members of three other
@@ -541,7 +543,8 @@ async fn a_call_naming_one_resource_is_judged_before_its_input_is_validated() {
             "DeleteGateway",
             "DELETE",
             "/gateways/NOT_AN_ID/".to_string(),
-            Some(member("gateway", "NOT_AN_ID")),
+            // No gateway can be addressed by it, so the decision named no resource.
+            None,
         ),
         (
             "GetGateway on a gateway this account holds".to_string(),

@@ -1040,6 +1040,32 @@ async fn start_pipeline_execution_mints_stored_ids_and_honours_its_idempotency_t
     );
 }
 
+/// Every management event the account's shared log holds, oldest first, as the CloudTrail
+/// event document a lookup reports.
+///
+/// `pub(crate)` with the harness, and taken as the ENGINE rather than as an `Emulator`: the
+/// suites that read records are mounted differently (this harness, and the one that mounts
+/// Amazon S3 and KMS beside this service), so one reader serves both rather than each
+/// growing a copy of the same walk over the shared store CloudTrail's `LookupEvents` reads.
+pub(crate) fn recorded_events(engine: &Arc<engine::InMemoryEngine>) -> Vec<Value> {
+    let log = engine.state::<service_common::management_events::ManagementEventLog>();
+    let held = log.lock();
+    held.iter()
+        .map(service_common::management_events::ManagementEvent::to_cloudtrail_event_json)
+        .collect()
+}
+
+/// Those of them that record a call to `event_name`, oldest first.
+pub(crate) fn recorded_events_of(
+    engine: &Arc<engine::InMemoryEngine>,
+    event_name: &str,
+) -> Vec<Value> {
+    recorded_events(engine)
+        .into_iter()
+        .filter(|event| event.get("eventName") == Some(&json!(event_name)))
+        .collect()
+}
+
 /// `^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`, the modelled
 /// `PipelineExecutionId` pattern, checked without pulling in a regex engine.
 ///

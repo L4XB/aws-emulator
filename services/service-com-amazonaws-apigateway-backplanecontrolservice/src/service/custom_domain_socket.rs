@@ -1107,20 +1107,8 @@ fn forwarded(
     RtRequest::try_from(built).ok()
 }
 
-/// The status API Gateway refuses a request on a custom domain name that reaches no api of
-/// the account with, and the one a client whose certificate the truststore does not trust
-/// is answered.
-const FORBIDDEN: u16 = 403;
-
-/// The body of that refusal: API Gateway answers a request its front door turned away with
-/// a one-member JSON document naming the refusal.
-const FORBIDDEN_MESSAGE: &str = "Forbidden";
-
-/// The header API Gateway names the exception class of such a refusal in.
-const ERROR_TYPE_HEADER: &str = "x-amzn-ErrorType";
-
-/// The class of that refusal, as the header above carries it.
-const FORBIDDEN_ERROR_TYPE: &str = "ForbiddenException";
+/// The media type every gateway response this endpoint renders states.
+const JSON_CONTENT_TYPE: &str = "application/json";
 
 /// What this address answers a request it could not hand to the data plane at all.
 const BAD_GATEWAY: u16 = 502;
@@ -1147,14 +1135,24 @@ const BODY_TOO_LARGE: &str = "This request is larger than this address accepts.\
 /// The body of an answer for a request that outlasted one request deadline.
 const REQUEST_TIMED_OUT: &str = "This request took longer than this address allows.\n";
 
-/// The refusal a custom domain name's front door turns a request away with: `403`, the
-/// one-member JSON body and the exception class in the error-type header.
+/// The refusal a custom domain name's front door turns a request away with: the status, the
+/// body and the exception class of the gateway response that refusal is answered through.
+///
+/// Rendered by the data plane's OWN renderer
+/// ([`crate::service::invoke::front_door_refusal`]) rather than written out here, so a request
+/// that reaches no api of the account is answered the same bytes — the document, its
+/// terminator and the class in the error-type header — whether it arrived on this address or
+/// on the api's own `execute-api` host.
 fn forbidden() -> ::http::Response<Full<Bytes>> {
-    let body = Bytes::from(format!("{{\"message\":\"{FORBIDDEN_MESSAGE}\"}}"));
-    ::http::Response::builder()
-        .status(FORBIDDEN)
-        .header(::http::header::CONTENT_TYPE, "application/json")
-        .header(ERROR_TYPE_HEADER, FORBIDDEN_ERROR_TYPE)
+    let rendered = crate::service::invoke::front_door_refusal();
+    let body = Bytes::from(rendered.body);
+    let mut builder = ::http::Response::builder()
+        .status(rendered.status)
+        .header(::http::header::CONTENT_TYPE, JSON_CONTENT_TYPE);
+    for (name, value) in &rendered.headers {
+        builder = builder.header(name, value);
+    }
+    builder
         .body(Full::new(body.clone()))
         .unwrap_or_else(|_| ::http::Response::new(Full::new(body)))
 }

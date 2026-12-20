@@ -11,7 +11,12 @@
 //! that key is CodeCommit taking the key into use, so a selector resolving to a key
 //! KMS reports disabled is refused with the modelled
 //! `EncryptionKeyDisabledException` and no repository is created
-//! (`crate::state::disabled_encryption_key_named`).
+//! (`crate::state::disabled_encryption_key_named`), and so is a key that performs no
+//! data-key operation at all (`EncryptionKeyInvalidUsageException`), a key at another
+//! Region's endpoint (`EncryptionKeyNotFoundException`) and a key whose own policy,
+//! the caller's identity policies and the grants on it do not let this caller have
+//! CodeCommit use it for this repository (`EncryptionKeyAccessDeniedException`), each
+//! judged by `crate::state::rejected_encryption_key` before anything is recorded.
 //!
 //! ## Shape of an operation
 //!
@@ -379,6 +384,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &region,
             std::time::SystemTime::now(),
         );
+
+        // The rest of what KMS says about the key the repository would be encrypted
+        // under, asked of the repository as it WOULD be — its id is the encryption
+        // context CodeCommit uses the key under — and before a single record is
+        // written, so a refused create leaves the account holding no repository of
+        // this name: a key that cannot generate a data key at all, a key at another
+        // Region's endpoint, and a key whose own policy, the caller's identity
+        // policies and the grants on it do not let this caller have CodeCommit use it
+        // (`crate::state::rejected_encryption_key`).
+        if let Some(rejected) = crate::state::rejected_encryption_key(
+            &*self.engine,
+            ctx,
+            &region,
+            &repository.kms_key_id,
+            &repository.repository_id,
+            input
+                .kms_key_id
+                .as_deref()
+                .unwrap_or(crate::state::DEFAULT_ENCRYPTION_KEY_ALIAS),
+        ) {
+            return Err(match rejected {
+                crate::state::RejectedEncryptionKey::NotFound(not_found) => {
+                    CreateRepositoryErrorModeled::EncryptionKeyNotFoundException(not_found)
+                }
+                crate::state::RejectedEncryptionKey::InvalidUsage(invalid) => {
+                    CreateRepositoryErrorModeled::EncryptionKeyInvalidUsageException(invalid)
+                }
+                crate::state::RejectedEncryptionKey::AccessDenied(denied) => {
+                    CreateRepositoryErrorModeled::EncryptionKeyAccessDeniedException(denied)
+                }
+            }
+            .into());
+        }
         // The clone URLs name the address this emulator serves the git transport at —
         // the one this call just opened when it was the first to need it, and otherwise
         // the endpoint this request reached (`crate::state::clone_urls`) — with the

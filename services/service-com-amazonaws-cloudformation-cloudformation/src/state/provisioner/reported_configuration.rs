@@ -611,6 +611,24 @@ impl Provisioner {
                 )
                 .await
             }
+            // That service's own read of the connection and of the host the stack created, each
+            // by the ARN it minted for it — which is the resource's physical id.
+            Self::CodeConnectionsConnection => {
+                codeconnections_resources::describe_codeconnections_connection(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                )
+                .await
+            }
+            Self::CodeConnectionsHost => {
+                codeconnections_resources::describe_codeconnections_host(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                )
+                .await
+            }
             // That service's own read of the scaling plan the stack created, by the name the
             // resource's identity carries.
             Self::AutoScalingPlansScalingPlan => {

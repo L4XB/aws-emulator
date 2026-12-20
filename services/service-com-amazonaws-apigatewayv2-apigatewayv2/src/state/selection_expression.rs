@@ -356,28 +356,30 @@ fn validate_expression_variables(expression: &str, variables: &[&str]) -> Result
 /// A WebSocket api matches each inbound message against its routes by evaluating this
 /// expression over that message — `$request.body.action` is the expression AWS documents
 /// for a message carrying an `action` property, and `$request.body.meta.kind` names the
-/// same member one level deeper — so the reference has to name a path INSIDE the body,
-/// which [`selected_body_value`] resolves member by member. The whole body
-/// (`$request.body`, no member after it) selects no key a route could carry, and neither
-/// does a part of the request a frame does not have.
+/// same member one level deeper — so a reference naming a path INSIDE the body is the one
+/// the data plane can resolve, which [`selected_body_value`] does member by member. The whole
+/// body (`$request.body`, no member after it) reaches no key a route could carry, and neither
+/// does a part of the request a frame does not have: such an api is stored as the request
+/// described it and its messages take the `$default` route (see
+/// [`validate_route_selection_expression`]).
 pub const WEBSOCKET_ROUTE_SELECTION_REFERENCE_PREFIX: &str = "request.body.";
 
 /// `Ok(())`, or why this `RouteSelectionExpression` cannot be stored on an api of this
 /// `ProtocolType` — the message for the operation's `BadRequestException`.
 ///
-/// Two rules, in order: the expression names only namespaces the service evaluates
-/// ([`validate_selection_expression`]), and — on a WEBSOCKET api, whose route keys are
-/// matched against the message body — every reference it makes names a field of that body
-/// ([`WEBSOCKET_ROUTE_SELECTION_REFERENCE_PREFIX`]). A reference that names anything
-/// else, the whole body included, selects no route key, so the api it was aimed at would
-/// stop routing messages altogether; it is refused and nothing is written. The refusal
-/// echoes the reference as the request wrote it.
+/// One rule, whatever the protocol: the expression names only namespaces the service
+/// evaluates ([`validate_selection_expression`]). An expression that names one of them but
+/// reaches a part of a call the api cannot read when it selects a route is NOT refused: "The
+/// $default route … acts as a catch-all" (`CreateApi$RouteKey`) is what serves a message whose
+/// route selection expression evaluates to nothing, so such an api routes to `$default`
+/// rather than being impossible to create. On a WEBSOCKET api that is every expression naming
+/// anything but a field of the message body ([`WEBSOCKET_ROUTE_SELECTION_REFERENCE_PREFIX`],
+/// the reference its data plane resolves per message).
 ///
-/// An api of the other protocol is held to the namespace rule alone: "For HTTP APIs, the
-/// routeSelectionExpression must be ${request.method} ${request.path}. If not provided,
-/// this will be the default for HTTP APIs" (`CreateApi$RouteSelectionExpression`), which
-/// is the value this service gives such an api when the request names none
-/// (`crate::state::HTTP_ROUTE_SELECTION_EXPRESSION`).
+/// "For HTTP APIs, the routeSelectionExpression must be ${request.method} ${request.path}. If
+/// not provided, this will be the default for HTTP APIs"
+/// (`CreateApi$RouteSelectionExpression`), which is the value this service gives such an api
+/// when the request names none (`crate::state::HTTP_ROUTE_SELECTION_EXPRESSION`).
 ///
 /// Shared by every writer of an api's route selection expression, so the create and the
 /// patch cannot hold one to a different rule; a patch weighs the expression the api would
@@ -386,22 +388,8 @@ pub fn validate_route_selection_expression(
     protocol_type: &str,
     expression: &str,
 ) -> Result<(), String> {
-    validate_selection_expression(expression)?;
-    if protocol_type != WEBSOCKET_PROTOCOL_TYPE {
-        return Ok(());
-    }
-    for reference in selection_expression_references(expression) {
-        let selects_a_body_field = reference
-            .to_ascii_lowercase()
-            .strip_prefix(WEBSOCKET_ROUTE_SELECTION_REFERENCE_PREFIX)
-            .is_some_and(|field| !field.is_empty());
-        if !selects_a_body_field {
-            return Err(unexpected_selection_variable_message(&format!(
-                "${reference}"
-            )));
-        }
-    }
-    Ok(())
+    let _ = protocol_type;
+    validate_selection_expression(expression)
 }
 
 #[cfg(test)]

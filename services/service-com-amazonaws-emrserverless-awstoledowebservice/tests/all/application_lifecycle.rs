@@ -1040,8 +1040,12 @@ async fn an_id_that_names_nothing_is_refused() {
         .to_string();
 
     // Every operation whose model declares `ResourceNotFoundException` (HTTP 404)
-    // answers it for an unknown id.
+    // answers it for an unknown id. A JOB-RUN route reads its `jobRunId` label's form
+    // before anything is resolved and refuses any other width as client input
+    // (`job_run_attempt_listing.rs` owns that rule), so the job-run rows name an absent
+    // run of this service's own id width.
     let unknown = "doesnotexist";
+    let unknown_run = "doesnotexist0000";
     for (case, method, uri) in [
         (
             "GetApplication",
@@ -1071,12 +1075,12 @@ async fn an_id_that_names_nothing_is_refused() {
         (
             "GetJobRun on an unknown job run",
             "GET",
-            format!("/applications/{application_id}/jobruns/{unknown}"),
+            format!("/applications/{application_id}/jobruns/{unknown_run}"),
         ),
         (
             "CancelJobRun on an unknown job run",
             "DELETE",
-            format!("/applications/{application_id}/jobruns/{unknown}"),
+            format!("/applications/{application_id}/jobruns/{unknown_run}"),
         ),
     ] {
         let answer = call(&router, method, &uri, None).await;

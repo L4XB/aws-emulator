@@ -221,7 +221,7 @@ impl<Eng: Send + Sync + 'static> AuditedService for LogsAudit<Eng> {
         named_request_as(resp, new_request_id)
     }
 
-    // `stopped_at_authorization` is the shared recorder's default: no refusal a HANDLER of
+    // `stopped_before_dispatch` is the shared recorder's default: no refusal a HANDLER of
     // this service answers was decided before dispatch. The one refusal that is — the IAM
     // gate's — never reaches the wrapper at all, and its record is built by
     // [`record_refused_at_authorization`] below with no parameters on it.

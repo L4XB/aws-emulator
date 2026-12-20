@@ -148,7 +148,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
+        let region = crate::state::region_of(ctx.parts());
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             // An unreachable store is an internal mounting fault, not a modelled
             // CodeCommit failure; every handler in this crate refuses it this way.
@@ -158,7 +158,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The operation models no "does not exist" error: deleting a repository
         // that is already gone answers with no repositoryId rather than failing.
-        let removed = store.repositories.remove(&input.repository_name);
+        // A repository exists in the Region that created it and nowhere else
+        // (`crate::service::regional_scope`), so another Region's endpoint removes
+        // nothing and reports nothing — exactly as it answers for a name no
+        // repository of the account ever had.
+        let removed = store
+            .repositories
+            .get(&input.repository_name)
+            .is_some_and(|repository| repository.region == region)
+            .then(|| store.repositories.remove(&input.repository_name))
+            .flatten();
 
         Ok(DeleteRepositoryOutput {
             repository_id: removed.map(|repository| repository.repository_id),

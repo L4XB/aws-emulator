@@ -525,6 +525,12 @@ impl ComAmazonawsEc2Amazonec2State {
             if let Some(capacity_reservation_id) = ran_in_reservation {
                 self.release_capacity_reservation_capacity(&capacity_reservation_id);
             }
+            // An instance on its way out no longer runs as the IAM instance profile it was
+            // given, so the association that bound the two ends with it
+            // ([`Self::retire_iam_instance_profile_association_over`]) — on the SAME
+            // idempotent arm as the move itself, so a second termination cannot restart an
+            // end-of-life span the first one already started.
+            self.retire_iam_instance_profile_association_over(instance_id);
         }
         Some(previous)
     }

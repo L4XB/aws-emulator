@@ -83,6 +83,13 @@ openh264 = "0.9"
 # reader among them). `default-features = false`: no image FORMAT is wanted here, only the
 # resampler, so none of its codecs is built.
 image = { version = "0.25", default-features = false }
+# The generated Amazon S3 client this service's imports reach the emulator's OWN object
+# store through, over the in-process callback transport `service-common` configures
+# (`src/state/bulk_import_settlement.rs`): a bulk import saves its error report and removes
+# the files it read where Amazon S3 holds them. No socket is opened and nothing outside this
+# process is reachable through it. The integration suites stage their objects with the same
+# client.
+aws-sdk-s3 = { version = "1", default-features = false, features = ["rt-tokio", "behavior-version-latest"] }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
@@ -97,11 +104,8 @@ automod = { workspace = true }
 # The capture-import suite mounts Amazon S3 beside this service on ONE engine,
 # exactly as the assembled router mounts them, and stages the video an import reads
 # through that service's OWN `PutObject`. DEV-ONLY: this crate depends on no other
-# service's crate outside its tests, and the shipped crate reaches the object store
-# only through `service-common`'s one shared read.
+# service's crate outside its tests.
 service-com-amazonaws-s3-amazons3 = { workspace = true }
-# The generated Amazon S3 client that suite stages its objects with.
-aws-sdk-s3 = { version = "1", default-features = false, features = ["rt-tokio", "behavior-version-latest"] }
 # Decodes the `application/vnd.amazon.eventstream` frames the SiteWise Assistant suite
 # reads back, so what is asserted is the wire an SDK's event-stream decoder sees.
 aws-smithy-eventstream = "0.60"

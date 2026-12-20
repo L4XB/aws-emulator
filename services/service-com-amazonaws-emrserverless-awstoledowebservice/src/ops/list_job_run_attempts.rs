@@ -157,9 +157,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // of this service's id form at all names no job run of any application, so it is a
         // fault in the request rather than a resource that went missing, and the refusal
         // carries the id the caller supplied (`crate::state::invalid_id`). An id OF that
-        // form that names no run of an existing application is the job run's own not-found
-        // refusal below, and the application's stays reserved for an `applicationId` that
-        // names no application.
+        // form that names no run is the job run's own not-found refusal below.
         if !crate::state::is_resource_id_form(&input.job_run_id) {
             return Err(ListJobRunAttemptsErrorModeled::ValidationException(
                 crate::state::invalid_id(&input.job_run_id),
@@ -188,18 +186,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
         // A report: it walks the attempts the stored job run has made. The only write it
         // performs is materialising the state changes the clock already owed them.
-        let record = store
-            .settled_mut(&input.application_id, now)
+        //
+        // The route's two labels name ONE run together (`settled_job_run_mut`), so a pair
+        // naming none is the JOB RUN's not-found refusal, whichever half of it did not
+        // resolve.
+        let run = store
+            .settled_job_run_mut(&input.application_id, &input.job_run_id, now)
             .ok_or_else(|| {
                 ListJobRunAttemptsErrorModeled::ResourceNotFoundException(
-                    crate::state::application_not_found(),
+                    crate::state::job_run_not_found(),
                 )
             })?;
-        let run = record.job_runs.get(&input.job_run_id).ok_or_else(|| {
-            ListJobRunAttemptsErrorModeled::ResourceNotFoundException(
-                crate::state::job_run_not_found(),
-            )
-        })?;
 
         // The attempts this run has MADE, in the order it made them. Only an application's
         // own retry policy creates a second attempt and nothing here retries a run, so the

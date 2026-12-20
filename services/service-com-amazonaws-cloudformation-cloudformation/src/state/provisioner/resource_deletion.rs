@@ -670,6 +670,25 @@ impl Provisioner {
                 )
                 .await
             }
+            // A connection and a host are each removed by the ARN AWS CodeConnections minted
+            // for it, which that service's own delete takes and which is this resource's
+            // physical id.
+            Self::CodeConnectionsConnection => {
+                codeconnections_resources::delete_codeconnections_connection(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                )
+                .await
+            }
+            Self::CodeConnectionsHost => {
+                codeconnections_resources::delete_codeconnections_host(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                )
+                .await
+            }
             // A scaling plan is removed by the NAME it was created under together with the
             // VERSION AWS Auto Scaling assigned it, which `DeleteScalingPlan` takes: the name is
             // the segment the resource's identity carries and the version only the record does, so

@@ -14,9 +14,16 @@
 //! The table below spans that class along what the rule generalises over: the operation
 //! raising it (every trail write the model gives this error), the FORM the identifier was
 //! written in — a bare name, which addresses the Region the call was made in, and the
-//! trail's home-Region ARN, which pins another Region — the Region pair involved, and
-//! whether the trail is single- or multi-Region. The recorded case
-//! (`PutEventConfiguration`, by home-Region ARN, from a second Region) is one row of it.
+//! trail's home-Region ARN, which pins another Region — and the Region pair involved. The
+//! recorded case (`PutEventConfiguration`, by home-Region ARN, from a second Region) is
+//! one row of it.
+//!
+//! The rule holds for a MULTI-Region trail: that is the trail a call made elsewhere can
+//! address at all, through the shadow copy it has in every Region. A single-Region trail
+//! is no part of another Region's CloudTrail, so from there the identifier names no trail
+//! and the refusal is `TrailNotFoundException` instead — which
+//! `tests/all/trail_region_isolation.rs` holds the same operations to, so neither refusal
+//! drifts into the other.
 
 use serde_json::{json, Value};
 
@@ -113,45 +120,47 @@ async fn every_trail_write_refused_outside_the_home_region_states_the_home_regio
     ];
 
     for (pair, (home_region, called_region)) in region_pairs.into_iter().enumerate() {
-        for multi_region in [false, true] {
-            let name = format!("home-bound-{pair}-{}", u8::from(multi_region));
-            let arn = create_trail(&emulator, home_region, &name, multi_region).await;
-            // A bare name addresses the Region the call is made in, where no trail of
-            // this name lives; the home-Region ARN pins the Region the trail does live
-            // in. Both are the one error class.
-            let identifiers = [("a bare name", name.clone()), ("the home ARN", arn.clone())];
+        // A MULTI-Region trail: the trail a call made elsewhere can address at all, so
+        // it is the trail this error class is raised for. The single-Region trail, which
+        // another Region's CloudTrail does not hold, is refused as a trail that does not
+        // exist — asserted in `tests/all/trail_region_isolation.rs`.
+        let name = format!("home-bound-{pair}");
+        let arn = create_trail(&emulator, home_region, &name, true).await;
+        // A bare name addresses the Region the call is made in, and the home-Region ARN
+        // pins the Region the trail was created in; for a multi-Region trail both
+        // address the shadow copy that lives here, which is driven from its home Region
+        // only. Both are the one error class.
+        let identifiers = [("a bare name", name.clone()), ("the home ARN", arn.clone())];
 
-            for (form, identifier) in identifiers {
-                for (operation, body) in TRAIL_WRITES {
-                    let case = format!(
-                        "{operation} by {form} from {called_region} for a \
-                         {}-Region trail homed in {home_region}",
-                        if multi_region { "multi" } else { "single" }
-                    );
-                    let reply = emulator
-                        .call_in(operation, called_region, &body(&identifier))
-                        .await;
-                    reply.expect_error(&case, 400, "InvalidHomeRegionException");
-                    let want = expected_message(called_region, home_region);
-                    assert_eq!(
-                        reply.message(),
-                        want,
-                        "case {case:?}: expected {want:?}, got {:?}",
-                        reply.message()
-                    );
-                }
+        for (form, identifier) in identifiers {
+            for (operation, body) in TRAIL_WRITES {
+                let case = format!(
+                    "{operation} by {form} from {called_region} for a multi-Region trail \
+                     homed in {home_region}"
+                );
+                let reply = emulator
+                    .call_in(operation, called_region, &body(&identifier))
+                    .await;
+                reply.expect_error(&case, 400, "InvalidHomeRegionException");
+                let want = expected_message(called_region, home_region);
+                assert_eq!(
+                    reply.message(),
+                    want,
+                    "case {case:?}: expected {want:?}, got {:?}",
+                    reply.message()
+                );
             }
-
-            // The refusals changed nothing: the trail is still there, in its home
-            // Region, for the next row to be refused against.
-            let fetched = emulator
-                .call_in("GetTrail", home_region, &json!({"Name": name}))
-                .await;
-            assert_eq!(
-                fetched.expect_ok(&name).pointer("/Trail/TrailARN"),
-                Some(&json!(arn)),
-                "case {name:?}: a refused write must leave the trail alone, got {fetched:?}"
-            );
         }
+
+        // The refusals changed nothing: the trail is still there, in its home
+        // Region, for the next row to be refused against.
+        let fetched = emulator
+            .call_in("GetTrail", home_region, &json!({"Name": name}))
+            .await;
+        assert_eq!(
+            fetched.expect_ok(&name).pointer("/Trail/TrailARN"),
+            Some(&json!(arn)),
+            "case {name:?}: a refused write must leave the trail alone, got {fetched:?}"
+        );
     }
 }

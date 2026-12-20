@@ -165,7 +165,10 @@ async fn a_null_in_a_non_null_position_is_reported_as_the_error_of_that_position
             data: Value::Null,
             path: vec![json!("refused")],
             error_type: Some(UNAUTHORIZED_ERROR_TYPE),
-            message: "Not Authorized to access refused on type Query",
+            // The refusal the field's own request half raised, worded over the type the schema
+            // declares for the field ([`crate::graphql_api_resolver_refusal_type`] states which
+            // type a refusal names).
+            message: "Not Authorized to access refused on type String",
         },
     ];
     for row in rows {

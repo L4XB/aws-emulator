@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! The stage variables a stage may carry: how MANY of them, how long a NAME and a VALUE may
-//! be, and the alphabets each is drawn from — one rule for both writers of a stage
+//! be, and the alphabet a NAME is drawn from — one rule for both writers of a stage
 //! (`CreateStage` and `UpdateStage`), so the two can never disagree about which map is
 //! storable or about the words a refusal carries.
 //!
@@ -12,6 +12,11 @@
 //! the number of entries per stage and the length of each entry's name and value well inside
 //! the shape's own 2048, and refuses a map past any of those bounds rather than storing
 //! configuration it would not serve.
+//!
+//! What is NOT a bound here is the character set the member's documentation states for a
+//! VALUE: that sentence states the rule for variable NAMES, and the map's value carries
+//! neither a `@pattern` nor a `@length` trait, so a value carrying a character the sentence
+//! does not list (a space among them) is stored and reported back rather than refused.
 
 /// The most stage variables one stage carries.
 pub const MAX_STAGE_VARIABLES: usize = 100;
@@ -30,8 +35,9 @@ pub const MAX_STAGE_VARIABLE_VALUE_LEN: usize = 512;
 /// The rules, in the order the service weighs them: the map carries at most
 /// [`MAX_STAGE_VARIABLES`] entries; each name is at most [`MAX_STAGE_VARIABLE_NAME_LEN`]
 /// characters and each value at most [`MAX_STAGE_VARIABLE_VALUE_LEN`]; and "variable names
-/// can have alphanumeric and underscore characters, and the values must match
-/// [A-Za-z0-9-._~:/?#&=,]+" (`Stage$StageVariables`).
+/// can have alphanumeric and underscore characters" (`Stage$StageVariables`), which is the
+/// alphabet rule the member states and the one the service holds a request to (see the module
+/// docs for the VALUE, which has none).
 ///
 /// `Ok(())` or the message for the operation's `BadRequestException`. Each refusal is in the
 /// service's own words for the rule it broke: the two quota sentences state the limit and, for
@@ -85,24 +91,8 @@ where
                  {MAX_STAGE_VARIABLE_VALUE_LEN}."
             ));
         }
-        if value.is_empty() || !value.chars().all(is_stage_variable_value_character) {
-            return Err(format!(
-                "Invalid value for StageVariables: the value of '{name}' must match \
-                 [A-Za-z0-9-._~:/?#&=,]+."
-            ));
-        }
     }
     Ok(())
-}
-
-/// Is `character` one the stage variable value pattern `[A-Za-z0-9-._~:/?#&=,]`
-/// admits (`Stage$StageVariables`)?
-fn is_stage_variable_value_character(character: char) -> bool {
-    character.is_ascii_alphanumeric()
-        || matches!(
-            character,
-            '-' | '.' | '_' | '~' | ':' | '/' | '?' | '#' | '&' | '=' | ','
-        )
 }
 
 #[cfg(test)]
@@ -256,10 +246,12 @@ mod tests {
         }
     }
 
-    /// The alphabets, which the length bounds sit beside: a name outside the word-character
-    /// set and a value outside the published pattern are each refused in their own words.
+    /// The alphabet rule the length bounds sit beside: a NAME outside the word-character set
+    /// is refused in the service's own words, while a VALUE is the opaque string its shape
+    /// makes it — the character set the member's documentation states for one is no rule a
+    /// write is refused against, so each of these values is storable.
     #[test]
-    fn the_documented_alphabets_still_decide_what_a_variable_may_say() {
+    fn the_documented_alphabet_decides_what_a_variable_is_named() {
         let weighed = weigh(&one("backend-url", "host"));
         assert_eq!(
             weighed,
@@ -271,16 +263,20 @@ mod tests {
             "case \"a name carrying a hyphen\": expected the name-alphabet refusal, got \
              {weighed:?}"
         );
-        let weighed = weigh(&one("backend", "host name"));
-        assert_eq!(
-            weighed,
-            Err(
-                "Invalid value for StageVariables: the value of 'backend' must match \
-                 [A-Za-z0-9-._~:/?#&=,]+."
-                    .to_string()
-            ),
-            "case \"a value carrying a space\": expected the value-alphabet refusal, got \
-             {weighed:?}"
-        );
+        // The rows vary the character the documented set leaves out and where it sits.
+        for (case, value) in [
+            ("a value carrying a space", "example.com /v1"),
+            ("a value carrying a bracket", "items[0]"),
+            ("a value carrying a sigil", "$default"),
+            ("a value outside ASCII", "héllo✓"),
+            ("an empty value", ""),
+        ] {
+            let weighed = weigh(&one("backend", value));
+            assert_eq!(
+                weighed,
+                Ok(()),
+                "case {case:?}: expected {value:?} to be storable, got {weighed:?}"
+            );
+        }
     }
 }

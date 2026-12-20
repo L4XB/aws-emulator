@@ -678,8 +678,8 @@ async fn list_trails_pages_through_every_trail_in_the_account() {
 }
 
 /// A trail name belongs to its Region: the same name may be created in two
-/// Regions, each trail is reachable only from its own Region or by its own ARN, and
-/// deleting one leaves the other.
+/// Regions, each trail is reachable only from its own Region — by its bare name or by
+/// its own ARN — and deleting one leaves the other.
 #[tokio::test]
 async fn one_name_can_be_a_trail_in_each_region() {
     let emulator = Emulator::new();
@@ -702,7 +702,9 @@ async fn one_name_can_be_a_trail_in_each_region() {
         );
     }
 
-    // Each Region sees its own trail, by bare name and by its own ARN.
+    // Each Region sees its own trail, by bare name and by its own ARN — and a
+    // single-Region trail is no part of another Region's CloudTrail, so its ARN names
+    // nothing from there.
     for region in regions {
         let fetched = emulator
             .call_in("GetTrail", region, &json!({"Name": "shared-name"}))
@@ -713,20 +715,25 @@ async fn one_name_can_be_a_trail_in_each_region() {
             (&json!(region), &json!(format!("bucket-{region}"))),
             "case GetTrail in {region}: expected that Region's own trail, got {trail:?}"
         );
+        let arn = format!("arn:aws:cloudtrail:{region}:000000000000:trail/shared-name");
         let by_arn = emulator
-            .call_in(
-                "GetTrail",
-                "us-east-1",
-                &json!({
-                    "Name": format!("arn:aws:cloudtrail:{region}:000000000000:trail/shared-name"),
-                }),
-            )
+            .call_in("GetTrail", region, &json!({ "Name": arn.clone() }))
             .await;
         assert_eq!(
             by_arn.expect_ok(&format!("GetTrail {region} by ARN"))["Trail"]["S3BucketName"],
             json!(format!("bucket-{region}")),
             "case GetTrail {region} by ARN: expected that Region's own trail, got {by_arn:?}"
         );
+        for elsewhere in regions.iter().filter(|other| **other != region) {
+            emulator
+                .call_in("GetTrail", elsewhere, &json!({ "Name": arn.clone() }))
+                .await
+                .expect_error(
+                    &format!("GetTrail {region} by ARN from {elsewhere}"),
+                    400,
+                    "TrailNotFoundException",
+                );
+        }
     }
 
     // ListTrails is account-wide, so it carries all three.

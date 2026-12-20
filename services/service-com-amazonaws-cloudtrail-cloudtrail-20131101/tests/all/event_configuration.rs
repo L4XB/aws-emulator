@@ -103,11 +103,28 @@ fn seed_stores(emulator: &Emulator) {
 
 /// Create `name` in `region` over the wire, as a client does.
 async fn create_trail(emulator: &Emulator, region: &str, name: &str) {
+    create_trail_of_scope(emulator, region, name, false).await;
+}
+
+/// Create `name` in `region` over the wire, as a client does, saying whether it applies
+/// to all Regions — which is what decides whether a call made in ANOTHER Region
+/// addresses it at all (a multi-Region trail has a shadow copy there; a single-Region
+/// trail is no part of that Region's CloudTrail).
+async fn create_trail_of_scope(
+    emulator: &Emulator,
+    region: &str,
+    name: &str,
+    multi_region: bool,
+) {
     let reply = emulator
         .call_in(
             "CreateTrail",
             region,
-            &json!({ "Name": name, "S3BucketName": "configuration-bucket" }),
+            &json!({
+                "Name": name,
+                "S3BucketName": "configuration-bucket",
+                "IsMultiRegionTrail": multi_region,
+            }),
         )
         .await;
     reply.expect_ok(&format!("CreateTrail {name} in {region}"));
@@ -468,7 +485,11 @@ async fn a_configuration_call_that_breaks_a_rule_is_refused_and_writes_nothing()
     let emulator = Emulator::new();
     seed_stores(&emulator);
     create_trail(&emulator, HOME_REGION, "aggregating-trail").await;
-    create_trail(&emulator, OTHER_REGION, "trail-elsewhere").await;
+    // A multi-Region trail homed elsewhere, so a call made here addresses its shadow
+    // copy and the home-Region rule is what refuses the write; a single-Region trail
+    // homed elsewhere is not addressable from here at all.
+    create_trail_of_scope(&emulator, OTHER_REGION, "trail-elsewhere", true).await;
+    create_trail(&emulator, OTHER_REGION, "single-region-elsewhere").await;
     let before = registries(&emulator);
     let selectors = json!([selector(TYPE_VALUES[0], &keys(1))]);
     let aggregations = json!([aggregation(
@@ -616,13 +637,22 @@ async fn a_configuration_call_that_breaks_a_rule_is_refused_and_writes_nothing()
             "TrailNotFoundException",
         ),
         (
-            "a trail homed in another Region",
+            "a multi-Region trail homed in another Region",
             json!({
                 "TrailName": "trail-elsewhere",
                 "AggregationConfigurations": aggregations,
             }),
             400,
             "InvalidHomeRegionException",
+        ),
+        (
+            "a single-Region trail homed in another Region",
+            json!({
+                "TrailName": "single-region-elsewhere",
+                "AggregationConfigurations": aggregations,
+            }),
+            NOT_FOUND_STATUS,
+            "TrailNotFoundException",
         ),
         (
             "a trail name in IP-address format",

@@ -55,7 +55,10 @@
 //! ([`ComAmazonawsMedialiveMedialiveState::deregister_node_description`]), the
 //! same precondition the cluster's own delete enforces. As everywhere
 //! else in this service a delete never drops the record: the node stays readable
-//! in its terminal state instead of vanishing. The instant is STORED and never
+//! in its terminal state instead of vanishing — though the CLUSTER no longer
+//! holds it there, so `ListNodes` stops reporting it, and the deregistration
+//! releases its interface bindings ([`NodeRecord::settle`]). The instant is
+//! STORED and never
 //! slept on — [`ComAmazonawsMedialiveMedialiveState::settle`], which every
 //! operation runs first, is what materialises the transitions the clock has
 //! already made due.
@@ -160,6 +163,19 @@ pub mod node_state {
 /// connection from one, so a node here is never connected, and reporting
 /// `CONNECTED` would claim a running agent that does not exist.
 pub const NODE_CONNECTION_STATE: &str = "DISCONNECTED";
+
+/// The `InstanceArn` a node that hosts on no EC2 instance reports — "The ARN of
+/// the EC2 instance hosting the Node"
+/// (`smithy_query(query="doc", shape="DescribeNodeSummary",
+/// member="InstanceArn")`) with no instance behind it.
+///
+/// The member is how a client tells a node that has claimed hardware from one
+/// that has not, so it is REPORTED for every node and empty exactly while the
+/// node hosts on no instance. This emulator provisions no EC2 instance for a
+/// node and accepts no registration from one, so that is every node here: an
+/// empty ARN claims nothing, while leaving the member out would leave the
+/// question unanswerable.
+pub const NO_INSTANCE_ARN: &str = "";
 
 /// The id the first node of a process gets.
 ///
@@ -351,11 +367,12 @@ pub enum NodeRefusal {
 ///
 /// The members mirror the model's `DescribeNodeSummary` shape minus the ones it
 /// derives or does not claim: `State` and `ConnectionState` are the lifecycle
-/// below, and `InstanceArn` ("The ARN of the EC2 instance hosting the Node"),
-/// `ManagedInstanceId` and a mapping's `PhysicalInterfaceIpAddresses` ("The IP
-/// addresses associated with the physical interface on the node hardware") all
-/// report hardware the real service registers and this emulator does not run, so
-/// none of them is invented here.
+/// below, and `InstanceArn` ("The ARN of the EC2 instance hosting the Node",
+/// reported empty through [`NO_INSTANCE_ARN`]), `ManagedInstanceId` and a
+/// mapping's `PhysicalInterfaceIpAddresses` ("The IP addresses associated with
+/// the physical interface on the node hardware") all report hardware the real
+/// service registers and this emulator does not run, so no node here claims any
+/// of them.
 #[derive(Debug, Clone)]
 pub struct NodeRecord {
     pub id: String,
@@ -370,7 +387,10 @@ pub struct NodeRecord {
     /// than having one chosen here.
     pub role: Option<String>,
     /// The interface mappings the create listed, in the order it listed them,
-    /// projected onto the response shape once at create time.
+    /// projected onto the response shape once at create time. RELEASED when the
+    /// node's deregistration completes ([`NodeRecord::settle`]): a node that has
+    /// left its cluster binds none of its logical interfaces to the hardware any
+    /// more.
     pub node_interface_mappings: Vec<NodeInterfaceMapping>,
     /// The node's SDI source mappings. Empty at create time — `CreateNode`
     /// models no member for them — and written by `UpdateNode`, the one
@@ -457,6 +477,14 @@ impl NodeRecord {
     /// `DeleteNode` accepted into `DEREGISTERING` becomes the terminal
     /// `DEREGISTERED` once the span has passed.
     ///
+    /// Reaching that terminal state is the deregistration COMPLETING, and a
+    /// deregistered node holds no interface bindings: its logical-to-physical
+    /// `NodeInterfaceMappings` are what bind the node's own hardware to the
+    /// cluster's logical interfaces, and a node that has left the cluster binds
+    /// none of them, so they are released here and every later read projects
+    /// them as the empty list. A node still `DEREGISTERING` keeps them — the
+    /// release is what the completion does, not what accepting the delete does.
+    ///
     /// Answers whether THIS call is what settled the node into that terminal
     /// state, which is what ends the idempotency window of the tokens that
     /// created it
@@ -470,7 +498,12 @@ impl NodeRecord {
         }
         self.state = transition.to.to_string();
         self.transition = None;
-        self.is_deregistered()
+        if self.is_deregistered() {
+            self.node_interface_mappings.clear();
+            true
+        } else {
+            false
+        }
     }
 }
 
@@ -687,11 +720,19 @@ impl ComAmazonawsMedialiveMedialiveState {
             cluster_id: Some(node.cluster_id.clone()),
             connection_state: Some(NODE_CONNECTION_STATE.to_string()),
             id: Some(node.id.clone()),
-            // ABSENT, not empty: `InstanceArn` and `ManagedInstanceId` name the
-            // EC2 instance and the managed instance the real service registers
-            // for a node's hardware, which this emulator does not provision. A
-            // value here would claim an instance that does not exist.
-            instance_arn: None,
+            // PRESENT AND EMPTY: "The ARN of the EC2 instance hosting the Node"
+            // is the member a client reads to learn whether a node has claimed
+            // hardware, so it is reported for every node and carries the empty
+            // string exactly while the node hosts on no instance — which is
+            // every node here, because this emulator provisions none. An empty
+            // ARN claims no instance; an ABSENT member would make the question
+            // unanswerable.
+            instance_arn: Some(NO_INSTANCE_ARN.to_string()),
+            // `ManagedInstanceId` stays absent: unlike `InstanceArn` it is
+            // carried by no node-shaped RESPONSE this service models
+            // (`smithy_query(query="operation", operation="DescribeNode")`), so
+            // the only reader it could reach is this summary's own list entry,
+            // and nothing documents an empty value for it.
             managed_instance_id: None,
             name: node.name.clone(),
             node_interface_mappings: Some(node.node_interface_mappings.clone()),

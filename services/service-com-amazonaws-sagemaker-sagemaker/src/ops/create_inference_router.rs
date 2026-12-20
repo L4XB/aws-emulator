@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateInferenceRouter
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateInferenceRouter`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateInferenceRouter::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -168,18 +159,214 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateInferenceRouter` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateInferenceRouterErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateInferenceRouter"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
+
+        let region = crate::state::request_region(ctx);
+        let arn = crate::state::resource_arn(
+            &region,
+            crate::state::INFERENCE_ROUTER_KIND,
+            &input.inference_router_name,
+        );
+
+        // What the REQUEST says about itself, judged before the store is reached: a routing
+        // target is "a model that callers name when they invoke the router", so its name "must
+        // be unique within the router" and "each destination can appear only once in a routing
+        // target" (`RoutingTarget$Name` and `RoutingTarget$Destinations`). Neither rule is
+        // expressible in the model, so the boundary validator passes such a request and this
+        // handler refuses it — before anything is stored, so the name it asked for stays free.
+        let mut named_targets: ::std::collections::BTreeSet<&str> =
+            ::std::collections::BTreeSet::new();
+        for target in &input.routing_targets {
+            if !named_targets.insert(target.name.as_str()) {
+                return Err(crate::scaffolded::Scaffolded::validation(
+                    crate::state::duplicate_routing_target(&target.name),
+                ));
+            }
+            // `InstancePoolOrder` "is supported only for asynchronous routing targets"
+            // (`RoutingTarget$RoutingPreference`), and what makes a target asynchronous is the
+            // `AsyncInferenceConfig` it carries, so the pair is judged here too.
+            if target.routing_preference.as_deref()
+                == Some(crate::state::ROUTING_PREFERENCE_INSTANCE_POOL_ORDER)
+                && !crate::state::routing_target_is_asynchronous(target)
+            {
+                return Err(crate::scaffolded::Scaffolded::validation(
+                    crate::state::routing_preference_needs_async(&target.name),
+                ));
+            }
+            let mut destinations: ::std::collections::BTreeSet<&str> =
+                ::std::collections::BTreeSet::new();
+            for destination in &target.destinations {
+                if !destinations.insert(destination.resource_arn.as_str()) {
+                    return Err(crate::scaffolded::Scaffolded::validation(
+                        crate::state::duplicate_destination(
+                            &target.name,
+                            &destination.resource_arn,
+                        ),
+                    ));
+                }
+            }
+        }
+
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+        // "If you reuse a client token, use the same request parameters. Otherwise, the
+        // request fails" (`ClientToken`), so a token already spent answers the ARN that call
+        // minted and adds no second router — checked FIRST, because a retry of a create is not
+        // a name collision. What the emulator records about a create is the ROUTER it made
+        // rather than a copy of the request, so the router's own identity — the name the
+        // request asks for — is what a retry is held to: a token spent on another name is a
+        // different request, and the operation's modelled `ConflictException` is what it gets.
+        if let Some(spent) = input
+            .client_token
+            .as_deref()
+            .and_then(|token| store.inference_router_by_client_token(&region, token))
+        {
+            if spent.name != input.inference_router_name {
+                let spent_on = spent.name.clone();
+                return Err(CreateInferenceRouterErrorModeled::ConflictException(
+                    ConflictException {
+                        message: Some(crate::state::inference_router_client_token_reused(
+                            &spent_on,
+                        )),
+                    },
+                )
+                .into());
+            }
+            return Ok(CreateInferenceRouterOutput {
+                inference_router_arn: spent.arn.clone(),
+            });
+        }
+        // The name identifies one router for this account in this Region, so a name already in
+        // use is refused rather than overwritten: otherwise the caller reads a 200 for a router
+        // it did not create, and the one it did create is gone. `ResourceAlreadyExists` is the
+        // failure this operation models for it.
+        if store
+            .inference_routers
+            .contains_key(&(region.clone(), input.inference_router_name.clone()))
+        {
+            return Err(CreateInferenceRouterErrorModeled::ResourceAlreadyExists(
+                ResourceAlreadyExists {
+                    message: Some(format!(
+                        "Cannot create already existing inference router \"{arn}\"."
+                    )),
+                },
+            )
+            .into());
+        }
+        // The store is bounded, so a caller varying `InferenceRouterName` cannot grow it
+        // without end. `ResourceLimitExceeded` is the limit failure this operation models.
+        if !store.inference_routers_below_quota() {
+            return Err(CreateInferenceRouterErrorModeled::ResourceLimitExceeded(
+                ResourceLimitExceeded {
+                    message: Some(format!(
+                        "The account-level service limit for inference routers is {}, with \
+                         current utilization of {} and a request delta of 1.",
+                        crate::state::INFERENCE_ROUTER_QUOTA,
+                        store.inference_routers.len()
+                    )),
+                },
+            )
+            .into());
+        }
+
+        // Every destination SageMaker AI can check is checked for its inference MODE: "In an
+        // asynchronous routing target, every destination must be an asynchronous inference
+        // endpoint. In a real-time routing target, no destination can be one"
+        // (`RoutingTarget$Destinations`). A destination it cannot check — one of another
+        // account or Region, or an identifier naming no resource this account holds — is
+        // ACCEPTED, as the operation documents ("SageMaker AI accepts an endpoint that it
+        // can't check, for example one that doesn't exist").
+        let mut wrong_mode: Option<String> = None;
+        // The deployments the clock already owed the endpoints behind those destinations,
+        // materialised while they were read: each was due at its stored instant whether or not
+        // anybody created a router, so they are recorded below whichever way this call ends.
+        let mut settled_endpoints: Vec<String> = Vec::new();
+        // Whether each destination can take a request right now, which is what the data-plane
+        // registration below needs: read from the same check, so the control plane and the
+        // data plane agree about one destination.
+        let mut ready: ::std::collections::BTreeMap<String, bool> =
+            ::std::collections::BTreeMap::new();
+        'targets: for target in &input.routing_targets {
+            let asynchronous = crate::state::routing_target_is_asynchronous(target);
+            for destination in &target.destinations {
+                let (check, settled) =
+                    store.destination_check(now, &region, &destination.resource_arn);
+                settled_endpoints.extend(settled);
+                ready.insert(
+                    destination.resource_arn.clone(),
+                    check.routing_status() == crate::state::ROUTING_STATUS_ROUTABLE,
+                );
+                if let crate::state::DestinationCheck::Resolved {
+                    asynchronous: serves_asynchronously,
+                    ..
+                } = check
+                {
+                    if serves_asynchronously != asynchronous {
+                        wrong_mode = Some(crate::state::destination_wrong_mode(
+                            &target.name,
+                            &destination.resource_arn,
+                            asynchronous,
+                        ));
+                        break 'targets;
+                    }
+                }
+            }
+        }
+        if let Some(message) = wrong_mode {
+            drop(store);
+            for endpoint_arn in &settled_endpoints {
+                crate::state::record_state_change(Self::NAME, endpoint_arn, ctx);
+            }
+            return Err(crate::scaffolded::Scaffolded::validation(message));
+        }
+
+        store.inference_routers.insert(
+            (region.clone(), input.inference_router_name.clone()),
+            crate::state::InferenceRouter {
+                name: input.inference_router_name.clone(),
+                arn: arn.clone(),
+                // The targets as sent, minus the per-destination `RoutingStatus` the service
+                // assigns rather than the caller (`crate::state::stored_routing_targets`).
+                routing_targets: crate::state::stored_routing_targets(&input.routing_targets),
+                // The tag set the router holds, resolved to the EMPTY list for a create that
+                // mentioned none, so the readers report what it holds rather than deciding
+                // again what an absent member meant.
+                tags: input.tags.unwrap_or_default(),
+                client_token: input.client_token,
+                // "The router's status is Creating until it's ready to use", so the create
+                // reports it `Creating` and the clock owes `InService`
+                // `INFERENCE_ROUTER_IN_SERVICE_AFTER` later — stored as an instant and never
+                // slept on (`InferenceRouter::settle_status`), so a caller reading straight
+                // after this call still observes the transient status.
+                status: crate::state::INFERENCE_ROUTER_STATUS_CREATING.to_string(),
+                // `StatusReason` is why a change "couldn't be applied" (`InferenceRouterStatus`
+                // `Failed`); nothing has failed for a router this call is standing up.
+                status_reason: None,
+                creation_time: now,
+                last_modified_time: now,
+                in_service_at: now + crate::state::INFERENCE_ROUTER_IN_SERVICE_AFTER,
+            },
+        );
+        // What the DATA PLANE needs to route to this router: the router and its targets, with
+        // each destination registered as one that can take a request only where this account's
+        // own state says it is serving. Read back out of the store rather than from the
+        // request, so the registry is given exactly what was stored.
+        let registered = store
+            .inference_routers
+            .get(&(region.clone(), input.inference_router_name.clone()))
+            .cloned();
+        drop(store);
+        if let Some(router) = registered.as_ref() {
+            crate::state::register_with_data_plane(&*self.engine, &region, router, &ready);
+        }
+
+        for endpoint_arn in &settled_endpoints {
+            crate::state::record_state_change(Self::NAME, endpoint_arn, ctx);
+        }
+        crate::state::record_state_change(Self::NAME, &arn, ctx);
+        Ok(CreateInferenceRouterOutput {
+            inference_router_arn: arn,
+        })
     }
 }

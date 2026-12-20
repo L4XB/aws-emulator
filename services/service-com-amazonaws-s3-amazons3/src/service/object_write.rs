@@ -326,6 +326,30 @@ pub fn kms_only_member_refusal<E>(
     ))
 }
 
+/// The refusal a write naming a member that only QUALIFIES an SSE-KMS write — the encryption
+/// context or the S3 Bucket Key — without naming that encryption earns, or `None` when it names
+/// neither.
+///
+/// The same rule as [`kms_only_member_refusal`], reached with the KMS KEY left out, and taken
+/// BEFORE the customer-provided key a request may also have brought: neither of these two
+/// members names an encryption METHOD, so a request carrying one without the header is told
+/// which header to add whatever else it carried (recorded response), where a KMS key beside a
+/// customer key is a second method and is refused as the combination it is
+/// (`state::ManagedEncryptionAsk`). ONE place, so the three writes that bind these members take
+/// that precedence identically.
+pub fn kms_qualifier_member_refusal<E>(
+    algorithm: Option<&str>,
+    encryption_context: Option<&str>,
+    bucket_key_enabled: Option<bool>,
+) -> Option<crate::scaffolded::Scaffolded<E>> {
+    kms_only_member_refusal(&state::ObjectEncryption {
+        sse_algorithm: algorithm.map(str::to_string),
+        kms_encryption_context: encryption_context.map(str::to_string),
+        bucket_key_enabled,
+        ..state::ObjectEncryption::default()
+    })
+}
+
 /// The refusal a write whose `x-amz-storage-class` is outside the set the model publishes for
 /// the member it binds earns, or `None` for a request carrying a published value or no such
 /// header at all.

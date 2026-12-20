@@ -22,8 +22,8 @@
 //! * `requestParameters` / `responseElements` are the built input and output rendered
 //!   against their own schemas ([`crate::management_events::recorded_shape`]), so a
 //!   member whose value the serving API withholds is redacted or left out rather than
-//!   stored — and a call STOPPED AT AUTHORIZATION records neither, because the parameters
-//!   report what a call that was authorized and dispatched carried
+//!   stored — and a call STOPPED BEFORE IT WAS DISPATCHED records neither, because the
+//!   parameters report what a call that was admitted and dispatched carried
 //!   ([`crate::management_events::recorded_request_parameters`]);
 //! * `additionalEventData` is what the serving service reported about the call beside its
 //!   parameters, from inside the typed call ([`report_additional_event_data`]) — nothing
@@ -537,20 +537,27 @@ pub trait AuditedService: Send + Sync + 'static {
         None
     }
 
-    /// Whether a failure answered with this error identity is the refusal this service's
-    /// PERMISSION CHECK answers BEFORE the operation acts on the request — the one failure
-    /// whose record carries no `requestParameters` and no `responseElements`, because the
-    /// request reached no operation to be dispatched with them
+    /// Whether a failure answered with this error identity is one this service decides
+    /// BEFORE the operation acts on the request — its PERMISSION CHECK, or its VALIDATION of
+    /// the document the request submitted — which is the failure class whose record carries
+    /// no `requestParameters` and no `responseElements`, because the request reached no
+    /// operation to be dispatched with them
     /// ([`crate::management_events::recorded_request_parameters`]).
     ///
-    /// The default is NONE, which is the honest answer for a service that decides
-    /// permission while serving a call: a refusal the OPERATION reached — a resource that is
-    /// not there, a trust or resource policy that does not admit the request, a quota, a
-    /// credential the operation checked — is a call that WAS dispatched, so its record
-    /// carries what it was dispatched with. A service states this only for the refusal its
-    /// own pre-dispatch gate answers, because WHERE a refusal is decided is a fact about
-    /// that service and not about the status: two services answer the same 403 for refusals
-    /// decided in different places.
+    /// One question rather than one per reason a call was not dispatched: a record cannot
+    /// report the two differently, so a service answers for both here — a caller that may not
+    /// perform the action, and one whose document this API will not take. It is what lets a
+    /// reader of event history tell a change that was submitted from one that was turned away
+    /// at the door.
+    ///
+    /// The default is NONE, which is the honest answer for a service whose refusals are all
+    /// reached by the operation itself: a resource that is not there, a trust or resource
+    /// policy that does not admit the request, a name the account already holds, a quota, a
+    /// credential the operation checked — each a call that WAS dispatched, so its record
+    /// carries what it was dispatched with. A service states this only for the refusals its
+    /// own pre-dispatch gates answer, because WHERE a refusal is decided is a fact about that
+    /// service and not about the status: two services answer the same 403, or the same 400,
+    /// for refusals decided in different places.
     ///
     /// `operation` is the modelled name of the operation the call was made to, because
     /// which refusals a service decides before dispatch can be the OPERATION's fact rather
@@ -558,7 +565,7 @@ pub trait AuditedService: Send + Sync + 'static {
     /// particular handler reaches of its own. `shape_name` and `http_status` are the error's
     /// own, exactly as the record reports them
     /// ([`crate::management_events::recorded_failure`]).
-    fn stopped_at_authorization(
+    fn stopped_before_dispatch(
         &self,
         operation: &str,
         shape_name: &str,
@@ -994,7 +1001,7 @@ struct Answered<'a> {
     /// The sentence that went with it.
     answered_message: Option<String>,
     /// The refusal's own shape name and HTTP status, for a call that was refused — what
-    /// decides WHERE the refusal was made ([`AuditedService::stopped_at_authorization`]).
+    /// decides WHERE the refusal was made ([`AuditedService::stopped_before_dispatch`]).
     refused: Option<(&'a str, u16)>,
     /// The fault shape's other members, rendered on demand ([`RecordedFailure::detail`]).
     detail: &'a (dyn Fn() -> serde_json::Map<String, serde_json::Value> + 'a),
@@ -1067,11 +1074,11 @@ impl ServedCall<'_> {
             _ => (None, None),
         };
         // WHERE the refusal was decided, which the serving service answers: a call its
-        // permission check stopped reached no operation, so there is nothing it was
-        // dispatched with to record.
-        let stopped_at_authorization = refused.is_some_and(|(shape_name, status)| {
+        // permission check stopped, or one whose document its validation would not take,
+        // reached no operation — so there is nothing it was dispatched with to record.
+        let stopped_before_dispatch = refused.is_some_and(|(shape_name, status)| {
             self.service
-                .stopped_at_authorization(self.operation, shape_name, status)
+                .stopped_before_dispatch(self.operation, shape_name, status)
         });
         let caller = crate::management_events::recorded_caller(ctx.parts());
         // The session the credential belongs to, when the call was made with one: a session
@@ -1121,12 +1128,12 @@ impl ServedCall<'_> {
                 .service
                 .resources(self.operation, request_parameters, &region),
             aws_region: region,
-            // The parameters the call was DISPATCHED with, and none for a call the
-            // permission check stopped before it was dispatched at all (see
+            // The parameters the call was DISPATCHED with, and none for a call the serving
+            // API stopped before it was dispatched at all (see
             // [`recorded_request_parameters`]).
             request_parameters: recorded_request_parameters(
                 request_parameters.clone(),
-                stopped_at_authorization,
+                stopped_before_dispatch,
             ),
             response_elements,
             additional_event_data,

@@ -67,6 +67,11 @@ mod direct_setting_members;
 #[path = "cluster_update_and_endpoints/scheduler_version_feature_gate.rs"]
 mod scheduler_version_feature_gate;
 
+// WHICH members the answer to an `UpdateCluster` reports — the cluster without the two
+// instants its lifecycle is reported at — is its own suite, declared the same way.
+#[path = "cluster_update_and_endpoints/update_cluster_projection.rs"]
+mod update_cluster_projection;
+
 use serde_json::{json, Value};
 use service_com_amazonaws_pcs_awsparallelcomputingservice::service::wire::CLIENT_ERROR_STATUS;
 

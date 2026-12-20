@@ -607,11 +607,10 @@ struct Mutation {
 
 /// Every mutation this rule covers, with the request each sends. The error each
 /// one's model lets it answer a `ClusterId` it cannot write through differs
-/// (`UpdateCluster` answers the 404 `NotFoundException` the recorded service
-/// answers an update addressed to a deleted cluster with; `CreateNode` models no
-/// 404 and answers its `BadRequestException`; `CreateChannelPlacementGroup`
-/// answers the 422 it refuses an unprocessable path with), which is why the row
-/// carries it.
+/// (`UpdateCluster` and `CreateNode` answer the 404 `NotFoundException` the
+/// recorded service answers a request addressed to a cluster it cannot resolve
+/// with; `CreateChannelPlacementGroup` answers the 422 it refuses an
+/// unprocessable path with), which is why the row carries it.
 const MUTATIONS: &[Mutation] = &[
     Mutation {
         op: "UpdateCluster",
@@ -634,8 +633,8 @@ const MUTATIONS: &[Mutation] = &[
                 Some(json!({ "name": "late-node" })),
             )
         },
-        status: 400,
-        code: "BadRequestException",
+        status: 404,
+        code: "NotFoundException",
     },
     Mutation {
         op: "CreateChannelPlacementGroup",

@@ -5,8 +5,8 @@
 //! socket rather than from a dispatched response value.
 //!
 //! THE RULE UNDER TEST: a refusal the `execute-api` data plane serves is sent as the rendered
-//! document and nothing after it — no line terminator, whichever response type it is answered
-//! through (`crate::default_gateway_response_body_terminator` spans that rule) — under the
+//! document terminated by exactly one LF, whichever response type it is answered through
+//! (`crate::default_gateway_response_body_terminator` spans that rule) — under the
 //! `Content-Length` the answer announces, and the response
 //! NAMES the exception class the refusal is the wire form of in the error-type field, for every
 //! refusal whose class is known. Both are what a client that byte-compares a body, reads its
@@ -101,18 +101,18 @@ fn method_arn(api: &str, resource: &str) -> String {
 }
 
 /// The body an authorization refusal carries: the sentence under the `Message` member API
-/// Gateway answers an authorization failure with, compact and with nothing after the document.
+/// Gateway answers an authorization failure with, compact and terminated by its one LF.
 fn authorization_body(sentence: &str) -> String {
     format!(
-        "{{\"Message\":{}}}",
+        "{{\"Message\":{}}}\n",
         Value::String(sentence.to_owned())
     )
 }
 
 /// The body every gateway response's own default template renders: the sentence under
-/// `message`, compact.
+/// `message`, compact and terminated by its one LF.
 fn gateway_body(sentence: &str) -> String {
-    format!("{{\"message\":{}}}", Value::String(sentence.to_owned()))
+    format!("{{\"message\":{}}}\n", Value::String(sentence.to_owned()))
 }
 
 /// A `MOCK` `GET` route under `root` at `route` whose method REQUIRES AN API KEY: the one shape

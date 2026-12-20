@@ -191,6 +191,21 @@ impl Provisioner {
                 .await
                 .map(Some)
             }
+            // `UpdateHost` takes a host's ARN together with the endpoint it is reached at and
+            // the VPC it is reached through, so a changed declaration of either reaches AWS
+            // CodeConnections as a change to the SAME host — which keeps the ARN the stack
+            // published and every connection installed on it. The host's name and provider are
+            // no members of that call, so a declaration restating one of them is a replacement
+            // rather than a change carried here, and its `Tags` travel separately
+            // ([`Self::retag`]). A CONNECTION has no arm at all: that service publishes no call
+            // that reconfigures one, so every change to its declaration is a replacement.
+            Self::CodeConnectionsHost => {
+                codeconnections_resources::update_codeconnections_host(
+                    ctx, region, resource, declared,
+                )
+                .await
+                .map(Some)
+            }
             // `UpdateScalingPlan` takes a scaling plan's name and version together with the two
             // members a declaration states, so a changed declaration of one reaches AWS Auto
             // Scaling as a change to the SAME plan — which keeps the identity the stack
@@ -2268,6 +2283,17 @@ impl Provisioner {
             // to end up carrying is reconciled.
             Self::ArcRegionSwitchPlan => {
                 arc_region_switch_plans::retag_arc_region_switch_plan(
+                    ctx, region, resource, declared, propagated,
+                )
+                .await
+            }
+            // A connection's and a host's tags are that service's own
+            // `TagResource`/`UntagResource`, addressed by the ARN the create answered: each
+            // create's `Tags` list applies to the resource that call makes and to no resource
+            // that already exists, and `UpdateHost` carries no tag member at all — so this is
+            // where the set either of them is to end up carrying is reconciled.
+            Self::CodeConnectionsConnection | Self::CodeConnectionsHost => {
+                codeconnections_resources::retag_codeconnections_resource(
                     ctx, region, resource, declared, propagated,
                 )
                 .await

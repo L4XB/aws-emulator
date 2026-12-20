@@ -2082,17 +2082,34 @@ impl<E> Scaffolded<E> {
 
     /// The refusal every call that may supply a CUSTOMER-PROVIDED encryption key answers one
     /// of the three SSE-C members it cannot use with: the code, the status and the sentence
-    /// that rejection publishes ([`crate::state::CustomerKeyRejection`]), and — where the
-    /// document is the `InvalidArgument` one — the `<ArgumentName>` naming the request field
-    /// it is about ([`crate::state::CustomerKeyRejection::argument`]).
+    /// that rejection publishes ([`crate::state::CustomerKeyRejection`]), the `<ArgumentName>`
+    /// naming the request field it is about, and the `<ArgumentValue>` for the refusals whose
+    /// fault is a value the request named
+    /// ([`crate::state::CustomerKeyRejection::argument`]).
     ///
-    /// One place, so a write and a read refuse the same unusable key alike, and nothing about
-    /// the key the request carried travels in the answer: the pair carries the field's name
-    /// and no value.
+    /// One place, so a write and a read refuse the same unusable key alike, and nothing of the
+    /// key the request carried travels in the answer: the pair carries the field's name and,
+    /// where there is one, the encryption the request asked for — never the key or its digest.
     pub fn customer_key(rejection: crate::state::CustomerKeyRejection) -> Self {
-        match rejection.argument() {
-            Some(argument) => Self::invalid_argument(argument, None, rejection.message()),
-            None => Self::unmodeled(rejection.code(), rejection.status(), rejection.message()),
+        let refusal = Self::unmodeled(rejection.code(), rejection.status(), rejection.message());
+        let (name, value) = rejection.argument();
+        refusal.naming(ErrorDetail::Argument {
+            name: name.to_string(),
+            value: value.map(str::to_string),
+        })
+    }
+
+    /// The refusal a call presenting such a key answers with when it cannot be used at all —
+    /// either for the members' own sake or against the object it was presented for
+    /// ([`crate::state::checked_against`] decides which).
+    pub fn customer_key_refusal(refusal: crate::state::sse_customer::CustomerKeyUseRefusal) -> Self {
+        match refusal {
+            crate::state::sse_customer::CustomerKeyUseRefusal::Parameters(rejection) => {
+                Self::customer_key(rejection)
+            }
+            crate::state::sse_customer::CustomerKeyUseRefusal::Object(refusal) => {
+                Self::customer_key_read(refusal)
+            }
         }
     }
 
@@ -2173,9 +2190,10 @@ impl<E> Scaffolded<E> {
         )
     }
 
-    /// The refusal a READ of an object stored under a customer-provided key answers a request
-    /// that does not present the key it was stored with
-    /// ([`crate::state::sse_customer::read_refusal`] decides which it is).
+    /// The refusal a call presenting a customer-provided key answers when that key is not the
+    /// one the object or upload it was presented for was stored with
+    /// ([`crate::state::checked_against`] and [`crate::state::customer_key_use_refusal`] decide
+    /// which it is).
     pub fn customer_key_read(refusal: crate::state::sse_customer::ReadRefusal) -> Self {
         Self::unmodeled(refusal.code, refusal.status, refusal.message)
     }

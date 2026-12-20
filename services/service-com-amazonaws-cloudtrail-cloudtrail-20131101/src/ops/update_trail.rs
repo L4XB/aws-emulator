@@ -836,13 +836,20 @@ fn locate<'store>(
             })
             .into(),
         ),
-        crate::state::TrailForMutation::Absent { name } => {
+        crate::state::TrailForMutation::Absent {
+            name,
+            addressed_region,
+        } => {
             // `UpdateTrail` resolves the identifier to one Region's trail, so the
-            // refusal names that trail's ARN; the model says 404 for a not-found trail
-            // and CloudTrail answers 400 (see `crate::state::TRAIL_NOT_FOUND_STATUS`).
+            // refusal names that trail's ARN — the ARN in the Region the identifier
+            // ADDRESSED; the model says 404 for a not-found trail and CloudTrail
+            // answers 400 (see `crate::state::TRAIL_NOT_FOUND_STATUS`).
             Err(crate::scaffolded::Scaffolded::modeled_with_status(
                 UpdateTrailErrorModeled::TrailNotFoundException(TrailNotFoundException {
-                    message: Some(crate::state::trail_not_found_arn_message(region, &name)),
+                    message: Some(crate::state::trail_not_found_arn_message(
+                        &addressed_region,
+                        &name,
+                    )),
                 }),
                 crate::state::TRAIL_NOT_FOUND_STATUS,
             ))

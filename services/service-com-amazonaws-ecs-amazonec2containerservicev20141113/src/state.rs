@@ -139,6 +139,7 @@ use crate::ops::types::{
     ManagedAgent,
     ManagedInstancesProvider,
     ManagedScaling,
+    MonitoringConfiguration,
     NetworkBinding,
     NetworkConfiguration,
     PlacementConstraint, PlacementStrategy, PlatformDevice, PortMapping, ProtectedTask,
@@ -408,6 +409,11 @@ pub use container_usage::*;
 /// holds a running task, on the cluster-and-service dimension pair that identifies it.
 mod service_utilization;
 pub use service_utilization::*;
+
+/// The RESOLUTION a service's own utilization metrics are collected at, as the monitoring
+/// configuration of the service revision it has released states it.
+mod service_metric_resolution;
+pub use service_metric_resolution::*;
 
 /// The CLASSIC load balancer a `loadBalancers` entry attaches a service to: whether the
 /// account holds it, and the network mode that kind of attachment can reach a task in.

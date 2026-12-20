@@ -615,11 +615,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // service reads them by ([`crate::state::requested_customer_key`]) — exactly as
         // `PutObject` reads its own. Every later part of this upload has to present the
         // same key, which is matched against the digest recorded here.
+        // The members that QUALIFY an SSE-KMS write — the encryption context and the S3 Bucket
+        // Key — are judged BEFORE the key the request supplies itself, through the one place
+        // that precedence lives
+        // ([`crate::service::object_write::kms_qualifier_member_refusal`]): neither names an
+        // encryption method of its own, so a request carrying one without
+        // `x-amz-server-side-encryption: aws:kms` is answered about the header it is MISSING
+        // whatever else it carried (recorded response), where the KMS KEY, which does name such
+        // a method, is answered with this initiation's other encryption asks below.
+        if let Some(refusal) = crate::service::object_write::kms_qualifier_member_refusal(
+            input.server_side_encryption.as_deref(),
+            input.ssekms_encryption_context.as_deref(),
+            input.bucket_key_enabled,
+        ) {
+            return Err(refusal);
+        }
+
         let customer_key = crate::state::requested_customer_key(
             input.sse_customer_algorithm.as_deref(),
             input.sse_customer_key.as_deref(),
             input.sse_customer_key_md5.as_deref(),
-            input.server_side_encryption.as_deref(),
+            crate::state::ManagedEncryptionAsk {
+                algorithm: input.server_side_encryption.as_deref(),
+                kms_key_id: input.ssekms_key_id.as_deref(),
+            },
         )
         .map_err(crate::scaffolded::Scaffolded::customer_key)?;
 

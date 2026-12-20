@@ -199,15 +199,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // this service reads that bound from).
         crate::state::tag_set_bound::validate_tags_carried(input.tags.as_ref())
             .map_err(bad_request)?;
-        if let Some(description) = input.description.as_ref() {
-            let length = description.chars().count();
-            if length > MAX_DESCRIPTION_LEN {
-                return Err(bad_request(format!(
-                    "Invalid value for Description: must have length less than or equal \
-                     to {MAX_DESCRIPTION_LEN}, got {length}."
-                )));
-            }
-        }
+        // `Description` targets `StringWithLengthBetween0And1024`, whose window is stated in
+        // the shape's DOCUMENTATION alone — it carries no `@length` trait, so it is no
+        // constraint the request walk enforces and none this operation refuses against: a
+        // longer description is stored and reported back as it came
+        // (`crate::state::validate_member_length` states the whole rule).
         let stage_variables: ::std::collections::BTreeMap<String, String> = input
             .stage_variables
             .unwrap_or_default()
@@ -438,10 +434,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })
     }
 }
-
-/// The longest `Description` this operation accepts: the upper bound of
-/// `StringWithLengthBetween0And1024`, the shape `CreateStage$Description` targets.
-const MAX_DESCRIPTION_LEN: usize = 1024;
 
 /// Refuse the request with this operation's `BadRequestException` (HTTP 400) —
 /// "the input is incomplete or incorrect".

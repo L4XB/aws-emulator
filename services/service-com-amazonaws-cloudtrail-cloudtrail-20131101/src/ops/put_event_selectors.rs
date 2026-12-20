@@ -320,17 +320,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             }
-            crate::state::TrailForMutation::Absent { name } => {
+            crate::state::TrailForMutation::Absent {
+                name,
+                addressed_region,
+            } => {
                 // The model says 404 for a not-found trail; CloudTrail answers 400
                 // (`crate::state::TRAIL_NOT_FOUND_STATUS`), and this operation's
                 // recorded refusal names the trail by the ARN the identifier
-                // resolved to, not by the identifier the request sent
+                // resolved to — in the Region the identifier addressed — not by the
+                // identifier the request sent
                 // (`crate::state::trail_not_found_arn_message`).
                 return Err(crate::scaffolded::Scaffolded::modeled_with_status(
                     PutEventSelectorsErrorModeled::TrailNotFoundException(
                         TrailNotFoundException {
                             message: Some(crate::state::trail_not_found_arn_message(
-                                &region, &name,
+                                &addressed_region,
+                                &name,
                             )),
                         },
                     ),
@@ -340,7 +345,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // One kind of selector replaces the other, so the stored configuration is
-        // REPLACED rather than merged.
+        // REPLACED rather than merged — but not in a way that leaves the trail's running
+        // Insights with nothing to measure: "For Data events Insights: To log CloudTrail
+        // Insights on the API call rate or API error rate, the trail must log read or
+        // write data events" (model doc for `PutInsightSelectors`), so a set that logs no
+        // data event is refused while Insights on data events are configured, and the
+        // selectors the trail carries are left exactly as they were. The pair is read
+        // through the one reading both operations share
+        // ([`crate::state::data_event_insights`]).
+        use crate::state::data_event_insights as data_insights;
+        if data_insights::covers_data_events(&record.insight_selectors)
+            && !data_insights::logs_data_events(Some(&configuration))
+        {
+            return Err(
+                PutEventSelectorsErrorModeled::InvalidEventSelectorsException(
+                    InvalidEventSelectorsException {
+                        message: Some(
+                            data_insights::DATA_EVENT_SELECTORS_REMOVED_MESSAGE.to_string(),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        }
+
         record.event_selectors = Some(configuration);
         let (event_selectors, advanced_event_selectors) = record.reported_event_selectors();
         Ok(PutEventSelectorsOutput {
@@ -426,6 +454,24 @@ fn normalize_event_selectors(selectors: Vec<EventSelector>) -> Result<Vec<EventS
     if data_resources > crate::state::DATA_RESOURCES_PER_TRAIL_LIMIT {
         return Err(format!(
             "Specify a valid number of data resources (1 to {}) for an event selector",
+            crate::state::DATA_RESOURCES_PER_TRAIL_LIMIT
+        ));
+    }
+
+    // The same documented quota read on the member that carries the resources
+    // themselves: "A trail is limited to 250 data resources. These data resources can be
+    // distributed across event selectors, but the overall total cannot exceed 250" — one
+    // `DataResources.Values` entry is one such data resource, so what the bound holds is
+    // the TOTAL number of values across every selector of the request, and the refusal
+    // names that member and the bounds it states.
+    let data_resource_values: usize = selectors
+        .iter()
+        .flat_map(|selector| selector.data_resources.iter().flatten())
+        .map(|resource| resource.values.as_ref().map_or(0, Vec::len))
+        .sum();
+    if data_resource_values > crate::state::DATA_RESOURCES_PER_TRAIL_LIMIT {
+        return Err(format!(
+            "Specify a valid number of DataResources.Values (0 to {}) for all your selectors",
             crate::state::DATA_RESOURCES_PER_TRAIL_LIMIT
         ));
     }

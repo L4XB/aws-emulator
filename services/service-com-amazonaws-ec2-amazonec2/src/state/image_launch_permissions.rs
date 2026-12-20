@@ -27,8 +27,9 @@
 //! about one grant: the attribute read reports the grants
 //! ([`ComAmazonawsEc2Amazonec2State::image_launch_permissions_of`]), the inventory's
 //! `ExecutableUsers` narrowing asks whether one account may launch an image
-//! ([`ComAmazonawsEc2Amazonec2State::image_is_launchable_by`]), and a permanently deleted AMI
-//! drops every grant at once
+//! ([`ComAmazonawsEc2Amazonec2State::image_is_launchable_by`], which is also what resolves the AMI
+//! for an operation scoped to a share the CALLER holds, [`require_directly_shared_image`]), and a
+//! permanently deleted AMI drops every grant at once
 //! ([`ComAmazonawsEc2Amazonec2State::forget_image_launch_permissions`]): an image the account no
 //! longer holds can share nothing.
 //!
@@ -40,10 +41,12 @@
 use std::collections::BTreeSet;
 
 use crate::ops::types::{Image, LaunchPermission};
+use crate::scaffolded::Scaffolded;
 
 use super::{
-    ComAmazonawsEc2Amazonec2State, EXECUTABLE_BY_ALL, STORED_RECORD_OVERHEAD_BYTES, arn_field,
-    arn_resource,
+    ComAmazonawsEc2Amazonec2State, EXECUTABLE_BY_ALL, INVALID_AMI_ID_NOT_FOUND,
+    STORED_RECORD_OVERHEAD_BYTES, arn_field, arn_resource, echoed_resource_id,
+    image_id_is_readable, unresolvable_image_id,
 };
 
 /// "The name of the group" a launch permission names when it is granted to every account rather
@@ -227,6 +230,68 @@ impl ImageLaunchPermissionGrantees {
             .chain(self.organization_arns.iter())
             .chain(self.organizational_unit_arns.iter())
     }
+}
+
+/// Refuse an `ImageId` an operation scoped to a SHARE HELD BY THE CALLER names and cannot
+/// resolve among the AMIs the account owns or has been shared with by name: HTTP 400
+/// [`INVALID_AMI_ID_NOT_FOUND`], `The image id "<id>" belongs to an AMI which does not exist or
+/// is not shared directly with your account.`
+///
+/// ONE sentence for the whole resolution, because the sentence AWS answers names BOTH causes at
+/// once — an id no image of the account's Region carries, and an image the account can see
+/// without holding a share of it — so a caller cannot tell from the refusal which of the two it
+/// met, and the emulator must not tell it either. Its one variable part is the id the REQUEST
+/// sent, echoed under the bound every quoted value of this crate is held to
+/// ([`echoed_resource_id`]).
+///
+/// Kept beside the launch permissions rather than with the crate's shared AMI-lookup refusals
+/// ([`super::invalid_ami_id_not_found`]) because this wording belongs to the operations that
+/// resolve an image through a SHARE of it, which is the question this module answers.
+pub fn image_not_shared_directly<E>(image_id: &str) -> Scaffolded<E> {
+    Scaffolded::service_error(
+        INVALID_AMI_ID_NOT_FOUND,
+        400,
+        format!(
+            "The image id \"{}\" belongs to an AMI which does not exist or is not shared \
+             directly with your account.",
+            echoed_resource_id(image_id)
+        ),
+    )
+}
+
+/// Resolve the AMI an operation scoped to a SHARE HELD BY THE CALLER names, refusing one the
+/// account holds no share of.
+///
+/// "The ID of the AMI that was shared with your Amazon Web Services account"
+/// (`CancelImageLaunchPermissionRequest$ImageId`): such an operation is about a share the CALLING
+/// account holds, so the AMIs it may name are the ones that account OWNS — an owner holds its own
+/// image — or that carry an EXPLICIT per-account launch permission for it, which is the crate's
+/// one reading of whether an image is one account's to launch
+/// ([`ComAmazonawsEc2Amazonec2State::image_is_launchable_by`]). That set, and not the wider one an
+/// account can merely SEE ([`super::image_is_visible`]), is what an id resolves against here: a
+/// public AMI's visibility comes from the `all` group ([`LAUNCH_PERMISSION_GROUP_ALL`], stored as
+/// `Image$Public`) and from no grant of the account's, so a public AMI nothing shared with the
+/// caller by name is refused exactly like an id no image carries ([`image_not_shared_directly`],
+/// which words both causes as one).
+///
+/// The FORM question is asked first and is the service's own reading
+/// ([`image_id_is_readable`]): a value this service cannot read as an AMI id is malformed
+/// ([`unresolvable_image_id`], the sentence this crate's strict image readers answer) before any
+/// image is looked up. The images an id then resolves against are the ones THIS Region holds, an
+/// AMI being a resource of one Region ([`super::image_in_region`]). The resolved image is handed
+/// back, so a caller needing a fact of it reads it once.
+pub fn require_directly_shared_image<'store, E>(
+    store: &'store ComAmazonawsEc2Amazonec2State,
+    region: &str,
+    image_id: &str,
+) -> Result<&'store Image, Scaffolded<E>> {
+    if !image_id_is_readable(store, image_id) {
+        return Err(unresolvable_image_id(image_id));
+    }
+    let account = ::engine::emulator_account_id();
+    super::image_in_region(store, region, image_id)
+        .filter(|image| store.image_is_launchable_by(image, account))
+        .ok_or_else(|| image_not_shared_directly(image_id))
 }
 
 impl ComAmazonawsEc2Amazonec2State {

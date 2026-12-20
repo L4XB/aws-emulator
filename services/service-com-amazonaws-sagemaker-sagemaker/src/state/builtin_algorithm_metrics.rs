@@ -46,8 +46,8 @@
 //!   ([`LINEAR_MODELS_PUBLISHED`]).
 //!
 //! A published set is NOT the cross product of an algorithm's metric names with its channels.
-//! The linear models algorithm publishes 20 metric names across its three task families, and one
-//! entry per name per channel would be 60 entries where `MetricDefinitionList` is `@length 0..40`
+//! The linear models algorithm publishes 22 metric names across its three task families, and one
+//! entry per name per channel would be 66 entries where `MetricDefinitionList` is `@length 0..40`
 //! — so the set cannot be, and is not, uniform across channels: a channel held out for
 //! EVALUATION is measured on the evaluation suite, while the data being fitted is measured on the
 //! few metrics the fit computes as it goes. Each algorithm's set is therefore stated as the
@@ -174,8 +174,14 @@ const TOP_K_ACCURACY_TOKEN: &str = "multiclass_top_k_accuracy_\\S+";
 /// classifier's is measured on.
 const BALANCED_ACCURACY_TOKEN: &str = "balanced_accuracy";
 
-/// The token the container LOGS the log loss of a binary classifier as.
+/// The token the container LOGS the log loss of a binary classifier as — one word, where the
+/// metric it is published under names the two (`binary_log_loss`).
 const BINARY_LOG_LOSS_TOKEN: &str = "binary_logloss";
+
+/// The token the container LOGS the log loss of a MULTICLASS classifier as, written the way the
+/// binary classifier's is ([`BINARY_LOG_LOSS_TOKEN`]): the published metric name with its two
+/// words run together, because the metric is the same measurement of another task family.
+const MULTICLASS_LOG_LOSS_TOKEN: &str = "multiclass_logloss";
 
 /// The token the container LOGS the accuracy of a binary classifier as.
 const BINARY_ACCURACY_TOKEN: &str = "binary_classification_accuracy";
@@ -311,13 +317,15 @@ const fn progress(channel: &'static str) -> PublishedMetric {
 /// [`OBJECTIVE_LOGGED_TOKEN`]), and the kind is the one the metric's value IS — a loss or an
 /// error is a loss; an accuracy, a precision, a recall or a gain is a score.
 ///
-/// Where the recording leaves an entry of the sequence unstated, the set is completed by the
-/// symmetry of what it does state: a metric one channel held out for evaluation is measured on is
-/// a metric the other is measured on too. Four entries stand on that inference rather than on a
-/// statement — `validation:macro_f_beta`, `validation:mse`, `test:mae` and
-/// `test:binary_balanced_accuracy`, each the counterpart of a metric the recording does state on
-/// the other evaluation channel — as does the UNIT the throughput line carries, which no source
-/// available here states; the metric it carries (`train:throughput`) is stated.
+/// Where the recording leaves a detail of the sequence unstated, it is completed by the symmetry
+/// of what the recording does state: a metric one channel held out for evaluation is measured on
+/// is a metric the other is measured on too, and a metric is read off the line its container
+/// writes it on under the token it logs it as. Two entries stand at a position fixed by that
+/// symmetry rather than by a statement — `validation:macro_f_beta` and `validation:mse`, each the
+/// counterpart of a metric the recording states on the other evaluation channel — and one entry's
+/// EXPRESSION stands on it: `validation:multiclass_log_loss`'s logged token, written the way the
+/// binary classifier's log loss is written ([`MULTICLASS_LOG_LOSS_TOKEN`]), because no source
+/// available here states the token that container writes a multiclass log loss under.
 const LINEAR_MODELS_PUBLISHED: &[PublishedMetric] = &[
     quality(VALIDATION, "binary_log_loss", BINARY_LOG_LOSS_TOKEN, NO_VALUE_KIND),
     quality(TEST, "dcg", "dcg", SCORE_VALUE),
@@ -349,7 +357,7 @@ const LINEAR_MODELS_PUBLISHED: &[PublishedMetric] = &[
     quality(TEST, "multiclass_accuracy", "multiclass_accuracy", SCORE_VALUE),
     quality(VALIDATION, "absolute_loss", "absolute_loss", LOSS_VALUE),
     quality(TRAIN, "binary_f_beta", BINARY_F_SCORE_TOKEN, SCORE_VALUE),
-    quality(VALIDATION, "macro_f_beta", MACRO_F_SCORE_TOKEN, SCORE_VALUE),
+    quality(TEST, "recall", "recall", SCORE_VALUE),
     quality(VALIDATION, "macro_recall", "macro_recall", SCORE_VALUE),
     quality(TEST, "macro_f_beta", MACRO_F_SCORE_TOKEN, SCORE_VALUE),
     quality(TEST, OBJECTIVE_LOSS_METRIC, OBJECTIVE_LOGGED_TOKEN, LOSS_VALUE),
@@ -362,11 +370,17 @@ const LINEAR_MODELS_PUBLISHED: &[PublishedMetric] = &[
     quality(VALIDATION, "binary_classification_accuracy", BINARY_ACCURACY_TOKEN, SCORE_VALUE),
     quality(TRAIN, "absolute_loss", "absolute_loss", LOSS_VALUE),
     quality(TEST, "binary_classification_accuracy", BINARY_ACCURACY_TOKEN, SCORE_VALUE),
-    quality(VALIDATION, "mse", "mse", LOSS_VALUE),
+    quality(
+        VALIDATION,
+        "multiclass_log_loss",
+        MULTICLASS_LOG_LOSS_TOKEN,
+        NO_VALUE_KIND,
+    ),
     throughput(TRAIN),
-    quality(TEST, "mae", "mae", LOSS_VALUE),
+    quality(VALIDATION, "macro_f_beta", MACRO_F_SCORE_TOKEN, SCORE_VALUE),
     quality(TEST, "macro_precision", "macro_precision", SCORE_VALUE),
-    quality(TEST, "binary_balanced_accuracy", BALANCED_ACCURACY_TOKEN, SCORE_VALUE),
+    quality(VALIDATION, "mse", "mse", LOSS_VALUE),
+    quality(TEST, "roc_auc_score", "roc_auc_score", SCORE_VALUE),
 ];
 
 /// The objective the fit minimises, published as a quality metric of the training channel —
@@ -403,9 +417,13 @@ const THROUGHPUT_METRIC: &str = "throughput";
 
 /// The expression that reads how many records a second the fit consumed of `channel`, off the
 /// throughput line that container writes per channel it reads.
+///
+/// That line names the metric, then its VALUE, then the unit the value is in — so the expression
+/// captures what the container writes between the two, rather than reading the unit as part of
+/// the metric's name the way a quality line's kind marker is read.
 #[must_use]
 fn linear_models_throughput_regex(channel: &str) -> String {
-    format!("#throughput_metric: host=\\S+, {channel} throughput <records/second>=(\\S+)")
+    format!("#throughput_metric: host=\\S+, {channel} throughput=(\\S+) records/second")
 }
 
 /// The expression that reads the quality metric logged as `token` for the channel `channel`
@@ -835,7 +853,7 @@ mod tests {
             ),
             (
                 "how many records a second the fit consumed, on the throughput line",
-                "#throughput_metric: host=algo-1, train throughput <records/second>=25000.0",
+                "#throughput_metric: host=algo-1, train throughput=25000.0 records/second",
                 &["train:throughput"],
                 "25000.0",
             ),

@@ -188,7 +188,9 @@ async fn both_members_name_the_served_address_whatever_region_the_repository_is_
     // The rows span the Region a repository is created in. It is NOT part of the
     // announced address: one emulator answers the git transport for every repository it
     // holds, whichever Region the repository belongs to, so the Region is carried by the
-    // repository's ARN and not by its clone URLs.
+    // repository's ARN and not by its clone URLs. Each repository is read at the endpoint
+    // of its OWN Region, because that is the only Region that holds it
+    // (`crate::service::regional_scope`).
     for (label, region) in [
         ("the harness's Region", REGION),
         ("another Region", "eu-west-1"),
@@ -203,9 +205,18 @@ async fn both_members_name_the_served_address_whatever_region_the_repository_is_
             &json!({ "repositoryName": name }),
         )
         .await;
-        let read = ok(&router, "GetRepository", &json!({ "repositoryName": name })).await;
-        let batch = ok(
+        let read = crate::wire::ok_as_in_region(
             &router,
+            crate::wire::DEFAULT_ACCESS_KEY_ID,
+            region,
+            "GetRepository",
+            &json!({ "repositoryName": name }),
+        )
+        .await;
+        let batch = crate::wire::ok_as_in_region(
+            &router,
+            crate::wire::DEFAULT_ACCESS_KEY_ID,
+            region,
             "BatchGetRepositories",
             &json!({ "repositoryNames": [name] }),
         )

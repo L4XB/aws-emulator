@@ -21,9 +21,10 @@
 //! operation made it (one statement, a batch), whether it carried a
 //! `StatementName`, WHICH terminal status the statement reaches (a statement that
 //! runs FINISHES, one the engine refuses FAILS), and WHICH kind of warehouse it ran
-//! on (a provisioned cluster, a serverless workgroup) — because the ARN an event
-//! names the warehouse by is the owning service's, not this one's. A statement a
-//! caller STOPS is the third terminal status, driven by its own test below.
+//! on (a provisioned cluster, a serverless workgroup) — because the cluster an event
+//! names in `resources` is the warehouse the statement really ran on, which for a
+//! workgroup is the cluster its compute is provisioned as. A statement a caller
+//! STOPS is the third terminal status, driven by its own test below.
 //!
 //! EventBridge and Amazon SQS are mounted BESIDE this service on the SAME engine,
 //! the way the assembled emulator runs them, so the publication travels the real
@@ -356,7 +357,11 @@ pub(crate) async fn wait_for_terminal(emulator: &Warehouses, case: &str, id: &st
 }
 
 /// The one envelope of `delivered` that is about `statement_id`.
-fn envelope_for<'a>(case: &str, delivered: &'a [Value], statement_id: &str) -> &'a Value {
+pub(crate) fn envelope_for<'a>(
+    case: &str,
+    delivered: &'a [Value],
+    statement_id: &str,
+) -> &'a Value {
     let mine: Vec<&Value> = delivered
         .iter()
         .filter(|envelope| envelope.pointer("/detail/statementId") == Some(&json!(statement_id)))
@@ -368,6 +373,43 @@ fn envelope_for<'a>(case: &str, delivered: &'a [Value], statement_id: &str) -> &
          {mine:?} among {delivered:?}"
     );
     mine[0]
+}
+
+/// The ARN of the provisioned Redshift cluster `identifier`, spelled out here from
+/// the form the Cluster Management Guide documents rather than imported from the
+/// service crate.
+pub(crate) fn cluster_arn(identifier: &str) -> String {
+    format!(
+        "arn:aws:redshift:{REGION}:{}:cluster:{identifier}",
+        engine::EMULATOR_ACCOUNT_ID
+    )
+}
+
+/// The ARN of the Redshift cluster the serverless workgroup `workgroup` runs its
+/// statements on: the cluster `serverless-<account>-<workgroup id>`, with the
+/// workgroup's id READ from the serverless control plane that minted it rather
+/// than assumed here.
+pub(crate) async fn backing_cluster_arn(emulator: &Warehouses, workgroup: &str) -> String {
+    let (status, answer) = emulator
+        .json(
+            "redshift-serverless",
+            "RedshiftServerless",
+            "GetWorkgroup",
+            &json!({"workgroupName": workgroup}),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "GetWorkgroup {workgroup} must succeed, got {status} {answer}"
+    );
+    let workgroup_id = answer["workgroup"]["workgroupId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("a workgroup carries its own id: {answer}"))
+        .to_string();
+    cluster_arn(&format!(
+        "serverless-{}-{workgroup_id}",
+        engine::EMULATOR_ACCOUNT_ID
+    ))
 }
 
 /// Assert the whole envelope of one announced row against the record the Data API
@@ -388,7 +430,9 @@ fn assert_envelope(
         ("/resources", json!([warehouse_arn])),
         ("/detail/statementId", json!(statement_id)),
         // The announced state is the state the API reports for the same
-        // statement: one record, read two ways.
+        // statement: one record, read two ways. True of every row here, none of
+        // which stops a BATCH whose run had already begun
+        // (`statement_event_terminal_state`).
         ("/detail/state", described["Status"].clone()),
     ] {
         let actual = envelope.pointer(pointer).cloned().unwrap_or(Value::Null);
@@ -462,13 +506,13 @@ async fn a_with_event_submission_is_announced_and_delivered_to_its_sqs_target() 
     emulator
         .create_cluster_with_database(CLUSTER, Some(DATABASE))
         .await;
-    let workgroup_arn = emulator
+    emulator
         .create_workgroup_with_database(WORKGROUP, Some(DATABASE))
         .await;
-    let cluster_arn = format!(
-        "arn:aws:redshift:{REGION}:{}:cluster:{CLUSTER}",
-        engine::EMULATOR_ACCOUNT_ID
-    );
+    // The cluster each kind of warehouse runs its statements on: a provisioned
+    // cluster is its own, and a workgroup's is the cluster its compute runs as.
+    let workgroup_cluster_arn = backing_cluster_arn(&emulator, WORKGROUP).await;
+    let cluster_arn = cluster_arn(CLUSTER);
 
     // One queue behind a rule matching every statement event of this service, and
     // one behind a rule that cannot match anything it publishes.
@@ -543,7 +587,7 @@ async fn a_with_event_submission_is_announced_and_delivered_to_its_sqs_target() 
         }
         let warehouse_arn = match row.warehouse {
             Warehouse::Cluster => cluster_arn.as_str(),
-            Warehouse::Workgroup => workgroup_arn.as_str(),
+            Warehouse::Workgroup => workgroup_cluster_arn.as_str(),
         };
         let envelope = envelope_for(row.case, &delivered, id);
         assert_envelope(row, envelope, record, id, warehouse_arn);
@@ -580,10 +624,7 @@ async fn cancelling_a_with_event_statement_announces_that_it_was_aborted() {
     emulator
         .create_cluster_with_database(CLUSTER, Some(DATABASE))
         .await;
-    let cluster_arn = format!(
-        "arn:aws:redshift:{REGION}:{}:cluster:{CLUSTER}",
-        engine::EMULATOR_ACCOUNT_ID
-    );
+    let cluster_arn = cluster_arn(CLUSTER);
 
     let (url, queue_arn) = given_queue(&emulator, "aborted-statement-events").await;
     given_rule(

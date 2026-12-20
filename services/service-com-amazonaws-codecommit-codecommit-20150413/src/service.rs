@@ -53,6 +53,7 @@ pub mod git_authorization;
 pub mod git_http;
 pub mod git_pack;
 pub mod identity_authorization;
+pub mod regional_scope;
 
 /// The first label of the public CodeCommit git host
 /// (`git-codecommit.<region>.amazonaws.com`), which is what the framework

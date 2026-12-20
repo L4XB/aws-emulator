@@ -68,9 +68,14 @@
 //! deleted are measured by nothing and publish nothing — which is what makes the arrival of a
 //! series the observable fact that a service is running.
 //!
-//! A service's datapoints are stamped one [`PUBLISH_INTERVAL`] apart, the cadence Amazon ECS
-//! reports these at and the finest period an alarm over a regular-resolution metric can be
-//! evaluated at. A series OPENS with [`METRIC_RUN_UP_PERIODS`] periods already behind it,
+//! A service's datapoints are stamped one collection interval apart: [`PUBLISH_INTERVAL`] for a
+//! service that states no monitoring configuration ("When not specified, Amazon ECS uses the
+//! default resolution of `60` seconds"), and the resolution that configuration names for one
+//! that states it ([`super::service_metric_resolution`]) — which is how a service comes to
+//! publish the twenty-second metrics a high-resolution scaling policy is tracked on. Sixty
+//! seconds is also the finest period an alarm over a regular-resolution metric can be evaluated
+//! at, and a series collected finer than that is stored as the high-resolution series it is
+//! ([`metric_storage_resolution`]). A series OPENS with [`METRIC_RUN_UP_PERIODS`] periods already behind it,
 //! published [`ACCELERATED_PUBLISH_SPACING`] apart until its stamps reach the present and one
 //! publish interval
 //! apart from then on: the real series has been running for as long as the tasks have, so an
@@ -119,10 +124,28 @@ pub const PERCENT_UNIT: &str = "Percent";
 /// [`super::cluster_reservation_series`]) — so the publishers cannot drift.
 pub const METRIC_STORAGE_RESOLUTION_SECS: i32 = 60;
 
-/// How far apart the datapoints of one series are STAMPED: Amazon ECS reports a service's
-/// utilization per minute, which is also the finest period an alarm over a regular-resolution
-/// metric can be evaluated at.
+/// How far apart the datapoints of one series are STAMPED by default: Amazon ECS reports a
+/// service's utilization per minute, which is also the finest period an alarm over a
+/// regular-resolution metric can be evaluated at.
+///
+/// A service that states a monitoring configuration is collected at the resolution that
+/// configuration names instead ([`super::service_metric_resolution`]), which is this span for
+/// every service that states none.
 pub const PUBLISH_INTERVAL: Duration = Duration::from_secs(60);
+
+/// The `StorageResolution` a series collected at `resolution_seconds` is stored at.
+///
+/// `PutMetricData` offers exactly two: "standard resolution, with data having a one-minute
+/// granularity" and "high resolution, with data at a granularity of one second". So a series
+/// collected finer than one minute is stored as the high-resolution series it is, and a
+/// per-minute one as a standard-resolution series.
+pub fn metric_storage_resolution(resolution_seconds: i32) -> i32 {
+    if resolution_seconds < METRIC_STORAGE_RESOLUTION_SECS {
+        1
+    } else {
+        METRIC_STORAGE_RESOLUTION_SECS
+    }
+}
 
 /// How many periods a series OPENS with, stamped one [`PUBLISH_INTERVAL`] apart ahead of the
 /// instant the service began being metered.
@@ -149,7 +172,15 @@ pub const ACCELERATED_PUBLISH_SPACING: Duration = Duration::from_millis(250);
 /// that datapoint comes due, and the reading its last one was measured against.
 #[derive(Debug)]
 pub struct UtilizationSeries {
-    /// The time stamp the next datapoint carries. Advances by [`PUBLISH_INTERVAL`] per
+    /// The resolutions this service's two metrics are collected at, as its released service
+    /// revision states them ([`super::service_metric_resolution`]). Re-read on every datapoint,
+    /// so a release that changes the configuration changes what is collected from then on.
+    resolutions: MetricResolutions,
+    /// How many datapoints this series has published, which is what says whether a metric
+    /// collected more coarsely than the series' own spacing is due
+    /// ([`Self::collects`]).
+    tick: u64,
+    /// The time stamp the next datapoint carries. Advances by one collection interval per
     /// datapoint, so the series keeps the spacing the real one has.
     next_stamp: SystemTime,
     /// The instant the next datapoint comes due. Stored, never slept on.
@@ -163,6 +194,24 @@ pub struct UtilizationSeries {
 }
 
 impl UtilizationSeries {
+    /// How far apart this series' datapoints are stamped: the FINEST resolution its metrics
+    /// are collected at, which is how often the service owes a datapoint at all.
+    fn spacing(&self) -> Duration {
+        Duration::from_secs(u64::from(self.resolutions.finest_seconds().unsigned_abs()))
+    }
+
+    /// Whether the datapoint numbered `tick` carries `metric_name`.
+    ///
+    /// A metric collected at the series' own spacing is carried by every datapoint; one
+    /// collected more coarsely is carried by every n-th, where n is its own resolution over
+    /// that spacing — so a service collecting CPU every twenty seconds and memory every minute
+    /// publishes three CPU datapoints per memory datapoint, as its configuration asks.
+    fn collects(&self, metric_name: &str, tick: u64) -> bool {
+        let spacing = self.resolutions.finest_seconds().max(1);
+        let every = (self.resolutions.of_metric(metric_name) / spacing).max(1);
+        tick.is_multiple_of(u64::from(every.unsigned_abs()))
+    }
+
     /// Take the time stamp of the datapoint that is due, and schedule the next one.
     ///
     /// While the series is still behind the present the next datapoint is due one
@@ -174,12 +223,14 @@ impl UtilizationSeries {
     /// cannot become a spin.
     fn advance(&mut self, now: SystemTime) -> SystemTime {
         let stamp = self.next_stamp;
-        self.next_stamp = stamp.checked_add(PUBLISH_INTERVAL).unwrap_or(stamp);
+        let spacing = self.spacing();
+        self.tick = self.tick.wrapping_add(1);
+        self.next_stamp = stamp.checked_add(spacing).unwrap_or(stamp);
         let wait = self
             .next_stamp
             .duration_since(now)
             .unwrap_or(ACCELERATED_PUBLISH_SPACING)
-            .clamp(ACCELERATED_PUBLISH_SPACING, PUBLISH_INTERVAL);
+            .clamp(ACCELERATED_PUBLISH_SPACING, spacing.max(ACCELERATED_PUBLISH_SPACING));
         self.next_datapoint_at = now.checked_add(wait).unwrap_or(now);
         stamp
     }
@@ -188,21 +239,34 @@ impl UtilizationSeries {
     /// (`reading`): the CPU utilization, and the memory utilization of a service whose task
     /// definitions reserve memory to express it as a percentage of.
     ///
-    /// The interval measured is the one since this series' previous datapoint, so the two
+    /// The interval measured is the one since this series' previous CPU datapoint, so the two
     /// readings an interval is the difference of are both this series' own. A datapoint that
     /// closes an interval of NO LENGTH — a series' first, published the instant the service
     /// became metered — reports no CPU utilization and leaves the reading open, so the work
     /// its containers have done is reported by the datapoint that does close an interval.
-    fn measure(&mut self, reading: &ServiceConsumption, now: SystemTime) -> (f64, Option<f64>) {
+    ///
+    /// A datapoint that carries no CPU sample (`cpu_due` false, for a service whose CPU is
+    /// collected more coarsely than its memory) leaves the reading open for the same reason:
+    /// the work done since it was taken belongs to the CPU datapoint that does close the
+    /// interval.
+    fn measure(
+        &mut self,
+        reading: &ServiceConsumption,
+        now: SystemTime,
+        cpu_due: bool,
+    ) -> (Option<f64>, Option<f64>) {
         let memory = reading.memory_share();
+        if !cpu_due {
+            return (None, memory);
+        }
         let span = now.duration_since(self.measured_at).unwrap_or_default();
         if span.is_zero() {
-            return (0.0, memory);
+            return (Some(0.0), memory);
         }
         let cpu = reading.executing_share(self.executing_nanos, span);
         self.executing_nanos = reading.executing_nanos;
         self.measured_at = now;
-        (cpu, memory)
+        (Some(cpu), memory)
     }
 }
 
@@ -236,17 +300,37 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         self.service_utilization
             .retain(|service, _| metered.contains(service));
         let run_up = PUBLISH_INTERVAL.saturating_mul(METRIC_RUN_UP_PERIODS);
-        for service in metered {
+        // The resolutions each metered service is collected at, read off this store BEFORE the
+        // series are touched, since that read walks the services and the revisions they have
+        // released ([`super::service_metric_resolution`]).
+        let collected_at: Vec<((String, String), MetricResolutions)> = metered
+            .iter()
+            .map(|service| {
+                let resolutions = self
+                    .service_metric_resolutions(&service.0, &service.1)
+                    .unwrap_or_default();
+                (service.clone(), resolutions)
+            })
+            .collect();
+        for (service, resolutions) in collected_at {
             self.service_utilization
                 .entry(service)
                 .or_insert_with(|| UtilizationSeries {
+                    resolutions,
+                    // The first datapoint of a series carries every metric the service is
+                    // collected for.
+                    tick: 0,
                     next_stamp: now.checked_sub(run_up).unwrap_or(now),
                     // The first datapoint of a series is due at once: the service has been
                     // running for as long as its tasks have.
                     next_datapoint_at: now,
                     executing_nanos: 0,
                     measured_at: now,
-                });
+                })
+                // A release that changed the configuration changes what the service is
+                // collected at from then on, so the resolutions are brought up to date rather
+                // than fixed when the series opened.
+                .resolutions = resolutions;
         }
         // What each service that owes a datapoint CONSUMES, read before any series is
         // advanced: the reading is taken off the whole store (the service's running tasks and
@@ -272,8 +356,15 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             else {
                 continue;
             };
+            // WHICH metrics this datapoint carries: one collected at the series' own spacing is
+            // carried by every datapoint, one collected more coarsely by every n-th
+            // ([`UtilizationSeries::collects`]).
+            let tick = series.tick;
+            let cpu_due = series.collects(METRIC_CPU_UTILIZATION, tick);
+            let memory_due = series.collects(METRIC_MEMORY_UTILIZATION, tick);
+            let resolutions = series.resolutions;
             let stamp = series.advance(now);
-            let (cpu, memory) = series.measure(&reading, now);
+            let (cpu, memory) = series.measure(&reading, now, cpu_due);
             let dimensions: BTreeMap<String, String> = [
                 (CLUSTER_DIMENSION.to_string(), cluster_name),
                 (SERVICE_DIMENSION.to_string(), service_name),
@@ -282,12 +373,16 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             .collect();
             let timestamp_secs = epoch_seconds(stamp);
             let samples = [
-                (METRIC_CPU_UTILIZATION, Some(cpu)),
-                (METRIC_MEMORY_UTILIZATION, memory),
+                (METRIC_CPU_UTILIZATION, cpu),
+                (
+                    METRIC_MEMORY_UTILIZATION,
+                    memory.filter(|_| memory_due),
+                ),
             ];
             for (metric_name, sample) in samples {
                 // A metric this collection measured nothing for publishes nothing: there is
-                // no percentage of a reservation a task definition does not state.
+                // no percentage of a reservation a task definition does not state, and a
+                // metric this datapoint does not carry at all has nothing to report.
                 let Some(sample) = sample else {
                     continue;
                 };
@@ -305,7 +400,11 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                         minimum: sample,
                         maximum: sample,
                         unit: Some(PERCENT_UNIT.to_string()),
-                        storage_resolution: METRIC_STORAGE_RESOLUTION_SECS,
+                        // A series collected finer than one minute is stored as the
+                        // high-resolution series it is ([`metric_storage_resolution`]).
+                        storage_resolution: metric_storage_resolution(
+                            resolutions.of_metric(metric_name),
+                        ),
                     },
                 ));
             }

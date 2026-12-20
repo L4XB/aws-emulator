@@ -1115,3 +1115,209 @@ async fn the_advertised_sentence_does_not_decide_which_providers_are_accepted() 
         );
     }
 }
+
+/// The sentence this service answers for a provider endpoint that is not a URL, written out
+/// as the LITERAL the recorded service returns rather than read off the implementation's own
+/// constant, so rewording that constant fails this suite.
+const PROVIDER_ENDPOINT_NOT_VALID: &str = "Provider endpoint is not valid";
+
+/// The one provider a connection carries a tenant endpoint for
+/// (`CreateConnection$ProviderEndpoint`: "provide this parameter only when `ProviderType` is
+/// `GitHubEnterpriseCloudDataResidency`").
+const TENANT_ENDPOINT_PROVIDER: &str = "GitHubEnterpriseCloudDataResidency";
+
+/// Values of a provider-endpoint member that are NOT a URL, each a row of the class the
+/// recorded case (a bare word) belongs to: the rows differ in what is missing — the scheme,
+/// the authority, the host — and in whether the value is text that merely contains a URL.
+const ENDPOINTS_THAT_ARE_NOT_URLS: &[(&str, &str)] = &[
+    ("the recorded value, a bare word", "not-a-url"),
+    ("a host name with no scheme", "ghe.example.com"),
+    ("the value at the member's published minimum length", "x"),
+    ("a scheme-relative reference", "//ghe.example.com"),
+    ("a path, which addresses no host", "/api/v3"),
+    ("a scheme with an empty authority", "https://"),
+    ("a scheme that states no authority", "mailto:admin@example.com"),
+    ("a sentence that merely contains one", "see https://ghe.example.com"),
+];
+
+/// ...and values that ARE one, which the same members accept: the rows differ in scheme, in
+/// what the authority carries and in what follows it.
+const ENDPOINTS_THAT_ARE_URLS: &[(&str, &str)] = &[
+    ("an https endpoint", "https://ghe.example.com"),
+    ("an http endpoint", "http://ghe.example.com"),
+    ("a port and a path", "https://ghe.example.com:8443/api/v3"),
+    ("a query", "https://ghe.example.com/api?version=3"),
+    ("a host written as an address", "https://10.0.0.7"),
+];
+
+/// A provider endpoint is held to the FORM its shape is named for: the public model
+/// constrains the `Url` the member targets only by length and the `.*` pattern, so this
+/// service refuses a value that is no URL — on every operation that carries one — with HTTP
+/// 400 `ValidationException` and the one fixed sentence it words for that, and stores nothing
+/// for the refused request. A value that IS a URL is accepted by the same members.
+///
+/// The rows span the member class (`CreateHost`'s required endpoint, `UpdateHost`'s
+/// replacement for one, and the tenant endpoint `CreateConnection` carries for its one
+/// provider) and the forms above; the recorded case is one row of the refused set.
+#[tokio::test]
+async fn a_provider_endpoint_outside_the_form_its_shape_names_is_refused() {
+    let router = router();
+
+    // A host to address the update at, created with an endpoint that IS a URL.
+    let (status, created) = call(
+        &router,
+        "CreateHost",
+        serde_json::json!({
+            "Name": "endpoint-form-host",
+            "ProviderType": "GitHubEnterpriseServer",
+            "ProviderEndpoint": "https://endpoint-form-host.example.com",
+        }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "expected 200 from the control CreateHost, got {status} {created}"
+    );
+    let host_arn = created["HostArn"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the control CreateHost returned no HostArn: {created}"))
+        .to_string();
+    let held_endpoint = {
+        let (status, read) = call(
+            &router,
+            "GetHost",
+            serde_json::json!({ "HostArn": host_arn }),
+        )
+        .await;
+        assert_eq!(status, 200, "expected 200 from GetHost, got {status} {read}");
+        read["ProviderEndpoint"].clone()
+    };
+
+    for (index, (label, endpoint)) in ENDPOINTS_THAT_ARE_NOT_URLS.iter().enumerate() {
+        for (operation, body) in [
+            (
+                "CreateHost",
+                serde_json::json!({
+                    "Name": format!("refused-host-{index}"),
+                    "ProviderType": "GitHubEnterpriseServer",
+                    "ProviderEndpoint": endpoint,
+                }),
+            ),
+            (
+                "UpdateHost",
+                serde_json::json!({
+                    "HostArn": host_arn,
+                    "ProviderEndpoint": endpoint,
+                }),
+            ),
+            (
+                "CreateConnection",
+                serde_json::json!({
+                    "ConnectionName": format!("refused-conn-{index}"),
+                    "ProviderType": TENANT_ENDPOINT_PROVIDER,
+                    "ProviderEndpoint": endpoint,
+                }),
+            ),
+        ] {
+            let case = format!("{operation} / {label}");
+            let (status, answered) = call(&router, operation, body).await;
+            assert_validation_message(&case, PROVIDER_ENDPOINT_NOT_VALID, status, &answered);
+            assert!(
+                !refusal_message(&case, &answered).contains(endpoint),
+                "case {case:?}: the refusal must not echo the endpoint, got {answered}"
+            );
+        }
+
+        // The refused update left the host exactly as it was, and neither refused create
+        // stored anything.
+        let (status, read) = call(
+            &router,
+            "GetHost",
+            serde_json::json!({ "HostArn": host_arn }),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {label:?}: expected 200 from GetHost, got {status} {read}"
+        );
+        assert_eq!(
+            read["ProviderEndpoint"], held_endpoint,
+            "case {label:?}: a refused update must leave the stored endpoint alone, got {read}"
+        );
+        let (_, hosts) = call(&router, "ListHosts", serde_json::json!({})).await;
+        assert!(
+            !hosts["Hosts"]
+                .as_array()
+                .unwrap_or(&Vec::new())
+                .iter()
+                .any(|host| host["Name"].as_str() == Some(&format!("refused-host-{index}"))),
+            "case {label:?}: a refused create must store no host, got {hosts}"
+        );
+        let (_, connections) = call(&router, "ListConnections", serde_json::json!({})).await;
+        assert!(
+            !connections["Connections"]
+                .as_array()
+                .unwrap_or(&Vec::new())
+                .iter()
+                .any(|connection| {
+                    connection["ConnectionName"].as_str() == Some(&format!("refused-conn-{index}"))
+                }),
+            "case {label:?}: a refused create must store no connection, got {connections}"
+        );
+    }
+
+    // ...and the same members accept a value that IS a URL, which is what keeps the rule from
+    // being a refusal of everything.
+    for (index, (label, endpoint)) in ENDPOINTS_THAT_ARE_URLS.iter().enumerate() {
+        for (operation, body) in [
+            (
+                "CreateHost",
+                serde_json::json!({
+                    "Name": format!("accepted-host-{index}"),
+                    "ProviderType": "GitHubEnterpriseServer",
+                    "ProviderEndpoint": endpoint,
+                }),
+            ),
+            (
+                "UpdateHost",
+                serde_json::json!({
+                    "HostArn": host_arn,
+                    "ProviderEndpoint": endpoint,
+                }),
+            ),
+            (
+                "CreateConnection",
+                serde_json::json!({
+                    "ConnectionName": format!("accepted-conn-{index}"),
+                    "ProviderType": TENANT_ENDPOINT_PROVIDER,
+                    "ProviderEndpoint": endpoint,
+                }),
+            ),
+        ] {
+            let case = format!("{operation} / {label}");
+            let (status, answered) = call(&router, operation, body).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected the endpoint to be accepted, got {status} {answered}"
+            );
+        }
+
+        // The accepted update is what the host now carries, which is how an accepted endpoint
+        // is told from one the service merely did not refuse.
+        let (status, read) = call(
+            &router,
+            "GetHost",
+            serde_json::json!({ "HostArn": host_arn }),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {label:?}: expected 200 from GetHost, got {status} {read}"
+        );
+        assert_eq!(
+            read["ProviderEndpoint"].as_str(),
+            Some(*endpoint),
+            "case {label:?}: expected the accepted endpoint to be stored, got {read}"
+        );
+    }
+}

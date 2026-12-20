@@ -1418,6 +1418,22 @@ pub(super) enum Provisioner {
     /// `template::identity_is_service_assigned` names the type and the create replaces the
     /// stand-in the naming rules computed ([`arc_region_switch_plans`]).
     ArcRegionSwitchPlan,
+    /// `AWS::CodeConnections::Connection`: the connection to a third-party source provider AWS
+    /// CodeConnections holds, which `CreateConnection` makes and `DeleteConnection` removes.
+    /// That service publishes no call that reconfigures one, so every property of the type is
+    /// create-only ([`codeconnections_resources`]).
+    ///
+    /// Its identity is the ARN that service MINTS: the create takes the connection's name and
+    /// no identifier at all, and every later call on a connection takes that ARN — which is why
+    /// `template::identity_is_service_assigned` names the type and the create replaces the
+    /// stand-in the naming rules computed.
+    CodeConnectionsConnection,
+    /// `AWS::CodeConnections::Host`: the infrastructure one installed provider runs on, which
+    /// `CreateHost` makes, `UpdateHost` re-points at another endpoint or VPC and `DeleteHost`
+    /// removes ([`codeconnections_resources`]).
+    ///
+    /// Its identity is the ARN that service mints too, for the same reason.
+    CodeConnectionsHost,
     /// `AWS::AutoScalingPlans::ScalingPlan`: the scaling plan AWS Auto Scaling holds, which
     /// `CreateScalingPlan` makes, `UpdateScalingPlan` rewrites and `DeleteScalingPlan` removes.
     ///
@@ -3112,6 +3128,12 @@ pub(in crate::state) mod arc_zonal_shift;
 /// return-value catalogue, the primary-identifier reading and the replacement rules each key
 /// their entries by.
 pub(in crate::state) mod arc_region_switch_plans;
+/// The AWS CodeConnections arms: the connection an `AWS::CodeConnections::Connection` declares
+/// and the host an `AWS::CodeConnections::Host` declares, beside the two type names, the
+/// attributes each publishes and their create-only properties — which the registry of
+/// recognised types, the return-value catalogue, the primary-identifier reading and the
+/// replacement rules each key their entries by.
+pub(in crate::state) mod codeconnections_resources;
 /// The AWS Auto Scaling SCALING PLAN arm: the plan an `AWS::AutoScalingPlans::ScalingPlan`
 /// declares, beside the type's own name and the attributes it publishes — which the registry of
 /// recognised types, the return-value catalogue and the primary-identifier reading each key

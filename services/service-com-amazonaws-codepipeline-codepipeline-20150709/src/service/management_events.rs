@@ -15,7 +15,9 @@
 //! * the Region and the account the call was served for;
 //! * the session a call's temporary credential belongs to, so a decision submitted by a
 //!   role session is attributed to that session and to the role that issued it;
-//! * the members whose values its records WITHHOLD ([`SENSITIVE_MEMBERS`]); and
+//! * the members whose values its records WITHHOLD ([`SENSITIVE_MEMBERS`]);
+//! * which refusals it decides on the submitted document itself, whose records therefore
+//!   carry no `requestParameters` ([`DECLARATION_REFUSALS`]); and
 //! * which operations REPORT state and which CHANGE it — the one fact a record cannot read
 //!   off a request, so it is stated per operation in [`audited_table`].
 //!
@@ -157,7 +159,55 @@ impl<Eng: Send + Sync + 'static> AuditedService for CodePipelineAudit<Eng> {
     fn sensitive_members(&self) -> &'static [&'static str] {
         SENSITIVE_MEMBERS
     }
+
+    fn stopped_before_dispatch(
+        &self,
+        operation: &str,
+        shape_name: &str,
+        http_status: u16,
+    ) -> bool {
+        // A call that submitted a pipeline DECLARATION this service will not take: the
+        // declaration is judged as a whole before any of it is applied
+        // ([`crate::state::validate_declaration`]), so such a call changed nothing and was
+        // never dispatched with the structure it carried. Every other refusal of these two
+        // operations is about the account's STATE rather than about the document — a name
+        // nothing holds, a name already in use, a quota, tags — and the call that reached
+        // it WAS dispatched with what the record then reports.
+        DECLARATION_SUBMITTING_OPERATIONS.contains(&operation)
+            && DECLARATION_REFUSALS.contains(&shape_name)
+            && http_status == DECLARATION_REFUSAL_STATUS
+    }
 }
+
+/// The operations whose request carries a whole pipeline DECLARATION for this service to
+/// take or refuse — `smithy_query(query="operation", operation="CreatePipeline,UpdatePipeline")`
+/// reports `pipeline: PipelineDeclaration` as the required member of each one's input, and
+/// no other operation of this service declares one.
+pub const DECLARATION_SUBMITTING_OPERATIONS: &[&str] = &["CreatePipeline", "UpdatePipeline"];
+
+/// The fault shapes this service answers for a declaration it will not take: the model's own
+/// family for a submitted structure that is not in a valid format
+/// (`smithy_query(query="shape", shape="InvalidStructureException")` and its three
+/// neighbours — "The structure was specified in an invalid format", and the same sentence
+/// for a stage and for an action declaration), which this service raises from the one gate
+/// that judges a declaration before anything is applied.
+///
+/// NOT in the set, though the same gate reports them: `LimitExceededException`, which is a
+/// declaration this service will not RUN rather than one it cannot read, and
+/// `ValidationException`, which this service states over the request's own members. A call
+/// refused with either of those is recorded with the parameters it carried, like every other
+/// refusal these operations reach.
+pub const DECLARATION_REFUSALS: &[&str] = &[
+    "InvalidStructureException",
+    "InvalidStageDeclarationException",
+    "InvalidActionDeclarationException",
+    "InvalidBlockerDeclarationException",
+];
+
+/// The HTTP status those refusals are answered with — the model's own
+/// (`httpError: 400` on each of the four shapes). Both the shape and the status must match
+/// before a refusal is read as this gate's.
+const DECLARATION_REFUSAL_STATUS: u16 = 400;
 
 /// The envelope the audited table hands every row for a pre-dispatch failure: the one this
 /// service's `awsJson1_1` protocol gives it.

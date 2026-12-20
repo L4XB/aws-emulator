@@ -70,28 +70,39 @@ pub async fn acm_certificate_is_absent(
     }
 }
 
-/// The chain of trust ACM holds for `certificate_arn`, as that service hands it out — or
-/// `None` when it holds none.
+/// The PEM material ACM hands out for ONE certificate: the certificate itself, and the chain
+/// of trust it is sent with.
 ///
-/// "Certificates forming the requested certificate's chain of trust"
-/// (`acm:GetCertificate`'s `CertificateChain`) is the material a client needs to verify the
-/// certificate an EC2 resource presents, and ACM is the one record of it, so it is READ from
-/// that service exactly as [`acm_certificate_is_absent`] reads whether a certificate exists at
-/// all: over the emulator's in-process callback, signed in the emulator's name, with nothing
-/// cached and nothing written.
+/// Public material only — `acm:GetCertificate` "retrieves a certificate and its certificate
+/// chain" and hands out no private key — so nothing secret is carried in one of these.
+#[derive(Debug, Clone)]
+pub struct AcmCertificateMaterial {
+    /// The PEM-encoded certificate (`GetCertificateResponse$Certificate`).
+    pub certificate_pem: String,
+    /// The PEM-encoded chain of trust sent with it
+    /// (`GetCertificateResponse$CertificateChain`), and `None` where that service handed out
+    /// none.
+    pub certificate_chain_pem: Option<String>,
+}
+
+/// The certificate material ACM holds for `certificate_arn`, as that service hands it out —
+/// or `None` when it hands out none.
 ///
-/// `None` for every answer that establishes no chain — a value that is not an ACM certificate
-/// ARN, a certificate that service holds none under, one it has not issued yet, or a call it
-/// did not answer — so a caller embeds the certificate material the account really holds or
-/// none at all, never material nobody issued.
+/// "Retrieves an Certificate Manager certificate and certificate chain for the certificate
+/// specified by an ARN" (`acm:GetCertificate`): ACM is the one record of that material, so it
+/// is READ from that service exactly as [`acm_certificate_is_absent`] reads whether a
+/// certificate exists at all — over the emulator's in-process callback, signed in the
+/// emulator's name, with nothing cached and nothing written.
 ///
-/// Public certificate material only: `acm:GetCertificate` hands out the certificate and its
-/// chain, never the private key, so nothing secret passes through here.
-pub async fn acm_certificate_chain(
+/// `None` for every answer that establishes no material — a value that is not an ACM
+/// certificate ARN, a certificate that service holds none under, one it has not issued yet, or
+/// a call it did not answer — so a caller embeds or stores the certificate material the account
+/// really holds or none at all, never material nobody issued.
+pub async fn acm_certificate_material(
     ctx: &OperationContext<'_>,
     region: &str,
     certificate_arn: &str,
-) -> Option<String> {
+) -> Option<AcmCertificateMaterial> {
     if !super::acm_certificate_arn_is_well_formed(certificate_arn) {
         return None;
     }
@@ -101,20 +112,47 @@ pub async fn acm_certificate_chain(
         .send()
         .await
     {
-        Ok(answer) => answer
-            .certificate_chain()
-            .map(str::trim)
-            .filter(|chain| !chain.is_empty())
-            .map(str::to_string),
+        Ok(answer) => Some(AcmCertificateMaterial {
+            certificate_pem: handed_out(answer.certificate())?,
+            certificate_chain_pem: handed_out(answer.certificate_chain()),
+        }),
         Err(error) => {
             ::tracing::debug!(
                 certificate = %certificate_arn,
                 error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
-                "the certificate manager handed out no chain of trust for the certificate"
+                "the certificate manager handed out no material for the certificate"
             );
             None
         }
     }
+}
+
+/// One PEM member of that answer, exactly as the owning service stated it — byte for byte, so
+/// a bundle built from it carries the material that service hands out rather than a reformatted
+/// copy. A member it left out and one carrying nothing but whitespace are both material nobody
+/// handed out.
+fn handed_out(pem: Option<&str>) -> Option<String> {
+    pem.filter(|pem| !pem.trim().is_empty())
+        .map(str::to_string)
+}
+
+/// The chain of trust ACM holds for `certificate_arn`, as that service hands it out — or
+/// `None` when it holds none.
+///
+/// "Certificates forming the requested certificate's chain of trust"
+/// (`acm:GetCertificate`'s `CertificateChain`) is the material a client needs to verify the
+/// certificate an EC2 resource presents, read out of the one answer this module asks that
+/// service for ([`acm_certificate_material`]) and handed on as TEXT a configuration file embeds,
+/// so the surrounding whitespace of the PEM body is not part of it.
+pub async fn acm_certificate_chain(
+    ctx: &OperationContext<'_>,
+    region: &str,
+    certificate_arn: &str,
+) -> Option<String> {
+    acm_certificate_material(ctx, region, certificate_arn)
+        .await?
+        .certificate_chain_pem
+        .map(|chain| chain.trim().to_string())
 }
 
 /// The ACM client this service reads that service through: the AWS SDK driven over the

@@ -204,6 +204,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A repository's contents are encrypted under its KMS key, so no reference
         // of it is written while that key is disabled
         // (`crate::state::disabled_encryption_key`).
+        //
+        // The caller's own authority over that key is asked at the same point, and for
+        // the same reason: CodeCommit seals what this call stores under that key on the
+        // caller's behalf, so the key's own policy, the caller's identity policies and
+        // the grants on the key decide this write too
+        // (`crate::state::encryption_key_write_denied`).
+        if let Some(denied) =
+            crate::state::encryption_key_write_denied(&*self.engine, ctx, repository)
+        {
+            return Err(
+                UpdateDefaultBranchErrorModeled::EncryptionKeyAccessDeniedException(denied)
+                    .into(),
+            );
+        }
         if let Some(disabled) = crate::state::disabled_encryption_key(&*self.engine, repository) {
             return Err(
                 UpdateDefaultBranchErrorModeled::EncryptionKeyDisabledException(disabled).into(),

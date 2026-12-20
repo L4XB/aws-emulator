@@ -15,14 +15,17 @@
 //!    listing).
 //! 2. Every member of a reported `DescribeNodeSummary` is the stored node read
 //!    back — the same projection `DescribeNode` answers from — so a listed summary
-//!    and a described node can never disagree, before a deregistration has come
-//!    due or after; and a node is reported only through the cluster it was created
-//!    in.
-//! 3. A listing request the service cannot read (a `MaxResults` below 1, or a
-//!    `ClusterId` naming no cluster) is refused with the modelled 400
-//!    `BadRequestException` and changes nothing, a `NextToken` past the end of the
-//!    collection reports an empty last page, and the listing itself is a READ: two
-//!    consecutive walks report the same nodes.
+//!    and a described node can never disagree; and a node is reported only through
+//!    the cluster it was created in, for as long as that cluster HOLDS it: a node
+//!    whose deregistration has completed has left the collection, while its record
+//!    stays readable.
+//! 3. A listing request the service cannot read (a `MaxResults` below 1) is
+//!    refused with the modelled 400 `BadRequestException` and changes nothing,
+//!    a `ClusterId` naming no cluster resolves to no nodes and so answers an
+//!    EMPTY page (this operation models no `NotFoundException`, so an
+//!    unresolvable parent id is not a refusal here), a `NextToken` past the end
+//!    of the collection reports an empty last page, and the listing itself is a
+//!    READ: two consecutive walks report the same nodes.
 //!
 //! Every test drives the service the way a client does, through
 //! `MultiServiceRouter::dispatch` with real HTTP requests, so what is asserted is
@@ -32,13 +35,13 @@ use serde_json::{json, Value};
 use service_com_amazonaws_medialive_medialive::state::MAX_LIST_PAGE_SIZE;
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::channel_lifecycle::wait_for_the_clock;
 use crate::channel_placement_groups::without_state;
 // The node request helpers, the `NodeRole` and `NetworkInterfaceMode` value
 // lists and the create/describe/delete calls are the node lifecycle suite's, so
 // a listing and a describe of the same node are driven through ONE harness.
 use crate::node_lifecycle::{
-    cluster, created, delete_node, described, mapping, node_id, nodes_uri, INTERFACE_MODES, ROLES,
+    cluster, created, delete_node, described, described_once_in, mapping, node_id, nodes_uri,
+    INTERFACE_MODES, ROLES,
 };
 use crate::wire::{call, error_code, medialive};
 
@@ -319,7 +322,9 @@ struct Stored {
 /// back — the `Name`, `Role` and `NodeInterfaceMappings` the create stored verbatim,
 /// the `Arn` and minted `Id`, the `ClusterId` the path named, the derived
 /// `ChannelPlacementGroups` and the `State` the clock owns — and the listing reports
-/// it from the same projection `DescribeNode` answers from.
+/// it from the same projection `DescribeNode` answers from, for as long as the
+/// cluster holds the node: one whose deregistration has completed has left the
+/// collection.
 ///
 /// The rows differ along WHICH optional members the create supplies (spanning the
 /// `NodeRole` and `NetworkInterfaceMode` enums and the mapping counts 0, 1 and 2)
@@ -379,8 +384,10 @@ async fn every_listed_node_is_the_stored_node_describe_reports() {
             state: "CREATED",
             settled_state: "CREATED",
         },
-        // A node whose delete has been accepted stays in the listing: the record
-        // stays in the account, deregistering and then terminally deregistered.
+        // A node whose delete has been accepted stays in the listing while it is
+        // DEREGISTERING, and leaves it once the deregistration has completed: a
+        // node the cluster no longer holds is not one of its nodes, though its
+        // record stays readable.
         Stored {
             case: "a node whose delete was accepted",
             body: || json!({ "name": "on-its-way-out", "role": ROLES[0] }),
@@ -463,47 +470,69 @@ async fn every_listed_node_is_the_stored_node_describe_reports() {
              got {read}"
         );
 
-        wait_for_the_clock();
-
         // Once the transition the clock owed has come due the node reports the
-        // settled state, and the listing and the describe still agree: there is one
-        // stored record, not one per operation.
+        // settled state, and the listing and the describe still agree where the
+        // node is still one the cluster holds: there is one stored record, not
+        // one per operation.
+        let read = described_once_in(&router, case, &listed_cluster, &id, settled_state).await;
         let (status, page_body) = list(&router, &listed_cluster, "").await;
         assert_eq!(
             status, 200,
             "case {case:?}: expected ListNodes to answer 200, got {status}: {page_body}"
         );
-        let settled = summaries(case, &page_body).remove(0);
-        assert_eq!(
-            settled["state"],
-            json!(settled_state),
-            "case {case:?}: expected the node to settle into {settled_state}, got {:?}",
-            settled["state"]
-        );
-        let read = described(&router, case, &listed_cluster, &id).await;
-        assert_eq!(
-            settled, read,
-            "case {case:?}: expected the listed summary to equal what DescribeNode reports \
-             once the clock settled"
-        );
-        // Every other member survived the transition unchanged.
-        assert_eq!(
-            without_state(&settled),
-            without_state(&summary),
-            "case {case:?}: expected only the state to have moved, got {settled}"
-        );
+        let listed_now = summaries(case, &page_body);
+        if delete_it {
+            // The listing reports the nodes the cluster HOLDS, and a node stops
+            // being held once its deregistration has completed: it leaves the
+            // collection, while its record stays readable through the id it was
+            // deleted by, with its interface bindings released.
+            assert!(
+                listed_now.is_empty(),
+                "case {case:?}: expected a deregistered node to have left the cluster's \
+                 listing, got {page_body}"
+            );
+            assert_eq!(
+                read["nodeInterfaceMappings"],
+                json!([]),
+                "case {case:?}: expected the deregistered node to report released bindings, \
+                 got {read}"
+            );
+        } else {
+            let settled = listed_now.first().unwrap_or_else(|| {
+                panic!("case {case:?}: expected the node to still be listed, got {page_body}")
+            });
+            assert_eq!(
+                settled["state"],
+                json!(settled_state),
+                "case {case:?}: expected the node to settle into {settled_state}, got {:?}",
+                settled["state"]
+            );
+            assert_eq!(
+                settled, &read,
+                "case {case:?}: expected the listed summary to equal what DescribeNode reports \
+                 once the clock settled"
+            );
+            // Every other member survived the transition unchanged.
+            assert_eq!(
+                without_state(settled),
+                without_state(&summary),
+                "case {case:?}: expected only the state to have moved, got {settled}"
+            );
+        }
     }
 }
 
 /// Rule 3: a listing request the service cannot read is refused with the modelled
-/// 400 `BadRequestException` and changes nothing, a `NextToken` naming a position
-/// past the end of the collection reports an empty last page rather than failing a
-/// walk that was valid when it began, and the listing is a READ — walking it twice
-/// reports the same nodes.
+/// 400 `BadRequestException` and changes nothing, a `ClusterId` that resolves to no
+/// cluster answers an empty page rather than a refusal, a `NextToken` naming a
+/// position past the end of the collection reports an empty last page rather than
+/// failing a walk that was valid when it began, and the listing is a READ — walking
+/// it twice reports the same nodes.
 ///
 /// The rows differ along HOW the request is out of bounds (a page size of zero, a
-/// negative one, a large negative one; a cluster id that names nothing, one that
-/// names another resource type and one that is not an id at all) and along the FORM
+/// negative one, a large negative one), along the FORM of a cluster id that
+/// resolves to nothing (one the service never minted, one that is not an id at all
+/// and one that names another resource type) and along the FORM
 /// of the resume token (an id past every minted one, a non-numeric string, a token
 /// below every minted id and another resource type's id), because that is what the
 /// rule generalises over.
@@ -539,8 +568,11 @@ async fn a_node_listing_request_the_service_cannot_satisfy_is_refused() {
         );
     }
 
-    // A `ClusterId` that names no cluster names no collection: this operation
-    // models no 404, so it is the request that cannot be read.
+    // A `ClusterId` that names no cluster names no collection either, and this
+    // operation models no `NotFoundException`
+    // (`smithy_query(query="operation", operation="ListNodes")`), so the walk
+    // answers the empty page a caller enumerating ids it no longer holds reads
+    // rather than a refusal. The rows span the FORMS such an id can take.
     for (case, bad_cluster) in [
         ("no such cluster", "9999999".to_string()),
         ("not an id at all", "no-such-cluster".to_string()),
@@ -548,13 +580,19 @@ async fn a_node_listing_request_the_service_cannot_satisfy_is_refused() {
     ] {
         let (status, body) = list(&router, &bad_cluster, "").await;
         assert_eq!(
-            status, 400,
-            "case {case:?}: expected a cluster-less path to be refused, got {status}: {body}"
+            status, 200,
+            "case {case:?}: expected a cluster-less path to answer an empty page, \
+             got {status}: {body}"
+        );
+        assert!(
+            summaries(case, &body).is_empty(),
+            "case {case:?}: expected no nodes under a cluster id that resolves to nothing, \
+             got {body}"
         );
         assert_eq!(
-            error_code(status, &body),
-            "BadRequestException",
-            "case {case:?}: expected BadRequestException, got {body}"
+            crate::anywhere_resource_identity::page_token(case, &body),
+            None,
+            "case {case:?}: expected the empty page to end the walk, got {body}"
         );
     }
 

@@ -116,6 +116,23 @@ pub(crate) fn hold_long_term_key_for(
                     "Effect": "Allow",
                     "Action": "codecommit:*",
                     "Resource": "*",
+                }, {
+                    // A repository encrypted under a CUSTOMER managed key is reached
+                    // only by a caller that may use that key: CodeCommit performs the
+                    // data-key operations on the caller's behalf, and the key's default
+                    // policy delegates the decision to the caller's own identity
+                    // policies. These are the key permissions CodeCommit's encryption
+                    // guide has such a caller hold, so a suite whose subject is NOT
+                    // authorization is set up the way the documented setup is.
+                    "Effect": "Allow",
+                    "Action": [
+                        "kms:Encrypt",
+                        "kms:Decrypt",
+                        "kms:ReEncrypt*",
+                        "kms:GenerateDataKey*",
+                        "kms:DescribeKey",
+                    ],
+                    "Resource": "*",
                 }],
             })
             .to_string(),
@@ -128,7 +145,7 @@ pub(crate) fn hold_long_term_key_for(
 }
 
 /// The name of the inline policy that lets a suite's caller perform this service's
-/// actions.
+/// actions, and use the KMS key a repository of its own is encrypted under.
 ///
 /// Every CodeCommit API action is authorized against the caller's identity policy, so a
 /// principal of the account carrying no policy at all may call nothing — the position

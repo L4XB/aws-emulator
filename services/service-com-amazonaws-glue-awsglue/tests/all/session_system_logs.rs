@@ -166,8 +166,10 @@ fn assert_presigned_for_this_session(case: &str, url: &str, id: &str) {
     );
     let location = addressed_location(url);
     assert!(
-        location.ends_with("/logs/system") && location.contains(&format!("/sessions/{REGION}/")),
-        "case {case}: the address must name this Region's session's system log, got {url}"
+        location.contains(&format!("/{REGION}/logs/system/"))
+            && location.contains("/system/sessions/"),
+        "case {case}: the address must name this Region's session's system log under its system \
+         segment, got {url}"
     );
     let fields = query_fields(case, url);
     for field in SIGNATURE_FIELDS {

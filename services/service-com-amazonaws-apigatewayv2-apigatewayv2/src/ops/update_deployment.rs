@@ -151,25 +151,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
 
-        // The request's own members are checked before any resource is resolved, exactly as
-        // `CreateDeployment` checks the same member: `Description` targets
-        // `StringWithLengthBetween0And1024` and the request walk does not enforce a modelled
-        // length, so this operation does. The message names the member and the constraint it
-        // broke, which is all a caller has to fix it.
-        if let Some(description) = input.description.as_ref() {
-            let length = description.chars().count();
-            if length > MAX_DESCRIPTION_LEN {
-                return Err(UpdateDeploymentErrorModeled::BadRequestException(
-                    BadRequestException {
-                        message: Some(format!(
-                            "Invalid value for Description: must have length less than or equal \
-                             to {MAX_DESCRIPTION_LEN}, got {length}."
-                        )),
-                    },
-                )
-                .into());
-            }
-        }
+        // `Description` targets `StringWithLengthBetween0And1024`, whose window is stated in
+        // the shape's DOCUMENTATION alone — no `@length` trait, so no constraint this patch
+        // refuses against, exactly as `CreateDeployment` writes the same member
+        // (`crate::state::validate_member_length` states the whole rule).
 
         let Some(state) = crate::state::service_state(&*self.engine) else {
             // Unreachable in the assembled emulator — see the note in `create_api`.
@@ -232,6 +217,3 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// The longest `Description` this operation accepts: the upper bound of
-/// `StringWithLengthBetween0And1024`, the shape `UpdateDeployment$Description` targets.
-const MAX_DESCRIPTION_LEN: usize = 1024;

@@ -68,8 +68,11 @@ fn update_cases() -> Vec<UpdateCase> {
             )),
         },
         UpdateCase {
-            label: "both members, the endpoint at its published minimum length",
-            provider_endpoint: Some("u".to_string()),
+            // The shortest value inside the member's published bound that its own form admits:
+            // the service holds a provider endpoint to being a URL that names a host, so the
+            // bound's own minimum is a length a URL cannot be written in.
+            label: "both members, the shortest endpoint its form admits",
+            provider_endpoint: Some("http://u".to_string()),
             vpc_configuration: Some(vpc_configuration(3, 2, None)),
         },
         UpdateCase {

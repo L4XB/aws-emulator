@@ -74,9 +74,9 @@ const CONFIGURATION_ERROR: &str = "Internal server error";
 
 /// The body a call its AUTHORIZER left undecided carries instead: the response type's own
 /// default template rendered with no message set, so the `message` member is the JSON literal
-/// `null`, with nothing after the rendered document
+/// `null`, terminated by its one LF
 /// ([`crate::stage_authorizer_failure_body`]).
-const NO_AUTHORIZER_DECISION: &str = r#"{"message":null}"#;
+const NO_AUTHORIZER_DECISION: &str = "{\"message\":null}\n";
 
 /// The body the served `MOCK` route answers with: what proves a request reached an
 /// integration, so no refusal may carry it.

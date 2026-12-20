@@ -149,20 +149,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // The id the route names is read BEFORE anything is resolved: a value that is not
+        // of this service's id form at all names no job run of any application, so it is a
+        // fault in the request rather than a resource that went missing, and the refusal
+        // carries the id the caller supplied (`crate::state::invalid_id`).
+        if !crate::state::is_resource_id_form(&input.job_run_id) {
+            return Err(GetJobRunErrorModeled::ValidationException(
+                crate::state::invalid_id(&input.job_run_id),
+            )
+            .into());
+        }
+
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
         // A report: it returns the stored job run. The only write it performs is
         // materialising the state change the clock already owed it at this instant.
-        let record = store
-            .settled_mut(&input.application_id, now)
+        //
+        // The route's two labels name ONE run together (`settled_job_run_mut`), so a pair
+        // naming none is the JOB RUN's not-found refusal, whichever half of it did not
+        // resolve.
+        let job_run = store
+            .settled_job_run_mut(&input.application_id, &input.job_run_id, now)
             .ok_or_else(|| {
-                GetJobRunErrorModeled::ResourceNotFoundException(
-                    crate::state::application_not_found(),
-                )
+                GetJobRunErrorModeled::ResourceNotFoundException(crate::state::job_run_not_found())
             })?;
-        let job_run = record.job_runs.get(&input.job_run_id).ok_or_else(|| {
-            GetJobRunErrorModeled::ResourceNotFoundException(crate::state::job_run_not_found())
-        })?;
 
         // `attempt` selects one attempt of the job run. Only an application's own retry
         // policy creates a second attempt, and nothing here retries, so a job run has

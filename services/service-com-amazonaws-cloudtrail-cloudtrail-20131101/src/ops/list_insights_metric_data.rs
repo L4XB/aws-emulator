@@ -303,6 +303,39 @@ fn served_periods() -> String {
         .join(", ")
 }
 
+/// How CloudTrail words a window whose `StartTime` is not before its `EndTime`: the fixed
+/// sentence for that error class, carrying no part of the request.
+///
+/// "The value specified is inclusive" for `StartTime` and "the value specified is
+/// exclusive" for `EndTime`, so a window whose start is not strictly before its end spans
+/// no instant at all — which the service refuses rather than answering with an empty
+/// series a caller cannot tell from a quiet one.
+const START_NOT_BEFORE_END_MESSAGE: &str = "The start time must be before the end time.";
+
+/// How CloudTrail words a `StartTime` reaching further back than the requested `Period`
+/// serves: the fixed text for that error class around its one variable part, the `Period`
+/// the request asked for.
+///
+/// Each period has its own retention ([`PERIOD_RETENTION_DAYS`]), so a window starting
+/// before this period's cutoff asks for data points of a granularity the service never
+/// held that far back; the remedy the sentence states is the one the caller has — a later
+/// `StartTime`, or a coarser `Period`.
+fn period_unavailable_message(period: i32) -> String {
+    format!(
+        "The Period {period} is not available for this time range. Please specify a later \
+         StartTime to use this Period."
+    )
+}
+
+/// How CloudTrail words a `NextToken` that this service issued for ANOTHER walk: the fixed
+/// sentence for that error class, carrying no part of the request.
+///
+/// A token names a position in ONE series — the series its request named, at the
+/// granularity it asked for — so replaying it against another series or another `Period`
+/// asks to continue a walk that was never issued, which is refused rather than answered
+/// with a page of the other series.
+const NEXT_TOKEN_NOT_VALID_MESSAGE: &str = "NextToken is not valid.";
+
 /// The epoch second this call is served at — "the time of request", which both time
 /// bounds and every retention cutoff are measured from.
 fn request_time() -> i64 {
@@ -331,6 +364,59 @@ fn unresolvable_trail_name_message(identifier: &str) -> String {
 /// call asked for.
 fn unreadable_next_token_message(token: &str) -> String {
     format!("NextToken could not be deserialized: {token}")
+}
+
+/// The `NextToken` this operation issues: WHERE the next page resumes, and WHICH walk it
+/// resumes.
+///
+/// A token is the service's own to mint and is opaque to the caller — it is only ever
+/// handed straight back — so it carries, hex-coded, the epoch second the next page starts
+/// at together with the walk it belongs to: the series the request named (`EventSource`,
+/// `EventName`, `InsightType`, the `ErrorCode` that keys the error-rate series and the
+/// trail the request resolved on) and the `Period` its data points sit on. That is what
+/// lets a token replayed against another series or another granularity be refused
+/// ([`NEXT_TOKEN_NOT_VALID_MESSAGE`]) instead of continuing a walk nobody issued, and it
+/// keeps every token inside the member's modelled `@length 1..5000`: the longest payload —
+/// a 256-character event source, a 128-character event name, a 128-character error code
+/// and a trail ARN — codes to well under that.
+mod series_token {
+    /// The separator between the token's fields. No `EventSource`, `EventName`,
+    /// `InsightType`, `ErrorCode` or trail ARN the model admits carries one (their patterns
+    /// do not include it), so the split is unambiguous.
+    const FIELD_SEPARATOR: char = '|';
+
+    /// The walk a token belongs to: the series the request names and the granularity it
+    /// asks for, as one comparable string.
+    pub fn walk(
+        period: i32,
+        event_source: &str,
+        event_name: &str,
+        insight_type: &str,
+        error_code: Option<&str>,
+        trail_arn: Option<&str>,
+    ) -> String {
+        format!(
+            "{period}{FIELD_SEPARATOR}{event_source}{FIELD_SEPARATOR}{event_name}\
+             {FIELD_SEPARATOR}{insight_type}{FIELD_SEPARATOR}{}{FIELD_SEPARATOR}{}",
+            error_code.unwrap_or_default(),
+            trail_arn.unwrap_or_default()
+        )
+    }
+
+    /// The token that resumes `walk` at `resume_at`.
+    pub fn encode(resume_at: i64, walk: &str) -> String {
+        ::hex::encode(format!("{resume_at}{FIELD_SEPARATOR}{walk}"))
+    }
+
+    /// What a token carries: the epoch second it resumes at and the walk it was issued
+    /// for, or `None` for a value this service could not have minted at all.
+    pub fn decode(token: &str) -> Option<(i64, String)> {
+        let decoded = ::hex::decode(token)
+            .ok()
+            .and_then(|bytes| String::from_utf8(bytes).ok())?;
+        let (resume_at, walk) = decoded.split_once(FIELD_SEPARATOR)?;
+        Some((resume_at.parse::<i64>().ok()?, walk.to_string()))
+    }
 }
 
 /// `InvalidParameterException` (HTTP 400): "the request includes a parameter that is
@@ -456,43 +542,41 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // specified is exclusive" for `EndTime`, each defaulted from the time of
         // request.
         let requested_end = input.end_time.map_or(now, |at| at.secs());
-        let requested_start = input
-            .start_time
-            .map_or(now - DEFAULT_LOOKBACK_DAYS * SECONDS_PER_DAY, |at| at.secs());
-        // Insights metric data is queryable only over the window the service retains
-        // ([`max_lookback_days`]): a start further back than that is a parameter that
-        // is not valid, rather than a window silently shortened to what is held.
-        if requested_start < now - max_lookback_days() * SECONDS_PER_DAY {
-            return Err(invalid_parameter(start_time_too_old_message()));
+        let requested_start = input.start_time.map(|at| at.secs());
+        // "The default is 90 days before the time of request" — a default the SERVICE
+        // chooses, so it chooses one this `Period` serves: no further back than the
+        // period's own cutoff.
+        let start = requested_start.unwrap_or_else(|| {
+            (now - DEFAULT_LOOKBACK_DAYS * SECONDS_PER_DAY).max(now - retention)
+        });
+        // A window whose start is not strictly before its end spans no instant, which is
+        // refused rather than answered with an empty series.
+        if start >= requested_end {
+            return Err(invalid_parameter(START_NOT_BEFORE_END_MESSAGE.to_string()));
         }
-        if requested_start > requested_end {
-            return Err(invalid_parameter(format!(
-                "StartTime ({requested_start}) must not be later than EndTime \
-                 ({requested_end}), in seconds since the epoch."
-            )));
+        if let Some(requested_start) = requested_start {
+            // Insights metric data is queryable only over the window the service retains
+            // ([`max_lookback_days`]): a start further back than that is a parameter that
+            // is not valid, rather than a window silently shortened to what is held.
+            if requested_start < now - max_lookback_days() * SECONDS_PER_DAY {
+                return Err(invalid_parameter(start_time_too_old_message()));
+            }
+            // "Each cutoff is inclusive": data points of THIS period exist only back to
+            // this period's own cutoff, so a window reaching further back asks for a
+            // granularity the service did not hold then — which is refused, naming the
+            // period and the remedy, rather than served at a start the caller did not ask
+            // for.
+            if requested_start < now - retention {
+                return Err(invalid_parameter(period_unavailable_message(
+                    requested_period,
+                )));
+            }
         }
         // No data point exists after the time of request — which is why that is
         // `EndTime`'s own default — so a window extended past it ends there. Both
         // bounds are clamped to what the service can hold, so the number of periods
         // the window spans is the service's to bound and not the caller's.
         let end = requested_end.min(now);
-        // "Each cutoff is inclusive": a data point of this period exists only back to
-        // the cutoff, so a window reaching further back simply starts at it.
-        let start = requested_start.max(now - retention);
-
-        // A token this service issued names the epoch second of the data point the
-        // next page resumes at, which is always on the period grid; anything else
-        // never came from here.
-        let resume = match input.next_token.as_deref() {
-            None => None,
-            Some(token) => Some(
-                token
-                    .parse::<i64>()
-                    .ok()
-                    .filter(|at| at.rem_euclid(period) == 0)
-                    .ok_or_else(|| invalid_parameter(unreadable_next_token_message(token)))?,
-            ),
-        };
 
         // "The maximum number of data points to return" — the page size, which the
         // model already bounds to 1..21600.
@@ -538,6 +622,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
 
+        // Which walk a token of this request continues: the SERIES it names — the source,
+        // the event, the Insights type, the error code that keys the error-rate series and
+        // the trail it was resolved on — and the granularity its data points sit on
+        // ([`series_token`]).
+        let walk = series_token::walk(
+            requested_period,
+            &input.event_source,
+            &input.event_name,
+            &input.insight_type,
+            error_code.as_deref(),
+            trail_arn.as_deref(),
+        );
+        // A token this service issued names the epoch second the next page resumes at and
+        // the walk it resumes; anything else never came from here, and a token of ANOTHER
+        // walk continues no page of this one.
+        let resume = match input.next_token.as_deref() {
+            None => None,
+            Some(token) => {
+                let (resume_at, issued_for) = series_token::decode(token)
+                    .ok_or_else(|| invalid_parameter(unreadable_next_token_message(token)))?;
+                if issued_for != walk {
+                    return Err(invalid_parameter(NEXT_TOKEN_NOT_VALID_MESSAGE.to_string()));
+                }
+                Some(resume_at)
+            }
+        };
+
         // What this series measured, by the epoch second of the period it was
         // measured in.
         //
@@ -574,7 +685,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 if timestamps.len() == max_results {
                     // One data point past a full page: report where to resume rather
                     // than carrying it.
-                    next_token = Some(at.to_string());
+                    next_token = Some(series_token::encode(at, &walk));
                     break;
                 }
                 timestamps.push(::aws_smithy_types::DateTime::from_secs(at));
@@ -591,7 +702,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     continue;
                 }
                 if timestamps.len() == max_results {
-                    next_token = Some(at.to_string());
+                    next_token = Some(series_token::encode(*at, &walk));
                     break;
                 }
                 timestamps.push(::aws_smithy_types::DateTime::from_secs(*at));

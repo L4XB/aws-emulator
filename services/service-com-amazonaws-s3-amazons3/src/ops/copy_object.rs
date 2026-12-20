@@ -475,17 +475,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyObject<Eng> {
 
         // The CUSTOMER-PROVIDED key this copy presents for the SOURCE object, read off the
         // three `x-amz-copy-source-` members that carry it through the one rule every call of
-        // this service reads such a key by ([`crate::state::requested_customer_key`]): "the
+        // this service reads such a key by ([`crate::state::presented_customer_key`]): "the
         // encryption key provided in this header must be the same one that was used when the
-        // source object was created" (`CopyObjectRequest$CopySourceSSECustomerKey`), so the key
-        // itself is judged here — any of the three members that does not hold is a value S3
-        // cannot use, refused before anything is read or written — and WHETHER it is the
-        // source's own below, once that object has been read.
-        let copy_source_key = crate::state::requested_customer_key(
+        // source object was created" (`CopyObjectRequest$CopySourceSSECustomerKey`), so the
+        // FORM of those members is judged here — a member that carries something S3 cannot use
+        // at all is refused before anything is read or written — and what they are against the
+        // SOURCE below, once that object has been read: whether they apply to it at all, the
+        // integrity check of the digest, and whether the key is the source's own.
+        let copy_source_key = crate::state::presented_customer_key(
             input.copy_source_sse_customer_algorithm.as_deref(),
             input.copy_source_sse_customer_key.as_deref(),
             input.copy_source_sse_customer_key_md5.as_deref(),
-            None,
+            crate::state::ManagedEncryptionAsk::default(),
         )
         .map_err(crate::scaffolded::Scaffolded::customer_key)?;
 
@@ -776,11 +777,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyObject<Eng> {
         // the destination bucket is RESOLVED, deliberately and as `PutObject` orders its own:
         // the members are unusable whatever bucket they address, so a malformed key is refused
         // for the key rather than for the bucket it named.
+        // The members that QUALIFY an SSE-KMS write — the encryption context and the S3 Bucket
+        // Key — are judged BEFORE the key the request supplies itself, through the one place
+        // that precedence lives
+        // ([`crate::service::object_write::kms_qualifier_member_refusal`]): neither names an
+        // encryption method of its own, so a request carrying one without
+        // `x-amz-server-side-encryption: aws:kms` is answered about the header it is MISSING
+        // whatever else it carried (recorded response), where the KMS KEY, which does name such
+        // a method, is answered with this copy's other encryption asks below.
+        if let Some(refusal) = crate::service::object_write::kms_qualifier_member_refusal(
+            input.server_side_encryption.as_deref(),
+            input.ssekms_encryption_context.as_deref(),
+            input.bucket_key_enabled,
+        ) {
+            return Err(refusal);
+        }
+
         let customer_key = crate::state::requested_customer_key(
             input.sse_customer_algorithm.as_deref(),
             input.sse_customer_key.as_deref(),
             input.sse_customer_key_md5.as_deref(),
-            input.server_side_encryption.as_deref(),
+            crate::state::ManagedEncryptionAsk {
+                algorithm: input.server_side_encryption.as_deref(),
+                kms_key_id: input.ssekms_key_id.as_deref(),
+            },
         )
         .map_err(crate::scaffolded::Scaffolded::customer_key)?;
 
@@ -810,7 +830,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyObject<Eng> {
         // the three names something only SSE-KMS has, so one beside another algorithm, or
         // beside none at all, is a parameter that is not valid for this request. The sentence
         // such a write earns is decided where every write that binds these members decides it
-        // ([`crate::service::object_write::kms_only_member_refusal`]), so this copy and a
+        // ([`crate::service::object_write::kms_only_member_refusal`], which the two qualifying
+        // members of such a copy have already been judged by above), so this copy and a
         // `PutObject` of the same headers are refused identically.
         if let Some(refusal) = crate::service::object_write::kms_only_member_refusal(&requested) {
             return Err(refusal);
@@ -1251,18 +1272,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyObject<Eng> {
         // A copy READS the source object's bytes, so a source stored under a CUSTOMER-PROVIDED
         // key is read with the key the `x-amz-copy-source-` members present: "the encryption
         // key provided in this header must be the same one that was used when the source object
-        // was created" (`CopyObjectRequest$CopySourceSSECustomerKey`). The decision is the
-        // digest the source object recorded against the digest of the key this request carried
-        // — the one comparison every read of such an object is decided by
-        // ([`crate::state::sse_customer::copy_source_refusal`], which words the key that is not
-        // the source's as the COPY's parameters not matching the ones the source was stored
-        // under). Judged BEFORE the destination is written, so a copy that cannot read its
-        // source leaves no object at the destination key.
-        if let Some(refusal) = crate::state::sse_customer::copy_source_refusal(
+        // was created" (`CopyObjectRequest$CopySourceSSECustomerKey`). Judged through the one
+        // rule every call presenting such a key for a stored object is judged by
+        // ([`crate::state::checked_against`], which words the key that is not the source's as
+        // the COPY's parameters not matching the ones the source was stored under): whether
+        // these parameters apply to this source at all, then the integrity check of the digest
+        // they carry, then the digest the source object recorded against the digest of the key
+        // this request carried. Judged BEFORE the destination is written, so a copy that cannot
+        // read its source leaves no object at the destination key.
+        if let Err(refusal) = crate::state::checked_against(
             &source_object.encryption,
-            copy_source_key.as_ref(),
+            copy_source_key,
+            crate::state::KeyUse::CopySource,
         ) {
-            return Err(crate::scaffolded::Scaffolded::customer_key_read(refusal));
+            return Err(crate::scaffolded::Scaffolded::customer_key_refusal(refusal));
         }
 
         // A copy READS the source object's bytes, so an SSE-KMS source is read through the

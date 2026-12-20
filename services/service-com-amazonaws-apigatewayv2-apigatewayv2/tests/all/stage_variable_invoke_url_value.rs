@@ -3,21 +3,23 @@
 //! A stage variable may carry the host-and-path portion of the invoke URL this service
 //! ANNOUNCES for a stage.
 //!
-//! RULE: a stage variable's value has to match `[A-Za-z0-9-._~:/?#&=,]+`
-//! (`Stage$StageVariables`, "the values must match [A-Za-z0-9-._~:/?#&=,]+"), and every
-//! invoke URL this service announces for a stage of an api is built from characters that
-//! pattern admits — the `ApiEndpoint` it reports, plus the stage name for a NAMED stage,
+//! RULE: a stage variable's value is the opaque string its shape makes it — the value of
+//! `StageVariablesMap` targets `StringWithLengthBetween0And2048`, which carries neither a
+//! `@pattern` nor a `@length` trait, so the character set the member's documentation lists
+//! (`Stage$StageVariables`, "the values must match [A-Za-z0-9-._~:/?#&=,]+") is no constraint
+//! a write is refused against. Every invoke URL this service announces for a stage of an api
+//! is such a value — the `ApiEndpoint` it reports, plus the stage name for a NAMED stage,
 //! since the reserved `$default` stage is the one that serves the api's root and is reached
-//! with no stage segment at all. Interpolating such a URL into a stage variable is therefore
-//! always accepted. That is the documented HTTP-proxy use case: a stage variable holding the
-//! backend host and path that an `HTTP_PROXY` `IntegrationUri` is assembled from per stage.
+//! with no stage segment at all — and so is a value carrying the `$` sigil that set leaves
+//! out. That is the documented HTTP-proxy use case: a stage variable holding the backend host
+//! and path that an `HTTP_PROXY` `IntegrationUri` is assembled from per stage.
 //!
 //! The two halves of the rule are asserted together, so neither the announced URL nor the
-//! validator can drift out of the other's reach: the value every row sends is READ OFF the
+//! writer can drift out of the other's reach: the value every row sends is READ OFF the
 //! api this test just created rather than written out here, and the stage it creates round
-//! trips through `GetStage`. The second test pins the pattern's far edge on the one
-//! character that decides the rule — `$`, which the pattern does not admit and which is
-//! therefore what no announced invoke URL may put in a path a client interpolates.
+//! trips through `GetStage`. The second test pins the far edge of the documented set on the
+//! one character that decided the rule — `$`, which the set leaves out and which the service
+//! stores all the same.
 //!
 //! The rows span what the rule generalises over: the api's `ProtocolType` (`HTTP` and
 //! `WEBSOCKET`, whose announced endpoints carry different schemes), the stage the URL is
@@ -28,7 +30,7 @@
 use serde_json::{json, Value};
 use service_com_amazonaws_apigatewayv2_apigatewayv2::state::DEFAULT_STAGE_NAME;
 
-use crate::api_lifecycle::{as_str, call, emulator, error_code};
+use crate::api_lifecycle::{as_str, call, emulator};
 
 /// One row: the api to create and the stage the variable's URL is built for.
 struct Row {
@@ -184,7 +186,7 @@ async fn a_stage_variable_may_carry_an_announced_invoke_url_host_and_path() {
 }
 
 #[tokio::test]
-async fn a_value_carrying_a_character_the_pattern_excludes_is_refused() {
+async fn a_value_carrying_a_character_the_documented_set_leaves_out_is_stored() {
     let emulator = emulator();
 
     let (status, api) = call(
@@ -201,10 +203,10 @@ async fn a_value_carrying_a_character_the_pattern_excludes_is_refused() {
     let api_id = as_str(&api, "apiId");
     let authority = host_and_path(&as_str(&api, "apiEndpoint")).to_string();
 
-    // `$` is the one character the issue's hypothesis turned on, and the pattern
-    // `[A-Za-z0-9-._~:/?#&=,]+` does not admit it — wherever in the value it sits. A
-    // service that appended the reserved stage name to an announced invoke URL would be
-    // handing clients a value of exactly this shape.
+    // `$` is the one character the issue's hypothesis turned on: the set
+    // `[A-Za-z0-9-._~:/?#&=,]` the member's documentation lists leaves it out, and the value's
+    // shape states no pattern, so a value carrying it — wherever in the value it sits — is
+    // stored and reported back as it came.
     for (position, (case, value)) in [
         (
             "the reserved stage name appended to the announced invoke URL",
@@ -219,24 +221,40 @@ async fn a_value_carrying_a_character_the_pattern_excludes_is_refused() {
     .into_iter()
     .enumerate()
     {
+        let stage_name = format!("excluded{position}");
         let (status, body) = call(
             &emulator,
             "POST",
             &format!("/v2/apis/{api_id}/stages"),
             Some(json!({
-                "stageName": format!("excluded{position}"),
+                "stageName": stage_name,
                 "stageVariables": { "backendUrl": value },
             })),
         )
         .await;
         assert_eq!(
-            status, 400,
-            "case {case:?} ({value}): expected 400 from CreateStage, got {status} {body}"
+            status, 201,
+            "case {case:?} ({value}): expected 201 from CreateStage, got {status} {body}"
+        );
+
+        // The round trip: the reader reports the value the create persisted, character for
+        // character.
+        let (status, read) = call(
+            &emulator,
+            "GET",
+            &format!("/v2/apis/{api_id}/stages/{stage_name}"),
+            None,
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?} ({value}): expected 200 from GetStage, got {status} {read}"
         );
         assert_eq!(
-            error_code(&body),
-            "BadRequestException",
-            "case {case:?} ({value}): expected BadRequestException, got {body}"
+            read.get("stageVariables")
+                .and_then(|variables| variables.get("backendUrl")),
+            Some(&json!(value)),
+            "case {case:?}: expected GetStage to report the stored value, got {read}"
         );
     }
 }

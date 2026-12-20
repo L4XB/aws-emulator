@@ -73,21 +73,21 @@ const ADMITTED_BODY: &str = r#"{"pong":true}"#;
 
 /// The body a call an explicit `Deny` of the returned document matched is refused with,
 /// written out in full rather than taken from the implementation's constants, so the BYTES a
-/// client reads are pinned.
-const EXPLICIT_DENY_BODY: &str = r#"{"Message":"User is not authorized to access this resource with an explicit deny in an identity-based policy"}"#;
+/// client reads are pinned — the document and the one LF the endpoint terminates it with.
+const EXPLICIT_DENY_BODY: &str = "{\"Message\":\"User is not authorized to access this resource with an explicit deny in an identity-based policy\"}\n";
 
 /// The body a call NO statement of the returned document allows is refused with: the same
 /// opening sentence closed by the clause naming the action nothing granted, which is what
 /// tells this outcome from the one above.
-const NO_MATCHING_ALLOW_BODY: &str = r#"{"Message":"User is not authorized to access this resource because no identity-based policy allows the execute-api:Invoke action"}"#;
+const NO_MATCHING_ALLOW_BODY: &str = "{\"Message\":\"User is not authorized to access this resource because no identity-based policy allows the execute-api:Invoke action\"}\n";
 
 /// The body a call whose `TOKEN` authorizer raised the documented refusal earns.
-const UNAUTHORIZED_BODY: &str = r#"{"message":"Unauthorized"}"#;
+const UNAUTHORIZED_BODY: &str = "{\"message\":\"Unauthorized\"}\n";
 
 /// The body a call whose authorizer produced no decision at all earns: the gateway sets no
 /// error message for that class, so its response type's default template renders the quoted
 /// value of nothing.
-const NO_DECISION_BODY: &str = r#"{"message":null}"#;
+const NO_DECISION_BODY: &str = "{\"message\":null}\n";
 
 /// CloudWatch's `X-Amz-Target` prefix and its signing name (`sigv4Name: monitoring`), which is
 /// what routes a read of the series to it.

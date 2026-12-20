@@ -370,10 +370,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 "ContentHandlingStrategy",
                 input.content_handling_strategy.is_some(),
             ),
-            crate::state::ProtocolRestrictedMember::websocket_only(
-                "PassthroughBehavior",
-                input.passthrough_behavior.is_some(),
-            ),
+            // `PassthroughBehavior` is NOT gated: "Supported only for WebSocket APIs"
+            // (`CreateIntegration$PassthroughBehavior`) names the apis the setting has
+            // behaviour for, and API Gateway answers a create that configures it on an api of
+            // another protocol 201 — the value configures nothing there and no reader of the
+            // integration reports the member (`crate::state::passthrough_behavior_for`), so a
+            // refusal here would reject a request the service serves.
             crate::state::ProtocolRestrictedMember::websocket_only(
                 "RequestTemplates",
                 input
@@ -602,11 +604,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // to the integration backend without transformation"
             // (`Integration$PassthroughBehavior`) is what an integration that mapped no
             // content type does, so the service applies it; the member is supported only
-            // for WebSocket APIs, so only such an api's integration carries one (see
-            // `crate::state::default_passthrough_behavior`).
-            passthrough_behavior: input.passthrough_behavior.or_else(|| {
-                crate::state::default_passthrough_behavior(&protocol_type).map(str::to_string)
-            }),
+            // for WebSocket APIs, so only such an api's integration carries one — a value a
+            // request names for an api of another protocol configures nothing and is reported
+            // by nobody (see `crate::state::passthrough_behavior_for`).
+            passthrough_behavior: crate::state::passthrough_behavior_for(
+                &protocol_type,
+                input.passthrough_behavior,
+            ),
             // "For all other integrations, 1.0 is the only supported value"
             // (`Integration$PayloadFormatVersion`): where the request named no version,
             // the one the integration is served under is the one every type supports, so

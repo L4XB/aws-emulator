@@ -35,8 +35,9 @@ use crate::state::DirectiveUse;
 /// The ONE wording of that refusal, so every way a field is refused words it alike — the
 /// authorization in front of the API, this module's mode directives, the Cognito group guard
 /// and a resolver's own `util.unauthorized`. The sentence names the field being refused and
-/// the type that DECLARES that field, which is the type a request carries for the field being
-/// resolved (`super::execution`).
+/// ONE type beside it, which the caller that refuses states: the type that DECLARES the field
+/// for every refusal this module takes, and for a resolver's own refusal whichever type the
+/// execution states for it (`super::execution`).
 pub const UNAUTHORIZED_FIELD_ERROR_TYPE: &str = "Unauthorized";
 
 #[must_use]

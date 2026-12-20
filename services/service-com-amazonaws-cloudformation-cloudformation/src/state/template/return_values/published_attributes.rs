@@ -654,6 +654,18 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
         crate::state::provisioner::arc_region_switch_plans::ARC_REGION_SWITCH_PLAN => {
             crate::state::provisioner::arc_region_switch_plans::PLAN_ATTRIBUTES
         }
+        // An AWS CodeConnections CONNECTION publishes the ARN that service minted for it — the
+        // string its `Ref` returns as well — beside the status it holds the connection in and
+        // the account that owns it; a HOST publishes its own ARN, the id inside that ARN and the
+        // status that service holds the host in. Each is a value only that service can produce,
+        // so each reaches the resource off its own answer
+        // ([`crate::state::provisioner::codeconnections_resources`]).
+        crate::state::provisioner::codeconnections_resources::CODECONNECTIONS_CONNECTION => {
+            crate::state::provisioner::codeconnections_resources::CONNECTION_ATTRIBUTES
+        }
+        crate::state::provisioner::codeconnections_resources::CODECONNECTIONS_HOST => {
+            crate::state::provisioner::codeconnections_resources::HOST_ATTRIBUTES
+        }
         // An AWS Auto Scaling SCALING PLAN publishes the ARN built around the name it was created
         // under — the string its `Ref` returns as well — beside that name and the VERSION that
         // service assigned it, the two members of the `ScalingPlan` record its own read answers

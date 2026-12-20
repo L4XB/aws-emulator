@@ -319,26 +319,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // part written is the same with it and without it.
 
         // The two CUSTOMER-PROVIDED keys this request presents, each read through the one rule
-        // every call of this service reads the three members by
-        // ([`crate::state::requested_customer_key`]): the key the PART is written under —
-        // "this must be the same encryption key specified in the initiate multipart upload
-        // request" (`UploadPartCopyRequest$SSECustomerKey`) — and the key the SOURCE object was
-        // stored under, which "must be the same one that was used when the source object was
-        // created" (`UploadPartCopyRequest$CopySourceSSECustomerKey`). Both are judged for
-        // THEMSELVES here and against what the upload and the source recorded below, once
-        // those have been read.
+        // every call of this service reads the three members by: the key the PART is written
+        // under — "this must be the same encryption key specified in the initiate multipart
+        // upload request" (`UploadPartCopyRequest$SSECustomerKey`), judged whole here
+        // ([`crate::state::requested_customer_key`]) — and the key the SOURCE object was stored
+        // under, which "must be the same one that was used when the source object was created"
+        // (`UploadPartCopyRequest$CopySourceSSECustomerKey`) and whose members' FORM is judged
+        // here ([`crate::state::presented_customer_key`]) and the rest against that object
+        // below, once it has been read.
         let presented_key = crate::state::requested_customer_key(
             input.sse_customer_algorithm.as_deref(),
             input.sse_customer_key.as_deref(),
             input.sse_customer_key_md5.as_deref(),
-            None,
+            crate::state::ManagedEncryptionAsk::default(),
         )
         .map_err(crate::scaffolded::Scaffolded::customer_key)?;
-        let source_key = crate::state::requested_customer_key(
+        let source_key = crate::state::presented_customer_key(
             input.copy_source_sse_customer_algorithm.as_deref(),
             input.copy_source_sse_customer_key.as_deref(),
             input.copy_source_sse_customer_key_md5.as_deref(),
-            None,
+            crate::state::ManagedEncryptionAsk::default(),
         )
         .map_err(crate::scaffolded::Scaffolded::customer_key)?;
 
@@ -478,11 +478,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A part of an upload initiated under a customer-provided key must present that key,
         // and a part of an upload initiated without one must present none — judged through the
         // one rule every part write of this service is judged by
-        // ([`crate::state::sse_customer::part_refusal`]), before any of the source's bytes are
+        // ([`crate::state::customer_key_use_refusal`]), before any of the source's bytes are
         // read, so a part under the wrong key leaves the slot its number addresses as it was.
-        if let Some(refusal) =
-            crate::state::sse_customer::part_refusal(&encryption, presented_key.as_ref())
-        {
+        if let Some(refusal) = crate::state::customer_key_use_refusal(
+            &encryption,
+            presented_key.as_ref(),
+            crate::state::KeyUse::Part,
+        ) {
             return Err(crate::scaffolded::Scaffolded::customer_key_read(refusal));
         }
 
@@ -647,16 +649,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // CUSTOMER-PROVIDED key is read with the key the `x-amz-copy-source-` members present:
         // "the encryption key provided in this header must be the same one that was used when
         // the source object was created"
-        // (`UploadPartCopyRequest$CopySourceSSECustomerKey`). The decision is the digest the
-        // source object recorded against the digest of the key this request carried — the one
-        // comparison every read of such an object is decided by, and the one rule a COPY's
-        // source key is judged by ([`crate::state::sse_customer::copy_source_refusal`]), so a
-        // part copy and a `CopyObject` of the same version are refused alike.
-        if let Some(refusal) = crate::state::sse_customer::copy_source_refusal(
+        // (`UploadPartCopyRequest$CopySourceSSECustomerKey`). Judged through the one rule a
+        // COPY's source key is judged by ([`crate::state::checked_against`]) — whether these
+        // parameters apply to this source at all, the integrity check of the digest they carry,
+        // and the digest the source object recorded against the digest of the key this request
+        // carried — so a part copy and a `CopyObject` of the same version are refused alike.
+        if let Err(refusal) = crate::state::checked_against(
             &source_object.encryption,
-            source_key.as_ref(),
+            source_key,
+            crate::state::KeyUse::CopySource,
         ) {
-            return Err(crate::scaffolded::Scaffolded::customer_key_read(refusal));
+            return Err(crate::scaffolded::Scaffolded::customer_key_refusal(refusal));
         }
 
         // A part copy READS the source object's bytes, so an SSE-KMS source is read through

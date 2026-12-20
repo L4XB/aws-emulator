@@ -3,12 +3,16 @@
 //! @op ListNodes
 //!
 //! Retrieve the list of Nodes of ONE MediaLive Anywhere cluster: the nodes the
-//! node store holds for the `ClusterId` the path names, in the order their ids
-//! were minted, cut into pages of at most `MaxResults` and resumed by the
+//! node store holds for the `ClusterId` the path names — "An array of Nodes that
+//! exist in the Cluster", so a node whose deregistration has completed, and which
+//! the cluster therefore no longer holds, is not among them — in the order their
+//! ids were minted, cut into pages of at most `MaxResults` and resumed by the
 //! `NextToken` the previous page handed out. Every reported node is the
 //! `DescribeNodeSummary` projection `DescribeNode` answers from, so a listed node
-//! and a described one cannot disagree. This is a READ: it stores nothing beyond
-//! the transitions the clock had already made due.
+//! and a described one cannot disagree. A `ClusterId` that resolves to no cluster
+//! resolves to no nodes: this operation models no `NotFoundException`, so it
+//! answers the empty page rather than refusing. This is a READ: it stores nothing
+//! beyond the transitions the clock had already made due.
 //!
 //! ## Shape of an operation
 //!
@@ -151,9 +155,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
         let state = crate::state::service_state(&*self.engine, ctx.parts()).ok_or_else(unavailable)?;
-        // The region the request was signed for, which is the region the ARN in
-        // this operation's refusal names.
-        let region = crate::state::request_region(ctx.parts());
 
         // The page size this listing cuts at is the service's shared page-size
         // rule ([`crate::state::list_page_size`]), whose refusal this operation
@@ -178,16 +179,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         state.settle(::std::time::SystemTime::now());
         let state = &*state;
 
-        // A node lives inside ONE cluster, so a `ClusterId` this store holds no
-        // cluster for names no collection to page through. This operation models
-        // no 404, so the request itself is what cannot be read: the modelled 400,
-        // naming the cluster by the ARN the region and the path label compose.
-        if !state.clusters.contains_key(&input.cluster_id) {
-            return Err(bad_request(&crate::state::cluster_not_found_message(
-                &region,
-                &input.cluster_id,
-            )));
-        }
+        // A `ClusterId` this store holds no cluster for is NOT refused: this
+        // operation models no `NotFoundException` (`smithy_query(query=
+        // "operation", operation="ListNodes")`), unlike the readers of a single
+        // node, so an id that resolves to no cluster resolves to no nodes
+        // either and the walk below simply reports the empty page a caller
+        // enumerating ids it no longer holds can read. The 404 for an
+        // unresolvable cluster id belongs to the operations that model one.
 
         // `NextToken` is the id the next page starts at, and ids sort in mint
         // order in the `BTreeMap`, so resuming is a range scan from that id,
@@ -201,14 +199,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut remaining = state
             .nodes
             .range::<str, _>((first, ::std::ops::Bound::Unbounded))
-            .filter(|(_, node)| node.cluster_id == input.cluster_id);
+            .filter(|(_, node)| node.cluster_id == input.cluster_id)
+            // A listing reports the nodes the CLUSTER HOLDS, and a node stops
+            // being held once its deregistration has COMPLETED
+            // ([`crate::state::ComAmazonawsMedialiveMedialiveState::resources_in_cluster`]
+            // reads a node's terminal `DEREGISTERED` the same way): it has left
+            // the cluster it was registered with, so it is not one of its nodes,
+            // while its record stays readable through the id it was deleted by —
+            // which is what tells a deregistered node apart from one nothing
+            // created, and what lets a sweep that lists and deletes terminate.
+            // A node still `DEREGISTERING` is on its way out and is reported.
+            .filter(|(_, node)| !node.is_deregistered());
 
         // Every node is reported through the ONE projection `DescribeNode` answers
-        // from, so a listed summary cannot drift from the described node. A node
-        // whose delete has been accepted is still REPORTED, in the state the
-        // deregistration left it: the record stays in the account rather than
-        // vanishing. The projection is resolved BEFORE the page budget is spent,
-        // so the page carries `page_size` nodes whenever that many are left.
+        // from, so a listed summary cannot drift from the described node. The
+        // projection is resolved BEFORE the page budget is spent, so the page
+        // carries `page_size` nodes whenever that many are left.
         let nodes: Vec<DescribeNodeSummary> = remaining
             .by_ref()
             .filter_map(|(id, _)| state.node_description(&input.cluster_id, id))

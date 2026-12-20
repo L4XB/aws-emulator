@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! End-to-end HTTP tests for two facts about a refused VPC link `Name` that the sibling
-//! [`super::vpc_link_name_refusal_wording`] does not read: what the length window COUNTS, and
-//! what the collection reader reports after the refusal.
+//! End-to-end HTTP tests for two facts about a VPC link `Name` that the sibling
+//! [`super::vpc_link_name_refusal_wording`] does not read: what a STORED name keeps, and
+//! what the collection reader reports after a refusal.
 //!
 //! Every test drives the real `restJson1` request path — `MultiServiceRouter::dispatch` over a
 //! signed `http::Request` — so what is asserted is the wire behaviour a client sees, not a
@@ -10,11 +10,11 @@
 //!
 //! The rules these cases assert:
 //!
-//! * **The documented window is a string LENGTH, so a multi-byte character counts once**:
-//!   `Name` targets `StringWithLengthBetween1And128`, documented as "A string with a length
-//!   between [1-128]", so a name of 128 characters is accepted however many bytes it encodes
-//!   to, and one of 129 characters is refused with this service's member/length-window
-//!   sentence naming 129 — the count of characters, not of bytes.
+//! * **A name is stored character for character, whatever it encodes to and however long it
+//!   is**: `Name` targets `StringWithLengthBetween1And128`, documented as "A string with a
+//!   length between [1-128]" and carrying no `@length` trait, so the window is documentation
+//!   and a name at it, and one past it, are both stored and reported back — characters, not
+//!   bytes, being what the sentence talks about at all.
 //! * **A refused write is invisible to `GetVpcLinks`**: the collection reader computes its
 //!   answer from the links the account holds, so after a refusal it reports exactly what it
 //!   reported before it, link for link and member for member, while an accepted create adds
@@ -22,8 +22,7 @@
 //!
 //! The rows vary what the rules generalise over: the script and the bytes-per-character of the
 //! name (ASCII, two-byte, three-byte and four-byte characters), its length at and one past the
-//! published maximum, which writer carries it, and which refusal class the collection is read
-//! after.
+//! documented maximum, and which writer carries it.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -33,7 +32,7 @@ use service_com_amazonaws_apigatewayv2_apigatewayv2::state::{
 };
 
 use crate::api_lifecycle::{as_str, call, emulator};
-use crate::vpc_link_name_refusal_wording::{assert_bad_request, length_window_message};
+use crate::vpc_link_name_refusal_wording::assert_bad_request;
 
 /// The VPC-links collection URI (`CreateVpcLink`'s and `GetVpcLinks`' modelled
 /// `/v2/vpclinks`); one link hangs off it as `{VPC_LINKS}/{id}`, the URI `GetVpcLink` and
@@ -128,10 +127,11 @@ async fn listing(emulator: &MultiServiceRouter, case: &str) -> Vec<Value> {
     links
 }
 
-/// RULE: the documented window counts characters, so a name of 128 characters is accepted
-/// whatever it encodes to and one of 129 is refused with the window sentence naming 129.
+/// RULE: a name is STORED character for character at whatever length it carries — the window
+/// the shape documents is no constraint — so each script's name is reported back as it was
+/// sent, at the documented maximum and past it alike.
 #[tokio::test]
-async fn the_documented_window_counts_characters_and_not_bytes() {
+async fn a_stored_name_is_the_one_sent_whatever_it_encodes_to() {
     let emulator = emulator();
 
     for row in names() {
@@ -144,16 +144,6 @@ async fn the_documented_window_counts_characters_and_not_bytes() {
         );
         let create = json!({ "name": name, "subnetIds": ["subnet-0a1b2c3d"] });
         let (status, body) = call(&emulator, "POST", VPC_LINKS, Some(create)).await;
-
-        if row.characters > MAX_VPC_LINK_NAME_LEN {
-            assert_bad_request(
-                &format!("CreateVpcLink, {case}"),
-                status,
-                &body,
-                &length_window_message("Name", row.characters),
-            );
-            continue;
-        }
 
         assert_eq!(
             status, 201,
@@ -175,7 +165,7 @@ async fn the_documented_window_counts_characters_and_not_bytes() {
         );
 
         // The patch that renames a link reads the member off the same shape, so the same
-        // length is accepted there and the one past the maximum is refused there.
+        // name is stored there and so is one a character longer.
         let (status, patched) = call(&emulator, "PATCH", &uri, Some(json!({ "name": name }))).await;
         assert_eq!(
             status, 200,
@@ -183,18 +173,23 @@ async fn the_documented_window_counts_characters_and_not_bytes() {
         );
         let past_the_window: String =
             std::iter::repeat_n(row.character, row.characters + 1).collect();
-        let (status, refused) = call(
+        let (status, renamed) = call(
             &emulator,
             "PATCH",
             &uri,
             Some(json!({ "name": past_the_window })),
         )
         .await;
-        assert_bad_request(
-            &format!("UpdateVpcLink one character past the maximum, {case}"),
-            status,
-            &refused,
-            &length_window_message("Name", row.characters + 1),
+        assert_eq!(
+            status, 200,
+            "case \"UpdateVpcLink one character past the maximum, {case}\": expected 200, got \
+             {status} {renamed}"
+        );
+        assert_eq!(
+            as_str(&renamed, "name"),
+            past_the_window,
+            "case \"UpdateVpcLink one character past the maximum, {case}\": expected the Name \
+             the request carried, got {renamed}"
         );
     }
 }
@@ -225,11 +220,10 @@ async fn a_refused_write_is_invisible_to_the_collection_reader() {
     );
     let uri = format!("{VPC_LINKS}/{}", as_str(&created, "vpcLinkId"));
 
-    let over_long = "n".repeat(MAX_VPC_LINK_NAME_LEN + 1);
-    let window = length_window_message("Name", MAX_VPC_LINK_NAME_LEN + 1);
-    // The rows differ in the refusal class, in which writer is refused, and in whether the
-    // request addresses a link the account holds.
-    let refusals: [(&str, &str, &str, Value, &str); 4] = [
+    // The rows differ in which writer is refused and in whether the request addresses a link
+    // the account holds; the refusal class is the one a VPC link name has, a name carrying
+    // nothing.
+    let refusals: [(&str, &str, &str, Value, &str); 2] = [
         (
             "a create whose name carries nothing",
             "POST",
@@ -238,25 +232,11 @@ async fn a_refused_write_is_invisible_to_the_collection_reader() {
             VPC_LINK_NAME_NULL_OR_EMPTY_MESSAGE,
         ),
         (
-            "a create whose name is one character past the maximum",
-            "POST",
-            VPC_LINKS,
-            json!({ "name": over_long, "subnetIds": ["subnet-0a1b2c3d"] }),
-            &window,
-        ),
-        (
             "a patch whose name carries nothing",
             "PATCH",
             &uri,
             json!({ "name": "" }),
             VPC_LINK_NAME_NULL_OR_EMPTY_MESSAGE,
-        ),
-        (
-            "a patch whose name is one character past the maximum",
-            "PATCH",
-            &uri,
-            json!({ "name": over_long }),
-            &window,
         ),
     ];
 

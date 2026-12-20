@@ -1216,7 +1216,9 @@ async fn a_profile_job_create_that_cannot_mint_the_job_stores_nothing() {
     );
     assert_eq!(
         orphan.error_message(),
-        "Dataset absent-ds wasn't found.",
+        // This create states the dataset sentence without its terminating period; see
+        // `tests/all/create_profile_job_missing_dataset_wording.rs`.
+        "Dataset absent-ds wasn't found",
         "case \"profile job over an absent dataset\": unexpected message, got {:?}",
         orphan.body
     );

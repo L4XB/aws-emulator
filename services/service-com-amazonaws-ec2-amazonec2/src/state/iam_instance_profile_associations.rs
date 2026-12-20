@@ -34,6 +34,12 @@
 //!   "associating | associated | disassociating"), so a fully disassociated profile is
 //!   reported as no association rather than as a terminal row.
 //!
+//! A disassociation is not something only `DisassociateIamInstanceProfile` asks for: an
+//! association binds an instance to a profile, so it ends whenever the instance it names
+//! ends. The termination writer retires it through that same seam
+//! ([`ComAmazonawsEc2Amazonec2State::retire_iam_instance_profile_association_over`]), so a
+//! terminated instance's association set empties instead of reporting `associated` forever.
+//!
 //! Replacing the profile an instance runs as is neither of those moves: the association
 //! named is swapped for a new one over the same instance
 //! ([`ComAmazonawsEc2Amazonec2State::replace_iam_instance_profile_association`]), so the old
@@ -312,6 +318,36 @@ impl ComAmazonawsEc2Amazonec2State {
         self.iam_instance_profile_association_due_at
             .insert(association_id.to_string(), due_instant(TRANSITION_DELAY));
         Some(association)
+    }
+
+    /// Start taking away the association the instance `instance_id` holds, because the
+    /// instance itself has ended, and answer it as a report of it will read — `None` for an
+    /// instance that holds no association.
+    ///
+    /// An association binds an instance to a profile, so its life cannot outlast the
+    /// instance's: once the instance is on its way out there is nothing left for the
+    /// association to bind, and EC2 reports NO association for it rather than a terminal row
+    /// (`DescribeIamInstanceProfileAssociationsRequest$Filters` documents the selectable
+    /// `state` values as only "associating | associated | disassociating"). The retirement
+    /// goes through the one end-of-life seam
+    /// ([`Self::start_iam_instance_profile_disassociation`]) rather than deleting the record
+    /// here, so an association ended by a lifecycle event and one ended by an explicit
+    /// `DisassociateIamInstanceProfile` are reported identically: `disassociating` for one
+    /// [`TRANSITION_DELAY`], then gone.
+    ///
+    /// Called from the ONE writer of a termination
+    /// ([`Self::begin_instance_termination_for`]), on the arm that MOVES the instance, so
+    /// every path that ends an instance retires its association and the instance report and
+    /// the association report cannot disagree about a terminated instance.
+    pub fn retire_iam_instance_profile_association_over(
+        &mut self,
+        instance_id: &str,
+    ) -> Option<IamInstanceProfileAssociation> {
+        let association_id = self
+            .iam_instance_profile_association_by_instance
+            .get(instance_id)?
+            .clone();
+        self.start_iam_instance_profile_disassociation(&association_id)
     }
 
     /// Remove the association `association_id` and answer it as it was last reported, or

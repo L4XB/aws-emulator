@@ -706,9 +706,18 @@ async fn a_definition_this_service_cannot_import_is_refused_and_persists_nothing
             json!({ "openapi": "3.0.1", "paths": {} }).to_string(),
         ),
         (
-            "an info.title past the modelled 128 characters",
+            "a security requirement whose scope is past the size this reader holds one to",
             "",
-            json!({ "openapi": "3.0.1", "info": { "title": "t".repeat(129) } }).to_string(),
+            json!({
+                "openapi": "3.0.1",
+                "info": { "title": "huge-scope" },
+                // The reader COPIES the document's own requirement onto every route it
+                // secures, so the size of one scope is a factor it bounds ("a thousand" is
+                // `MAX_SECURITY_REQUIREMENT_CHARS`; one more than it is refused).
+                "security": [{ "jwt": ["s".repeat(1025)] }],
+                "paths": { "/pets": { "get": {} } }
+            })
+            .to_string(),
         ),
         (
             "a path that does not start with '/'",

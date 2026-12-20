@@ -278,6 +278,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let resolved_capacity = crate::state::resolve_target_resource(&*self.engine, &key.target)
             .ok()
             .flatten();
+        // And the resolutions that service is COLLECTING the resource's metrics at, which is
+        // what says whether a high-resolution predefined metric can be tracked on it
+        // ([`crate::state::high_resolution_metrics`]). Read here for the same reason, before
+        // this service's store is locked.
+        let collected_resolutions =
+            crate::state::high_resolution_metrics::collected_resolutions(
+                &*self.engine,
+                &key.target,
+            );
 
         let mut state = state.lock();
 
@@ -373,6 +382,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // already be steering the same metric.
         if let Some(config) = target_tracking_config.as_ref() {
             check_tracked_metric(&input.scalable_dimension, config)?;
+            // A high-resolution metric is only evaluable where the owning service is collecting
+            // it that finely, so a policy over one is refused until it is
+            // ([`crate::state::high_resolution_metrics`]) — and nothing of it is stored, since
+            // the refusal happens before the record below.
+            if let Some(message) = crate::state::high_resolution_metrics::high_resolution_refusal(
+                collected_resolutions.as_ref(),
+                config,
+            ) {
+                return Err(validation(message));
+            }
             // "You can have one or more target tracking scaling policies" — but not two
             // tracking ONE metric: they would compute contradictory capacity from the same
             // signal, and the alarms of the second would duplicate the first's.

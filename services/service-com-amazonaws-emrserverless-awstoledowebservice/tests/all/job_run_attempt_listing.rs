@@ -19,9 +19,9 @@
 //!    any application, so the attempts listing refuses it as CLIENT INPUT — HTTP 400 on
 //!    the modelled `ValidationException`, whose message is the fixed lead `Invalid ID: `
 //!    followed by the identifier exactly as the request's URI label carried it — before
-//!    anything is resolved. An id OF that form naming no run of an existing application
-//!    stays the job run's own not-found refusal (HTTP 404), and the application's stays
-//!    reserved for an `applicationId` naming no application. The rows differ along the
+//!    anything is resolved. An id OF that form naming no run is the job run's own not-found
+//!    refusal (HTTP 404), and so is a route whose `applicationId` names no application,
+//!    because the route's two labels name ONE run together. The rows differ along the
 //!    identifier's width — including both sides of the one width this service's ids have
 //!    and the modelled `@length` bounds 1 and 64 — and along its characters.
 
@@ -51,9 +51,6 @@ const ID_WIDTH: usize = 16;
 /// What a `ResourceNotFoundException` says when the job-run id names no run of an existing
 /// application. Source: the recorded refusal of a job-run read.
 const JOB_RUN_NOT_FOUND: &str = "Job Run with given ID doesn't exist";
-
-/// The same, for an application id that names no application.
-const APPLICATION_NOT_FOUND: &str = "Application does not exist";
 
 /// The fixed lead of the refusal of an identifier that is not of this service's id form,
 /// followed by the identifier the request carried.
@@ -398,8 +395,9 @@ async fn an_attempts_listing_refuses_an_identifier_that_is_not_an_id_of_this_ser
             answer.body
         );
 
-        // The application's own not-found refusal stays reserved for an application id
-        // that names no application, with a job-run id of this service's form.
+        // A job-run route names one run through BOTH its labels, so an `applicationId`
+        // that names no application is the job run's own refusal too — with a job-run id
+        // of this service's form, which is what the id's form check admits this far.
         let unknown_application = list_job_run_attempts(&router, id, &job_run_id, "").await;
         assert_eq!(
             unknown_application.status, 404,
@@ -408,8 +406,8 @@ async fn an_attempts_listing_refuses_an_identifier_that_is_not_an_id_of_this_ser
         );
         assert_eq!(
             unknown_application.at("/message"),
-            json!(APPLICATION_NOT_FOUND),
-            "case {id:?} as the application: the refusal states the application class, got {:?}",
+            json!(JOB_RUN_NOT_FOUND),
+            "case {id:?} as the application: the refusal states the job-run class, got {:?}",
             unknown_application.body
         );
     }

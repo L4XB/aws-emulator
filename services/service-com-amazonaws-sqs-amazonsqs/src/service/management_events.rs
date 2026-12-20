@@ -142,7 +142,7 @@ impl<Eng: Send + Sync + 'static> AuditedService for SqsAudit<Eng> {
         &[]
     }
 
-    // `stopped_at_authorization` is the shared recorder's default: NONE. This service
+    // `stopped_before_dispatch` is the shared recorder's default: NONE. This service
     // decides a queue's resource policy and a caller's identity policies while SERVING the
     // call — the queue is resolved first, and the refusal is answered by the operation
     // itself (`crate::state::authorization`) — so every refusal it answers belongs to a

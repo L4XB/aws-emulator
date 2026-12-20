@@ -18,14 +18,15 @@
 //!   has reached `AVAILABLE` is still `AVAILABLE` after being renamed.
 //! * **A link is patched only through the id it was minted with**: an id no stored link
 //!   carries is 404 `NotFoundException` and writes nothing.
-//! * **A name outside the documented bound is refused 400 `BadRequestException` and
-//!   persists nothing**: `Name` targets `StringWithLengthBetween1And128`, documented as
-//!   "A string with a length between [1-128]" and carrying no `@length` trait, so 0 and
-//!   129 characters are both refused — on the create that mints a link as on the patch
-//!   that renames it.
+//! * **A name is held to the rule its documented window states**: `Name` targets
+//!   `StringWithLengthBetween1And128`, documented as "A string with a length between [1-128]"
+//!   and carrying no `@length` trait, so the window is documentation — a name is stored at the
+//!   documented bounds and past the maximum alike, while a request leaving the member with no
+//!   value is refused 400 `BadRequestException` and persists nothing, on the create that mints
+//!   a link as on the patch that renames it.
 //!
 //! The rows vary what the rules generalise over: whether the patch carries the name at
-//! all, the name's length at and past each published bound, its script, whether it repeats
+//! all, the name's length at and past the documented bounds, its script, whether it repeats
 //! the value already stored, and how many subnets, security groups and tags the patched
 //! link holds. The recorded VPC-link lifecycle that filed the issue — create, read, rename
 //! — is ONE row of the first table.
@@ -392,9 +393,9 @@ async fn a_link_is_patched_only_through_the_id_it_was_minted_with() {
 }
 
 #[tokio::test]
-async fn a_name_outside_the_documented_bound_is_refused_and_persists_nothing() {
+async fn a_name_is_held_to_the_rule_its_documented_window_states() {
     let (emulator, engine) = emulator_with_store();
-    let case = "a patch whose Name is outside the documented bound";
+    let case = "a patch rewriting the Name of a link";
 
     let vpc_link_id = create_link(
         &emulator,
@@ -405,13 +406,23 @@ async fn a_name_outside_the_documented_bound_is_refused_and_persists_nothing() {
     let uri = format!("{VPC_LINKS}/{vpc_link_id}");
 
     // `Name` targets `StringWithLengthBetween1And128`, documented as "A string with a
-    // length between [1-128]", so each published bound is accepted and the length either
-    // side of it is not.
-    let rows: [(&str, String, u16); 4] = [
-        ("an empty name, one below the minimum", String::new(), 400),
+    // length between [1-128]" and carrying no `@length` trait, so the window is
+    // documentation: a name is stored at the documented bounds and past the maximum alike,
+    // and what is refused is a request leaving the member with no value.
+    let rows: [(&str, String, u16); 5] = [
+        ("an empty name, which carries no value", String::new(), 400),
         ("a name at the minimum", "n".to_string(), 200),
-        ("a name at the maximum", "n".repeat(128), 200),
-        ("a name one character past the maximum", "n".repeat(129), 400),
+        ("a name at the documented maximum", "n".repeat(128), 200),
+        (
+            "a name one character past the documented maximum",
+            "n".repeat(129),
+            200,
+        ),
+        (
+            "a name far past the documented maximum",
+            "n".repeat(512),
+            200,
+        ),
     ];
 
     for (label, name, expected) in rows.clone() {

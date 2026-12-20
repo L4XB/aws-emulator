@@ -1148,6 +1148,27 @@ fn rendered_key_schema(elements: &[KeySchemaElement]) -> String {
     crate::state::echoed_clause_value(&rendered).into_owned()
 }
 
+/// Hold every attribute name one key schema declares to the bound the storage layer states
+/// for it ([`crate::state::key_schema_attribute_name_refusal`]).
+///
+/// Asked of a table's own primary key and of every secondary index's key schema, since the
+/// rule is the NAME's: a key attribute's name is bounded in UTF-8 bytes as well as in the
+/// characters the model declares, and only the character bound is one the validating walk can
+/// report — so a declaration inside that bound still reaches a handler carrying a name the
+/// storage layer would not hold.
+fn check_key_schema_attribute_names(
+    key_schema: &[KeySchemaElement],
+) -> Result<(), crate::state::RequestError> {
+    for element in key_schema {
+        if let Some(message) =
+            crate::state::key_schema_attribute_name_refusal(&element.attribute_name)
+        {
+            return Err(crate::state::RequestError::Validation(message));
+        }
+    }
+    Ok(())
+}
+
 /// The table's key schema, refused unless it is one `HASH` attribute optionally
 /// followed by one `RANGE` attribute, each defined in `AttributeDefinitions` as a
 /// scalar type — "The attributes in KeySchema must also be defined in the
@@ -1171,6 +1192,9 @@ pub fn validated_key_schema(
         ));
     }
     let definitions = declared.attribute_definitions.to_vec();
+    // The attribute names the schema declares, held to the bound the walk over the model
+    // cannot state ([`check_key_schema_attribute_names`]).
+    check_key_schema_attribute_names(&key_schema)?;
     if key_schema.len() > crate::state::MAX_TABLE_KEY_ELEMENTS {
         // The LIST itself is what broke a bound here — a primary key may carry one
         // partition key and at most one sort key, so a longer list is outside the length
@@ -1493,6 +1517,9 @@ pub(crate) fn validated_indexes(
             // Defined WITH the table, so there is no table data to read and the member
             // "does not appear in the DescribeTable output" (the `Backfilling` doc).
             backfill: crate::state::IndexBackfill::WithTable,
+            // The index comes into being with the table, so its credit is what has accrued
+            // since ([`crate::state::CapacityBudget::accrued_since`]).
+            read_budget: crate::state::CapacityBudget::accrued_since(now),
         });
     }
     Ok(indexes)
@@ -1821,6 +1848,9 @@ pub(crate) fn validated_index_key_schema(
              attribute"
         )));
     }
+    // As for a table's own key schema: the names an index keys on are held to the bound the
+    // storage layer states for them ([`check_key_schema_attribute_names`]).
+    check_key_schema_attribute_names(key_schema)?;
     // HOW MANY elements claim each role, before WHICH position claims which — for the kind
     // of index that admits SEVERAL keys of a role. Such a schema with more of a role than
     // its kind admits has broken that role's COUNT rather than put one element out of

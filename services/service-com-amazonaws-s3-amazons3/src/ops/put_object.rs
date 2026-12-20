@@ -730,17 +730,37 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutObject<Eng> {
             }
         }
 
+        // The members that QUALIFY an SSE-KMS write — the encryption context and the S3 Bucket
+        // Key — are judged BEFORE the key the request supplies itself, through the one place
+        // that precedence lives
+        // ([`crate::service::object_write::kms_qualifier_member_refusal`]): neither names an
+        // encryption method of its own, so a request carrying one without
+        // `x-amz-server-side-encryption: aws:kms` is answered about the header it is MISSING
+        // whatever else it carried (recorded response), where the KMS KEY, which does name such
+        // a method, is answered with this write's other encryption asks below.
+        if let Some(refusal) = crate::service::object_write::kms_qualifier_member_refusal(
+            input.server_side_encryption.as_deref(),
+            input.ssekms_encryption_context.as_deref(),
+            input.bucket_key_enabled,
+        ) {
+            return Err(refusal);
+        }
+
         // And the key itself, read off the three members that carry it through the one rule
         // every call of this service reads them by
         // ([`crate::state::requested_customer_key`]): the algorithm S3 serves, a key of the
         // length it takes, and the client's own digest of that key, which is the integrity check
         // the third member exists for. Any of the three that does not hold is a value the
-        // request carried that S3 cannot use, refused before anything is stored.
+        // request carried that S3 cannot use, refused before anything is stored — as is a
+        // request that names S3-managed encryption beside the key it brought.
         let customer_key = crate::state::requested_customer_key(
             input.sse_customer_algorithm.as_deref(),
             input.sse_customer_key.as_deref(),
             input.sse_customer_key_md5.as_deref(),
-            input.server_side_encryption.as_deref(),
+            crate::state::ManagedEncryptionAsk {
+                algorithm: input.server_side_encryption.as_deref(),
+                kms_key_id: input.ssekms_key_id.as_deref(),
+            },
         )
         .map_err(crate::scaffolded::Scaffolded::customer_key)?;
 
@@ -870,16 +890,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutObject<Eng> {
                 ..crate::state::ObjectEncryption::default()
             },
         };
-        // "This parameter is allowed if and only if SSEAlgorithm is set to aws:kms or
-        // aws:kms:dsse" (`ApplyServerSideEncryptionByDefault$KMSMasterKeyID`), and the
-        // encryption context "is stored as object metadata and automatically gets passed
-        // on to Amazon Web Services KMS" (`PutObjectOutput$SSEKMSEncryptionContext`) —
-        // each of the three names something only SSE-KMS has. One of them beside another
-        // algorithm, or beside none at all, is a parameter that is not valid for this
-        // request, which S3 answers with `InvalidArgument` (400); the alternative would be
+        // The encryption context "is stored as object metadata and automatically gets passed
+        // on to Amazon Web Services KMS" (`PutObjectOutput$SSEKMSEncryptionContext`), and an S3
+        // Bucket Key is SSE-KMS's own: each names something only SSE-KMS has, so one of them
+        // beside another algorithm, or beside none at all, is a parameter that is not valid for
+        // this request, which S3 answers with `InvalidArgument` (400); the alternative would be
         // storing a key id the object's encryption does not use. WHICH sentence that refusal
         // carries is decided where every write that binds these members decides it
-        // ([`crate::service::object_write::kms_only_member_refusal`]): a write that named no
+        // ([`crate::service::object_write::kms_only_member_refusal`], which the two qualifying
+        // members of such a write have already been judged by above): a write that named no
         // encryption header at all is told to ADD it, and one that named another algorithm is
         // told the member is only valid with an SSE-KMS one.
         if let Some(refusal) = crate::service::object_write::kms_only_member_refusal(&requested) {

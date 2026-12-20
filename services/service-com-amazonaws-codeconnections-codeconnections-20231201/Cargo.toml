@@ -30,6 +30,9 @@ tracing = { workspace = true }
 hex = { workspace = true }
 # The digest behind a connection's or host's opaque resource id (see `state::resource_id`).
 sha2 = { workspace = true }
+# RFC 3986 URL parser: this service holds a provider endpoint to being a URL, which its
+# published model states only as the name of the shape (see `service::validation`).
+url = "2.5.9"
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

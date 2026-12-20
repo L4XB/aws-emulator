@@ -307,27 +307,25 @@ async fn a_patch_of_a_deployment_the_store_does_not_hold_is_refused() {
         );
     }
 
-    // One character past the upper bound of `StringWithLengthBetween0And1024` is refused...
+    // One character past the upper bound of the window `StringWithLengthBetween0And1024`
+    // DOCUMENTS is stored like any other description: the shape carries no `@length` trait,
+    // so the window is no constraint the patch refuses against...
     let uri = format!("/v2/apis/{api_id}/deployments/{deployment_id}");
+    let past_the_documented_bound = "d".repeat(MAX_DESCRIPTION_LEN + 1);
     let (status, body) = call(
         &emulator,
         "PATCH",
         &uri,
-        Some(json!({ "description": "d".repeat(MAX_DESCRIPTION_LEN + 1) })),
+        Some(json!({ "description": past_the_documented_bound })),
     )
     .await;
     assert_eq!(
-        status, 400,
-        "case {case:?}: expected 400 for a Description past its bound, got {status} {body}"
-    );
-    assert_eq!(
-        error_code(&body),
-        "BadRequestException",
-        "case {case:?}: expected BadRequestException, got {body}"
+        status, DEPLOYMENT_PATCHED,
+        "case {case:?}: expected {DEPLOYMENT_PATCHED} for a Description past the documented \
+         bound, got {status} {body}"
     );
 
-    // ...and a refused patch wrote nothing: the deployment still reports what it was
-    // created with.
+    // ...and what it stored is what the reader reports.
     let (status, fetched) = call(&emulator, "GET", &uri, None).await;
     assert_eq!(
         status, 200,
@@ -335,8 +333,8 @@ async fn a_patch_of_a_deployment_the_store_does_not_hold_is_refused() {
     );
     assert_eq!(
         as_str(&fetched, "description"),
-        "the first cut",
-        "case {case:?}: expected the refused patch to have stored nothing, got {fetched}"
+        past_the_documented_bound,
+        "case {case:?}: expected the patched Description, got {fetched}"
     );
 }
 

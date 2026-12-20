@@ -317,7 +317,7 @@ impl<Eng: Send + Sync + 'static> AuditedService for UserPoolAudit<Eng> {
         SENSITIVE_MEMBERS
     }
 
-    // `stopped_at_authorization` is the shared recorder's default: NO refusal a HANDLER of
+    // `stopped_before_dispatch` is the shared recorder's default: NO refusal a HANDLER of
     // this service answers was decided before dispatch. The one refusal that is — the
     // authorization gate's — never reaches the wrapper at all, and its record is built by
     // [`record_refused_at_authorization`] below with no parameters on it.

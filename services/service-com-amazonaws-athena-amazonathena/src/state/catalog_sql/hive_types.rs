@@ -25,6 +25,12 @@
 //! column's type in the engine's names too, and reads them from here
 //! ([`super::ddl::engine_type_name`]).
 //!
+//! A DDL statement asks a third question of the same text, answered here beside them: whether
+//! a type text names a type HIVE'S DDL GRAMMAR declares a column with ([`names_a_ddl_type`]).
+//! The catalog holds a column's type in Hive's names and a query reports it in Athena's, so
+//! the name that belongs only to the SQL side of a pair — `real` for Hive's `float`,
+//! `varbinary` for its `binary` — is a type a query reads and no type a DDL statement declares.
+//!
 //! What the CATALOG's own readers ask of the same syntax is answered in the catalog's crate
 //! (`glue_state::base_hive_type`, which the type a column is held as is read through —
 //! [`super::data::engine_type`]): that answers which type a declaration NAMES, while this
@@ -35,47 +41,78 @@
 //! so a column every object leaves empty keeps the type the catalog declares for it.
 
 /// The Hive type names a catalog column may declare that carry no parameters, each with
-/// the name Athena's SQL reports for it.
+/// the name Athena's SQL reports for it and whether Hive's own DDL grammar DECLARES a column
+/// with that name ([`names_a_ddl_type`]).
 ///
 /// Source: Athena's "Data types in Amazon Athena" reference, which lists the DDL name
 /// beside the SQL name of every supported type — `int` versus `integer`, `float` versus
 /// `real`, `string` and `binary` as the unbounded character and binary types — together with
 /// Hive's own spellings of the types whose DDL name is written differently again (`double
 /// precision`, and the two interval types, which Hive's metastore writes with underscores).
+/// The DDL column of that same reference is what the third member carries: a type whose SQL
+/// name is the one written here, and whose DDL name is another, is a name the DDL grammar
+/// does not declare a column with, and so is a type only Hive's own list — `boolean`,
+/// `tinyint`, `smallint`, `int`, `bigint`, `float`, `double`, `double precision`,
+/// `decimal`/`numeric`, `char`, `varchar`, `string`, `binary`, `date`, `timestamp` and the
+/// zoned timestamp Hive writes with a local zone — holds.
 ///
 /// The list is the whole set those references give, not the types one query happens to read:
 /// a type text outside it makes its table unreadable ([`names_a_type`]), so a type AWS reads
 /// and this list omitted would be a table refused here and served there.
-const PLAIN_TYPES: &[(&str, &str)] = &[
-    ("boolean", "boolean"),
-    ("tinyint", "tinyint"),
-    ("smallint", "smallint"),
-    ("int", "integer"),
-    ("integer", "integer"),
-    ("bigint", "bigint"),
-    ("float", "real"),
-    ("real", "real"),
-    ("double", "double"),
-    ("double precision", "double"),
-    ("decimal", "decimal"),
-    ("numeric", "decimal"),
-    ("char", "char"),
-    ("varchar", "varchar"),
-    ("string", "varchar"),
-    ("binary", "varbinary"),
-    ("varbinary", "varbinary"),
-    ("json", "json"),
-    ("date", "date"),
-    ("time", "time"),
-    ("time with time zone", "time with time zone"),
-    ("timestamp", "timestamp"),
-    ("timestamp with time zone", "timestamp with time zone"),
-    ("timestamp with local time zone", "timestamp with time zone"),
-    ("interval year to month", "interval year to month"),
-    ("interval_year_month", "interval year to month"),
-    ("interval day to second", "interval day to second"),
-    ("interval_day_time", "interval day to second"),
+const PLAIN_TYPES: &[PlainType] = &[
+    ("boolean", "boolean", DECLARED_IN_DDL),
+    ("tinyint", "tinyint", DECLARED_IN_DDL),
+    ("smallint", "smallint", DECLARED_IN_DDL),
+    ("int", "integer", DECLARED_IN_DDL),
+    ("integer", "integer", DECLARED_IN_DDL),
+    ("bigint", "bigint", DECLARED_IN_DDL),
+    ("float", "real", DECLARED_IN_DDL),
+    ("real", "real", SQL_ONLY),
+    ("double", "double", DECLARED_IN_DDL),
+    ("double precision", "double", DECLARED_IN_DDL),
+    ("decimal", "decimal", DECLARED_IN_DDL),
+    ("numeric", "decimal", DECLARED_IN_DDL),
+    ("char", "char", DECLARED_IN_DDL),
+    ("varchar", "varchar", DECLARED_IN_DDL),
+    ("string", "varchar", DECLARED_IN_DDL),
+    ("binary", "varbinary", DECLARED_IN_DDL),
+    ("varbinary", "varbinary", SQL_ONLY),
+    ("json", "json", SQL_ONLY),
+    ("date", "date", DECLARED_IN_DDL),
+    ("time", "time", SQL_ONLY),
+    ("time with time zone", "time with time zone", SQL_ONLY),
+    ("timestamp", "timestamp", DECLARED_IN_DDL),
+    ("timestamp with time zone", "timestamp with time zone", SQL_ONLY),
+    (
+        "timestamp with local time zone",
+        "timestamp with time zone",
+        DECLARED_IN_DDL,
+    ),
+    (
+        "interval year to month",
+        "interval year to month",
+        SQL_ONLY,
+    ),
+    ("interval_year_month", "interval year to month", SQL_ONLY),
+    (
+        "interval day to second",
+        "interval day to second",
+        SQL_ONLY,
+    ),
+    ("interval_day_time", "interval day to second", SQL_ONLY),
 ];
+
+/// One entry of [`PLAIN_TYPES`]: the type text a catalog column may carry, the name Athena's
+/// SQL reports for it, and whether Hive's DDL grammar declares a column with that text.
+type PlainType = (&'static str, &'static str, bool);
+
+/// What the third member of a [`PLAIN_TYPES`] entry says for a name Hive's DDL grammar
+/// declares a column with.
+const DECLARED_IN_DDL: bool = true;
+
+/// What it says for a name only Athena's SQL has: such a text names a type the catalog holds
+/// and a query reads, and no type a Hive DDL statement declares a column with.
+const SQL_ONLY: bool = false;
 
 /// The Hive type names that take a parenthesised parameter list of DECIMAL DIGITS: the
 /// fixed-point type's precision and scale, and the bounded character types' length.
@@ -114,7 +151,31 @@ const MAX_NESTING: usize = 8;
 /// own right. Anything else names none, including the empty text.
 #[must_use]
 pub fn names_a_type(declared: &str) -> bool {
-    reads(declared, 0).is_some()
+    reads(declared, 0, Vocabulary::Catalog).is_some()
+}
+
+/// Whether `declared` names a type HIVE'S DDL GRAMMAR declares a column with: the vocabulary
+/// an Athena DDL statement (`CREATE EXTERNAL TABLE`, `ALTER TABLE … ADD`/`REPLACE COLUMNS`)
+/// writes a column's type in.
+///
+/// A NARROWER set than [`names_a_type`], and narrower in one way: the catalog holds a column's
+/// type as text and a query reads every spelling of a type Athena has a name for, while a DDL
+/// statement declares one in Hive's own names alone — so the name that belongs only to
+/// Athena's SQL, for a type whose DDL name is another ([`PLAIN_TYPES`]), declares nothing.
+/// The restriction holds at every level of a declaration, so a collection or record type
+/// whose ELEMENT is written in that vocabulary declares nothing either.
+#[must_use]
+pub fn names_a_ddl_type(declared: &str) -> bool {
+    reads(declared, 0, Vocabulary::HiveDdl).is_some()
+}
+
+/// WHICH vocabulary a type text is read in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Vocabulary {
+    /// Every type name the catalog may hold and a query reads ([`names_a_type`]).
+    Catalog,
+    /// The names Hive's DDL grammar declares a column with ([`names_a_ddl_type`]).
+    HiveDdl,
 }
 
 /// The type name Athena's SQL reports for a column the catalog declares as `declared`, or
@@ -125,7 +186,7 @@ pub fn names_a_type(declared: &str) -> bool {
 /// this reader does not render.
 #[must_use]
 pub fn reported_type(declared: &str) -> Option<String> {
-    match reads(declared, 0)? {
+    match reads(declared, 0, Vocabulary::Catalog)? {
         Read::Plain(reported) => Some(reported.to_string()),
         // The parameters go back where a declaration writes them: after the FIRST word of
         // the type's name, so a type whose name carries words after its parameters reads
@@ -147,7 +208,7 @@ pub fn reported_type(declared: &str) -> Option<String> {
 /// (see [`super::nested_values`]).
 #[must_use]
 pub fn is_nested(declared: &str) -> bool {
-    matches!(reads(declared, 0), Some(Read::Elements))
+    matches!(reads(declared, 0, Vocabulary::Catalog), Some(Read::Elements))
 }
 
 /// The name Athena's SQL reports for a value of a column declared as an ARRAY, or `None` for
@@ -191,8 +252,9 @@ enum Read<'t> {
     Elements,
 }
 
-/// Read one type text, `depth` levels inside the declaration it is an element of.
-fn reads(declared: &str, depth: usize) -> Option<Read<'static>> {
+/// Read one type text, `depth` levels inside the declaration it is an element of, in the
+/// vocabulary `vocabulary` names.
+fn reads(declared: &str, depth: usize, vocabulary: Vocabulary) -> Option<Read<'static>> {
     if depth > MAX_NESTING {
         return None;
     }
@@ -209,7 +271,7 @@ fn reads(declared: &str, depth: usize) -> Option<Read<'static>> {
     if let Some((head, rest)) = text.split_once('<') {
         let head = head.trim();
         let elements = rest.strip_suffix('>')?;
-        if !ELEMENT_TYPES.contains(&head) || !reads_elements(elements, depth) {
+        if !ELEMENT_TYPES.contains(&head) || !reads_elements(elements, depth, vocabulary) {
             return None;
         }
         return Some(Read::Elements);
@@ -223,21 +285,25 @@ fn reads(declared: &str, depth: usize) -> Option<Read<'static>> {
             tail => format!("{} {tail}", head.trim()),
         };
         let sizes = parameters.trim().to_string();
-        let reported = reported_name(&named)?;
+        let reported = reported_name(&named, vocabulary)?;
         if !SIZED_TYPES.contains(&named.as_str()) || !names_sizes(&sizes) {
             return None;
         }
         return Some(Read::Sized { reported, sizes });
     }
-    Some(Read::Plain(reported_name(&text)?))
+    Some(Read::Plain(reported_name(&text, vocabulary)?))
 }
 
-/// The name Athena's SQL reports for the plain Hive type name `head`.
-fn reported_name(head: &str) -> Option<&'static str> {
+/// The name Athena's SQL reports for the plain type name `head`, or `None` when `head` names
+/// no type of the vocabulary `vocabulary` asks for.
+fn reported_name(head: &str, vocabulary: Vocabulary) -> Option<&'static str> {
     PLAIN_TYPES
         .iter()
-        .find(|(hive, _)| *hive == head)
-        .map(|(_, reported)| *reported)
+        .find(|(hive, _, _)| *hive == head)
+        .filter(|(_, _, declared_in_ddl)| {
+            vocabulary == Vocabulary::Catalog || *declared_in_ddl
+        })
+        .map(|(_, reported, _)| *reported)
 }
 
 /// Whether every element of an angle-bracketed list reads as a type.
@@ -245,7 +311,7 @@ fn reported_name(head: &str) -> Option<&'static str> {
 /// The list is split at its TOP-LEVEL commas, so a nested collection's own elements stay
 /// with it, and a record's entry carries its field name in front of the type — which is
 /// taken off before the type is read.
-fn reads_elements(elements: &str, depth: usize) -> bool {
+fn reads_elements(elements: &str, depth: usize, vocabulary: Vocabulary) -> bool {
     let elements = elements.trim();
     if elements.is_empty() {
         return false;
@@ -253,7 +319,7 @@ fn reads_elements(elements: &str, depth: usize) -> bool {
     top_level_terms(elements).is_some_and(|terms| {
         terms
             .iter()
-            .all(|term| reads(element_type(term), depth + 1).is_some())
+            .all(|term| reads(element_type(term), depth + 1, vocabulary).is_some())
     })
 }
 
@@ -552,6 +618,80 @@ mod tests {
                 actual, *expected,
                 "case {case:?}: expected names_a_type={expected} for {declared:?}, got {actual}"
             );
+        }
+    }
+
+    /// RULE: Hive's DDL grammar declares a column with a type written in HIVE's own names, so
+    /// a text that names a type only Athena's SQL has a name for declares no column — while
+    /// every type text the DDL grammar takes is a type the catalog reads back.
+    ///
+    /// The rows span what the rule generalises over: the DDL spelling and the SQL spelling of
+    /// each pair whose two names differ, the names that are the same in both, the
+    /// parameterised forms, the collection and record forms (whose ELEMENTS are written in the
+    /// same vocabulary), the case and spacing a statement may write, and text that names no
+    /// type at all. The entries the reported issue never cited — `varbinary`, `json`, the
+    /// zoned time types and `array<real>` — are rows of their own.
+    #[test]
+    fn a_hive_ddl_declaration_names_a_type_in_hives_own_names() {
+        // (the type text a declaration carries, whether Hive's DDL grammar declares it)
+        let cases: Vec<(&str, bool)> = vec![
+            ("boolean", true),
+            ("tinyint", true),
+            ("smallint", true),
+            ("int", true),
+            ("bigint", true),
+            ("float", true),
+            ("double", true),
+            ("double precision", true),
+            ("decimal", true),
+            ("decimal(10,2)", true),
+            ("char(1)", true),
+            ("varchar(20)", true),
+            ("string", true),
+            ("binary", true),
+            ("date", true),
+            ("timestamp", true),
+            ("timestamp with local time zone", true),
+            ("array<string>", true),
+            ("map<string,int>", true),
+            ("struct<id:int,label:string>", true),
+            ("uniontype<int,string>", true),
+            // The statement's own case and spacing.
+            ("FLOAT", true),
+            ("  Double  Precision ", true),
+            // The names only Athena's SQL has, each for a type whose DDL name is another.
+            ("real", false),
+            ("REAL", false),
+            ("varbinary", false),
+            // The SQL types Hive's DDL has no name for at all.
+            ("json", false),
+            ("time", false),
+            ("time with time zone", false),
+            ("timestamp with time zone", false),
+            ("interval year to month", false),
+            ("interval_day_time", false),
+            // An element written in that vocabulary declares nothing either, at any depth.
+            ("array<real>", false),
+            ("struct<id:int,rate:real>", false),
+            ("map<string,array<varbinary>>", false),
+            // And text that names no type at all.
+            ("notatype", false),
+            ("", false),
+            ("bigint(10)", false),
+        ];
+        for (declared, expected) in &cases {
+            let actual = names_a_ddl_type(declared);
+            assert_eq!(
+                actual, *expected,
+                "case {declared:?}: expected names_a_ddl_type={expected}, got {actual}"
+            );
+            if *expected {
+                assert!(
+                    names_a_type(declared),
+                    "case {declared:?}: a type the DDL grammar declares must be one the \
+                     catalog reads back"
+                );
+            }
         }
     }
 }

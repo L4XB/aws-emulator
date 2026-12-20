@@ -91,31 +91,34 @@
 //!
 //! A route addresses its resource by the identifier its path carries, and an identifier
 //! outside the modelled format of the member that names it is one no resource of the family
-//! can be addressed by. For MOST of this endpoint's families that is reported as what it is:
+//! can be addressed by. For SOME of this endpoint's families that is reported as what it is:
 //! the member's own constraint clause, the modelled `ValidationException` at 400, stated ahead
 //! of the access decision — a client that cannot tell a malformed request from a missing grant
-//! grants itself permissions it already holds and never sees the identifier it got wrong. Two
-//! families order the two stages the other way round
+//! grants itself permissions it already holds and never sees the identifier it got wrong. The
+//! other families order the two stages the other way round
 //! ([`ACCESS_DECISION_PRECEDES_CONSTRAINTS_FAMILIES`]), and for those the call names no
 //! resource of this account, which is the one request the account's own standing exemption
 //! below does not reach — it stands in for the grants the account has over its own resources,
 //! and the call addresses none of them. The decision is then taken on what this gate can READ:
 //! a principal whose readable documents allow the action reaches the operation, and one no
 //! readable statement allows falls to IAM's own default deny and is refused
-//! `AccessDeniedException` at 403, in the wording that family states a denial in, with no
-//! report about the member at all. Every other caller is decided exactly as it is for any other
+//! `AccessDeniedException` at 403 — and because the decision named no resource of the account,
+//! that refusal closes at the ACTION, with neither a resource clause nor a report about the
+//! member ([`Addressed::refused`]). Every other caller is decided exactly as it is for any other
 //! request, including a principal carrying a grant this emulator cannot read.
 //!
 //! Both orders are the recorded answer of this endpoint, family by family: a read of a runtime
 //! whose `agentRuntimeId` carries no identifier any runtime can have is answered 403 and not
 //! the member's constraint clause for the caller this emulator publishes — an IAM user ARN
-//! holding no document, which is the position IAM's default deny answers — and a listing of a
+//! holding no document, which is the position IAM's default deny answers — a listing of a
 //! capacity provider's runtime versions is answered the same way for an identifier no provider
-//! of the account has, while the same caller's read of a configuration bundle, of a policy
-//! engine's summary or of a payment connector under an identifier the member cannot admit is
-//! answered the member's constraint clause instead. A caller no readable statement allows is
-//! refused 403 either way: the order only decides what the callers IAM does not refuse are
-//! told. A request whose addressing identifier IS inside its member's format is judged as every
+//! of the account has, and so are a browser read, a browser profile read, a code interpreter
+//! read and every gateway-addressed call (a read, a delete, a rule create, a rate-limit batch),
+//! while the same caller's read of a configuration bundle, of a policy engine's summary or of a
+//! payment connector under an identifier the member cannot admit is answered the member's
+//! constraint clause instead. A caller no readable statement allows is refused 403 either way:
+//! the order only decides what the callers IAM does not refuse are told. A request whose
+//! addressing identifier IS inside its member's format is judged as every
 //! other request is and, when it gets through, reaches the operation's own verdicts — where a
 //! member of the request that breaks a modelled constraint is the modelled
 //! `ValidationException`, and a well-formed identifier that names nothing is the modelled
@@ -131,10 +134,12 @@
 //! the route's own, so the sentence names it and the rule, which is the recorded refusal of a
 //! listing and of a create of this endpoint; a member's is named the same way, except for the
 //! families whose own recorded refusal closes at the action
-//! ([`ACTION_ONLY_REFUSAL_FAMILIES`], [`not_authorized`]). A request whose resource this
-//! layer did not name states the principal, the action and the rule and no resource clause:
-//! the decision was not taken on a resource, so there is none to name — which is how AWS
-//! words the refusal of a call it judges over every resource.
+//! ([`ACTION_ONLY_REFUSAL_FAMILIES`], [`not_authorized`]) and for a call that NAMES no resource
+//! of its family at all, which closes at the action for the same reason a request judged over
+//! every resource states no resource clause: the decision was taken on no resource, so there is
+//! none to name. A request whose resource this layer did not name states the principal, the
+//! action and the rule and no resource clause — which is how AWS words the refusal of a call it
+//! judges over every resource.
 //!
 //! ## The callers the decision cannot refuse
 //!
@@ -203,10 +208,12 @@ const EVERY_RESOURCE: &str = ANY_RESOURCE_OF_THE_FAMILY;
 /// This endpoint fronts several AgentCore backends, one per resource family, and they do not
 /// word a refusal alike — the same split this service's validation wording is keyed by
 /// ([`super::validation`]). The recorded refusal of a runtime read carries neither clause,
-/// while the recorded refusal of a gateway's delete — and of every family-wide call — states
-/// the resource and the rule, which is the tree's shared sentence
-/// ([`iam::not_authorized_by_identity_policy`]). A family not listed here keeps that shared
-/// sentence.
+/// while the recorded refusal of a gateway's delete under an identifier a gateway CAN carry —
+/// and of every family-wide call — states the resource and the rule, which is the tree's shared
+/// sentence ([`iam::not_authorized_by_identity_policy`]). A family not listed here keeps that
+/// shared sentence for every call that names a resource of it; a call that names NONE closes at
+/// the action whatever its family, because the decision was taken on no resource
+/// ([`Addressed::refused`]).
 const ACTION_ONLY_REFUSAL_FAMILIES: &[&str] = &["runtimes"];
 
 /// The resource families whose backend takes the access decision AHEAD of the constraint check
@@ -216,16 +223,31 @@ const ACTION_ONLY_REFUSAL_FAMILIES: &[&str] = &["runtimes"];
 ///
 /// This endpoint fronts several AgentCore backends, one per resource family, and they do not
 /// order the two stages alike — the same split this service's validation wording is keyed by
-/// ([`super::validation`]). The recorded refusals of the two families listed here answer such a
+/// ([`super::validation`]). The recorded refusals of the families listed here answer such a
 /// call `AccessDeniedException` for a principal IAM's own evaluation does not grant, naming no
-/// member at all: a runtime read whose `agentRuntimeId` carries no minted suffix, and a listing
+/// member at all: a runtime read whose `agentRuntimeId` carries no minted suffix, a listing
 /// of a capacity provider's runtime versions whose `capacityProviderId` is outside the
-/// published grammar. Every OTHER family's recorded refusal of the same kind of call is the
-/// modelled `ValidationException` naming that member and its constraint — a configuration
-/// bundle read and its version reads and listing, a policy engine's summary, update and policy
-/// summary, a dataset's example update, and a payment connector read — so for them the
-/// constraint check precedes the decision and a family not listed here keeps that order.
-const ACCESS_DECISION_PRECEDES_CONSTRAINTS_FAMILIES: &[&str] = &["runtimes", "capacity-providers"];
+/// published grammar, a browser read, a browser profile read and a code interpreter read whose
+/// identifier is outside its own grammar, and every gateway-addressed call under a
+/// `gatewayIdentifier` outside that member's grammar — its read, its delete, a rule create and a
+/// rate-limit batch alike, which is why the whole family is listed rather than those routes. Two
+/// of them are the model's own reading as well: `GetBrowser` and `GetCodeInterpreter` declare no
+/// `ValidationException` at all (`smithy_query(query="operation",
+/// operation="GetBrowser,GetCodeInterpreter")`), so a refusal naming the member is not among the
+/// answers those operations model. Every OTHER family's recorded refusal of the same kind of
+/// call is the modelled `ValidationException` naming that member and its constraint — a
+/// configuration bundle read and its version reads and listing, a policy engine's summary,
+/// update and policy summary, a dataset's example update, and a payment connector read — so for
+/// them the constraint check precedes the decision and a family not listed here keeps that
+/// order.
+const ACCESS_DECISION_PRECEDES_CONSTRAINTS_FAMILIES: &[&str] = &[
+    "runtimes",
+    "capacity-providers",
+    "browsers",
+    "browser-profiles",
+    "code-interpreters",
+    "gateways",
+];
 
 /// The IAM action `operation` is performed under: `bedrock-agentcore:<OperationName>`.
 #[must_use]
@@ -306,7 +328,7 @@ pub fn refusal<Eng: Send + Sync + 'static>(
     violations: &[Violation],
 ) -> Option<Refused> {
     let judged = judged(ctx, input_schema, violations).unwrap_or(Judged {
-        addressed: Addressed::EveryResource,
+        addressed: Addressed::EveryResource { states_rule: true },
         names_a_resource: true,
     });
     let caller = caller(engine, ctx);
@@ -494,11 +516,18 @@ fn judged(
         && outside_the_modelled_format(label, violations));
     // A family this layer names no ARN type for is judged on its action alone, over every
     // resource, by the reading below — carrying the same answer about the identifier.
+    //
+    // The SENTENCE closes at the action for a call that names no resource of its family: the
+    // decision was taken on no resource of this account, so the refusal states none, exactly
+    // as a request judged over every resource states no resource clause
+    // ([`Addressed::refused`]).
     let addressed = member_arn(label, &carried, &region).map_or(
-        Addressed::EveryResource,
+        Addressed::EveryResource {
+            states_rule: names_a_resource,
+        },
         |arn| Addressed::Member {
             arn,
-            states_resource: !ACTION_ONLY_REFUSAL_FAMILIES.contains(&family),
+            states_resource: names_a_resource && !ACTION_ONLY_REFUSAL_FAMILIES.contains(&family),
         },
     );
     Some(Judged {
@@ -646,14 +675,20 @@ enum Addressed {
     Member {
         arn: String,
         /// Whether the family's own refusal goes on to state that resource and the rule
-        /// that withheld the grant ([`ACTION_ONLY_REFUSAL_FAMILIES`]).
+        /// that withheld the grant ([`ACTION_ONLY_REFUSAL_FAMILIES`]) — cleared as well for a
+        /// call that names no resource of the family, whose decision was taken on no resource.
         states_resource: bool,
     },
     /// A resource family's WHOLE collection, named by the route the request came in on.
     Collection(String),
     /// A request whose own resource ARN this layer did not name, judged over every resource
     /// on the action alone (see the module docs).
-    EveryResource,
+    EveryResource {
+        /// Whether the refusal goes on to state which of IAM's rules withheld the grant:
+        /// cleared for a call that names no resource of its family, whose refusal closes at
+        /// the action ([`Addressed::refused`]).
+        states_rule: bool,
+    },
 }
 
 /// What this request's authorization decision is taken against, and what that decision rests
@@ -688,7 +723,7 @@ impl Addressed {
     fn arn(&self) -> &str {
         match self {
             Self::Member { arn, .. } | Self::Collection(arn) => arn,
-            Self::EveryResource => EVERY_RESOURCE,
+            Self::EveryResource { .. } => EVERY_RESOURCE,
         }
     }
 
@@ -696,14 +731,14 @@ impl Addressed {
     fn scope(&self) -> Scope {
         match self {
             Self::Member { .. } | Self::Collection(_) => Scope::Resource,
-            Self::EveryResource => Scope::EveryResource,
+            Self::EveryResource { .. } => Scope::EveryResource,
         }
     }
 
     /// The sentence a refusal of this request states: the principal that signed and the
     /// action it asked for, and — for every resource but a member of a family whose own
-    /// backend closes at the action — the resource and `withheld`, the rule that withheld
-    /// the grant.
+    /// backend closes at the action, and but a call that names no resource of its family —
+    /// the resource and `withheld`, the rule that withheld the grant.
     ///
     /// A request judged over every resource names no resource, since the decision was not
     /// taken on one, and goes on to state the rule.
@@ -712,8 +747,9 @@ impl Addressed {
             Self::Member {
                 states_resource: false,
                 ..
-            } => not_authorized(principal, action),
-            Self::EveryResource => {
+            }
+            | Self::EveryResource { states_rule: false } => not_authorized(principal, action),
+            Self::EveryResource { .. } => {
                 format!("{} {withheld}", not_authorized(principal, action))
             }
             Self::Member { arn, .. } | Self::Collection(arn) => {
@@ -1116,7 +1152,8 @@ mod tests {
             "case \"a runtime member's refusal\": got {member:?}"
         );
         // Every other family's backend states the resource and the rule for a member too,
-        // which is the recorded refusal of a gateway's delete.
+        // which is the recorded refusal of a gateway's delete under an identifier a gateway
+        // can carry.
         let gateway = crate::state::gateway_arn("us-east-1", "probe-abcdefghij");
         let named = Addressed::Member {
             arn: gateway.clone(),
@@ -1255,13 +1292,16 @@ mod tests {
 
     /// RULE: a refusal of a request whose resource this layer did not name states the
     /// principal, the action and the rule that withheld the grant, and names no resource —
-    /// the decision was not taken on one.
+    /// the decision was not taken on one. A request that names no resource of its FAMILY
+    /// closes at the action instead, for the same reason stated one step further: there was
+    /// no resource to decide over at all.
     #[test]
     fn the_refusal_of_an_unnamed_resource_names_the_action_and_the_rule() {
         let principal = "arn:aws:sts::000000000000:assumed-role/reader/session-1";
         let action = action_for("ListBrowsers");
         let withheld = iam::no_identity_policy_allows(&action);
-        let sentence = Addressed::EveryResource.refused(principal, &action, &withheld);
+        let sentence =
+            Addressed::EveryResource { states_rule: true }.refused(principal, &action, &withheld);
         let expected = format!(
             "User: {principal} is not authorized to perform: {action} because no \
              identity-based policy allows the {action} action"
@@ -1270,5 +1310,28 @@ mod tests {
             sentence, expected,
             "case \"an unnamed resource's refusal\": expected {expected:?}, got {sentence:?}"
         );
+        // (case, the resource the decision was taken against for a call naming no resource of
+        // its family) — both the kind whose ARN this layer builds and the kind it cannot name.
+        let unnameable: [(&str, Addressed); 2] = [
+            (
+                "a family this layer names an ARN type for",
+                Addressed::Member {
+                    arn: crate::state::gateway_arn("us-east-1", "NOT_AN_ID"),
+                    states_resource: false,
+                },
+            ),
+            (
+                "a family this layer names none for",
+                Addressed::EveryResource { states_rule: false },
+            ),
+        ];
+        for (case, addressed) in unnameable {
+            let sentence = addressed.refused(principal, &action, &withheld);
+            let expected = not_authorized(principal, &action);
+            assert_eq!(
+                sentence, expected,
+                "case {case:?}: expected {expected:?}, got {sentence:?}"
+            );
+        }
     }
 }

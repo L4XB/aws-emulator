@@ -183,7 +183,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `Id` is "Unique in the Cluster", so a node id presented under a cluster
         // it does not belong to names no node. A node whose delete has been
         // accepted is still REPORTED here, in the state the deregistration left
-        // it: the record stays in the account rather than vanishing.
+        // it and with the interface bindings that deregistration released: the
+        // record stays in the account rather than vanishing, which is what tells
+        // a deregistered node apart from one nothing created, even though the
+        // cluster's own listing no longer holds it.
         let node = state
             .node_description(&input.cluster_id, &input.node_id)
             .ok_or_else(|| {

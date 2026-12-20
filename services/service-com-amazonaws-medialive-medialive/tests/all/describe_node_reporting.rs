@@ -5,10 +5,10 @@
 //! The rule this suite pins: `DescribeNode` answers the node the store holds for
 //! the `(ClusterId, NodeId)` pair its path names — the one
 //! `DescribeNodeSummary` projection every node writer and `ListNodes` answer
-//! from, whichever operation wrote the node last — and it writes nothing of its
-//! own, so any number of reads leaves the node, the other nodes of its cluster,
-//! the cluster's listing and the id the next `CreateNode` mints exactly as they
-//! were.
+//! from, whichever operation wrote the node last, interface bindings released
+//! once a deregistration has completed — and it writes nothing of its own, so any
+//! number of reads leaves the node, the other nodes of its cluster, the cluster's
+//! listing and the id the next `CreateNode` mints exactly as they were.
 //!
 //! The lifecycle suite beside this one asserts what each WRITER stores; this one
 //! asserts that the READER reports that stored node and only reports it. The
@@ -25,14 +25,13 @@ use serde_json::{json, Value};
 use service_com_amazonaws_medialive_medialive::state::node_state;
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::channel_lifecycle::wait_for_the_clock;
 // The node harness is the lifecycle suite's and the listing walk is the listing
 // suite's, so a describe and a listing here reach the emulator exactly as they
 // do there — and `MEMBERS_BESIDE_STATE` is the one list of the members no
 // writer in either suite is asked to change.
 use crate::node_lifecycle::{
-    cluster, created, delete_node, described, mapping, node_id, state_updated, INTERFACE_MODES,
-    MEMBERS_BESIDE_STATE, ROLES,
+    cluster, created, delete_node, described, described_once_in, mapping, node_id, state_updated,
+    INTERFACE_MODES, MEMBERS_BESIDE_STATE, ROLES,
 };
 use crate::node_listing::{list, summaries};
 use crate::wire::medialive;
@@ -122,11 +121,12 @@ fn node_bodies() -> Vec<(&'static str, Value)> {
 
 /// Rule: `DescribeNode` reports the stored node of the `(ClusterId, NodeId)`
 /// pair its path names, in the state whichever operation wrote it last left it
-/// and with every other member as the create stored it, agreeing member for
-/// member with the summary `ListNodes` reports for the same node; and it is a
-/// READ — repeated describes report the same node, leave the other nodes of the
-/// cluster alone and consume no node id, so the next create mints the id that
-/// was next before them.
+/// and with every other member as the create stored it — bar the interface
+/// bindings a completed deregistration releases — agreeing member for member with
+/// the summary `ListNodes` reports for the same node; and it is a READ —
+/// repeated describes report the same node, leave the other nodes of the cluster
+/// alone and consume no node id, so the next create mints the id that was next
+/// before them.
 #[tokio::test]
 async fn describe_node_reports_the_stored_node_and_writes_nothing() {
     let writers = [
@@ -168,7 +168,16 @@ async fn describe_node_reports_the_stored_node_and_writes_nothing() {
                         "case {case:?}: DeleteNode: expected 202, got {status}: {accepted}"
                     );
                     if settled {
-                        wait_for_the_clock();
+                        // Poll for the transition the clock owes rather than
+                        // waiting a fixed span for it.
+                        described_once_in(
+                            &router,
+                            &case,
+                            &cluster_id,
+                            &id,
+                            node_state::DEREGISTERED,
+                        )
+                        .await;
                     }
                     accepted
                 }
@@ -182,10 +191,25 @@ async fn describe_node_reports_the_stored_node_and_writes_nothing() {
                 writer.expected_state(),
                 first["state"]
             );
-            // Every member but the state is the one the create stored: a write
-            // the caller did not ask for moves nothing else, and the reader
-            // invents nothing.
+            // Every member but the state is the one the create stored, bar the
+            // interface bindings a COMPLETED deregistration releases: a node
+            // that has left its cluster binds none of its logical interfaces to
+            // the hardware any more. Otherwise a write the caller did not ask
+            // for moves nothing else, and the reader invents nothing.
+            let released = matches!(writer, LastWriter::Deregistration { settled: true });
+            if released {
+                assert_eq!(
+                    first["nodeInterfaceMappings"],
+                    json!([]),
+                    "case {case:?}: expected a deregistered node to report released bindings, \
+                     got {:?}",
+                    first["nodeInterfaceMappings"]
+                );
+            }
             for member in MEMBERS_BESIDE_STATE {
+                if released && member == "nodeInterfaceMappings" {
+                    continue;
+                }
                 assert_eq!(
                     first[member], node[member],
                     "case {case:?}: expected {member:?} as the create stored it, got {:?}",
@@ -196,6 +220,9 @@ async fn describe_node_reports_the_stored_node_and_writes_nothing() {
             // same projection of the same record, so they cannot disagree about
             // the members the clock has not moved since.
             for member in MEMBERS_BESIDE_STATE {
+                if released && member == "nodeInterfaceMappings" {
+                    continue;
+                }
                 assert_eq!(
                     first[member], written[member],
                     "case {case:?}: expected the reader to agree with the writer at {member:?}, \
@@ -219,14 +246,26 @@ async fn describe_node_reports_the_stored_node_and_writes_nothing() {
                 "case {case:?}: expected cluster {elsewhere} to report nothing of node {id}"
             );
 
-            // The reader and the listing answer from one projection.
-            let summary = listed(&router, &case, &cluster_id, &id)
-                .await
-                .unwrap_or_else(|| panic!("case {case:?}: ListNodes did not report node {id}"));
-            assert_eq!(
-                summary, first,
-                "case {case:?}: expected the listed summary to equal the described node, got {summary}"
-            );
+            // The reader and the listing answer from one projection — for as
+            // long as the cluster HOLDS the node. A node whose deregistration
+            // has completed has left the collection ([`crate::node_listing`]
+            // spans that rule), while its record stays readable here.
+            let summary = listed(&router, &case, &cluster_id, &id).await;
+            if released {
+                assert_eq!(
+                    summary, None,
+                    "case {case:?}: expected a deregistered node to have left the listing"
+                );
+            } else {
+                let summary = summary.unwrap_or_else(|| {
+                    panic!("case {case:?}: ListNodes did not report node {id}")
+                });
+                assert_eq!(
+                    summary, first,
+                    "case {case:?}: expected the listed summary to equal the described node, \
+                     got {summary}"
+                );
+            }
 
             // Reading is a READ: repeated describes report the same node, and
             // nothing else of the cluster moves.
@@ -244,7 +283,7 @@ async fn describe_node_reports_the_stored_node_and_writes_nothing() {
             );
             assert_eq!(
                 listed(&router, &case, &cluster_id, &id).await.as_ref(),
-                Some(&first),
+                (!released).then_some(&first),
                 "case {case:?}: expected the listing to be unchanged by the reads"
             );
 

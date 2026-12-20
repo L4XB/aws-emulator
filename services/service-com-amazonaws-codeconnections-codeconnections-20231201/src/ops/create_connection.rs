@@ -266,6 +266,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // And the endpoint this call admits is held to the same FORM `CreateHost`'s is: the
+        // member is modelled `Url` and the shape constrains only its length, so the form it
+        // is named for is this service's to enforce — a tenant endpoint that addresses no
+        // host is refused with the 400 `ValidationException` that carries the one sentence
+        // this service answers for a provider endpoint outside it
+        // (`crate::service::validation`).
+        if provider_endpoint
+            .as_deref()
+            .is_some_and(|endpoint| !crate::service::validation::is_provider_endpoint_url(endpoint))
+        {
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::service::validation::PROVIDER_ENDPOINT_NOT_VALID,
+            ));
+        }
+
         // The request-level condition first: a name that is taken makes THIS request
         // invalid, and the caller needs that specific reason even when the store is
         // also at its bound. `Connection.ConnectionName`: "Connection names must be

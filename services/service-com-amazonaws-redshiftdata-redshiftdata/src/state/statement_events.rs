@@ -12,9 +12,10 @@
 //! So a submission that asked for one has the status change it makes when it stops
 //! published onto the account's default event bus ([`DEFAULT_EVENT_BUS`]) under the
 //! `source` this service owns ([`EVENT_SOURCE`]) and the `detail-type` of a
-//! statement's status change ([`DETAIL_TYPE`]), naming the warehouse the statement
-//! ran on in `resources` and carrying the statement's own identity and outcome in
-//! `detail`. A rule on that bus whose `EventPattern` matches then delivers it to
+//! statement's status change ([`DETAIL_TYPE`]), naming the Redshift cluster the
+//! statement ran on in `resources` and carrying the statement's own identity and
+//! outcome in `detail`. A rule on that bus whose `EventPattern` matches then
+//! delivers it to
 //! the rule's targets, so a client driven by the event observes the statement
 //! without ever calling this service again.
 //!
@@ -159,15 +160,16 @@ pub struct StatementEvent {
     pub statement_id: String,
     /// The `StatementName` the submission carried, when it carried one.
     pub statement_name: Option<String>,
-    /// The status the statement stopped at.
+    /// The terminal state the statement stopped at, as the event reports it
+    /// ([`Statement::event_state`]).
     pub state: String,
     /// Why it stopped, for a statement that stopped WITHOUT finishing: the
     /// backend's own reason, exactly as the record reports it.
     pub error: Option<String>,
     /// The IAM principal that submitted the statement ([`submitting_principal`]).
     pub principal: String,
-    /// The ARN of the warehouse the statement ran on, when this service could
-    /// name it — the envelope's `resources` entry.
+    /// The ARN of the Redshift cluster the statement ran on, when this service
+    /// could name it — the envelope's `resources` entry.
     pub resource_arn: Option<String>,
     /// WHEN the statement stopped, which is the instant the event reports.
     pub at: SystemTime,
@@ -183,7 +185,7 @@ impl StatementEvent {
         Self {
             statement_id: statement.id.clone(),
             statement_name: statement.statement_name.clone(),
-            state: statement.status.as_str().to_string(),
+            state: statement.event_state().to_string(),
             error: statement.error(),
             principal: statement.principal.clone(),
             resource_arn: statement.resource_arn.clone(),

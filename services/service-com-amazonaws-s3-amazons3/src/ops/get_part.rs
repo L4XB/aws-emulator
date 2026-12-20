@@ -395,16 +395,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // of the key the caller holds, and this operation binds no member to carry one
         // (`smithy_query(query="operation",operation="GetPart")` binds no `SSECustomer*`),
         // so a part stored under a customer-provided key is one no `GetPart` can be served —
-        // which is exactly what the one rule every read of this service is decided by answers
-        // a read presenting no key for such bytes ([`crate::state::sse_customer::read_refusal`],
+        // which is exactly what the one rule every call presenting such a key is decided by
+        // answers a read presenting none for such bytes ([`crate::state::customer_key_use_refusal`],
         // the seam `GetObject` and `HeadObject` are decided by). Refused rather than answered
         // with the bytes the store happens to hold.
-        if let Some(refusal) = crate::state::sse_customer::read_refusal(&part.encryption, None) {
-            return Err(crate::scaffolded::Scaffolded::unmodeled(
-                refusal.code,
-                refusal.status,
-                refusal.message,
-            ));
+        if let Some(refusal) = crate::state::customer_key_use_refusal(
+            &part.encryption,
+            None,
+            crate::state::KeyUse::Read,
+        ) {
+            return Err(crate::scaffolded::Scaffolded::customer_key_read(refusal));
         }
 
         // The bytes of an SSE-KMS part are readable only THROUGH the KMS key the write

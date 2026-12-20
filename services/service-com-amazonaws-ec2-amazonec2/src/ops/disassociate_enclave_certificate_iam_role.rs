@@ -3,7 +3,8 @@
 //! @op DisassociateEnclaveCertificateIamRole
 //! IMPLEMENTED: removes one IAM role's association with one ACM certificate for ACM for
 //! Nitro Enclaves — the association `AssociateEnclaveCertificateIamRole` wrote and
-//! `GetAssociatedEnclaveCertificateIamRoles` reports — and answers `true`. A value that is
+//! `GetAssociatedEnclaveCertificateIamRoles` reports — together with the certificate bundle
+//! object that association uploaded to Amazon S3, and answers `true`. A value that is
 //! not an ACM certificate ARN and a value that is not an IAM role ARN are each refused with
 //! the code that says which of the two the request got wrong, and write nothing.
 //!
@@ -136,10 +137,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected). Nothing here reads
-        // request metadata: a disassociation is decided by the pair it names and the store.
+        // The engine is reachable from `&self` (constructor-injected). The one thing read off
+        // the request itself is the Region it was signed for, which is where the object store
+        // holding the bundle this call removes is addressed.
         use crate::state;
 
         // "Checks whether you have the required permissions for the action, without actually
@@ -162,20 +164,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let role_arn = state::require_enclave_certificate_role_arn(&input.role_arn)?;
 
         let state_handle = state::require_service_state(&*self.engine)?;
-        let mut store = state_handle.lock();
-        // The clock-owed moves this call must see before it decides, the way every operation
-        // of this crate that touches the store applies them: each was due at its instant
-        // whether or not anybody called.
-        store.materialize_due_transitions();
-
         // The one remover seam: the role loses its access to the certificate, and the
         // certificate's stored bundle goes with the last of its roles. A pair the store does
         // not hold is served by this call too — it writes nothing — because the state the
         // request asks for (this role has no access to this certificate) is the state that
         // holds when it returns. AWS publishes no refusal for that request, and the
         // association half of this surface answers a repeat with the association in force
-        // rather than refusing it, so this half is idempotent in the same way.
-        store.disassociate_enclave_certificate_iam_role(certificate_arn, role_arn);
+        // rather than refusing it, so this half is idempotent in the same way. The guard is
+        // released before the bundle object is removed below: that removal AWAITS the service
+        // that owns the object.
+        let removed_from = {
+            let mut store = state_handle.lock();
+            // The clock-owed moves this call must see before it decides, the way every
+            // operation of this crate that touches the store applies them: each was due at its
+            // instant whether or not anybody called.
+            store.materialize_due_transitions();
+            store.disassociate_enclave_certificate_iam_role(certificate_arn, role_arn)
+        };
+
+        // "Disassociating an IAM role from an ACM certificate removes the Amazon S3 object
+        // that contains the certificate, certificate chain, and encrypted private key from the
+        // Amazon S3 bucket" (`DisassociateEnclaveCertificateIamRole`): that object is Amazon
+        // S3's, so it is removed WHERE it lives, at the bucket the association uploaded it to
+        // and under the key that association reported for this pair. A pair nothing was
+        // associated for removed no association and so removes no object.
+        if let Some(bucket) = removed_from {
+            state::remove_enclave_certificate_bundle(
+                ctx,
+                &state::request_region(ctx.parts()),
+                &bucket,
+                &state::enclave_certificate_s3_object_key(role_arn, certificate_arn),
+            )
+            .await;
+        }
 
         // "Returns true if the request succeeds; otherwise, it returns an error"
         // (`DisassociateEnclaveCertificateIamRoleResult$Return`) — the request succeeded, so

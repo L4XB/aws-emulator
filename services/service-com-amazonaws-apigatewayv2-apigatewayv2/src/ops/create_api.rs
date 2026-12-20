@@ -242,12 +242,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // response, so it is given one of its own below and announces that socket's address.
         let is_websocket = input.protocol_type == crate::state::WEBSOCKET_PROTOCOL_TYPE;
 
-        // Each string member of the api this request describes falls in the length
-        // window the shape it targets documents, and none of those shapes carries an
-        // `@length` trait, so the boundary validator does not enforce it and this does
-        // (`crate::state::validate_member_length`). Checked BEFORE anything is minted,
-        // so a refused create stores nothing — the same bounds `ImportApi` holds a
-        // definition's api to.
+        // Each string member of the api this request describes carries a value at all: the
+        // windows the shapes they target document are PROSE on shapes carrying no `@length`
+        // trait, so a longer value is no constraint violation and is stored and reported back
+        // as it came, while a member carried with nothing in it is refused
+        // (`crate::state::validate_member_length`, which states the whole rule). Checked
+        // BEFORE anything is minted, so a refused create stores nothing — the same rule
+        // `ImportApi` holds a definition's api to.
         for (member, value, window) in [
             (
                 "Name",
@@ -378,13 +379,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         {
             return Err(bad_request(crate::state::TARGET_IS_NOT_A_PROXY));
         }
-        // A CORS document the api could never serve is refused rather than stored (see
-        // `crate::state::validate_cors_configuration`).
-        if let Some(cors) = input.cors_configuration.as_ref() {
-            if let Err(message) = crate::state::validate_cors_configuration(cors) {
-                return Err(bad_request(&message));
+        // A CORS document the api could never serve is refused rather than stored, and what
+        // the api CARRIES is the canonical form of the one it was given (see
+        // `crate::state::validate_cors_configuration` and
+        // `crate::state::canonical_cors_configuration`).
+        let cors_configuration = match input.cors_configuration {
+            Some(cors) => {
+                if let Err(message) = crate::state::validate_cors_configuration(&cors) {
+                    return Err(bad_request(&message));
+                }
+                Some(crate::state::canonical_cors_configuration(cors))
             }
-        }
+            ::std::option::Option::None => ::std::option::Option::None,
+        };
 
         let Some(state) = crate::state::service_state(&*self.engine) else {
             // Unreachable in the assembled emulator: the router builds one shared
@@ -565,7 +572,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .unwrap_or_else(|| {
                     crate::state::DEFAULT_API_KEY_SELECTION_EXPRESSION.to_string()
                 }),
-            cors_configuration: input.cors_configuration,
+            cors_configuration,
             disable_execute_api_endpoint: input.disable_execute_api_endpoint.unwrap_or(false),
             disable_schema_validation: input.disable_schema_validation.unwrap_or(false),
             ip_address_type: input

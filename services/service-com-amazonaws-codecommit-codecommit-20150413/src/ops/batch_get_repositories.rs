@@ -201,6 +201,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // A repository exists in the Region that created it and nowhere else
+        // (`crate::service::regional_scope`), so a name held in another Region is a
+        // name this endpoint holds no repository for.
+        let region = crate::state::region_of(ctx.parts());
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             // An unreachable store is an internal mounting fault, not a modelled
             // CodeCommit failure; every handler in this crate refuses it this way.
@@ -225,7 +229,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if !seen.insert(name.as_str()) {
                 continue;
             }
-            match store.repositories.get(name) {
+            match store
+                .repositories
+                .get(name)
+                .filter(|repository| repository.region == region)
+            {
                 Some(repository) => found.push(repository),
                 None => repositories_not_found.push(name.clone()),
             }

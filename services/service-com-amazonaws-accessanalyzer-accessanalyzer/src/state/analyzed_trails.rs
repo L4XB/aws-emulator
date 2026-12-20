@@ -18,12 +18,13 @@
 //! CloudTrail documents for reading one trail ("returns settings information for a
 //! specified trail"), which takes either a trail name or its ARN.
 //!
-//! The one caller-supplied value that reaches the client's AUTHORITY is the signing Region,
-//! and it is narrowed before it gets there ([`::service_common::arn::region_label`]), so no
+//! The one caller-supplied value that reaches the client's AUTHORITY is a Region label, and
+//! it is narrowed before it gets there ([`::service_common::arn::region_label`]), so no
 //! request can re-point this client at a host of its own choosing: it reaches the
-//! emulator's own CloudTrail and nothing else, whatever trail a caller names. Which Region
-//! the client addresses decides nothing about the answer — a trail ARN carries the Region
-//! the trail is homed in, and CloudTrail resolves the ARN by it.
+//! emulator's own CloudTrail and nothing else, whatever trail a caller names. WHICH Region
+//! the client addresses is the Region the trail's own ARN names, because a trail belongs to
+//! the Region it was created in and only that Region's CloudTrail (plus, for a trail that
+//! applies to all Regions, every Region through its shadow copy) answers about it.
 //!
 //! WHAT AN UNANSWERED QUESTION MEANS. An emulator assembled with no CloudTrail to ask, or
 //! any other failure to reach it, establishes NOTHING about the trail, so it grounds no
@@ -52,6 +53,11 @@ const TRAILS_MEMBER: &str = "cloudTrailDetails.trails";
 /// (`^arn:[^:]*:cloudtrail:[^:]*:[^:]*:trail/.{1,576}$`).
 const TRAIL_RESOURCE_PREFIX: &str = "trail/";
 
+/// The ARN vendor field a trail carries, which is also CloudTrail's signing name — what
+/// the Region a trail ARN names is read against
+/// ([`service_common::arn::region_of`]).
+const CLOUD_TRAIL_VENDOR: &str = "cloudtrail";
+
 /// How many `:`-separated fields an ARN has before its resource field, which is therefore
 /// everything after them: `arn:<partition>:<service>:<region>:<account>:<resource>`.
 const ARN_FIELDS_BEFORE_RESOURCE: usize = 5;
@@ -70,14 +76,23 @@ pub enum AnalyzedTrail {
     Unresolved,
 }
 
-/// What CloudTrail reports about the trail `cloud_trail_arn` names, asked from the
-/// `region` the calling request was signed for.
+/// What CloudTrail reports about the trail `cloud_trail_arn` names, asked in the Region
+/// that trail belongs to — falling back to the `region` the calling request was signed for
+/// when the ARN names none.
 pub async fn resolve_trail(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
     cloud_trail_arn: &str,
 ) -> AnalyzedTrail {
-    let region = ::service_common::arn::region_label(region).unwrap_or(super::DEFAULT_REGION);
+    // A trail is part of the CloudTrail of the Region it was created in — plus, for a trail
+    // that applies to all Regions, of every other Region through its shadow copy — so the
+    // Region that can answer about it is the one its own ARN names. A value carrying no
+    // readable Region names no trail of any Region, and CloudTrail answers for it in
+    // whichever Region is asked, so that case falls back to the Region the start was signed
+    // for.
+    let region = ::service_common::arn::region_of(cloud_trail_arn, CLOUD_TRAIL_VENDOR)
+        .or_else(|| ::service_common::arn::region_label(region))
+        .unwrap_or(super::DEFAULT_REGION);
     match cloud_trail_client(ctx, region)
         .get_trail()
         .name(cloud_trail_arn)

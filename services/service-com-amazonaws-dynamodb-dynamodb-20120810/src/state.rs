@@ -1186,6 +1186,29 @@ fn index_key_type_mismatch(
     ))
 }
 
+/// The refusal for an item whose SECONDARY-INDEX key attribute carries a value PAST the
+/// documented size limit for the role that index's key schema gives it.
+///
+/// The documented key-value limits are stated for a key attribute "for a table or index", and
+/// an item carrying an index's key attributes is projected into that index, so the bound is
+/// held on the same write the table's own key is. What the sentence names is what an index key
+/// is addressed by: the attribute, the size the request's value actually is, the limit for the
+/// role, and the index whose key schema bounds it — all read off the request and the table's
+/// schema, the rest fixed text. The TABLE's own key keeps the two role sentences it is refused
+/// with ([`KeyRole::oversize_message`]), which name neither an attribute nor an index because
+/// a table has one key schema.
+fn index_key_size_exceeded(
+    attribute: &str,
+    size: i64,
+    limit: i64,
+    index_name: &str,
+) -> RequestError {
+    RequestError::Validation(format!(
+        "{INVALID_PARAMETER_CLAUSE}: Size limit exceeded for Index Key {attribute} Actual Size: \
+         {size} bytes Max Size: {limit} bytes IndexName: {index_name}"
+    ))
+}
+
 /// A table's lifecycle status, as the `TableStatus` enum the model declares names it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TableStatus {
@@ -1449,6 +1472,14 @@ pub struct GlobalSecondaryIndex {
     /// Whether this index still has the items its table already held to read, which is
     /// what its description reports as `Backfilling` ([`IndexBackfill`]).
     pub backfill: IndexBackfill,
+    /// What is left of the read capacity THIS INDEX is provisioned for, and when that figure
+    /// was last advanced ([`CapacityBudget`]).
+    ///
+    /// A global secondary index is provisioned separately from its table — a request states
+    /// this index's own pair in its `ProvisionedThroughput` — so a read served FROM this index
+    /// is admitted from this budget rather than from the table's
+    /// ([`Table::admit_read_from`]).
+    pub read_budget: CapacityBudget,
 }
 
 impl GlobalSecondaryIndex {
@@ -2252,6 +2283,15 @@ impl WriteThrottle {
 pub enum ReadThrottle {
     /// The read capacity the TABLE is provisioned for was exhausted.
     TableProvisioned,
+    /// The read capacity ONE GLOBAL SECONDARY INDEX is provisioned for was exhausted.
+    ///
+    /// A global secondary index "has its own provisioned throughput settings for read and
+    /// write activity that are separate from those of the table"
+    /// (`GlobalSecondaryIndex$ProvisionedThroughput` is where a request states them), so a
+    /// read served FROM such an index is bounded by the index's own capacity and reported
+    /// against the index dimension rather than the table's
+    /// ([`INDEX_THROUGHPUT_EXCEEDED_MESSAGE`]).
+    IndexProvisioned,
     /// An ON-DEMAND table's own configured maximum was exceeded: the
     /// `OnDemandThroughput$MaxReadRequestUnits` it carries.
     TableMaxOnDemand,
@@ -2267,6 +2307,7 @@ impl ReadThrottle {
     pub fn reason(self) -> &'static str {
         match self {
             Self::TableProvisioned => "TableReadProvisionedThroughputExceeded",
+            Self::IndexProvisioned => "IndexReadProvisionedThroughputExceeded",
             Self::TableMaxOnDemand => "TableReadMaxOnDemandThroughputExceeded",
             Self::TableAccountQuota => "TableReadAccountLimitExceeded",
         }
@@ -2278,6 +2319,7 @@ impl ReadThrottle {
     pub fn message(self) -> &'static str {
         match self {
             Self::TableProvisioned => THROUGHPUT_EXCEEDED_MESSAGE,
+            Self::IndexProvisioned => INDEX_THROUGHPUT_EXCEEDED_MESSAGE,
             Self::TableMaxOnDemand | Self::TableAccountQuota => {
                 CURRENT_CAPACITY_EXCEEDED_MESSAGE
             }
@@ -2288,7 +2330,7 @@ impl ReadThrottle {
     /// carries for it, by the rule the write side states ([`WriteThrottle::code`]).
     pub fn code(self) -> &'static str {
         match self {
-            Self::TableProvisioned => "ProvisionedThroughputExceeded",
+            Self::TableProvisioned | Self::IndexProvisioned => "ProvisionedThroughputExceeded",
             Self::TableMaxOnDemand => "ThrottlingError",
             Self::TableAccountQuota => "RequestLimitExceeded",
         }
@@ -2301,6 +2343,19 @@ impl ReadThrottle {
 pub const THROUGHPUT_EXCEEDED_MESSAGE: &str =
     "The level of configured provisioned throughput for the table was exceeded. Consider \
      increasing your provisioning level with the UpdateTable API.";
+
+/// The same refusal for capacity a GLOBAL SECONDARY INDEX is provisioned for: the sentence
+/// DynamoDB states names the INDEX dimension, because that is the provisioning a caller has
+/// to raise — raising the table's relieves nothing for a read the index's own capacity turned
+/// down.
+///
+/// It speaks of "one or more" indexes and names none: the provisioning is per index, and which
+/// of the table's indexes ran out is reported by the `ThrottlingReasons` entry beside it
+/// ([`ReadThrottle::reason`]) rather than inside the sentence.
+pub const INDEX_THROUGHPUT_EXCEEDED_MESSAGE: &str =
+    "The level of configured provisioned throughput for one or more global secondary indexes \
+     of the table was exceeded. Consider increasing your provisioning level for the \
+     under-provisioned global secondary indexes with the UpdateTable API";
 
 /// How throughput past what the resource can serve AT THIS INSTANT is reported: the
 /// sentence DynamoDB states where nothing was provisioned away and the service is scaling
@@ -3666,6 +3721,24 @@ pub fn read_throughput_exceeded(
     exceeded(table_arn, throttle.reason(), throttle.message())
 }
 
+/// The resource a refused read NAMES: "the Amazon Resource Name (ARN) of the DynamoDB table
+/// or index that experienced the throttling event" (`ThrottlingReason$resource`) — so a read
+/// an INDEX's own ceiling turned down names that index, and every other one the table.
+///
+/// `index` is the global secondary index the read was served from, where it was served from
+/// one ([`Table::admit_read_from`] is what then holds it to that index's ceiling).
+pub fn read_throttled_resource(
+    region: &str,
+    table: &str,
+    index: Option<&str>,
+    throttle: ReadThrottle,
+) -> String {
+    match (throttle, index) {
+        (ReadThrottle::IndexProvisioned, Some(index)) => index_arn(region, table, index),
+        _ => table_arn(region, table),
+    }
+}
+
 /// The one `ProvisionedThroughputExceededException` builder both kinds of throttle are
 /// reported through, so a refused read and a refused write are worded alike.
 fn exceeded(
@@ -4582,6 +4655,7 @@ pub use policy_principals::*;
 /// everything one table answers about itself. Re-exported below, so every caller still
 /// names them `crate::state::…`.
 mod table;
+pub use table::IndexKeyWrite;
 
 /// The per-table settings that each carry a status of their own: continuous backups
 /// and point-in-time recovery, contributor insights, time to live, and the Kinesis

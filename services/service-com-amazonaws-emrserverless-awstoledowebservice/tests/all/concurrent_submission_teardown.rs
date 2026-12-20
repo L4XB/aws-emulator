@@ -77,10 +77,11 @@ const ROWS: &[Row] = &[
     Row {
         // More submissions at once than the number of owed executions any one call takes on,
         // so the runs cannot all have been handed off by the calls that submitted them.
-        case: "nine submissions in flight at once, cancelled with an hour of shutdown grace",
+        case: "nine submissions in flight at once, cancelled with the longest shutdown grace \
+               the service admits",
         runs: 9,
         started_by_the_submits: true,
-        grace: "?shutdownGracePeriodInSeconds=3600",
+        grace: "?shutdownGracePeriodInSeconds=1800",
     },
 ];
 

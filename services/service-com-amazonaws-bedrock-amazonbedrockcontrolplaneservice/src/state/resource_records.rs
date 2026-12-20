@@ -538,6 +538,11 @@ pub struct AdvancedPromptOptimizationJobRecord {
     /// The due INSTANT, not a timer, for the same reason
     /// [`EvaluationJobRecord::stopped_due_at`] is one.
     pub stopped_due_at: Option<SystemTime>,
+    /// When this job, which a batch delete accepted, is owed its removal from the store —
+    /// and `None` while no delete has asked for one.
+    ///
+    /// The due INSTANT, not a timer, for the same reason [`Self::stopped_due_at`] is one.
+    pub deleted_due_at: Option<SystemTime>,
     pub created_at: SystemTime,
     /// When the job last changed, which is the creation instant until something changes it.
     pub last_modified_at: SystemTime,
@@ -572,6 +577,36 @@ impl AdvancedPromptOptimizationJobRecord {
         self.status = ADVANCED_PROMPT_OPTIMIZATION_JOB_STATUS_STOPPING;
         self.stopped_due_at = Some(now + ADVANCED_PROMPT_OPTIMIZATION_JOB_STOPPED_AFTER);
         self.last_modified_at = now;
+    }
+
+    /// Whether this job is one a batch delete may accept: its status is terminal.
+    ///
+    /// Every value of `AdvancedPromptOptimizationJobStatus` a deletion admits is in
+    /// [`ADVANCED_PROMPT_OPTIMIZATION_JOB_DELETABLE_STATUSES`], so a job in any other one —
+    /// still optimizing, winding down, or already being removed — is not deletable yet.
+    #[must_use]
+    pub fn is_deletable(&self) -> bool {
+        ADVANCED_PROMPT_OPTIMIZATION_JOB_DELETABLE_STATUSES.contains(&self.status)
+    }
+
+    /// Move this job to [`ADVANCED_PROMPT_OPTIMIZATION_JOB_STATUS_DELETING`] and record when
+    /// its removal from the store is owed.
+    ///
+    /// The caller's own write, asked for by `BatchDeleteAdvancedPromptOptimizationJob` — not
+    /// a clock transition: [`BedrockState::expire_deleted_advanced_prompt_optimization_jobs`]
+    /// is what materialises the removal the clock owes, because a record cannot remove itself
+    /// from the store it is held in.
+    pub fn delete(&mut self, now: SystemTime) {
+        self.status = ADVANCED_PROMPT_OPTIMIZATION_JOB_STATUS_DELETING;
+        self.deleted_due_at = Some(now + ADVANCED_PROMPT_OPTIMIZATION_JOB_DELETED_AFTER);
+        self.last_modified_at = now;
+    }
+
+    /// Whether this job's removal from the store is one the clock has already made due at
+    /// `now`.
+    #[must_use]
+    pub fn is_removal_due(&self, now: SystemTime) -> bool {
+        self.deleted_due_at.is_some_and(|due| now >= due)
     }
 
     /// Materialise the move to [`ADVANCED_PROMPT_OPTIMIZATION_JOB_STATUS_STOPPED`] the

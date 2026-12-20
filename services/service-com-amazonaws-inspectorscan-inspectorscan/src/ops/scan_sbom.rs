@@ -972,11 +972,39 @@ fn submitted_components(
 /// value of another type cannot carry the scan's entries beside what the caller
 /// submitted, and left to fall through it would be REPLACED by an array holding
 /// the scan's own entries alone — a 200 response stating the caller sent
-/// something it did not.
+/// something it did not. Both appending sites reach this rule through
+/// [`append_properties`], the one writer of the member, so neither restates
+/// what the member may hold.
 fn submitted_properties(
     object: &Map<String, Value>,
 ) -> Result<Option<&Vec<Value>>, ScanSbomError> {
     submitted_array(object, "properties")
+}
+
+/// APPEND `entries` to a submitted object's `properties`, keeping whatever the
+/// caller submitted there ahead of them.
+///
+/// The one place the report WRITES this member, for both the sites it appends
+/// at — a skipped component's own annotation
+/// ([`annotate_skipped_components`]) and the scan summary on the document's
+/// `metadata` ([`cyclonedx_report`]). The type decision is taken from
+/// [`submitted_properties`], so what the member may hold, and the refusal class
+/// and member name a value of another type is refused with, is stated ONCE for
+/// the sites that CHECK a submitted document and the sites that WRITE the
+/// report: an object stating no value — the member absent, or present as
+/// `null` — takes the appended entries as its first ones, and a value of
+/// another JSON type is refused rather than overwritten.
+fn append_properties(
+    object: &mut Map<String, Value>,
+    entries: Vec<Value>,
+) -> Result<(), ScanSbomError> {
+    let mut properties = match submitted_properties(object)? {
+        Some(existing) => existing.clone(),
+        None => Vec::new(),
+    };
+    properties.extend(entries);
+    object.insert("properties".to_string(), Value::Array(properties));
+    Ok(())
 }
 
 /// The array a submitted member carries, `None` when the object states none,
@@ -2562,9 +2590,11 @@ fn tool_component(object: &Map<String, Value>) -> Result<Value, ScanSbomError> {
 /// `properties` of any other type was refused when the document was validated
 /// ([`submitted_properties`]), and is refused here too rather than overwritten,
 /// so the rule holds at the site that writes as well as at the site that
-/// checks. The walk is bounded exactly as the two resolution passes are: the
-/// tree it walks came from [`resolve_component_tree`], which refuses anything
-/// deeper.
+/// checks. It holds here by DELEGATION rather than by restatement: the append
+/// goes through [`append_properties`], which takes the member's type decision
+/// from that same accessor. The walk is bounded exactly as the two resolution
+/// passes are: the tree it walks came from [`resolve_component_tree`], which
+/// refuses anything deeper.
 fn annotate_skipped_components(
     components: &mut Value,
     skipped: &HashMap<String, SkipReason>,
@@ -2590,15 +2620,10 @@ fn annotate_skipped_components(
                 "name": format!("{INSPECTOR_PROPERTY_NAMESPACE}:info"),
                 "value": reason.info_message(),
             });
-            match object.get_mut("properties") {
-                Some(Value::Array(list)) => list.push(property),
-                // The component carries no `properties` at all, so the
-                // annotation is its first one.
-                None | Some(Value::Null) => {
-                    object.insert("properties".to_string(), json!([property]));
-                }
-                Some(_) => return Err(invalid(SbomDefect::InvalidValue("properties"))),
-            }
+            // A component stating no `properties` takes the annotation as its
+            // first one, and one carrying a value of another JSON type is
+            // refused — both decided by the one rule that reads this member.
+            append_properties(object, vec![property])?;
         }
         if let Some(children) = object.get_mut("components") {
             annotate_skipped_components(children, skipped, depth + 1)?;
@@ -2728,12 +2753,7 @@ fn cyclonedx_report(
 
     // And WHAT it found, as the namespaced scan summary, appended to the
     // document's own `metadata.properties` rather than replacing them.
-    let mut properties = match submitted_properties(&metadata)? {
-        Some(existing) => existing.clone(),
-        None => Vec::new(),
-    };
-    properties.extend(summary.cyclonedx_properties());
-    metadata.insert("properties".to_string(), Value::Array(properties));
+    append_properties(&mut metadata, summary.cyclonedx_properties())?;
 
     report.insert("metadata".to_string(), Value::Object(metadata));
 

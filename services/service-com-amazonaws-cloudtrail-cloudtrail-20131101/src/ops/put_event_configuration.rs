@@ -514,7 +514,7 @@ fn configure_trail(
             )
             .into())
         }
-        crate::state::TrailForMutation::Absent { name } => {
+        crate::state::TrailForMutation::Absent { name, .. } => {
             // The model says 404 for a not-found trail; CloudTrail answers 400
             // (`crate::state::TRAIL_NOT_FOUND_STATUS`), and this operation's recorded
             // refusal names the trail by its NAME — the name the identifier addressed,

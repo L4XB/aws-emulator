@@ -244,7 +244,9 @@ async fn a_tag_within_its_modelled_length_reaches_the_operation() {
         .expect("the create reports the trail ARN")
         .to_string();
 
-    // (case, the tag list the request carries)
+    // (case, the tag list the request carries). Every row carries at least one tag: a
+    // request that carries NONE is not a length case at all, and `AddTags` has a rule of
+    // its own for it ("Please provide at least one tag.", `tests/all/resource_tagging.rs`).
     let within: Vec<(&str, Vec<Value>)> = vec![
         ("one ordinary tag", vec![tag("ordinary", "value")]),
         (
@@ -255,7 +257,6 @@ async fn a_tag_within_its_modelled_length_reaches_the_operation() {
             "a value AT its maximum",
             vec![tag("k", &"v".repeat(TAG_VALUE_MAX_LEN))],
         ),
-        ("no tags at all", vec![]),
     ];
 
     for (index, (case, tags)) in within.iter().enumerate() {

@@ -44,7 +44,9 @@ const MODELLED_ERRORS: &[&str] = &[
 /// The documented length bounds of the shapes `CreateApi`'s string members target:
 /// `Name` -> `StringWithLengthBetween1And128` ("A string with a length between
 /// [1-128]"), `Description` -> `StringWithLengthBetween0And1024`, `Version` ->
-/// `StringWithLengthBetween1And64`.
+/// `StringWithLengthBetween1And64`. None of those shapes carries an `@length` trait, so what
+/// each window documents is the LENGTH A VALUE IS REPORTED AT and not a bound a longer value
+/// is refused against.
 const MAX_NAME_CHARS: usize = 128;
 const MAX_DESCRIPTION_CHARS: usize = 1024;
 const MAX_VERSION_CHARS: usize = 64;
@@ -189,8 +191,9 @@ fn rows() -> Vec<Row> {
         },
     ];
 
-    // Each string member at the length its shape documents, and one character past it.
-    // A value AT the bound is in range, so it is accepted; one past it is not.
+    // Each string member at the length its shape documents, and one character past it. The
+    // window is the shape's DOCUMENTATION and carries no `@length` trait, so a value past it
+    // is stored like any other; a member carried with no value at all is what is refused.
     rows.push(json_row(
         "Name at its documented maximum length",
         json!({ "name": "n".repeat(MAX_NAME_CHARS), "protocolType": "HTTP" }),
@@ -199,7 +202,12 @@ fn rows() -> Vec<Row> {
     rows.push(json_row(
         "Name one character past its documented maximum length",
         json!({ "name": "n".repeat(MAX_NAME_CHARS + 1), "protocolType": "HTTP" }),
-        Expect::Refused("BadRequestException"),
+        Expect::Created,
+    ));
+    rows.push(json_row(
+        "Name far past its documented maximum length",
+        json!({ "name": "n".repeat(4 * MAX_NAME_CHARS), "protocolType": "HTTP" }),
+        Expect::Created,
     ));
     rows.push(json_row(
         "Name at its documented minimum length",
@@ -227,7 +235,7 @@ fn rows() -> Vec<Row> {
             "protocolType": "HTTP",
             "description": "d".repeat(MAX_DESCRIPTION_CHARS + 1)
         }),
-        Expect::Refused("BadRequestException"),
+        Expect::Created,
     ));
     rows.push(json_row(
         "Version at its documented maximum length",
@@ -245,7 +253,7 @@ fn rows() -> Vec<Row> {
             "protocolType": "HTTP",
             "version": "v".repeat(MAX_VERSION_CHARS + 1)
         }),
-        Expect::Refused("BadRequestException"),
+        Expect::Created,
     ));
     rows.push(json_row(
         "Version one character below its documented minimum length: empty",
@@ -407,8 +415,8 @@ async fn create_api_answers_only_a_status_its_model_declares() {
 }
 
 /// What a patch of one member leaves behind: the value STORED, the member CLEARED (what an
-/// OPTIONAL member asks for when it is carried empty), or the patch REFUSED for a value
-/// outside the member's documented window.
+/// OPTIONAL member asks for when it is carried empty), or the patch REFUSED for a member left
+/// with no value where the modelled api reports one.
 #[derive(Debug, PartialEq, Eq)]
 enum Patched {
     Stored,
@@ -417,14 +425,15 @@ enum Patched {
 }
 
 /// The windows above, as the patch that rewrites each member: (member, the value, and what
-/// the api does with it). A value AT a bound is in range and one past it is not; the empty
-/// string is a CLEAR for the OPTIONAL members `description` and `version` — it describes no
-/// value to store, so the stored one is removed and no reader reports the member — while
-/// `name`, required on the modelled `Api`, refuses it.
+/// the api does with it). A window the shape only DOCUMENTS bounds no value, so a value at it
+/// and one past it are both stored; the empty string is a CLEAR for the OPTIONAL members
+/// `description` and `version` — it describes no value to store, so the stored one is removed
+/// and no reader reports the member — while `name`, required on the modelled `Api`, refuses
+/// it.
 fn patch_rows() -> Vec<(&'static str, String, Patched)> {
     vec![
         ("name", "n".repeat(MAX_NAME_CHARS), Patched::Stored),
-        ("name", "n".repeat(MAX_NAME_CHARS + 1), Patched::Refused),
+        ("name", "n".repeat(MAX_NAME_CHARS + 1), Patched::Stored),
         ("name", String::new(), Patched::Refused),
         (
             "description",
@@ -434,21 +443,21 @@ fn patch_rows() -> Vec<(&'static str, String, Patched)> {
         (
             "description",
             "d".repeat(MAX_DESCRIPTION_CHARS + 1),
-            Patched::Refused,
+            Patched::Stored,
         ),
         ("description", String::new(), Patched::Cleared),
         ("version", "v".repeat(MAX_VERSION_CHARS), Patched::Stored),
         (
             "version",
             "v".repeat(MAX_VERSION_CHARS + 1),
-            Patched::Refused,
+            Patched::Stored,
         ),
         ("version", String::new(), Patched::Cleared),
     ]
 }
 
 #[tokio::test]
-async fn update_api_holds_a_patch_to_the_same_documented_windows() {
+async fn update_api_holds_a_patch_to_the_same_rules_the_create_holds() {
     let emulator = emulator();
 
     let (status, created) = call(
@@ -484,8 +493,8 @@ async fn update_api_holds_a_patch_to_the_same_documented_windows() {
             Patched::Stored => {
                 assert_eq!(
                     status, 201,
-                    "case {case:?}: a value inside the documented window must be accepted, \
-                     got {status} {body}"
+                    "case {case:?}: a value the service stores must be accepted, got {status} \
+                     {body}"
                 );
                 assert_eq!(
                     as_str(&body, member),
@@ -513,8 +522,8 @@ async fn update_api_holds_a_patch_to_the_same_documented_windows() {
             Patched::Refused => {
                 assert_eq!(
                     status, 400,
-                    "case {case:?}: a value outside the documented window must be refused, \
-                     got {status} {body}"
+                    "case {case:?}: a member left with no value must be refused, got {status} \
+                     {body}"
                 );
                 assert_eq!(
                     error_code(&body),

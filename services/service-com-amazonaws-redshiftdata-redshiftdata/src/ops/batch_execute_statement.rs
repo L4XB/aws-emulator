@@ -536,7 +536,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // has no request.
             region: request_region.clone(),
             principal: crate::state::statement_events::submitting_principal(),
-            resource_arn: warehouse.arn.clone(),
+            resource_arn: warehouse.cluster_arn.clone(),
             // "If no format is specified, the default is JSON."
             result_format: non_empty(input.result_format.as_ref())
                 .unwrap_or_else(|| "JSON".to_string()),

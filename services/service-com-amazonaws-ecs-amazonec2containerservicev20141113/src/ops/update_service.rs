@@ -1381,7 +1381,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .as_deref()
                 .is_some_and(|requested| {
                     requested != snapshot.vpc_lattice_configurations.as_slice()
-                });
+                })
+            // The monitoring configuration is part of the workload configuration a release
+            // CAPTURES (`ServiceRevision$monitoring`), and the resolution it states is what
+            // the service's own metrics are collected at — so an update that changes it leaves
+            // the service on a configuration it was not deploying before, which is a release,
+            // while one that re-states the configuration the service already holds changes
+            // nothing to roll out.
+            || input
+                .monitoring
+                .as_ref()
+                .is_some_and(|requested| Some(requested) != snapshot.monitoring.as_ref());
         // The configuration the service would be left with differs from the one it runs
         // exactly when one of those members carries a new value, and THAT is what a
         // release is: a service revision is "a record of the workload configuration Amazon
@@ -1548,6 +1558,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // it are settled below, once the record is as this update leaves it.
         if let Some(connectors) = input.gateway_connectors.clone() {
             service.gateway_connectors = connectors;
+        }
+        // "The optional monitoring configuration for the service": the configuration the
+        // request carries takes the place of the one the service held, and an update that names
+        // none leaves it exactly as it was. Reported on the service revision the release above
+        // captures, never by this call.
+        if input.monitoring.is_some() {
+            service.monitoring = input.monitoring.clone();
         }
         if let Some(deployment_id) = new_deployment_id {
             service.deployment_id = deployment_id;

@@ -295,10 +295,7 @@ fn not_found(transform_id: &str) -> StartImportLabelsTaskRunError {
 /// provided was not valid."
 fn invalid_path(path: &str) -> StartImportLabelsTaskRunError {
     StartImportLabelsTaskRunErrorModeled::InvalidInputException(InvalidInputException {
-        message: Some(crate::state::messages::invalid_label_file_path(
-            "InputS3Path",
-            path,
-        )),
+        message: Some(crate::state::messages::invalid_label_file_path(path)),
         from_federation_source: None,
     })
     .into()

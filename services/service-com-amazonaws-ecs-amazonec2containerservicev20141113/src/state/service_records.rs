@@ -84,6 +84,18 @@ pub struct ServiceRecord {
     /// are derived from it and from the gateways the service's cluster is associated with
     /// ([`super::gateway_routes`]), so this is the one place a request's connector is stored.
     pub gateway_connectors: Vec<GatewayConnector>,
+    /// The MONITORING configuration the service was created or updated with, and `None` for
+    /// one that stated none.
+    ///
+    /// `CreateServiceRequest$monitoring` / `UpdateServiceRequest$monitoring`: "The optional
+    /// monitoring configuration for the service, which defines the resolution for the
+    /// service-level `CPUUtilization` and `MemoryUtilization` Amazon CloudWatch metrics. When
+    /// not specified, Amazon ECS uses the default resolution of 60 seconds." Neither call
+    /// reports it back — no member of `Service` carries it — so the service revision a release
+    /// captures is where it is read ([`ServiceRevisionRecord::monitoring`]), and the
+    /// resolution it states is what the service's own `AWS/ECS` series are collected at
+    /// ([`super::service_utilization`]).
+    pub monitoring: Option<MonitoringConfiguration>,
     pub health_check_grace_period_seconds: Option<i32>,
     pub scheduling_strategy: String,
     pub propagate_tags: String,
@@ -990,6 +1002,10 @@ pub struct ServiceRevisionRecord {
     /// The gateway connectors the service declared when this revision was released, which is
     /// what the revision reports them through (`ServiceRevision$gatewayConnectors`).
     pub gateway_connectors: Vec<GatewayConnector>,
+    /// The monitoring configuration the service carried when this revision was released, which
+    /// is what the revision reports it through (`ServiceRevision$monitoring`), and `None` for a
+    /// release of a service that stated none.
+    pub monitoring: Option<MonitoringConfiguration>,
     /// `ServiceRevision$createdAt`: "The time that the service revision was created."
     pub created_at: DateTime,
 }

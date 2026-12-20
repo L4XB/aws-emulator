@@ -365,10 +365,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 "ContentHandlingStrategy",
                 input.content_handling_strategy.is_some(),
             ),
-            crate::state::ProtocolRestrictedMember::websocket_only(
-                "PassthroughBehavior",
-                input.passthrough_behavior.is_some(),
-            ),
+            // `PassthroughBehavior` is NOT gated, for the reason `CreateIntegration` states:
+            // the clause names the apis the setting has behaviour for, and a patch that names
+            // it on an api of another protocol is served rather than refused — it configures
+            // nothing there (`crate::state::passthrough_behavior_for`).
             crate::state::ProtocolRestrictedMember::websocket_only(
                 "RequestTemplates",
                 input
@@ -420,6 +420,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         {
             return Err(bad_request(&message));
         }
+        // The protocol decides which members the service keeps on the record, so it is read
+        // out of the api record before the patch below borrows it.
+        let protocol_type = api.protocol_type.clone();
 
         let Some(existing) = api.integrations.get(&input.integration_id) else {
             return Err(UpdateIntegrationErrorModeled::NotFoundException(
@@ -473,8 +476,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(description) = input.description {
             updated.description = crate::state::cleared_by_empty(description);
         }
-        if let Some(behavior) = input.passthrough_behavior {
-            updated.passthrough_behavior = Some(behavior);
+        if input.passthrough_behavior.is_some() {
+            // Kept only where the api's protocol gives the member behaviour, exactly as the
+            // create stores it (`crate::state::passthrough_behavior_for`).
+            updated.passthrough_behavior = crate::state::passthrough_behavior_for(
+                &protocol_type,
+                input.passthrough_behavior,
+            );
         }
         if let Some(version) = input.payload_format_version {
             updated.payload_format_version = crate::state::cleared_by_empty(version);

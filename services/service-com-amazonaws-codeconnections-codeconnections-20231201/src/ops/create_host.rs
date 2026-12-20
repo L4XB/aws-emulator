@@ -167,6 +167,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = crate::state::request_region(ctx.parts());
         let tags = input.tags.unwrap_or_default();
 
+        // INPUT VALIDATION precedes everything the store does. The public model holds
+        // `ProviderEndpoint` only to a length and the `.*` pattern, so a value that is no
+        // URL at all reaches this handler; this service holds the member to the FORM its
+        // shape is named for and refuses anything else with the 400 `ValidationException`
+        // that carries its fixed sentence. See `crate::service::validation`.
+        if !crate::service::validation::is_provider_endpoint_url(&input.provider_endpoint) {
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::service::validation::PROVIDER_ENDPOINT_NOT_VALID,
+            ));
+        }
+
         let mut store = state.lock();
 
         // The store lives in this process, so the number of records a caller can

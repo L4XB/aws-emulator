@@ -456,6 +456,21 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for IamAuthorized<Eng> {
                     let caller = caller(&*self.engine, ctx);
                     refusal(&caller, operation, &resources)
                         .and_then(|message| Self::denied_response(protocol, &message))
+                        // A request IAM admits is still one that has to be addressed to
+                        // the Region holding the repository it names: the second
+                        // decision taken in front of every operation of this service
+                        // ([`super::regional_scope`]), after this one, because a caller
+                        // the policies do not cover is told it is not authorized rather
+                        // than told anything about what a Region holds.
+                        .or_else(|| {
+                            super::regional_scope::refusal_response(
+                                &*self.engine,
+                                ctx,
+                                protocol,
+                                req,
+                                operation,
+                            )
+                        })
                 });
                 (key, refused)
             };

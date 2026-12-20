@@ -151,13 +151,44 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // `shutdownGracePeriodInSeconds` carries no modelled range, so the window the
+        // service accepts for it is read HERE, and before the ids the route carries: a
+        // recorded cancel that named both a wait outside the window and a job-run id of no
+        // id form is answered with the window's refusal
+        // (`crate::state::shutdown_grace_period_out_of_range`).
+        if input
+            .shutdown_grace_period_in_seconds
+            .is_some_and(|seconds| !crate::state::is_shutdown_grace_period(seconds))
+        {
+            return Err(CancelJobRunErrorModeled::ValidationException(
+                crate::state::shutdown_grace_period_out_of_range(),
+            )
+            .into());
+        }
+
+        // The id the route names is read BEFORE anything is resolved: a value that is not
+        // of this service's id form at all names no job run of any application, so it is a
+        // fault in the request rather than a resource that went missing, and the refusal
+        // carries the id the caller supplied (`crate::state::invalid_id`).
+        if !crate::state::is_resource_id_form(&input.job_run_id) {
+            return Err(CancelJobRunErrorModeled::ValidationException(
+                crate::state::invalid_id(&input.job_run_id),
+            )
+            .into());
+        }
+
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
+        // The route's two labels name ONE run together, so the pair is resolved as a
+        // whole: an application that holds no such run and an `applicationId` naming no
+        // application are the same condition — the request named no job run — and both
+        // are the JOB RUN's own not-found refusal
+        // (`crate::state::settled_job_run_mut`).
         let record = store
             .settled_mut(&input.application_id, now)
             .ok_or_else(|| {
                 CancelJobRunErrorModeled::ResourceNotFoundException(
-                    crate::state::application_not_found(),
+                    crate::state::job_run_not_found(),
                 )
             })?;
 

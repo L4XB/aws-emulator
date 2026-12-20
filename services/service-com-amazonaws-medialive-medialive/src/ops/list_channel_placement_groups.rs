@@ -20,9 +20,9 @@
 //! A group belongs to the cluster it was created in and is never visible through
 //! another cluster's id (`crate::state::channel_placement_groups`), so the listing
 //! is scoped to that one cluster. A `ClusterId` this store holds no cluster for
-//! names no collection at all; this operation models no `NotFoundException`, so
-//! such a request is refused with the 400 `BadRequestException` it does model
-//! rather than reported as an empty collection.
+//! resolves to no groups rather than to a refusal: this operation models no
+//! `NotFoundException`, and an id that names no cluster names an EMPTY collection
+//! to page through, so the walk answers its modelled 200 with no entries.
 //!
 //! REPORTING only: the single write this handler's read performs is
 //! [`crate::state::ComAmazonawsMedialiveMedialiveState::settle`], which
@@ -172,9 +172,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
         let state = crate::state::service_state(&*self.engine, ctx.parts()).ok_or_else(unavailable)?;
-        // The region the request was signed for, which is the region the ARN in
-        // this operation's refusal names.
-        let region = crate::state::request_region(ctx.parts());
 
         // The page size this listing cuts at is the service's shared page-size
         // rule ([`crate::state::list_page_size`]), whose refusal this operation
@@ -199,16 +196,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         state.settle(::std::time::SystemTime::now());
         let state = &*state;
 
-        // A group lives inside ONE cluster, so a `ClusterId` this store holds no
-        // cluster for names no collection to page through. This operation models
-        // no 404, so the request itself is what cannot be read: the modelled 400,
-        // naming the cluster by the ARN the region and the path label compose.
-        if !state.clusters.contains_key(&input.cluster_id) {
-            return Err(bad_request(&crate::state::cluster_not_found_message(
-                &region,
-                &input.cluster_id,
-            )));
-        }
+        // A `ClusterId` this store holds no cluster for is NOT refused: this
+        // operation models no `NotFoundException` (`smithy_query(query=
+        // "operation", operation="ListChannelPlacementGroups")`), unlike the
+        // readers of a single group, so an id that resolves to no cluster
+        // resolves to no groups either and the walk below reports the empty page
+        // a caller enumerating ids it no longer holds can read. The 404 for an
+        // unresolvable cluster id belongs to the operations that model one.
 
         // `NextToken` is the id the next page starts at, and ids sort in mint
         // order in the `BTreeMap`, so resuming is a range scan from that id,

@@ -870,6 +870,22 @@ impl Provisioner {
                 )
                 .await
             }
+            // Both `AWS::CodeConnections::*` types publish `Tags`, which is the `[{Key, Value}]`
+            // list their creates' own `Tags` member takes, so a connection or a host a stack
+            // creates carries the tags CloudFormation gives it beside the ones the declaration
+            // asks for.
+            Self::CodeConnectionsConnection => {
+                codeconnections_resources::create_codeconnections_connection(
+                    ctx, region, resource, propagated,
+                )
+                .await
+            }
+            Self::CodeConnectionsHost => {
+                codeconnections_resources::create_codeconnections_host(
+                    ctx, region, resource, propagated,
+                )
+                .await
+            }
             // `AWS::AutoScalingPlans::ScalingPlan` publishes no `Tags` property: a scaling plan
             // is no taggable resource of AWS Auto Scaling, so there is no call a propagated tag
             // could travel on and none is propagated to it.

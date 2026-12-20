@@ -305,6 +305,7 @@ mod glue_etl;
 mod hive_registration;
 mod hive_types;
 mod iceberg_metadata;
+mod iceberg_table_updates;
 mod identity_authorization;
 mod identity_center;
 mod integrations;
@@ -385,6 +386,7 @@ pub use glue_etl::*;
 pub use hive_registration::*;
 pub use hive_types::*;
 pub use iceberg_metadata::*;
+pub use iceberg_table_updates::*;
 pub use identity_authorization::*;
 pub use identity_center::*;
 pub use integrations::*;
@@ -456,6 +458,7 @@ use crate::ops::types::{
     CreateGlossaryTermInput,
     CreateIntegrationResourcePropertyInput, CreateIntegrationTablePropertiesInput, CreateJobInput,
     CreateIcebergTableInput, IcebergSchema, JobBookmarkEntry, TableOptimizer,
+    IcebergEncryptedKey, IcebergPartitionSpec, IcebergSortOrder, IcebergTableUpdate,
     TableOptimizerConfiguration, TableOptimizerRun,
     CreateMLTransformInput, CrawlerNodeDetails, CsvClassifier,
     CreateSecurityConfigurationInput, CreateSessionInput, CreateTriggerInput, CreateWorkflowInput,

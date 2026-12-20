@@ -390,6 +390,24 @@ pub(super) const SDK_SERVICE_NAMES: &[(&str, &str, SdkDiagnostic)] = &[
         "Codeartifact",
         SdkDiagnostic::Attempts,
     ),
+    // AWS CodeConnections' SDK names it by that model's own `sdkId` (`CodeConnections`,
+    // `smithy_query(query="service_info")` on that service's model), which is also the
+    // `cloudFormationName` the type names of its resources carry. The shape is the one naming
+    // the refused OPERATION and that service's error code, as the recorded
+    // `ResourceStatusReason` of an `AWS::CodeConnections::Host` whose declared
+    // `ProviderEndpoint` is no URL carries it (in the behavioral corpus
+    // `simparity-behavioral-aws-v1`, check `cloudformation__codeconnections.cfn-\
+    // codeconnections-host-invalid-provider-endpoint-rejected-and-rolled-back`, whose reason
+    // reads `Resource handler returned message: "<the service's sentence> (Service:
+    // CodeConnections; Operation: CreateHost; Status Code: 400; Error Code: ValidationException;
+    // Request ID: …)" (RequestToken: …, HandlerErrorCode: InvalidRequest)`). Both resource types
+    // this emulator provisions over this signing name are that service's
+    // ([`crate::state::provisioner::codeconnections_resources`]).
+    (
+        crate::state::provisioner::codeconnections_resources::CODECONNECTIONS_SIGNING_NAME,
+        "CodeConnections",
+        SdkDiagnostic::Operation,
+    ),
     // AWS CodePipeline's SDK names it by that model's own `sdkId` (`CodePipeline`,
     // `smithy_query(query="service_info")` on that service's model), which is also the
     // `cloudFormationName` the type names of its resources carry. The shape is the
@@ -402,8 +420,7 @@ pub(super) const SDK_SERVICE_NAMES: &[(&str, &str, SdkDiagnostic)] = &[
     // (RequestToken: …, HandlerErrorCode: GeneralServiceException)`). Every type this
     // emulator provisions over this signing name is that service's
     // (`crate::state::provisioner`'s pipeline, custom-action-type and webhook arms).
-    ("codepipeline", "CodePipeline", SdkDiagnostic::Attempts),
-    // Amazon Cognito user pools' SDK names it `CognitoIdentityProvider` — that model's own
+    ("codepipeline", "CodePipeline", SdkDiagnostic::Attempts),    // Amazon Cognito user pools' SDK names it `CognitoIdentityProvider` — that model's own
     // `sdkId` (`Cognito Identity Provider`, `smithy_query(query="service_info")` on that
     // service's model) written as one word, which is the client name its SDK carries; it is
     // neither its signing name (`cognito-idp`) nor the `cloudFormationName` the type names of

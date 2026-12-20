@@ -762,10 +762,10 @@ impl DataSource {
         read_columns: Option<&HashSet<String>>,
     ) -> Result<(LocalObject, usize), Failure> {
         if self.columns.is_empty() {
-            return Err(Failure::user(format!(
-                "Table '{}.{}' has no columns, so nothing can be read from it",
-                self.relation.database, self.relation.table
-            )));
+            return Err(Failure::table_without_columns(
+                &self.relation.database,
+                &self.relation.table,
+            ));
         }
         let (rows, scanned) = self.rows(objects, budget, metadata, read_columns)?;
         let local_column = |position: &usize| {
@@ -1501,7 +1501,7 @@ impl DataSource {
             TYPE_DOUBLE => field
                 .trim()
                 .parse::<f64>()
-                .map_or(Value::Null, Value::Real),
+                .map_or(Value::Null, |number| Value::Real(approximated(&column.data_type, number))),
             _ => field
                 .trim()
                 .parse::<i64>()
@@ -1514,6 +1514,30 @@ impl DataSource {
 /// to the precision that type carries (see [`timestamp_text`]).
 fn is_timestamp(data_type: &str) -> bool {
     glue_state::base_hive_type(data_type) == "timestamp"
+}
+
+/// The Hive type names of the SINGLE-PRECISION approximate-numeric type: the one whose values
+/// are a 32-bit binary floating-point number, under Hive's own DDL name for it and the name
+/// Athena's SQL reports it as.
+///
+/// Source: Athena's data-types reference, which gives `float` as the DDL name and `real` as the
+/// SQL name of "a 32-bit signed single-precision floating point number", beside `double` — the
+/// 64-bit one, whose values keep every digit this platform reads.
+const SINGLE_PRECISION_TYPES: &[&str] = &["float", "real"];
+
+/// One approximate-numeric value as a column of Hive type `data_type` HOLDS it: the value
+/// itself for the 64-bit type, and the nearest value of a 32-bit number for the single-precision
+/// one ([`SINGLE_PRECISION_TYPES`]).
+///
+/// A column's declared WIDTH is what a value of it is held at, so a decimal fraction with no
+/// exact 32-bit representation is held as the 32-bit number nearest it — which is what every
+/// comparison, aggregate and projection over that column then computes with, exactly as it is
+/// for a column declared at the wider type.
+fn approximated(data_type: &str, number: f64) -> f64 {
+    if SINGLE_PRECISION_TYPES.contains(&glue_state::base_hive_type(data_type).as_str()) {
+        return f64::from(number as f32);
+    }
+    number
 }
 
 /// Whether a column of Hive type `data_type` holds CHARACTER data, which is the one class of

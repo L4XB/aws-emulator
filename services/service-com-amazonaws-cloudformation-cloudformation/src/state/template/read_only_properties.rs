@@ -55,6 +55,21 @@ pub const READ_ONLY_PROPERTIES: &[ReadOnlyProperties] = &[
         resource_type: crate::state::provisioner::arc_region_switch_plans::ARC_REGION_SWITCH_PLAN,
         read_only: crate::state::provisioner::arc_region_switch_plans::PLAN_ATTRIBUTES,
     },
+    // `AWS::CodeConnections::Connection`: the ARN AWS CodeConnections minted for the connection,
+    // the status it holds it in and the account that owns it. `CreateConnection` takes the
+    // connection's name, provider and host and no identifier at all, and none of the three is a
+    // member of that call.
+    ReadOnlyProperties {
+        resource_type: crate::state::provisioner::codeconnections_resources::CODECONNECTIONS_CONNECTION,
+        read_only: crate::state::provisioner::codeconnections_resources::CONNECTION_ATTRIBUTES,
+    },
+    // `AWS::CodeConnections::Host`: the ARN that service minted for the host, the id inside that
+    // ARN and the status it holds the host in — none of them a member of `CreateHost` or
+    // `UpdateHost`.
+    ReadOnlyProperties {
+        resource_type: crate::state::provisioner::codeconnections_resources::CODECONNECTIONS_HOST,
+        read_only: crate::state::provisioner::codeconnections_resources::HOST_ATTRIBUTES,
+    },
     // `AWS::AutoScalingPlans::ScalingPlan`: the plan's ARN, the name it was created under and the
     // version AWS Auto Scaling assigned it. The type's own properties are the application source
     // it covers and its scaling instructions — `CreateScalingPlan`'s name member is

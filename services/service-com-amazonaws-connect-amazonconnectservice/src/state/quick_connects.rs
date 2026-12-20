@@ -20,7 +20,7 @@ use std::time::SystemTime;
 
 use crate::ops::types::{
     ControlPlaneTagFilter, QuickConnect, QuickConnectConfig, QuickConnectSearchCriteria,
-    StringCondition,
+    QuickConnectSummary, StringCondition,
 };
 
 use super::{
@@ -58,6 +58,13 @@ pub const TRANSFER_DESTINATION_SEGMENT: &str = "transfer-destination";
 /// [`super::LIST_INSTANCES_DEFAULT_PAGE_SIZE`] gives: an unpaginated caller sees as much as
 /// one page can legally hold.
 pub const SEARCH_QUICK_CONNECTS_DEFAULT_PAGE_SIZE: usize = 100;
+
+/// The page size `ListQueueQuickConnects` reports when the caller sends no `MaxResults`: the
+/// default its own page-size member documents
+/// (`smithy_query(query="doc",shape="ListQueueQuickConnectsRequest",member="MaxResults")` ->
+/// "The maximum number of results to return per page. The default MaxResult size is 100."),
+/// which is also the maximum of the shape that member targets (`MaxResult100`, range 1..100).
+pub const LIST_QUEUE_QUICK_CONNECTS_DEFAULT_PAGE_SIZE: usize = 100;
 
 /// The `FieldName` values a quick-connect search condition is compared against, from the
 /// model's own note on the criteria's leaf
@@ -123,6 +130,20 @@ impl QuickConnectRecord {
         }
     }
 
+    /// The modelled `QuickConnectSummary` shape a listing of quick connects returns: the
+    /// identifying members of the record, plus the type its own configuration names.
+    #[must_use]
+    pub fn to_summary(&self) -> QuickConnectSummary {
+        QuickConnectSummary {
+            id: Some(self.id.clone()),
+            arn: Some(self.arn.clone()),
+            name: Some(self.name.clone()),
+            quick_connect_type: Some(self.config.quick_connect_type.clone()),
+            last_modified_time: Some(to_date_time(self.last_modified_time)),
+            last_modified_region: Some(self.last_modified_region.clone()),
+        }
+    }
+
     /// The fields a search condition names this quick connect by
     /// ([`QUICK_CONNECT_SEARCH_FIELDS`]), each paired with the value this record holds for
     /// it: its name, its description where it has one, and its own identifier.
@@ -172,6 +193,31 @@ impl InstanceRecord {
             "{}/{TRANSFER_DESTINATION_SEGMENT}/{quick_connect_id}",
             self.arn
         )
+    }
+
+    /// The quick connects `quick_connect_ids` names, as the summaries a listing of one queue's
+    /// associations reports them, each paired with the identifier a page of them is cut on.
+    ///
+    /// A pure read of the store, walked over the instance's own records rather than over the
+    /// names the queue holds: the quick connects are the INSTANCE's resources, so an identifier
+    /// no record of this instance answers to — one a delete dropped, say — is named by nothing
+    /// that exists and is reported by nothing. Walking the records is also what puts the answer
+    /// in ascending identifier order, the order the records are kept in and the key a page
+    /// cursor names ([`super::paginate`]).
+    #[must_use]
+    pub fn associated_quick_connects(
+        &self,
+        quick_connect_ids: &[String],
+    ) -> Vec<(String, QuickConnectSummary)> {
+        self.quick_connects
+            .iter()
+            .filter(|(id, _)| {
+                quick_connect_ids
+                    .iter()
+                    .any(|associated| associated == *id)
+            })
+            .map(|(id, record)| (id.clone(), record.to_summary()))
+            .collect()
     }
 
     /// Every quick connect of this instance the search `criteria` and `tag_filter` admit, each

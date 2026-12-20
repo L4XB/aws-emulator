@@ -13,22 +13,27 @@
 //! > definition and from a pipeline function as much as from the resolver itself — is reported
 //! > inside a `200` answer as one error of the field's own path, classed `Unauthorized` and
 //! > worded "Not Authorized to access <fieldName> on type <typeName>", where `<fieldName>` is
-//! > the field being resolved and `<typeName>` is the type that DECLARES that field — the type
-//! > the request carries for the field being resolved, never the type the field's own value
-//! > would have. The field itself resolves to nothing, nothing else of its definition runs, and
-//! > every sibling of the document resolves beside it — except where the refused field is itself
-//! > declared NON-NULL, in which case the null it resolves to is thrown up to the first position
-//! > above it that admits one, which is the request's own `data` for a field of the operation's
-//! > root type.
+//! > the field being resolved. `<typeName>` is the type the refusal was raised ABOUT: the type
+//! > the API's schema declares FOR the field where the refusal was raised before anything of
+//! > that field resolved — the REQUEST half of the definition attached to the field itself,
+//! > which runs ahead of that definition's data source and ahead of every function of a
+//! > pipeline — and the type that DECLARES the field once its resolution is under way: a
+//! > RESPONSE half, a function of a pipeline, and the authorization in front of the API, which
+//! > refuses before any definition runs at all. The field itself resolves to nothing, nothing
+//! > else of its definition runs, and every sibling of the document resolves beside it — except
+//! > where the refused field is itself declared NON-NULL, in which case the null it resolves to
+//! > is thrown up to the first position above it that admits one, which is the request's own
+//! > `data` for a field of the operation's root type.
 //!
 //! The rows span what the rule generalises over: the HALF that refuses (the request half and
 //! the response half); the KIND of type the refused field is declared as (a built-in scalar, a
 //! numeric scalar, an AWS scalar, an object type, an enum wrapped in a non-null list), which is
-//! never what the sentence names; the LANGUAGE the refusing definition is written in (APPSYNC_JS
-//! `code` and mapping templates); the KIND of resolver that refuses (a unit resolver and a
-//! pipeline function, after which no later function runs); and the DEPTH the refused field sits
-//! at (a field of the operation's root type, and a field of a type reached through it, whose
-//! declaring type is not the root).
+//! what a refusal raised ahead of the resolution names and what one raised later never does; the
+//! LANGUAGE the refusing definition is written in (APPSYNC_JS `code` and mapping templates); the
+//! DEFINITION that refuses (the unit resolver attached to the field, the request half of a
+//! PIPELINE resolver's own code, and a pipeline FUNCTION, after which no later function runs);
+//! and the DEPTH the refused field sits at (a field of the operation's root type, and a field of
+//! a type reached through it, whose declaring type is not the root).
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -78,6 +83,7 @@ const SCHEMA: &str = "schema { query: Query }\n\
      deniedObject: Secret\n  \
      deniedGrades: [Grade!]!\n  \
      deniedPipeline: String\n  \
+     deniedBefore: Grade\n  \
      nested: Holder\n  \
      open: String\n}\n";
 
@@ -101,8 +107,9 @@ async fn a_resolver_refusing_a_field_names_the_type_that_refusal_is_about() {
         data: Value,
         path: Vec<Value>,
         field: &'static str,
-        /// The type the sentence names: the type that DECLARES the field, whichever half of
-        /// whichever definition raised the refusal.
+        /// The type the sentence names: the type the schema declares FOR the field where the
+        /// refusal was raised ahead of the field's resolution, and the type that DECLARES the
+        /// field where it was raised once that resolution was under way.
         named: &'static str,
     }
     let rows: Vec<Row> = vec![
@@ -112,7 +119,9 @@ async fn a_resolver_refusing_a_field_names_the_type_that_refusal_is_about() {
             data: json!({"deniedString": Value::Null, "open": OPEN_VALUE}),
             path: vec![json!("deniedString")],
             field: "deniedString",
-            named: "Query",
+            // Nothing of the field had resolved when its own request half refused it, so the
+            // sentence is about the type the schema declares for it.
+            named: "String",
         },
         Row {
             case: "a field of a numeric scalar type, refused by the response half in code",
@@ -136,7 +145,9 @@ async fn a_resolver_refusing_a_field_names_the_type_that_refusal_is_about() {
             data: json!({"deniedTemplate": Value::Null, "open": OPEN_VALUE}),
             path: vec![json!("deniedTemplate")],
             field: "deniedTemplate",
-            named: "Query",
+            // The other language words the same refusal from the same place, so it names the
+            // same type.
+            named: "Grade",
         },
         Row {
             case: "a field of an object type, selected with a sub-selection",
@@ -144,9 +155,8 @@ async fn a_resolver_refusing_a_field_names_the_type_that_refusal_is_about() {
             data: json!({"deniedObject": Value::Null, "open": OPEN_VALUE}),
             path: vec![json!("deniedObject")],
             field: "deniedObject",
-            // The type that declares the field, whatever the field is wrapped in or selects
-            // below it.
-            named: "Query",
+            // The declared type of the field, whatever the query selects below it.
+            named: "Secret",
         },
         Row {
             case: "a field declared as a non-null list of non-null enum values",
@@ -157,7 +167,9 @@ async fn a_resolver_refusing_a_field_names_the_type_that_refusal_is_about() {
             data: Value::Null,
             path: vec![json!("deniedGrades")],
             field: "deniedGrades",
-            named: "Query",
+            // The type the declaration NAMES, which is what the sentence states rather than the
+            // list and non-null wrappers written around it.
+            named: "Grade",
         },
         Row {
             case: "a field refused by the request handler of a pipeline FUNCTION, after which \
@@ -166,7 +178,20 @@ async fn a_resolver_refusing_a_field_names_the_type_that_refusal_is_about() {
             data: json!({"deniedPipeline": Value::Null, "open": OPEN_VALUE}),
             path: vec![json!("deniedPipeline")],
             field: "deniedPipeline",
+            // A function runs once the field's own definition has run its request half, so the
+            // resolution was already under way: the sentence names the declaring type.
             named: "Query",
+        },
+        Row {
+            case: "a field whose PIPELINE resolver refuses in its own request handler, before \
+                   any function of the pipeline runs",
+            query: "query { deniedBefore open }",
+            data: json!({"deniedBefore": Value::Null, "open": OPEN_VALUE}),
+            path: vec![json!("deniedBefore")],
+            field: "deniedBefore",
+            // The request half of the definition attached to the field, whichever kind of
+            // resolver that definition is.
+            named: "Grade",
         },
         Row {
             case: "a field of a type reached through another field, refused by the request \
@@ -178,7 +203,7 @@ async fn a_resolver_refusing_a_field_names_the_type_that_refusal_is_about() {
             }),
             path: vec![json!("nested"), json!("deniedInner")],
             field: "deniedInner",
-            named: "Holder",
+            named: "Secret",
         },
         Row {
             case: "the same depth refused by the RESPONSE half, which names the type that \
@@ -405,6 +430,24 @@ async fn create_resolvers(router: &MultiServiceRouter, api_id: &str) {
         &[refusing_function, later_function],
         "export function request(ctx) { return {}; }\n\
          export function response(ctx) { return ctx.prev.result; }",
+    )
+    .await;
+    // And a pipeline whose OWN request handler refuses, which runs before the pipeline's
+    // functions do: the one function it names is the one that never runs.
+    let unreached_function = create_function(
+        router,
+        api_id,
+        "unreachedFunction",
+        "export function request(ctx) { return {payload: null}; }\n\
+         export function response(ctx) { return ctx.result; }",
+    )
+    .await;
+    create_pipeline(
+        router,
+        api_id,
+        "deniedBefore",
+        &[unreached_function],
+        refusing_request,
     )
     .await;
 }

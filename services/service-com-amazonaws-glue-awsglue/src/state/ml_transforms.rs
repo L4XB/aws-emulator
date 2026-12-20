@@ -779,24 +779,45 @@ pub fn task_runs_sorted_descending(sort: Option<&TaskRunSortCriteria>) -> bool {
 /// [`new_ml_task_run_id`], exactly as [`MINTED_JOB_RUN_IDS`] is for a job run id.
 pub(super) static MINTED_ML_TASK_RUN_IDS: AtomicU64 = AtomicU64::new(0);
 
-/// How many 64-bit words a machine learning task run id carries: two, i.e. 128 bits
-/// rendered as 32 lowercase hexadecimal characters.
-pub(super) const ML_TASK_RUN_ID_WORDS: usize = 2;
+/// What every machine learning task run id begins with: the kind of record it names,
+/// followed by that record's own token — the id grammar this service states for the records
+/// it mints an id for, which a data quality run (`dqrun-…`) and a data quality result
+/// (`dqresult-…`) read the same way.
+///
+/// RECORDED form: a task run is addressed as `tsk-` and its token, which is the form every
+/// surface that takes a `TaskRunId` back is given one in.
+pub const ML_TASK_RUN_ID_PREFIX: &str = "tsk-";
+
+/// How many hexadecimal characters the TOKEN of a machine learning task run id carries.
+///
+/// RECORDED form: a task run's token is this wide. The draws it is written from are the
+/// id's own and are not part of the form.
+pub const ML_TASK_RUN_ID_TOKEN_CHARS: usize = 40;
+
+/// How many 64-bit words are DRAWN for one: enough to write [`ML_TASK_RUN_ID_TOKEN_CHARS`]
+/// of them, since a word renders as sixteen. The characters past that width are not written
+/// into the id, so the token carries 160 drawn bits.
+pub(super) const ML_TASK_RUN_ID_WORDS: usize = ML_TASK_RUN_ID_TOKEN_CHARS.div_ceil(16);
 
 /// A fresh `TaskRunId`: the id the service assigns a machine learning task run when a
 /// start records it.
 ///
-/// 32 lowercase hexadecimal characters, i.e. 128 bits, which is inside `HashString`'s
-/// `length 1..255` — the same shape and width as the transform id this store mints
-/// ([`new_ml_transform_id`]), because the service publishes no spelling for either. The
-/// bits come from [`mint_hex_id`], so two starts landing in the same nanosecond cannot be
-/// given the same id, and the id is stored on the run, so every later read of that run
-/// reports the same one.
+/// [`ML_TASK_RUN_ID_PREFIX`] followed by [`ML_TASK_RUN_ID_TOKEN_CHARS`] lowercase
+/// hexadecimal characters, which is inside `HashString`'s `length 1..255` — the model
+/// constrains a `TaskRunId` no further, so what the form is held to is the recorded one and
+/// the id's INVARIANTS: the characters of any ONE draw are the value of one run and are not
+/// part of the form. The bits come from [`mint_hex_id`], so two starts landing in the same
+/// nanosecond cannot be given the same id, and the id is stored on the run, so every later
+/// read of that run reports the same one.
 ///
 /// This names a RESOURCE, not a credential: a credential would come from the credential
 /// store, never from here.
 pub fn new_ml_task_run_id() -> String {
-    mint_hex_id(&MINTED_ML_TASK_RUN_IDS, ML_TASK_RUN_ID_WORDS)
+    let drawn = mint_hex_id(&MINTED_ML_TASK_RUN_IDS, ML_TASK_RUN_ID_WORDS);
+    format!(
+        "{ML_TASK_RUN_ID_PREFIX}{}",
+        &drawn[..ML_TASK_RUN_ID_TOKEN_CHARS.min(drawn.len())]
+    )
 }
 
 /// One machine learning task run, as the call that started it recorded it.
@@ -1065,6 +1086,49 @@ impl MlTaskRunEntry {
             completed_on: self.completed_on.map(to_date_time),
             execution_time: self.execution_time_seconds(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every `TaskRunId` this store mints is `tsk-` followed by 40 lowercase hexadecimal
+    /// characters, and no two mintings agree.
+    ///
+    /// The rows are DRAWS rather than cases: the form is the rule, and what differs between
+    /// draws is only the bits — so a table over them is a table over the draw count, which is
+    /// what the uniqueness half of the rule is about.
+    #[test]
+    fn a_minted_task_run_id_is_the_shape_a_task_run_is_addressed_in() {
+        let mut minted: Vec<String> = Vec::new();
+        for draw in 0..64 {
+            let id = new_ml_task_run_id();
+            let token = id.strip_prefix(ML_TASK_RUN_ID_PREFIX).unwrap_or_else(|| {
+                panic!("draw {draw}: expected an id under {ML_TASK_RUN_ID_PREFIX}, got {id:?}")
+            });
+            assert_eq!(
+                token.chars().count(),
+                ML_TASK_RUN_ID_TOKEN_CHARS,
+                "draw {draw}: expected a token of {ML_TASK_RUN_ID_TOKEN_CHARS} characters, got \
+                 {id:?}"
+            );
+            assert!(
+                token
+                    .chars()
+                    .all(|digit| digit.is_ascii_hexdigit() && !digit.is_ascii_uppercase()),
+                "draw {draw}: expected lowercase hexadecimal, got {id:?}"
+            );
+            minted.push(id);
+        }
+        let drawn = minted.len();
+        minted.sort_unstable();
+        minted.dedup();
+        assert_eq!(
+            minted.len(),
+            drawn,
+            "expected every draw to mint its own id, got {minted:?}"
+        );
     }
 }
 

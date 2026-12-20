@@ -36,9 +36,10 @@
 //!   rendering. Return `Some(resp)` to reword it if desired.
 //! - `override_protocol` — the codec the modeled sequence reads and answers in. This
 //!   service serves the model's own `awsJson1_0` with the instant form its timestamp
-//!   members declare and the REFUSAL envelope it answers: one status for the whole
+//!   members declare, the REFUSAL envelope it answers — one status for the whole
 //!   client-error class, and a refusal of the caller stating its sentence in the member
-//!   that layer reports it in. See [`wire`].
+//!   that layer reports it in — and the member set the answer to a cluster UPDATE carries.
+//!   See [`wire`] and [`cluster_update_projection`].
 //!
 //! The model-derived half of this service — its identity, wire protocol, routing
 //! table, and the default error renderers — lives in the generated `ServiceDefinition`
@@ -64,6 +65,12 @@ use std::sync::Arc;
 ///
 /// Public: its client-error status is read by this crate's suites rather than restated.
 pub mod wire;
+
+/// WHICH members the answer to a cluster UPDATE reports — the cluster's identity, status and
+/// configuration, and not the two instants its lifecycle is reported at, which the cluster
+/// reads report. Applied by [`wire`], the one seam this service renders a success body
+/// through.
+mod cluster_update_projection;
 
 /// How this service words the framework's BOUNDARY refusal of a request whose values break
 /// the constraints its model declares — the envelope it states them in, and the clause whose

@@ -605,8 +605,9 @@ async fn a_blueprint_version_keeps_the_schema_it_was_cut_from() {
     }
 }
 
-/// RULE: deleting one version of a blueprint removes that version alone; deleting the
-/// blueprint with no version named removes it and every version of it.
+/// RULE: deleting one version of a blueprint removes that version alone; the version-less
+/// delete is refused while any immutable version still exists, and removes the blueprint
+/// once none does.
 #[tokio::test]
 async fn deleting_a_blueprint_version_leaves_the_blueprint_and_its_other_versions() {
     let router = harness();
@@ -665,7 +666,35 @@ async fn deleting_a_blueprint_version_leaves_the_blueprint_and_its_other_version
         "a version delete must leave the blueprint, got {status} with {body}"
     );
 
-    // With no version named, the blueprint and all of its versions go.
+    // With versions still standing, the version-less delete is refused and removes nothing;
+    // once every version has been deleted it succeeds, and the blueprint is gone.
+    let (status, body) = call(
+        &router,
+        "DeleteBlueprint",
+        &json!({ "BlueprintArn": blueprint_arn.clone() }),
+    )
+    .await;
+    assert_eq!(
+        status, 400,
+        "deleting a blueprint that still has versions must be refused, got {status} with {body}"
+    );
+    assert_eq!(
+        error_code(&body),
+        "ValidationException",
+        "expected ValidationException while versions still exist, got {body}"
+    );
+    for version in ["1", "3"] {
+        let (status, body) = call(
+            &router,
+            "DeleteBlueprint",
+            &json!({ "BlueprintArn": blueprint_arn.clone(), "BlueprintVersion": version }),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {version:?}: deleting the version must succeed, got {status} with {body}"
+        );
+    }
     let (status, body) = call(
         &router,
         "DeleteBlueprint",
@@ -1131,9 +1160,15 @@ async fn the_prose_configuration_rules_are_refused() {
             "ValidationException",
             "case {schema_value:?}: expected ValidationException, got {body}"
         );
+        // None of these documents is a JSON object, so each holds exactly ONE violation and
+        // is reported under that kind's own detail line. The sentence is written out here
+        // rather than read back from the validator, so a wrong detail or count fails.
         assert_eq!(
             body.get("Message").and_then(Value::as_str),
-            intelligence::invalid_blueprint_schema(1).message.as_deref(),
+            Some(
+                "The provided blueprint schema is not valid. Blueprint has invalid schema\n\
+                 1 Blueprint schema is not a valid json object"
+            ),
             "case {schema_value:?}: expected the schema wording, got {body}"
         );
         let (status, body) = call(
@@ -1176,8 +1211,21 @@ async fn a_listing_pages_through_every_resource_exactly_once() {
     }
     let mut blueprints: Vec<String> = Vec::new();
     for index in 0..7u32 {
-        blueprints
-            .push(create_blueprint(&router, &format!("listed-blueprint-{index}"), &["f"]).await);
+        let blueprint =
+            create_blueprint(&router, &format!("listed-blueprint-{index}"), &["f"]).await;
+        // The listing reports a blueprint once an immutable version of it exists, so each
+        // one is versioned here — what this test is about is the paging, not the membership.
+        let (status, body) = call(
+            &router,
+            "CreateBlueprintVersion",
+            &json!({ "BlueprintArn": blueprint.clone() }),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {index}: the version must be cut, got {status} with {body}"
+        );
+        blueprints.push(blueprint);
     }
 
     for (operation, member, arn_member, expected) in [
@@ -1284,15 +1332,21 @@ async fn a_listing_filter_narrows_the_listing_to_what_it_names() {
     let invoice = create_blueprint(&router, "invoices", &["invoice_number"]).await;
     let receipt = create_blueprint(&router, "receipts", &["total_amount"]).await;
     let unused = create_blueprint(&router, "unused", &["nothing"]).await;
-    // One version of the invoice blueprint, so a version-pinned filter has something to
-    // name.
-    let (status, body) = call(
-        &router,
-        "CreateBlueprintVersion",
-        &json!({ "BlueprintArn": invoice.clone() }),
-    )
-    .await;
-    assert_eq!(status, 200, "the version must be cut, got {body}");
+    // One version of each blueprint: a version-pinned filter needs one to name, and the
+    // listing reports a blueprint once there is an immutable version of it — this test is
+    // about which FILTER admits which record, so every record is one the listing reports.
+    for blueprint in [&invoice, &receipt, &unused] {
+        let (status, body) = call(
+            &router,
+            "CreateBlueprintVersion",
+            &json!({ "BlueprintArn": blueprint.clone() }),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {blueprint:?}: the version must be cut, got {status} with {body}"
+        );
+    }
 
     let invoice_project = create_project(
         &router,
@@ -1447,9 +1501,9 @@ async fn a_listing_filter_narrows_the_listing_to_what_it_names() {
                 "case {case:?}: expected ResourceOwner {expected_owner:?}, got {entry}"
             );
             // The summary reports the latest version cut from the blueprint, which is what
-            // a project pins when it names none; a blueprint never versioned reports none.
+            // a project pins when it names none.
             let version = entry.get("BlueprintVersion").and_then(Value::as_str);
-            let expected_version = (arn == invoice).then_some("1");
+            let expected_version = (!published.contains(&arn)).then_some("1");
             assert_eq!(
                 version, expected_version,
                 "case {case:?}: expected BlueprintVersion {expected_version:?}, got {entry}"

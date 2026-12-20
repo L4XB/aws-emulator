@@ -384,6 +384,14 @@ async fn register(emulator: &Emulator, row: &AlarmRow) {
     emulator
         .given_resource(row.namespace, row.resource_id, 1)
         .await;
+    // And a HIGH-RESOLUTION metric is only tracked on a resource whose owning service is
+    // COLLECTING it that finely, so a row over one puts that resolution on its ECS service
+    // first — the row's own `expected_period` is the resolution its alarms are evaluated at.
+    if row.namespace == "ecs" && row.expected_period < 60 {
+        emulator
+            .given_ecs_metric_resolution(row.resource_id, row.expected_period)
+            .await;
+    }
     let (status, body) = emulator
         .call(
             "RegisterScalableTarget",
@@ -920,7 +928,7 @@ async fn an_alarm_write_never_happens_under_this_services_lock() {
 async fn every_modelled_metric_type_mints_alarms() {
     use service_com_amazonaws_applicationautoscaling_anyscalefrontendservice::ops::types::shared_types::METRIC_TYPE_VALUES;
     use service_com_amazonaws_applicationautoscaling_anyscalefrontendservice::state::{
-        predefined_metric_dimensions, predefined_metric_target_range,
+        predefined_metric_dimensions, predefined_metric_series, predefined_metric_target_range,
     };
 
     let emulator = Emulator::empty();
@@ -933,6 +941,16 @@ async fn every_modelled_metric_type_mints_alarms() {
             panic!("case {metric_type:?}: expected the catalog to publish a scalable dimension")
         });
         let target = emulator.given_target(dimension, 1, 10).await;
+        // A HIGH-RESOLUTION metric is only tracked on a resource whose owning service is
+        // COLLECTING it that finely, read off the same catalog the alarms are planned from.
+        if let Some((_, _, resolution)) = predefined_metric_series(metric_type) {
+            if dimension.starts_with("ecs:") && resolution < 60 {
+                let resource_id = target["ResourceId"].as_str().unwrap_or_default();
+                emulator
+                    .given_ecs_metric_resolution(resource_id, resolution.into())
+                    .await;
+            }
+        }
 
         let mut specification = json!({"PredefinedMetricType": metric_type});
         // The one metric type that names a resource beside the scalable target, and

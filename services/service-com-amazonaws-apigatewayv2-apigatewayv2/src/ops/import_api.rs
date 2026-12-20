@@ -445,20 +445,6 @@ pub const MAX_BASE_PATH_CHARS: usize = 1024;
 /// for any caller-sized list ([`crate::state::MAX_PAGE_SIZE`]).
 const MAX_REPORTED_MESSAGES: usize = crate::state::MAX_PAGE_SIZE;
 
-/// The most characters the api's `Name` may carry, from the shape the member targets
-/// (`StringWithLengthBetween1And128`) — the upper bound of the window
-/// [`crate::state::API_NAME_LEN`] states, which `CreateApi` and `UpdateApi` hold the
-/// same member to.
-const MAX_NAME_CHARS: usize = crate::state::API_NAME_LEN.1;
-
-/// The most characters the api's `Description` may carry
-/// (`StringWithLengthBetween0And1024`).
-const MAX_DESCRIPTION_CHARS: usize = crate::state::API_DESCRIPTION_LEN.1;
-
-/// The most characters the api's `Version` may carry
-/// (`StringWithLengthBetween1And64`).
-const MAX_VERSION_CHARS: usize = crate::state::API_VERSION_LEN.1;
-
 /// The keys of an OpenAPI Path Item Object that name an operation this import turns into
 /// a route, mapped to the HTTP method the route key carries.
 ///
@@ -1388,15 +1374,13 @@ fn read_definition(document: &Node, basepath: BasePathMode) -> Result<ImportedAp
             "Unable to parse API definition: 'info.title' is required and becomes the API's name"
                 .to_string()
         })?;
-    bound_chars("info.title", &name, MAX_NAME_CHARS)?;
+    // The windows the api's own string members document (`StringWithLengthBetween1And128`
+    // for the name, and so on) are prose on shapes carrying no `@length` trait, so they are
+    // no constraint a definition is refused against either — the same rule `CreateApi` and
+    // `UpdateApi` hold the same members to
+    // (`crate::state::validate_member_length`).
     let description = info.and_then(|info| info.string_member("description"));
-    if let Some(description) = &description {
-        bound_chars("info.description", description, MAX_DESCRIPTION_CHARS)?;
-    }
     let version = info.and_then(|info| info.string_member("version"));
-    if let Some(version) = &version {
-        bound_chars("info.version", version, MAX_VERSION_CHARS)?;
-    }
 
     let mut definition = ImportedApi {
         name,
@@ -1481,7 +1465,7 @@ fn read_definition(document: &Node, basepath: BasePathMode) -> Result<ImportedAp
     // definition it names — resolved ONCE here rather than per operation.
     let secured_by_default = states_security(document);
     let secured_by_default_authorizer =
-        bound_authorizer(security_requirements(document), &declared_authorizers);
+        bound_authorizer(security_requirements(document)?, &declared_authorizers);
 
     // What every route's path is prefixed with, once the request's `Basepath` is applied
     // to the base path the definition declares. Bounded here, because it is repeated into
@@ -1559,15 +1543,23 @@ fn read_definition(document: &Node, basepath: BasePathMode) -> Result<ImportedAp
                 Some(extension) => {
                     // Every key the extension declares that an HTTP api's integration has
                     // no member for is carried over as nothing, and reported as ignored
-                    // under the location the document wrote it at.
-                    for key in ignored_integration_keys(extension) {
-                        report(
-                            &mut definition.import_info,
-                            ignored_key_message(
-                                &format!("paths.{path}.{declared}.{INTEGRATION_EXTENSION}"),
-                                key,
-                            ),
-                        );
+                    // under the location the document wrote it at — and nothing is FORMATTED
+                    // once the report is full. The location each message interpolates is as
+                    // long as the path the document wrote, and the keys under one extension
+                    // are a caller's to choose, so building a message [`report`] would drop
+                    // is work those two counts would otherwise multiply; the location is
+                    // built once per path item rather than once per key for the same reason.
+                    if definition.import_info.len() < MAX_REPORTED_MESSAGES {
+                        let location = format!("paths.{path}.{declared}.{INTEGRATION_EXTENSION}");
+                        for key in ignored_integration_keys(extension) {
+                            report(
+                                &mut definition.import_info,
+                                ignored_key_message(&location, key),
+                            );
+                            if definition.import_info.len() >= MAX_REPORTED_MESSAGES {
+                                break;
+                            }
+                        }
                     }
                     // A problem with THIS integration is not a problem with the
                     // definition: the integration is skipped, the route is still imported
@@ -1606,13 +1598,14 @@ fn read_definition(document: &Node, basepath: BasePathMode) -> Result<ImportedAp
             {
                 (
                     states_security(declaration),
-                    bound_authorizer(security_requirements(declaration), &declared_authorizers),
+                    bound_authorizer(security_requirements(declaration)?, &declared_authorizers),
                 )
             } else {
                 // The document's own requirement, resolved once above and carried onto this
                 // route: what is copied is one scheme name and that requirement's scopes,
                 // which the route record holds for itself anyway and which
-                // [`MAX_AUTHORIZATION_SCOPES_READ`] bounds — so the copy is as large as the
+                // [`MAX_AUTHORIZATION_SCOPES_READ`] bounds in number and
+                // [`MAX_SECURITY_REQUIREMENT_CHARS`] in size — so the copy is as large as the
                 // route it configures rather than as large as the body times the paths.
                 (secured_by_default, secured_by_default_authorizer.clone())
             };
@@ -1685,30 +1678,59 @@ fn declared_security_schemes(document: &Node) -> Vec<(String, &Node)> {
 /// mapping names no scheme and contributes nothing. An entry's scopes are what
 /// `Route$AuthorizationScopes` carries for the route the operation becomes.
 ///
-/// Bounded by [`MAX_SECURITY_REQUIREMENTS_READ`] in the number of entries and by
-/// [`MAX_AUTHORIZATION_SCOPES_READ`] in the scopes of one entry: this list is read once per
-/// operation the document declares, and the scopes of the entry that secures an operation are
-/// carried onto every route that entry secures — so both are factors a body could otherwise
-/// choose while choosing the number of paths as well.
-fn security_requirements(node: &Node) -> Vec<SecuredBy> {
-    node.member(SECURITY_MEMBER)
+/// Bounded by [`MAX_SECURITY_REQUIREMENTS_READ`] in the number of entries, by
+/// [`MAX_AUTHORIZATION_SCOPES_READ`] in the scopes of one entry, and by
+/// [`MAX_SECURITY_REQUIREMENT_CHARS`] in the SIZE of each name and scope it reads: this list
+/// is read once per operation the document declares, and the scopes of the entry that secures
+/// an operation are carried onto every route that entry secures — so each of the three is a
+/// factor a body could otherwise choose while choosing the number of paths as well.
+///
+/// `Err` with this reader's own refusal for a name or scope past that size.
+fn security_requirements(node: &Node) -> Result<Vec<SecuredBy>, String> {
+    let mut requirements = Vec::new();
+    for (scheme, scopes) in node
+        .member(SECURITY_MEMBER)
         .and_then(Node::items)
         .unwrap_or_default()
         .iter()
         .flat_map(|requirement| requirement.entries().unwrap_or_default())
         .take(MAX_SECURITY_REQUIREMENTS_READ)
-        .map(|(scheme, scopes)| SecuredBy {
+    {
+        bound_chars(SECURITY_MEMBER, scheme, MAX_SECURITY_REQUIREMENT_CHARS)?;
+        let mut read: Vec<String> = Vec::new();
+        for scope in scopes
+            .items()
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|scope| scope.text())
+            .take(MAX_AUTHORIZATION_SCOPES_READ)
+        {
+            bound_chars(
+                &format!("{SECURITY_MEMBER}.{scheme}"),
+                scope,
+                MAX_SECURITY_REQUIREMENT_CHARS,
+            )?;
+            read.push(scope.to_owned());
+        }
+        requirements.push(SecuredBy {
             scheme: scheme.clone(),
-            scopes: scopes
-                .items()
-                .unwrap_or_default()
-                .iter()
-                .filter_map(|scope| scope.text().map(str::to_owned))
-                .take(MAX_AUTHORIZATION_SCOPES_READ)
-                .collect(),
-        })
-        .collect()
+            scopes: read,
+        });
+    }
+    Ok(requirements)
 }
+
+/// The most characters ONE name or scope of a security requirement is read for.
+///
+/// CHOSEN, not a modelled constraint, and the same class of bound as
+/// [`MAX_BASE_PATH_CHARS`]: the requirement that secures an operation is COPIED onto every
+/// route it secures, so a bound on how many scopes it holds is not enough — without a bound on
+/// the size of each one, a body of [`MAX_DEFINITION_BYTES`] could spend its bytes on one very
+/// long scope under the document's own `security` member and have the read multiply it by
+/// every path it declares. A scheme name and a scope are identifiers a definition writes a few
+/// dozen characters of, so a thousand is past any real configuration while keeping the read
+/// linear in the bytes the body was written in.
+const MAX_SECURITY_REQUIREMENT_CHARS: usize = 1024;
 
 /// The most entries of one `security` list a definition is read for.
 ///
@@ -1929,9 +1951,10 @@ fn ignored_integration_keys(extension: &Node) -> Vec<&str> {
     reported
 }
 
-/// Refuse a value longer than the member's modelled length, naming the member and the
-/// bound — the constraint comes from the shape the member targets
-/// (`StringWithLengthBetween1And128` for the api's name, and so on).
+/// Refuse a value longer than a bound this reader itself holds the definition to, naming
+/// the member and the bound — see [`MAX_BASE_PATH_CHARS`] for what such a bound is for. A
+/// window a member's own shape only DOCUMENTS is not one of them
+/// (`crate::state::validate_member_length`).
 fn bound_chars(member: &str, value: &str, max_chars: usize) -> Result<(), String> {
     let chars = value.chars().count();
     if chars > max_chars {
@@ -1965,13 +1988,14 @@ fn read_cors(document: &Node) -> Result<Option<Cors>, String> {
     };
     // An imported CORS document is held to the same rule a caller-supplied one is
     // (`crate::state::validate_cors_configuration`): a definition cannot write a
-    // configuration `CreateApi` would have refused.
+    // configuration `CreateApi` would have refused — and the api carries it in the same
+    // canonical form (`crate::state::canonical_cors_configuration`).
     if let Err(message) = crate::state::validate_cors_configuration(&cors) {
         return Err(format!(
             "Unable to parse API definition: '{CORS_EXTENSION}' is not valid: {message}"
         ));
     }
-    Ok(Some(cors))
+    Ok(Some(crate::state::canonical_cors_configuration(cors)))
 }
 
 /// The integration an operation's [`INTEGRATION_EXTENSION`] declares.

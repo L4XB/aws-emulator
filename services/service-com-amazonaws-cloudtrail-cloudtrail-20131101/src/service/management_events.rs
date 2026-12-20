@@ -127,7 +127,7 @@ impl<Eng: Send + Sync + 'static> AuditedService for CloudTrailAudit<Eng> {
         &[]
     }
 
-    fn stopped_at_authorization(
+    fn stopped_before_dispatch(
         &self,
         operation: &str,
         shape_name: &str,
@@ -141,7 +141,9 @@ impl<Eng: Send + Sync + 'static> AuditedService for CloudTrailAudit<Eng> {
         // been dispatched with nor any response elements. No handler of this service
         // answers this error of its own — the two operations whose model declares the shape
         // (`EnableFederation`, `DisableFederation`) refuse for their own reasons in their
-        // own error shapes — so the operation does not narrow it.
+        // own error shapes — so the operation does not narrow it. Nothing else of this
+        // service is decided before dispatch: every other refusal is one an operation
+        // reached, reading the request it was dispatched with.
         let _ = operation;
         shape_name == crate::scaffolded::ACCESS_DENIED_CODE
             && http_status == crate::scaffolded::ACCESS_DENIED_STATUS

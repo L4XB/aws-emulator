@@ -11,7 +11,15 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-cloudextensions-controlplane.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.cloudextensions#UntagResourceInput")]
+// `skip_validation` names the one member this request NAMES: `resourceArn` is read by the
+// resource-tagging layer in front of this service for the reason given on
+// `ListTagsForResourceInput`. `tagKeys` is NOT skipped — a key outside the bound the model
+// publishes is a constraint on a LIST element, which the centralized walk reaches and this
+// service states in that layer's words through `crate::service::constraint_report`.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.cloudextensions#UntagResourceInput",
+    skip_validation = ["resourceArn"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct UntagResourceInput {
     pub resource_arn: String,

@@ -47,11 +47,11 @@ use crate::asset_lifecycle::{call, error_code, REGION};
 const WORKSPACE: &str = "press-floor";
 
 /// The bucket the video files are staged in.
-const BUCKET: &str = "sitewise-video";
+pub(crate) const BUCKET: &str = "sitewise-video";
 
 /// The `jobRoleArn` every create names: an ARN of the form the modelled `ARN`
 /// pattern admits (`^arn:aws(-cn|-us-gov)?:[a-zA-Z0-9-:\/_\.]+$`).
-const JOB_ROLE_ARN: &str = "arn:aws:iam::000000000000:role/SiteWiseBulkImport";
+pub(crate) const JOB_ROLE_ARN: &str = "arn:aws:iam::000000000000:role/SiteWiseBulkImport";
 
 /// The `VideoDataType` a read of imported `mp4` video reports. Source:
 /// `smithy_query(query="shape", shape="VideoDataType")` — the enum holds exactly
@@ -139,7 +139,7 @@ fn payload(marker: &str, length: usize) -> Vec<u8> {
 
 /// A router with this service AND the emulator's Amazon S3 mounted on one shared
 /// engine, the way the assembled router mounts every service.
-fn router_with_object_store() -> MultiServiceRouter {
+pub(crate) fn router_with_object_store() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     // Pin authentication off so the suite is independent of the process-wide switch.
@@ -154,7 +154,7 @@ fn router_with_object_store() -> MultiServiceRouter {
 /// An Amazon S3 client over this emulator's own in-process callback — the seam an
 /// import reads its files through, so an object staged with this client is the
 /// object an import reads.
-fn s3(router: &MultiServiceRouter) -> aws_sdk_s3::Client {
+pub(crate) fn s3(router: &MultiServiceRouter) -> aws_sdk_s3::Client {
     let callback = smithy_server_runtime::EmbeddedEmulator::from_router(router.clone());
     let config = aws_sdk_s3::Config::builder()
         .behavior_version(aws_sdk_s3::config::BehaviorVersion::latest())
@@ -177,7 +177,7 @@ fn s3(router: &MultiServiceRouter) -> aws_sdk_s3::Client {
 /// A bucket outside `us-east-1` is created with the location constraint naming
 /// its region, which is what Amazon S3 requires of a request sent to a
 /// region-specific endpoint.
-async fn create_bucket(router: &MultiServiceRouter) {
+pub(crate) async fn create_bucket(router: &MultiServiceRouter) {
     let created = s3(router)
         .create_bucket()
         .bucket(BUCKET)
@@ -195,7 +195,7 @@ async fn create_bucket(router: &MultiServiceRouter) {
 }
 
 /// Stage one object, through Amazon S3's own `PutObject`.
-async fn stage(router: &MultiServiceRouter, key: &str, body: &[u8]) {
+pub(crate) async fn stage(router: &MultiServiceRouter, key: &str, body: &[u8]) {
     let put = s3(router)
         .put_object()
         .bucket(BUCKET)
@@ -1062,7 +1062,7 @@ const IMPORT_COLUMNS: [&str; 7] = [
 /// The lifecycle a create owes a job is not instant, so this waits for the
 /// CONDITION rather than for a span: it looks again until the status is terminal
 /// or a generous deadline passes, so it holds on a host of any speed.
-async fn settled_job_status(router: &MultiServiceRouter, job_id: &str) -> String {
+pub(crate) async fn settled_job_status(router: &MultiServiceRouter, job_id: &str) -> String {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     loop {
         let (status, described) = call(router, "GET", &format!("/jobs/{job_id}"), None).await;

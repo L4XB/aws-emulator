@@ -898,32 +898,32 @@ fn recorded_failure_of(stated: &str, rendered: &str) -> (Option<String>, Option<
 }
 
 /// The `requestParameters` a record carries for a call, given whether the serving API
-/// STOPPED that call AT AUTHORIZATION — refused it for want of permission before the
-/// operation acted on the request at all.
+/// STOPPED that call BEFORE IT WAS DISPATCHED — refused it for want of permission, or
+/// refused the submitted document itself, before the operation acted on the request at all.
 ///
 /// Such a call is recorded with no request parameters and no response elements, JSON `null`
-/// for both: the parameters report what a call that was authorized and DISPATCHED carried,
-/// so the record of a refusal says that a caller asked for an action it may not perform and
-/// not what the body of the refused request held. That is the contrast a reader of event
-/// history separates the two by — parameters present on a call the service acted on, absent
-/// on one stopped at the permission check — and it is what keeps a denied request's own
-/// input out of the audit trail.
+/// for both: the parameters report what a call that was admitted and DISPATCHED carried,
+/// so the record of a refusal says that a caller asked for an action it may not perform, or
+/// submitted a document this API will not take, and not what the body of the refused request
+/// held. That is the contrast a reader of event history separates the two by — parameters
+/// present on a call the service acted on, absent on one stopped before it acted — and it is
+/// what keeps a refused request's own input out of the audit trail.
 ///
 /// Every other call records `parameters` as it carried them, a failure the OPERATION
-/// answered included (a resource that is not there, a document that does not admit the
-/// request, a quota): such a call was dispatched, and what it was dispatched with is what a
-/// reader auditing it needs.
+/// answered included (a resource that is not there, a name the account already holds, a
+/// quota): such a call was dispatched, and what it was dispatched with is what a reader
+/// auditing it needs.
 ///
 /// WHICH refusals are the first kind is the serving API's own fact and not this function's
-/// (see [`crate::audited_operation::AuditedService::stopped_at_authorization`]): two
+/// (see [`crate::audited_operation::AuditedService::stopped_before_dispatch`]): two
 /// services answer the same status for refusals decided in different places, one before the
 /// operation runs and one by the operation itself.
 #[must_use]
 pub fn recorded_request_parameters(
     parameters: serde_json::Value,
-    stopped_at_authorization: bool,
+    stopped_before_dispatch: bool,
 ) -> serde_json::Value {
-    if stopped_at_authorization {
+    if stopped_before_dispatch {
         serde_json::Value::Null
     } else {
         parameters

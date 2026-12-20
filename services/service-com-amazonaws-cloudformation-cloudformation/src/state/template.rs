@@ -3524,6 +3524,11 @@ pub const IMPLEMENTED_RESOURCE_TYPES: &[&str] = &[
     CLOUDWATCH_METRIC_STREAM,
     CODEARTIFACT_DOMAIN,
     CODEARTIFACT_REPOSITORY,
+    // The AWS CodeConnections connection and host, each publishing the ARN that service minted
+    // for the resource — which is also what its `Ref` returns — beside what that service reports
+    // for it: the connection's status and owning account, and the host's own id and status.
+    crate::state::provisioner::codeconnections_resources::CODECONNECTIONS_CONNECTION,
+    crate::state::provisioner::codeconnections_resources::CODECONNECTIONS_HOST,
     CODEBUILD_PROJECT,
     CODEBUILD_REPORT_GROUP,
     // The CodePipeline pipeline, publishing the ARN that service keys it by and the version

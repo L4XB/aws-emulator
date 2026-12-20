@@ -32,7 +32,12 @@ use request_shape::*;
 /// request can ask the parsers below for, so neither the token vector nor the parser's
 /// stack use is a function of what a caller sends.
 pub const MAX_EXPRESSION_BYTES: usize = 4096;
-pub const MAX_EXPRESSION_TOKENS: usize = 1024;
+/// The most TOKENS one expression may hold, which is the most 4 KB of text can state: a token
+/// costs at least one character of the text above, so this is that bound counted in tokens
+/// rather than a second, narrower ceiling of this service's own — an expression inside the
+/// documented 4 KB is never refused for the number of tokens it reads as, and every vector
+/// sized from a token stream is still explicitly bounded.
+pub const MAX_EXPRESSION_TOKENS: usize = MAX_EXPRESSION_BYTES;
 pub const MAX_EXPRESSION_DEPTH: usize = 16;
 
 /// The most OPERATORS AND FUNCTIONS one expression may state: "the maximum number of
@@ -1134,10 +1139,45 @@ impl TokenizedExpression {
     }
 }
 
+/// Which grammar an expression is read in, which is what its `=` tokens ARE.
+///
+/// Every grammar of this service but one COMPARES with `=`: a condition, a filter and a key
+/// condition each relate two operands with it, and that relation is one of the operators the
+/// documented quota counts ([`MAX_EXPRESSION_OPERATORS`]). An UPDATE assigns with it instead —
+/// "SET path = value" states where a value goes rather than a test over two of them
+/// (`UpdateItem$UpdateExpression`) — so the `=` of a clause is part of the clause's FORM and
+/// not an operator the expression states, which is why one update is read under this and every
+/// other member under the comparing one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ExpressionGrammar {
+    /// `=` relates two operands: an operator the quota counts.
+    Compares,
+    /// `=` states where a clause's value is written: no operator of its own.
+    Assigns,
+}
+
 /// [`tokenize_expression`], keeping where each token sat in the expression's text.
 pub fn tokenize_expression_spanned(
     member: &str,
     expression: &str,
+) -> Result<TokenizedExpression, RequestError> {
+    tokenize_expression_in(member, expression, ExpressionGrammar::Compares)
+}
+
+/// The same, for the one member whose `=` ASSIGNS rather than compares
+/// ([`ExpressionGrammar`]).
+pub fn tokenize_update_expression_spanned(
+    member: &str,
+    expression: &str,
+) -> Result<TokenizedExpression, RequestError> {
+    tokenize_expression_in(member, expression, ExpressionGrammar::Assigns)
+}
+
+/// One expression read as `grammar` writes it.
+fn tokenize_expression_in(
+    member: &str,
+    expression: &str,
+    grammar: ExpressionGrammar,
 ) -> Result<TokenizedExpression, RequestError> {
     if expression.len() > MAX_EXPRESSION_BYTES {
         return Err(expression_size_exceeded(member));
@@ -1255,7 +1295,7 @@ pub fn tokenize_expression_spanned(
     // short at the ceiling could not say. The walk above is bounded whatever the ceiling is
     // — a token costs at least one character of a text already held to
     // [`MAX_EXPRESSION_BYTES`] — so nothing unbounded is read to count them.
-    let operators = stated_operators(&tokens);
+    let operators = stated_operators(&tokens, grammar);
     if operators > MAX_EXPRESSION_OPERATORS {
         return Err(too_many_expression_operators(member, operators));
     }
@@ -1315,19 +1355,29 @@ pub(super) fn is_expression_operator_keyword(word: &str) -> bool {
 /// range operator (`IN`, `BETWEEN`) and per function CALL — a word the text applies to an
 /// operand list, which is what the `(` after it makes it.
 ///
+/// A comparison is one only where the grammar COMPARES with that token: the `=` an update
+/// writes between a clause's path and its value assigns rather than relates, so it is no
+/// operator of the expression ([`ExpressionGrammar`]) and an update of `n` assignments states
+/// what its values compute with and nothing more.
+///
 /// The OPERANDS of an operator are not operators: the values an `IN` list carries are
 /// operands separated by commas, so `a IN (b, c, d)` states the one operator the quota's own
 /// example counts in it, however long the list is. For the same reason the `AND` that
 /// separates a `BETWEEN` range's two bounds belongs to that `BETWEEN` rather than being a
 /// logical operator of its own.
-fn stated_operators(tokens: &[ExprToken]) -> usize {
+fn stated_operators(tokens: &[ExprToken], grammar: ExpressionGrammar) -> usize {
     let mut operators = 0;
     // The `BETWEEN`s whose range `AND` has not been read yet, which is what makes each of
     // them claim exactly one `AND`.
     let mut ranges = 0usize;
     for (at, token) in tokens.iter().enumerate() {
         match token {
-            ExprToken::Compare(_) | ExprToken::Plus | ExprToken::Minus => operators += 1,
+            ExprToken::Compare(_) if grammar == ExpressionGrammar::Compares => operators += 1,
+            // The `=` of an assignment is the clause's own form rather than an operator
+            // ([`ExpressionGrammar`]), so an update that only assigns states none, while the
+            // arithmetic one of its values computes with is counted wherever it is written.
+            ExprToken::Compare(_) => {}
+            ExprToken::Plus | ExprToken::Minus => operators += 1,
             ExprToken::Word(_) if matches!(tokens.get(at + 1), Some(ExprToken::Open)) => {
                 operators += 1;
             }
@@ -2530,6 +2580,13 @@ fn conflicting_paths(member: &str, one: &str, two: &str) -> RequestError {
 /// prefixes up. The index keeps each path's POSITION in the expression, because that is
 /// what orders the two paths in the refusal ([`overlapping_paths`]).
 ///
+/// The index is keyed by the STEPS themselves and never by the text they read as, exactly as
+/// the agreement check beside it is keyed ([`check_paths_agree`]): an attribute NAME may
+/// carry any character an expression can substitute for it, brackets included, so a path of
+/// one step named `a[0]` reads as the same text as the two-step path into element `0` of `a`
+/// while addressing another location altogether. Two locations are the same location when
+/// they are reached by the same steps.
+///
 /// Two paths that are neither one inside the other can still DISAGREE about one location,
 /// where they step through it in two ways — a name step into a map and an index step into
 /// a list — which is the second rule a pair of paths is held to ([`check_paths_agree`]).
@@ -2537,9 +2594,9 @@ pub(super) fn check_paths_disjoint(
     member: &'static str,
     paths: &[&DocumentPath],
 ) -> Result<(), RequestError> {
-    let mut stated: BTreeMap<String, usize> = BTreeMap::new();
+    let mut stated: BTreeMap<&[PathStep], usize> = BTreeMap::new();
     for (position, path) in paths.iter().enumerate() {
-        if stated.insert(path.render(), position).is_some() {
+        if stated.insert(path.0.as_slice(), position).is_some() {
             return Err(overlapping_paths(
                 member,
                 &path.render_tokens(),
@@ -2549,8 +2606,7 @@ pub(super) fn check_paths_disjoint(
     }
     for (position, path) in paths.iter().enumerate() {
         for steps in 1..path.0.len() {
-            let prefix = path.render_prefix(steps);
-            if let Some(stated_prefix) = stated.get(&prefix) {
+            if let Some(stated_prefix) = stated.get(&path.0[..steps]) {
                 let whole = path.render_tokens();
                 let prefix = path.render_tokens_prefix(steps);
                 // The path stated EARLIER in the expression is `path one`.
@@ -3998,13 +4054,23 @@ impl<'a> ExprParser<'a> {
     /// comparison that would make it a condition: the position the parse stopped at
     /// ([`Self::syntax`]). So is a document path STEP written after the operand, whatever the
     /// operand was: the text states no call standing in a condition position but a step with
-    /// no name to step from.
+    /// no name to step from — and so is an ARITHMETIC operator, which this grammar states
+    /// nowhere at all.
     fn operand_stated_as_a_condition(&self, operand: &Operand) -> RequestError {
         // A document path STEP standing after the operand — `.name` or `[i]` — is no
         // condition position at all: a step is read only after a NAME, there being nothing of
         // a call's RESULT to step into, so the parse stops at the step whatever operand
         // preceded it ([`Self::syntax`] names that token).
         if matches!(self.peek(), Some(ExprToken::Dot | ExprToken::Index(_))) {
+            return self.syntax();
+        }
+        // So is an ARITHMETIC operator. This grammar computes nothing — "PLUS or MINUS to an
+        // attribute" is what an UPDATE's value may state (`UpdateItem$UpdateExpression`), and
+        // the condition reference names no arithmetic at all — so a `+` or `-` is a token this
+        // grammar has no position for, whatever operand stands before it, and the parse stops
+        // AT it with the token and the text around it ([`Self::syntax`]). What the operand was
+        // does not enter it: the expression cannot be repaired by changing the operand.
+        if matches!(self.peek(), Some(ExprToken::Plus | ExprToken::Minus)) {
             return self.syntax();
         }
         if matches!(operand, Operand::Size(_)) {

@@ -251,12 +251,15 @@ async fn a_not_found_refusal_names_the_kind_of_resource_that_was_addressed() {
             intelligence::BLUEPRINT_NOT_FOUND_MESSAGE,
         ),
         (
+            // A read that pins a version addresses the blueprint AT that version, so a
+            // version it never had names no blueprint to report.
             "GetBlueprint of a version the blueprint never had",
             "GetBlueprint",
             json!({ "BlueprintArn": live_blueprint.clone(), "BlueprintVersion": "7" }),
-            intelligence::BLUEPRINT_VERSION_NOT_FOUND_MESSAGE,
+            intelligence::BLUEPRINT_NOT_FOUND_MESSAGE,
         ),
         (
+            // A delete addresses the version itself, so that is the resource it reports.
             "DeleteBlueprint of a version the blueprint never had",
             "DeleteBlueprint",
             json!({ "BlueprintArn": live_blueprint.clone(), "BlueprintVersion": "7" }),
@@ -338,7 +341,9 @@ async fn a_name_already_taken_is_refused_as_the_same_name_already_existing() {
 /// RULE: a `Schema` is checked against the Textract Blueprint schema — the class of document
 /// and the fields to extract, each field declaring a value type and, where it states one, an
 /// `inferenceType` from the schema's own vocabulary — and a document outside it is refused
-/// with the modelled `ValidationException` reporting how many ways THIS document breaks it.
+/// with the modelled `ValidationException` reporting how many ways THIS document breaks it,
+/// under the detail for the kind of violation: a document that does not parse as a JSON
+/// object at all, or a schema the Blueprint schema does not admit.
 #[tokio::test]
 async fn a_blueprint_schema_is_checked_against_the_blueprint_schema() {
     let router = harness();
@@ -356,8 +361,12 @@ async fn a_blueprint_schema_is_checked_against_the_blueprint_schema() {
 
     // Rows differ along WHAT the document gets wrong and along HOW MANY ways it does: a
     // value outside each vocabulary, a structure that names no class or no fields, a
-    // document that is no object at all, and one breaking the schema twice over.
-    let bad: Vec<(&str, String, usize)> = vec![
+    // document that is no object at all, and one breaking the schema twice over. The last
+    // column is the detail line the violation is reported under, which is the kind of
+    // violation it is.
+    let not_an_object = intelligence::BLUEPRINT_SCHEMA_NOT_AN_OBJECT_DETAIL;
+    let incompatible = intelligence::BLUEPRINT_SCHEMA_INCOMPATIBLE_DETAIL;
+    let bad: Vec<(&str, String, usize, &str)> = vec![
         (
             "a property whose inferenceType is outside the vocabulary",
             json!({
@@ -368,6 +377,7 @@ async fn a_blueprint_schema_is_checked_against_the_blueprint_schema() {
             })
             .to_string(),
             1,
+            incompatible,
         ),
         (
             "a property whose type is outside the vocabulary",
@@ -377,31 +387,37 @@ async fn a_blueprint_schema_is_checked_against_the_blueprint_schema() {
             })
             .to_string(),
             1,
+            incompatible,
         ),
         (
             "a property that is not an object",
             json!({ "class": "GymPass", "properties": { "MemberSince": "string" } }).to_string(),
             1,
+            incompatible,
         ),
         (
             "a schema naming no class",
             json!({ "properties": { "TOTAL": { "type": "string" } } }).to_string(),
             1,
+            incompatible,
         ),
         (
             "a schema naming no fields to extract",
             json!({ "class": "GymPass", "properties": {} }).to_string(),
             1,
+            incompatible,
         ),
         (
             "a schema that is a JSON array",
             "[1,2,3]".to_string(),
             1,
+            not_an_object,
         ),
         (
             "a schema that is not JSON at all",
             "not json at all".to_string(),
             1,
+            not_an_object,
         ),
         (
             "two properties each outside the vocabulary",
@@ -414,6 +430,7 @@ async fn a_blueprint_schema_is_checked_against_the_blueprint_schema() {
             })
             .to_string(),
             2,
+            incompatible,
         ),
         (
             "one property wrong twice over",
@@ -423,24 +440,30 @@ async fn a_blueprint_schema_is_checked_against_the_blueprint_schema() {
             })
             .to_string(),
             2,
+            incompatible,
         ),
     ];
-    for (case, document, violations) in &bad {
+    for (case, document, violations, detail) in &bad {
         let counted = intelligence::blueprint_schema_violations(document);
         assert_eq!(
-            counted, *violations,
-            "case {case:?}: expected {violations} violations, counted {counted}"
+            counted.len(),
+            *violations,
+            "case {case:?}: expected {violations} violations, counted {counted:?}"
         );
-        let expected = intelligence::invalid_blueprint_schema(*violations)
+        assert!(
+            counted.iter().all(|reported| reported == detail),
+            "case {case:?}: expected every violation reported as {detail:?}, counted {counted:?}"
+        );
+        let expected = intelligence::invalid_blueprint_schema(&counted)
             .message
             .unwrap_or_default();
-        // The whole sentence, so the fixed text and the request-derived count are both
-        // pinned rather than only the builder that assembles them.
+        // The whole sentence, so the fixed text, the request-derived count and the detail of
+        // the violation are all pinned rather than only the builder that assembles them.
         assert_eq!(
             expected,
             format!(
                 "The provided blueprint schema is not valid. Blueprint has invalid schema\n\
-                 {violations} JSON schema incompatible with Textract Blueprint schema"
+                 {violations} {detail}"
             ),
             "case {case:?}: the refusal must be worded as Amazon Textract words it"
         );
@@ -514,10 +537,9 @@ async fn a_blueprint_schema_is_checked_against_the_blueprint_schema() {
     ];
     for (index, (case, document)) in good.iter().enumerate() {
         let counted = intelligence::blueprint_schema_violations(document);
-        assert_eq!(
-            counted, 0,
-            "case {case:?}: expected a schema the Blueprint schema admits, counted {counted} \
-             violations"
+        assert!(
+            counted.is_empty(),
+            "case {case:?}: expected a schema the Blueprint schema admits, counted {counted:?}"
         );
         let (status, body) = call(
             &router,
@@ -551,6 +573,16 @@ async fn the_published_blueprints_are_listed_under_service_and_read_back() {
     .await;
     assert_eq!(status, 200, "the account's blueprint must be created, got {body}");
     let own = string_member(&body, "BlueprintArn");
+    // The listing reports a blueprint once there is an immutable version of it, so one is
+    // cut here: what this test is about is which OWNER each listing reports, and both
+    // listings must have something to report.
+    let (status, body) = call(
+        &router,
+        "CreateBlueprintVersion",
+        &json!({ "BlueprintArn": own.clone() }),
+    )
+    .await;
+    assert_eq!(status, 200, "the account blueprint's version must be cut, got {body}");
 
     assert!(
         !intelligence::PUBLIC_BLUEPRINTS.is_empty(),
@@ -666,10 +698,10 @@ async fn the_published_blueprints_are_listed_under_service_and_read_back() {
             entry.blueprint_name
         );
         let violations = intelligence::blueprint_schema_violations(&read);
-        assert_eq!(
-            violations, 0,
+        assert!(
+            violations.is_empty(),
             "case {:?}: a published schema must be one this service accepts, counted \
-             {violations} violations in {read}",
+             {violations:?} in {read}",
             entry.blueprint_name
         );
         assert!(

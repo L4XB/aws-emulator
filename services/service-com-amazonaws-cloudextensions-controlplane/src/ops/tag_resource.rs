@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op TagResource
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `TagResource`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`TagResource::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Adds the request's tags to the ONE persisted resource the `resourceArn` names, keyed by
+//! tag key: a key the resource already holds replaces that tag's value, and every other key
+//! adds a tag. The resource is addressed by exactly the ARN it stores, and the refusals are
+//! the resource-tagging layer's own, as `ListTagsForResource` answers them: a value that is
+//! no ARN of this vendor is that layer's bad request, an ARN it resolves to nothing is that
+//! layer's not-found, and a tag it will not store — one outside a bound the model publishes,
+//! or one that would take the resource past the tags its `TagMap` admits — is that layer's
+//! report.
 //!
 //! ## Shape of an operation
 //!
@@ -80,11 +80,18 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-cloudextensions-control
 // here — hence the `TagResourceError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.cloudextensions#TagResource")]
+#[smithy_macros::operation_error(
+    "com.amazonaws.cloudextensions#TagResource",
+    // `InternalServerException` is widened in through `extra_errors`: this SERVICE models
+    // it on its own shape rather than on each operation, and it is the one failure this
+    // handler can meet that is not about the request (see `handle`).
+    extra_errors = ["InternalServerException"]
+)]
 #[derive(Debug)]
 pub enum TagResourceErrorModeled {
     ResourceNotFoundException(ResourceNotFoundException),
     ValidationException(ValidationException),
+    InternalServerException(InternalServerException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -138,18 +145,52 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `TagResource` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(TagResourceErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("TagResource"))
+        // A tagging call names the resource it writes to itself, and the ARN carries the
+        // Region that resource lives in, so nothing here depends on request metadata.
+        let _ = ctx;
+        // The resource-tagging layer in front of this service reads the ARN ITSELF before it
+        // looks anything up — its syntax, then its vendor — and refuses what it decides there
+        // in its own class.
+        if let Some(sentence) = crate::state::foreign_resource_arn(&input.resource_arn) {
+            return Err(crate::scaffolded::Scaffolded::bad_request(sentence));
+        }
+        // A tag outside the bounds the model declares is that layer's REPORT, stated at the
+        // member it names the tags a write merges and quoting the whole map the request
+        // carried — the same report, from the same rules, that the walk's own refusal of such
+        // a request is reworded into.
+        if let Some(report) =
+            crate::state::tag_map_report(crate::state::ADDED_TAGS_MEMBER, Some(&input.tags))
+        {
+            return Err(crate::scaffolded::Scaffolded::bad_request(report));
+        }
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(TagResourceErrorModeled::InternalServerException(
+                crate::state::store_unavailable(),
+            )
+            .into());
+        };
+
+        let mut store = state.lock();
+        // The merge is the whole of the write, and it is where the resource's own ceiling is
+        // read: a write that would leave it holding more tags than `ListTagsForResource`
+        // could report stores nothing.
+        store
+            .merge_tags(&input.resource_arn, input.tags)
+            .map_err(refused)?;
+
+        Ok(TagResourceOutput {})
+    }
+}
+
+/// The refusal for a write this store would not apply, in the classes the resource-tagging
+/// layer answers with.
+fn refused(refusal: crate::state::TagWriteRefusal) -> TagResourceError {
+    match refusal {
+        crate::state::TagWriteRefusal::NotFound => {
+            crate::scaffolded::Scaffolded::tagging_layer(crate::state::tagged_resource_not_found())
+        }
+        crate::state::TagWriteRefusal::Report(report) => {
+            crate::scaffolded::Scaffolded::bad_request(report)
+        }
     }
 }

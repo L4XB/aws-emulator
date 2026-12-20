@@ -255,11 +255,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
         // A profile job ANALYZES the dataset it names, so it can only be created against
-        // a dataset this account holds.
+        // a dataset this account holds — refused about THAT resource, in the sentence this
+        // site words a missing dataset with.
         if !store.datasets.contains_key(&input.dataset_name) {
             return Err(CreateProfileJobErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
-                    message: Some(crate::state::not_found_message(
+                    message: Some(crate::state::not_found_message_stated_by(
+                        Self::NAME,
                         "Dataset",
                         &input.dataset_name,
                     )),

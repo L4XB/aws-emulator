@@ -305,8 +305,8 @@ pub use data_tables::{
 /// re-exported so a handler reaches it through `crate::state` like everything else here.
 mod quick_connects;
 pub use quick_connects::{
-    missing_destination_member, QuickConnectRecord, QUICK_CONNECTS_PER_INSTANCE_QUOTA,
-    QUICK_CONNECT_DESTINATIONS, QUICK_CONNECT_SEARCH_FIELDS,
+    missing_destination_member, QuickConnectRecord, LIST_QUEUE_QUICK_CONNECTS_DEFAULT_PAGE_SIZE,
+    QUICK_CONNECTS_PER_INSTANCE_QUOTA, QUICK_CONNECT_DESTINATIONS, QUICK_CONNECT_SEARCH_FIELDS,
     SEARCH_QUICK_CONNECTS_DEFAULT_PAGE_SIZE, TRANSFER_DESTINATION_SEGMENT,
 };
 
@@ -1863,9 +1863,11 @@ pub struct QueueRecord {
     pub max_contacts: Option<i32>,
     pub outbound_caller_config: Option<OutboundCallerConfig>,
     pub outbound_email_config: Option<OutboundEmailConfig>,
-    /// Kept as given: no modelled `Queue`/`QueueSummary` member carries it, and the
-    /// operations that read it (`ListQueueQuickConnects`,
-    /// `AssociateQueueQuickConnects`) are still scaffolded.
+    /// The identifiers of the instance's quick connects this queue is associated with, kept
+    /// as given: no modelled `Queue`/`QueueSummary` member carries them, and what reports
+    /// them is `ListQueueQuickConnects`, which resolves each one against the instance's own
+    /// quick-connect records
+    /// ([`InstanceRecord::associated_quick_connects`](crate::state::InstanceRecord::associated_quick_connects)).
     pub quick_connect_ids: Vec<String>,
     pub queue_type: String,
     pub status: String,

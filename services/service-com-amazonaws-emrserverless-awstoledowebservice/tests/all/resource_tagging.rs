@@ -271,6 +271,13 @@ const JOB_RUN_NOT_FOUND_MESSAGE: &str = "Job Run with given ID doesn't exist";
 /// this emulator.
 const UNKNOWN_ID: &str = "00fakeidnonexistent0000000000000";
 
+/// The same, of the WIDTH this service's own ids are written to (16 characters): a route
+/// that addresses a JOB RUN reads its `jobRunId` label's form before it resolves anything
+/// and refuses any other width as client input (`job_run_attempt_listing.rs` owns that
+/// rule), so the rows here — which are about the not-found CLASS — name a job run with
+/// this one.
+const UNKNOWN_JOB_RUN_ID: &str = "00fakeidnonexist";
+
 /// The `message` member of an answer's body, or the empty string when it carries none.
 fn message(answer: &Answer) -> &str {
     answer.body["message"].as_str().unwrap_or_default()
@@ -399,7 +406,7 @@ async fn a_tag_not_found_is_the_front_doors_and_states_the_generic_resource_clas
         ),
         (
             "GetJobRun(an id that names none)",
-            format!("/applications/{application_id}/jobruns/{UNKNOWN_ID}"),
+            format!("/applications/{application_id}/jobruns/{UNKNOWN_JOB_RUN_ID}"),
             JOB_RUN_NOT_FOUND_MESSAGE,
         ),
     ] {
@@ -509,14 +516,14 @@ async fn a_not_found_names_the_shape_of_the_surface_that_addressed_the_resource(
         (
             "GetJobRun on a job run id that names none",
             "GET",
-            format!("/applications/{application_id}/jobruns/{UNKNOWN_ID}"),
+            format!("/applications/{application_id}/jobruns/{UNKNOWN_JOB_RUN_ID}"),
             None,
             NOT_FOUND,
         ),
         (
             "CancelJobRun on a job run id that names none",
             "DELETE",
-            format!("/applications/{application_id}/jobruns/{UNKNOWN_ID}"),
+            format!("/applications/{application_id}/jobruns/{UNKNOWN_JOB_RUN_ID}"),
             None,
             NOT_FOUND,
         ),

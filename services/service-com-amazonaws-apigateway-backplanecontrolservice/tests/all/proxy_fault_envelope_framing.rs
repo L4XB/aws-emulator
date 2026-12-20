@@ -14,8 +14,9 @@
 //! GATEWAY RESPONSES is rendered from that response type's own default template
 //! (`{"message":$context.error.messageString}`) instead, which is COMPACT — so the two
 //! serializations are distinct on the wire, and a client that byte-compares, hashes or
-//! length-checks either one reads what the service sent. Neither carries anything after the
-//! document.**
+//! length-checks either one reads what the service sent. The service's own envelope ends at
+//! the document; the one rendered from a response type's own template is terminated by a single
+//! LF.**
 //!
 //! Why it matters: a client of a deployed REST API reads the gateway's error document rather
 //! than anything the handler produced, and contract tests, response-digest caches and proxies
@@ -60,8 +61,8 @@ const BAD_GATEWAY: u16 = 502;
 /// The document the endpoint answers a request that addresses no method of the deployment
 /// with, as that gateway response type's own default template renders it: the COMPACT
 /// serialization — no space after the member separator, which is what tells this rendering
-/// from the one the service writes itself — with nothing after the document.
-const NO_SUCH_METHOD_BODY: &str = r#"{"message":"Missing Authentication Token"}"#;
+/// from the one the service writes itself — terminated by its one LF.
+const NO_SUCH_METHOD_BODY: &str = "{\"message\":\"Missing Authentication Token\"}\n";
 
 /// The media type every one of those answers declares.
 const JSON: &str = "application/json";
@@ -318,8 +319,9 @@ async fn a_proxy_integration_fault_carries_the_services_own_envelope_and_frames_
     );
     let (templated, templated_compacted) = rendering(ROWS[ROWS.len() - 1].case);
     assert_eq!(
-        templated, templated_compacted,
+        templated,
+        format!("{templated_compacted}\n"),
         "a body a gateway response's own default template rendered must be the compact one, \
-         with nothing after the document"
+         terminated by its one LF"
     );
 }

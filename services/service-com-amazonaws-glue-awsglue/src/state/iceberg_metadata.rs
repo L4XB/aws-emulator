@@ -303,6 +303,148 @@ pub async fn write_table_metadata(
 /// a reader handed the object has to parse it as.
 const ICEBERG_METADATA_CONTENT_TYPE: &str = "application/json";
 
+/// The metadata document the table whose current metadata file is at `metadata_location` is
+/// read through, out of the object store this emulator holds.
+///
+/// An Iceberg table IS that object, so an update of the table reads it, applies what the update
+/// states over it ([`super::iceberg_table_updates`]) and writes the result as the file's
+/// successor: the document a commit starts from is the one really stored, never one
+/// reconstructed from the catalog row, so a commit cannot lose what an earlier one wrote.
+///
+/// `Err` carries why the document could not be read — a location naming no bucket, an object
+/// the store does not hold, or bytes that are no JSON document — which the caller reports
+/// rather than committing over a table it could not read.
+pub async fn read_table_metadata(
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    metadata_location: &str,
+) -> Result<::serde_json::Value, String> {
+    let Some((bucket, key)) = super::split_s3_location(metadata_location) else {
+        return Err(format!(
+            "the metadata location {metadata_location} names no Amazon S3 bucket"
+        ));
+    };
+    if key.is_empty() {
+        return Err(format!(
+            "the metadata location {metadata_location} names no object"
+        ));
+    }
+    let client = super::column_statistics_source::s3_client(ctx, region);
+    let bytes = super::column_statistics_source::read_object(&client, &bucket, &key).await?;
+    ::serde_json::from_slice(&bytes)
+        .map_err(|error| format!("the metadata file {metadata_location} is no JSON document: {error}"))
+}
+
+/// WHY the object store cannot take an Iceberg table's metadata file at `metadata_location`,
+/// as the refusal of the write that needs it reads, or `None` where it can take it.
+///
+/// An Iceberg table IS the object its `metadata_location` points at, so the write of that
+/// object is part of the write that mints or evolves the table: this is what lets a create or
+/// an update decide BEFORE it touches the catalog whether the object store can take it, and
+/// refuse rather than register a row pointing at nothing.
+///
+/// Decided the way the write itself decides it ([`write_table_metadata`]) — a location naming
+/// no bucket or no object is one nothing can be put at — plus whether the object store ANSWERS
+/// that it holds no such bucket, which is asked of it by LISTING the buckets whose name begins
+/// with the one the location names, over the same in-process client the write goes through.
+/// Only an answer is a refusal: an object store that could not answer at all says nothing about
+/// the location, so such a call is left to the write itself rather than read as a bucket that
+/// is not there.
+pub async fn unwritable_metadata_location(
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    metadata_location: &str,
+) -> Option<String> {
+    let Some((bucket, key)) = super::split_s3_location(metadata_location) else {
+        return Some(super::messages::iceberg_metadata_not_written(
+            metadata_location,
+            "",
+        ));
+    };
+    if key.is_empty() {
+        return Some(super::messages::iceberg_metadata_not_written(
+            metadata_location,
+            "",
+        ));
+    }
+    match super::column_statistics_source::s3_client(ctx, region)
+        .list_buckets()
+        // The buckets whose name begins with this one, which is at most a handful: the answer
+        // only has to say whether the store holds THIS bucket.
+        .prefix(&bucket)
+        .send()
+        .await
+    {
+        // The store answered which buckets it holds, and this location's is not among them:
+        // nothing can be written at it, so the write that needs it is refused, naming the
+        // bucket the store holds none of.
+        Ok(listed) => (!listed
+            .buckets()
+            .iter()
+            .any(|held| held.name() == Some(bucket.as_str())))
+        .then(|| {
+            super::messages::iceberg_metadata_not_written(
+                metadata_location,
+                &super::messages::no_such_bucket(&bucket),
+            )
+        }),
+        // The object store could not answer at all, which says nothing about the location: a
+        // call that cannot reach the store is left to the write itself to report rather than
+        // read as a bucket that is not there.
+        Err(error) => {
+            ::tracing::warn!(
+                %bucket,
+                error = %error,
+                "the object store could not be asked whether it holds this bucket"
+            );
+            None
+        }
+    }
+}
+
+/// The location of the metadata file a commit on the table whose CURRENT metadata file is at
+/// `current` writes: its SUCCESSOR, in the same metadata directory, numbered one past the
+/// current file and carrying a fresh id.
+///
+/// Iceberg names a metadata file after the commit it records and a random id —
+/// `<location>/metadata/<commit number>-<id>.metadata.json` — so each commit writes a NEW
+/// object beside the ones before it and the files already there are left exactly as they are;
+/// which is what lets a reader holding the previous file still read the table as it was.
+///
+/// The commit number is read off the current file's own name and advanced, so a table's files
+/// are numbered in the order they were committed however many commits it has taken. A current
+/// location this reading cannot take a number off is succeeded by a file numbered as a first
+/// commit would be, under the metadata directory of the table's own location.
+///
+/// This names a RESOURCE, not a credential: a credential would come from the credential
+/// store, never from here.
+#[must_use]
+pub fn successor_metadata_location(current: &str) -> String {
+    let id = uuid_spelling(&mint_hex_id(
+        &super::MINTED_ICEBERG_METADATA_FILES,
+        super::ICEBERG_METADATA_ID_WORDS,
+    ));
+    let (directory, name) = match current.rsplit_once('/') {
+        Some((directory, name)) => (directory.to_string(), name),
+        None => (String::new(), current),
+    };
+    let committed = name
+        .split_once('-')
+        .and_then(|(number, _)| number.parse::<u64>().ok())
+        .map_or(FIRST_COMMIT_NUMBER + 1, |number| number + 1);
+    let number = format!("{committed:0width$}", width = METADATA_NUMBER_WIDTH);
+    format!("{directory}/{number}-{id}.metadata.json")
+}
+
+/// The commit number the FIRST metadata file of a table carries: Iceberg numbers a table's
+/// metadata files from zero, the create's being the zeroth
+/// ([`super::new_iceberg_metadata_location`]).
+pub(super) const FIRST_COMMIT_NUMBER: u64 = 0;
+
+/// How many digits the commit number in a metadata file's name is written with, as Iceberg
+/// writes it ([`super::new_iceberg_metadata_location`] writes the first).
+pub(super) const METADATA_NUMBER_WIDTH: usize = 5;
+
 /// The Avro schema of a MANIFEST, as the Iceberg table specification's manifest-entry schema
 /// declares it: one entry per data file, with the status the commit writing it gave the entry,
 /// the snapshot and sequence number the file was added at, and the file itself.
@@ -398,7 +540,7 @@ fn format_version_number(format_version: &str) -> u64 {
 }
 
 /// `at` as epoch milliseconds, which is how Iceberg states an instant.
-fn epoch_millis(at: SystemTime) -> u64 {
+pub(super) fn epoch_millis(at: SystemTime) -> u64 {
     at.duration_since(SystemTime::UNIX_EPOCH)
         .map(|since_epoch| since_epoch.as_millis())
         .unwrap_or_default()

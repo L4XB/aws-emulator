@@ -179,7 +179,9 @@ pub fn not_found_message(kind: &str, identifier: &str) -> String {
 /// the project sentence without its terminating period while every project read ends in one,
 /// and the ruleset writes and listings that resolve the DATASET a ruleset targets state a
 /// missing dataset in the past tense where every dataset
-/// lookup states `wasn't found.`. What decides those is therefore the site the refusal is
+/// lookup states `wasn't found.`, and the profile-job create that resolves the dataset it
+/// profiles states the dataset sentence without its terminating period where every dataset
+/// lookup ends in one. What decides those is therefore the site the refusal is
 /// stated at, and a site off this list keeps its kind's form, so one row here can never
 /// reword another operation.
 ///
@@ -188,7 +190,7 @@ pub fn not_found_message(kind: &str, identifier: &str) -> String {
 /// `POST /jobs/{Name}/jobRun/{RunId}/stopJobRun`); an operation bound at the job itself
 /// (`/jobs/{Name}`, `POST /jobs/{Name}/startJobRun`) is no run site and keeps the job
 /// kind's own sentence.
-const SITE_NOT_FOUND_FORMS: [(&str, &str, NotFoundForm); 7] = [
+const SITE_NOT_FOUND_FORMS: [(&str, &str, NotFoundForm); 8] = [
     ("PublishRecipe", "Recipe", NotFoundForm::KindPredicate),
     ("DescribeJobRun", "Job", NotFoundForm::ArticleSentence),
     ("ListJobRuns", "Job", NotFoundForm::ArticleSentence),
@@ -200,6 +202,7 @@ const SITE_NOT_FOUND_FORMS: [(&str, &str, NotFoundForm); 7] = [
     ),
     ("CreateRuleset", "Dataset", NotFoundForm::KindPastPredicate),
     ("ListRulesets", "Dataset", NotFoundForm::KindPastPredicate),
+    ("CreateProfileJob", "Dataset", NotFoundForm::KindPredicate),
 ];
 
 /// The message the refusal STATED BY `operation` about `kind`'s `identifier` answers with:
@@ -1746,6 +1749,19 @@ impl RecipeRecord {
         self.working.steps.len() >= MAX_WORKING_STEPS
     }
 
+    /// Whether this recipe's published history already holds as many versions as one
+    /// recipe may hold ([`MAX_PUBLISHED_RECIPE_VERSIONS`]), which is what refuses the
+    /// next publish.
+    ///
+    /// Publishing freezes another version, so it is a growth site a caller drives one
+    /// request at a time, exactly as appending a step to the draft is
+    /// ([`RecipeRecord::working_steps_at_capacity`]): the history carries a ceiling and
+    /// the publish past it is refused rather than appended, which is what keeps
+    /// [`RecipeRecord::publish`] from growing the store without bound.
+    pub fn published_versions_at_capacity(&self) -> bool {
+        self.published.len() >= MAX_PUBLISHED_RECIPE_VERSIONS
+    }
+
     /// The version a request's `RecipeVersion` names, or `None` when this recipe holds
     /// no such version.
     ///
@@ -1865,6 +1881,10 @@ impl RecipeRecord {
     /// ([`RecipeRecord::renumber_working`]): the draft revises the latest published
     /// major version, so publishing `X.0` leaves it at `X.1`. Its definition and its
     /// audit are untouched — a publish freezes a copy, it does not edit the draft.
+    ///
+    /// The caller publishes only while the history has room
+    /// ([`RecipeRecord::published_versions_at_capacity`]), so this append is bounded by
+    /// [`MAX_PUBLISHED_RECIPE_VERSIONS`] however many publishes a caller drives.
     pub fn publish(
         &mut self,
         description: Option<String>,

@@ -69,11 +69,15 @@ fn aggregation() -> Value {
 }
 
 /// Create the trail the cases address, in [`HOME_REGION`].
+///
+/// A MULTI-Region trail, so a call made in another Region addresses it at all — through
+/// the shadow copy such a trail has in every Region — and the home-Region rows below are
+/// refused by the home-Region rule rather than as a trail that Region does not hold.
 async fn create_trail(emulator: &Emulator) {
     emulator
         .call(
             "CreateTrail",
-            &json!({ "Name": TRAIL_NAME, "S3BucketName": BUCKET, "IsMultiRegionTrail": false }),
+            &json!({ "Name": TRAIL_NAME, "S3BucketName": BUCKET, "IsMultiRegionTrail": true }),
         )
         .await
         .expect_ok("CreateTrail");

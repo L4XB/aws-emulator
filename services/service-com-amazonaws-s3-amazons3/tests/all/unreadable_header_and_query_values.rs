@@ -721,13 +721,16 @@ async fn an_sse_c_header_set_missing_its_key_says_which_of_the_two_values_is_mis
     let key = "sse-c-subject.txt";
     put_object(&router, bucket_name, key, BODY, &[]).await;
 
-    // The three SSE-C headers carry ONE key, and each sentence states which of the two values
-    // the request did not supply: a set that names the algorithm S3 serves and no key is
-    // missing the KEY, not the algorithm.
-    for (why, headers) in [
+    // The three SSE-C headers carry ONE key, and each sentence states what about those two
+    // values the request got wrong: a set that names the algorithm S3 serves and no key is
+    // missing the KEY, not the algorithm, and a set carrying a key that is not one the
+    // algorithm takes is told about that key rather than asked for one.
+    for (why, headers, message) in [
         (
             "the algorithm alone",
             vec![("x-amz-server-side-encryption-customer-algorithm", "AES256")],
+            "Requests specifying Server Side Encryption with Customer provided keys must \
+             provide an appropriate secret key.",
         ),
         (
             "the algorithm and an empty key",
@@ -735,6 +738,8 @@ async fn an_sse_c_header_set_missing_its_key_says_which_of_the_two_values_is_mis
                 ("x-amz-server-side-encryption-customer-algorithm", "AES256"),
                 ("x-amz-server-side-encryption-customer-key", ""),
             ],
+            "Requests specifying Server Side Encryption with Customer provided keys must \
+             provide an appropriate secret key.",
         ),
         (
             "the algorithm and a key of the wrong length",
@@ -742,6 +747,9 @@ async fn an_sse_c_header_set_missing_its_key_says_which_of_the_two_values_is_mis
                 ("x-amz-server-side-encryption-customer-algorithm", "AES256"),
                 ("x-amz-server-side-encryption-customer-key", "c2hvcnQ="),
             ],
+            // A key that is THERE and is not one the algorithm takes is its own sentence: the
+            // caller has a key to fix rather than one to supply.
+            "The secret key was invalid for the specified algorithm.",
         ),
     ] {
         let case = format!("CopyObject/SSE-C with {why}");
@@ -758,8 +766,7 @@ async fn an_sse_c_header_set_missing_its_key_says_which_of_the_two_values_is_mis
             &answer,
             400,
             INVALID_ARGUMENT,
-            "Requests specifying Server Side Encryption with Customer provided keys must \
-             provide an appropriate secret key.",
+            message,
             &[("ArgumentName", Some("x-amz-server-side-encryption"))],
         );
     }

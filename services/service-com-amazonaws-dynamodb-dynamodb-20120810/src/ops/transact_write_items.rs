@@ -1702,8 +1702,8 @@ fn bind_element<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
                 .check_index_key_types(&item)
                 .map_err(refused_element)?;
             table
-                .check_index_key_values(&item)
-                .map_err(refused_call)?;
+                .check_index_key_values_classified(&item, crate::state::IndexKeyWrite::Item)
+                .map_err(refused_key)?;
             table
                 .check_vector_attributes(&item)
                 .map_err(refused_call)?;
@@ -1934,8 +1934,8 @@ fn resolve_element(
                 .check_index_key_types(&item)
                 .map_err(refused_element)?;
             table
-                .check_index_key_values_of_update(&item)
-                .map_err(refused_call)?;
+                .check_index_key_values_classified(&item, crate::state::IndexKeyWrite::Update)
+                .map_err(refused_key)?;
             table
                 .check_vector_attributes(&item)
                 .map_err(refused_call)?;

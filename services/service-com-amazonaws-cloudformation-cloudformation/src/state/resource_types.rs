@@ -724,6 +724,14 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     "AWS::CodeBuild::SourceCredential",
     // AWS CodeCommit
     "AWS::CodeCommit::Repository",
+    // AWS CodeConnections. A CONNECTION is the link to a third-party source provider that
+    // service's own `CreateConnection` makes, and a HOST the infrastructure one installed
+    // provider runs on, which `CreateHost` makes — `super::provisioner` creates each there.
+    // (The namespace's other published types have no entry yet: a catalogued type with no
+    // provisioner deploys as declared-only, and a client that deployed one would read nothing
+    // back from the service that is supposed to own it.)
+    crate::state::provisioner::codeconnections_resources::CODECONNECTIONS_CONNECTION,
+    crate::state::provisioner::codeconnections_resources::CODECONNECTIONS_HOST,
     // AWS CodeDeploy
     "AWS::CodeDeploy::Application",
     "AWS::CodeDeploy::DeploymentConfig",

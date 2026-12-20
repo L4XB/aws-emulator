@@ -18,7 +18,10 @@
 //! ([`crate::state::IcebergTableMarker`]) — AND the metadata file itself is written into
 //! Amazon S3 at exactly that location
 //! ([`crate::state::write_table_metadata`]), so a later read serves an Iceberg table a
-//! client, a table optimizer or an Iceberg-destination consumer can actually open. A
+//! client, a table optimizer or an Iceberg-destination consumer can actually open. A create
+//! whose location the object store cannot take that metadata file at — a bucket it holds
+//! none of — registers NO table and is refused with `InvalidInputException`
+//! ([`crate::state::unwritable_metadata_location`]). A
 //! `TableInput` carrying a `ViewDefinition` still answers 501: a Glue view's dialect
 //! representations are a layer this slice does not keep.
 //!
@@ -451,6 +454,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
             };
         let folded_table = crate::state::fold_name(&table_input.name);
+        // An Iceberg table IS the object its `metadata_location` points at, so a create of
+        // one has to write that object — "CreateTable for an Iceberg table must write its
+        // first metadata file". Whether the object store can take it at the location this
+        // table names is therefore decided BEFORE the row is registered: a location naming a
+        // bucket the store holds none of is refused with nothing registered, rather than
+        // answered with a catalog entry pointing at an object no reader could open
+        // ([`crate::state::unwritable_metadata_location`]).
+        if let Some((_, marker)) = iceberg_metadata.as_ref() {
+            if let Some(message) = crate::state::unwritable_metadata_location(
+                ctx,
+                &region,
+                &marker.metadata_location,
+            )
+            .await
+            {
+                return Err(CreateTableErrorModeled::InvalidInputException(
+                    InvalidInputException {
+                        message: Some(message),
+                        from_federation_source: None,
+                    },
+                )
+                .into());
+            }
+        }
         // `CreatedBy` is "the person or entity who created the table": the identity this
         // request speaks for. The emulator publishes one long-term identity, the one STS
         // reports for these credentials, so that is the principal recorded here — never a

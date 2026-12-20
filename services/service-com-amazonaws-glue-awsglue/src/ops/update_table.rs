@@ -15,6 +15,15 @@
 //! while that version is the table's current one, and is refused with
 //! `ConcurrentModificationException` — writing nothing at all — when it is not.
 //!
+//! An update carrying an `UpdateOpenTableFormatInput` is a COMMIT on the addressed table's
+//! Iceberg metadata rather than a catalog-definition write: the metadata file the table stands
+//! in is read, what the updates state is applied over it, and the result is written as a NEW
+//! file — the successor of the one read, which is left exactly as it was — with the catalog
+//! row repointed at it and its columns and location following the committed document
+//! ([`Self::commit_open_table_format`]). A table that is no open-table-format table has no
+//! Iceberg metadata to evolve, so such an update is refused with `InvalidInputException` and
+//! writes no metadata at all.
+//!
 //! A write that supplies no name at all — a `DatabaseName` or a `TableInput$Name` absent or
 //! empty — is refused with this operation's own `InvalidInputException` and the catalog's
 //! sentence for that member, stated before any handler runs by [`crate::service`]'s
@@ -181,6 +190,405 @@ impl<Eng> UpdateTable<Eng> {
     }
 }
 
+impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> UpdateTable<Eng> {
+    /// Serve an update carrying an `UpdateOpenTableFormatInput`: the COMMIT it makes on the
+    /// addressed table's Iceberg metadata.
+    ///
+    /// An Iceberg table IS the metadata file its `metadata_location` parameter points at, so
+    /// this update is a commit on that document: the file the table stands in is READ, what
+    /// the updates state is applied over it ([`crate::state::commit_iceberg_table_updates`]),
+    /// the result is written as a NEW file — the successor of the one read, which is left
+    /// exactly as it was — and the catalog row is repointed at it, with the columns and the
+    /// location the commit settled on and the next `VersionId`.
+    ///
+    /// A table that is no open-table-format table has no Iceberg metadata to evolve, so such
+    /// an update is refused and writes no metadata at all; so are an update naming no
+    /// format-specific input, one stating no update, and one whose current metadata file the
+    /// object store cannot answer or cannot take the successor of. Each of those is decided
+    /// BEFORE anything is written, so a refused update leaves the table and the object store
+    /// exactly as the next caller would have found them.
+    async fn commit_open_table_format(
+        &self,
+        input: &UpdateTableInput,
+        open_table_format: &UpdateOpenTableFormatInput,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
+    ) -> Result<UpdateTableOutput, UpdateTableError> {
+        // The one format the wrapper carries (`UpdateOpenTableFormatInput$UpdateIcebergInput`),
+        // and the updates it states (`UpdateIcebergTableInput$Updates`, `@required`): a wrapper
+        // naming no format asks for an update in no format, and a list stating no update asks
+        // for a commit that changes nothing.
+        let Some(iceberg) = open_table_format.update_iceberg_input.as_ref() else {
+            return Err(UpdateTableErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(
+                        crate::state::messages::UPDATE_OPEN_TABLE_FORMAT_REQUIRES_ICEBERG
+                            .to_string(),
+                    ),
+                    from_federation_source: None,
+                },
+            )
+            .into());
+        };
+        let updates = &iceberg.update_iceberg_table_input.updates;
+        if updates.is_empty() {
+            return Err(UpdateTableErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(crate::state::messages::ICEBERG_UPDATES_REQUIRED.to_string()),
+                    from_federation_source: None,
+                },
+            )
+            .into());
+        }
+        // How much this one commit may apply is bounded before anything is read or written:
+        // the list is the request's own and every entry applied grows the document the commit
+        // writes, so a list past this emulator's own ceiling is refused rather than applied
+        // ([`crate::state::MAX_ICEBERG_TABLE_UPDATES`]).
+        if updates.len() > crate::state::MAX_ICEBERG_TABLE_UPDATES {
+            return Err(
+                UpdateTableErrorModeled::ResourceNumberLimitExceededException(
+                    ResourceNumberLimitExceededException {
+                        message: Some(format!(
+                            "one table update applies at most {} updates",
+                            crate::state::MAX_ICEBERG_TABLE_UPDATES
+                        )),
+                    },
+                )
+                .into(),
+            );
+        }
+        // The table this update applies to. An open-table-format update carries no
+        // `TableInput` of its own — the definition it changes is the table's Iceberg
+        // metadata — so the table is the one the request's `Name` addresses; a request that
+        // does carry a `TableInput` names the table there, exactly as the catalog write path
+        // reads it.
+        let addressed = input
+            .table_input
+            .as_ref()
+            .map(|table_input| table_input.name.clone())
+            .or_else(|| input.name.clone())
+            .unwrap_or_default();
+        if addressed.trim().is_empty() {
+            return Err(UpdateTableErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(crate::service::TABLE_NAME_NULL_OR_EMPTY.to_string()),
+                    from_federation_source: None,
+                },
+            )
+            .into());
+        }
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(UpdateTableErrorModeled::InternalServiceException(
+                InternalServiceException {
+                    message: Some("the Glue Data Catalog store is unavailable".into()),
+                },
+            )
+            .into());
+        };
+
+        let catalog_id = crate::state::resolve_catalog_id(input.catalog_id.as_ref());
+        let region = crate::state::request_region(ctx.parts());
+        // Whether the caller may address this catalog at all, and whether IAM lets it write
+        // this table, are decided exactly as they are for a catalog-definition update: before
+        // anything is looked up, read or written.
+        match crate::state::catalog_refusal(
+            &state.lock(),
+            &catalog_id,
+            &region,
+            <Self as smithy_server_runtime::Operation>::NAME,
+        ) {
+            None => {}
+            Some(crate::state::CatalogRefusal::Invalid(message)) => {
+                return Err(UpdateTableErrorModeled::InvalidInputException(
+                    InvalidInputException {
+                        message: Some(message),
+                        from_federation_source: None,
+                    },
+                )
+                .into())
+            }
+            Some(crate::state::CatalogRefusal::NotFound(message)) => {
+                return Err(UpdateTableErrorModeled::EntityNotFoundException(
+                    EntityNotFoundException {
+                        message: Some(message),
+                        from_federation_source: None,
+                    },
+                )
+                .into())
+            }
+            Some(crate::state::CatalogRefusal::NotAuthorized(message)) => {
+                return Err(UpdateTableErrorModeled::AccessDeniedException(
+                    AccessDeniedException {
+                        message: Some(message),
+                    },
+                )
+                .into())
+            }
+        }
+        if let Some(message) = crate::state::identity_refusal(
+            &*self.engine,
+            ctx,
+            <Self as smithy_server_runtime::Operation>::NAME,
+            &crate::state::table_arn(&region, &catalog_id, &input.database_name, &addressed),
+        ) {
+            return Err(UpdateTableErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+        // A commit is a catalog WRITE, so it is encrypted under the key the catalog's setting
+        // names now, as every other write of this catalog is.
+        let write_key = crate::state::catalog_encryption::write_key(&state.lock(), &catalog_id);
+        let encryption =
+            match crate::state::catalog_encryption::seal(ctx, &region, write_key.as_deref()).await {
+                Ok(encryption) => encryption,
+                Err(message) => {
+                    return Err(UpdateTableErrorModeled::GlueEncryptionException(
+                        GlueEncryptionException {
+                            message: Some(message),
+                        },
+                    )
+                    .into())
+                }
+            };
+
+        let folded_table = crate::state::fold_name(&addressed);
+        // What the table the update addresses is, read under the store's guard and nothing
+        // else done while it is held: whether the table is there at all, whether it is an
+        // open-table-format table, and which metadata file it stands in. The guard is released
+        // before the object store is reached, because that is a call to ANOTHER service.
+        let current_metadata_location = {
+            let store = state.lock();
+            let Some(database) = store.database(&region, &catalog_id, &input.database_name) else {
+                return Err(UpdateTableErrorModeled::EntityNotFoundException(
+                    EntityNotFoundException {
+                        message: Some(crate::state::messages::database_not_found(
+                            &input.database_name,
+                        )),
+                        from_federation_source: None,
+                    },
+                )
+                .into());
+            };
+            let Some(entry) = database.tables.get(&folded_table) else {
+                return Err(UpdateTableErrorModeled::EntityNotFoundException(
+                    EntityNotFoundException {
+                        message: Some(crate::state::messages::table_not_found(&addressed)),
+                        from_federation_source: None,
+                    },
+                )
+                .into());
+            };
+            // The optimistic-concurrency check, before anything is read or written: an update
+            // naming a version other than the one the table is under wrote nothing.
+            if let Some(version_id) = input.version_id.as_deref() {
+                if version_id != entry.version_id {
+                    return Err(UpdateTableErrorModeled::ConcurrentModificationException(
+                        ConcurrentModificationException {
+                            message: Some(
+                                crate::state::messages::TABLE_UPDATE_CONCURRENT_MODIFICATION
+                                    .to_string(),
+                            ),
+                        },
+                    )
+                    .into());
+                }
+            }
+            // A table in no open table format carries no Iceberg metadata, so there is no
+            // document for this update to commit over: it is refused and NOTHING is written —
+            // not the catalog row, not an object. The two halves of that are the same ones the
+            // service's other Iceberg-only surface states, in the order it states them
+            // (`CreateTableOptimizer`): the metadata FILEPATH the update would read, and then
+            // the table's own type.
+            let Some(location) = entry.iceberg_metadata_location() else {
+                return Err(UpdateTableErrorModeled::InvalidInputException(
+                    InvalidInputException {
+                        message: Some(crate::state::messages::table_metadata_filepath_missing()),
+                        from_federation_source: None,
+                    },
+                )
+                .into());
+            };
+            if !entry.is_iceberg_table() {
+                return Err(UpdateTableErrorModeled::InvalidInputException(
+                    InvalidInputException {
+                        message: Some(crate::state::messages::unsupported_table_type()),
+                        from_federation_source: None,
+                    },
+                )
+                .into());
+            }
+            location.to_string()
+        };
+
+        // The document the table stands in now, which the commit is made over.
+        let current = match crate::state::read_table_metadata(
+            ctx,
+            &region,
+            &current_metadata_location,
+        )
+        .await
+        {
+            Ok(document) => document,
+            Err(detail) => {
+                return Err(UpdateTableErrorModeled::InvalidInputException(
+                    InvalidInputException {
+                        message: Some(crate::state::messages::iceberg_metadata_not_read(
+                            &current_metadata_location,
+                            &detail,
+                        )),
+                        from_federation_source: None,
+                    },
+                )
+                .into())
+            }
+        };
+        let committed_at = ::std::time::SystemTime::now();
+        let commit = crate::state::commit_iceberg_table_updates(
+            &current,
+            &current_metadata_location,
+            updates,
+            committed_at,
+        )
+        .await;
+        // The commit's own metadata file, written BEFORE the catalog row is repointed at it:
+        // a row naming an object that is not there is a table no Iceberg reader could open, so
+        // a location the object store cannot take the file at is refused with nothing written.
+        if let Some(message) =
+            crate::state::unwritable_metadata_location(ctx, &region, &commit.metadata_location)
+                .await
+        {
+            return Err(UpdateTableErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(message),
+                    from_federation_source: None,
+                },
+            )
+            .into());
+        }
+        if let Err(detail) = crate::state::write_table_metadata(
+            ctx,
+            &region,
+            &commit.metadata_location,
+            &commit.document,
+        )
+        .await
+        {
+            return Err(UpdateTableErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(crate::state::messages::iceberg_metadata_not_written(
+                        &commit.metadata_location,
+                        &detail,
+                    )),
+                    from_federation_source: None,
+                },
+            )
+            .into());
+        }
+
+        // The catalog row, repointed at the file this commit wrote. "By default `UpdateTable`
+        // always creates an archived version of the table before updating it" applies to this
+        // write as it does to a definition write, so unless the request asks otherwise the
+        // definition this commit replaces is kept as the version it was current under.
+        let archive_previous = !input.skip_archive.unwrap_or(false);
+        let mut store = state.lock();
+        let store_can_archive_another_version = store.can_archive_table_version();
+        let Some(database) = store.database_mut(&region, &catalog_id, &input.database_name) else {
+            return Err(UpdateTableErrorModeled::EntityNotFoundException(
+                EntityNotFoundException {
+                    message: Some(crate::state::messages::database_not_found(
+                        &input.database_name,
+                    )),
+                    from_federation_source: None,
+                },
+            )
+            .into());
+        };
+        let database_name = database.name.clone();
+        let Some(entry) = database.tables.get_mut(&folded_table) else {
+            return Err(UpdateTableErrorModeled::EntityNotFoundException(
+                EntityNotFoundException {
+                    message: Some(crate::state::messages::table_not_found(&addressed)),
+                    from_federation_source: None,
+                },
+            )
+            .into());
+        };
+        // The commit was computed over the file the table stood in when it was read, so it is
+        // applied only while the table still stands in that file: a commit that landed in
+        // between is one this one would otherwise overwrite, which is exactly the race
+        // `ConcurrentModificationException` answers. The file this commit wrote is left where
+        // it is — it is an object of the store from then on, as every metadata file a commit
+        // writes is.
+        if entry.iceberg_metadata_location() != Some(current_metadata_location.as_str()) {
+            return Err(UpdateTableErrorModeled::ConcurrentModificationException(
+                ConcurrentModificationException {
+                    message: Some(
+                        crate::state::messages::TABLE_UPDATE_CONCURRENT_MODIFICATION.to_string(),
+                    ),
+                },
+            )
+            .into());
+        }
+        if archive_previous && (!store_can_archive_another_version || !entry.can_archive_version())
+        {
+            return Err(
+                UpdateTableErrorModeled::ResourceNumberLimitExceededException(
+                    ResourceNumberLimitExceededException {
+                        message: Some(format!(
+                            "Table {addressed} already holds the maximum of {} archived versions",
+                            crate::state::MAX_ARCHIVED_TABLE_VERSIONS_PER_TABLE
+                        )),
+                    },
+                )
+                .into(),
+            );
+        }
+        let mut definition = entry.to_table_input();
+        let descriptor = definition
+            .storage_descriptor
+            .get_or_insert_with(StorageDescriptor::default);
+        // The catalog's own columns follow the schema the table now stands under, so a
+        // `GetTable` and the metadata document cannot disagree about the table's columns; the
+        // location follows an update that moved the table.
+        if let Some(columns) = commit.columns.clone() {
+            descriptor.columns = Some(columns);
+        }
+        if let Some(location) = commit.location.clone() {
+            descriptor.location = Some(location);
+        }
+        // The two parameters a committed Iceberg table carries about WHERE its metadata is:
+        // the file it stands in now, and the one it stood in before this commit — which is how
+        // a client holding the table follows the commit it has just made, and how it reaches
+        // the table as it was.
+        let parameters = definition
+            .parameters
+            .get_or_insert_with(::std::collections::HashMap::new);
+        parameters.insert(
+            crate::state::ICEBERG_METADATA_LOCATION_PARAMETER.to_string(),
+            commit.metadata_location.clone(),
+        );
+        parameters.insert(
+            crate::state::ICEBERG_PREVIOUS_METADATA_LOCATION_PARAMETER.to_string(),
+            current_metadata_location.clone(),
+        );
+        entry.apply_input(&definition, committed_at, archive_previous);
+        entry.encryption = encryption;
+        ::tracing::info!(
+            operation = "UpdateTable",
+            catalog_id = %catalog_id,
+            database = %database_name,
+            table = %folded_table,
+            version_id = %entry.version_id,
+            metadata_location = %commit.metadata_location,
+            "committed an Iceberg table update"
+        );
+
+        Ok(UpdateTableOutput {})
+    }
+}
+
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_runtime::Operation
     for UpdateTable<Eng>
 {
@@ -198,15 +606,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // An Iceberg/open-table-format update needs the table-metadata layer this
-        // emulator does not maintain, the same layer `CreateTable` refuses its
-        // `OpenTableFormatInput` for.
-        if input.update_open_table_format_input.is_some() {
-            return Err(crate::scaffolded::Scaffolded::not_implemented(
-                "UpdateTable with UpdateOpenTableFormatInput",
-            ));
-        }
-        // A transactional update needs a transaction log this emulator does not keep.
+        // A transactional update needs a transaction log this emulator does not keep. Decided
+        // BEFORE the open-table-format dispatch below: a request carrying both asks for a
+        // transactional commit, and serving the commit while dropping the transaction would
+        // answer 200 for a member nothing honoured.
         if input.transaction_id.is_some() {
             return Err(crate::scaffolded::Scaffolded::not_implemented(
                 "UpdateTable with TransactionId",
@@ -220,11 +623,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // addresses has been resolved, without writing anything.
         // `ViewUpdateAction` is "the operation to be performed when updating the view",
         // over the view representations this slice does not store (`Table`'s
-        // `ViewDefinition` is never reported), so asking for one is refused.
+        // `ViewDefinition` is never reported), so asking for one is refused — before the
+        // dispatch below, for the reason `TransactionId` is.
         if input.view_update_action.is_some() {
             return Err(crate::scaffolded::Scaffolded::not_implemented(
                 "UpdateTable with ViewUpdateAction",
             ));
+        }
+        // "Input parameters for updating open table format tables in Glue Data Catalog,
+        // serving as a wrapper for format-specific update operations such as Apache Iceberg"
+        // (`UpdateTableRequest$UpdateOpenTableFormatInput`): such an update evolves the
+        // table's own ICEBERG METADATA rather than rewriting a catalog definition, so it is
+        // served by the commit path and the `TableInput` write below is not taken. A request
+        // that ALSO states a catalog definition asks for both halves, and the commit path
+        // writes only the Iceberg one — it reads the request's `TableInput` for the name it
+        // addresses the table by and for nothing else — so a definition stating more than
+        // that name is refused rather than dropped.
+        if let Some(open_table_format) = input.update_open_table_format_input.as_ref() {
+            if input
+                .table_input
+                .as_ref()
+                .is_some_and(crate::state::states_more_than_a_table_name)
+            {
+                return Err(crate::scaffolded::Scaffolded::not_implemented(
+                    "UpdateTable with UpdateOpenTableFormatInput and a TableInput definition",
+                ));
+            }
+            return self
+                .commit_open_table_format(&input, open_table_format, ctx)
+                .await;
         }
 
         let Some(table_input) = input.table_input.as_ref() else {

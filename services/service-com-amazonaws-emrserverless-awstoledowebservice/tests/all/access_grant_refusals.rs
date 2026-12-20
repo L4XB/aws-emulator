@@ -9,13 +9,13 @@
 //! authentication token for the specified session"
 //! (`smithy_query(query="operation",operation="GetDashboardForJobRun,GetSessionEndpoint")`).
 //!
-//! The rule under test: on those reads, an identifier naming no resource the grant could
-//! be minted for is refused as INPUT VALIDATION — HTTP 400 with the modelled
+//! The rule under test: on those reads, a `jobRunId` or `sessionId` that is not of the
+//! form this service's ids take is refused as INPUT VALIDATION — HTTP 400 with the modelled
 //! `ValidationException` shape, both in `__type` and in the `x-amzn-errortype` identity a
-//! client branches on — carrying the fixed sentence for that identifier's class and no
-//! part of the request. The resource REPORTS of the same resources keep the not-found
-//! class (HTTP 404 `ResourceNotFoundException`), so the two classes are asserted side by
-//! side here.
+//! client branches on — carrying the fixed sentence for that identifier's class and no part
+//! of the request. A job-run id that IS of that form and names no run is the job run's own
+//! not-found class (HTTP 404 `ResourceNotFoundException`), which is what the reports of the
+//! same run answer too, so the two classes are asserted side by side here.
 //!
 //! Every case goes through the real router (restJson1, SigV4 signing name
 //! `emr-serverless`), so each one exercises routing, deserialization, the handler and
@@ -29,26 +29,32 @@ use super::application_lifecycle::{
 };
 use super::session_lifecycle::{minimal_session, session_application, start_session};
 
-/// The sentence the job-run access-grant path states for a job-run id that resolves to
-/// nothing. Written out here rather than read from `crate::state`, so a wrong sentence in
-/// `src/` cannot make this suite pass. Fixed text for the class, terminated by a period.
+/// The sentence the job-run access-grant path states for a job-run id that is not of this
+/// service's id form at all. Written out here rather than read from `crate::state`, so a
+/// wrong sentence in `src/` cannot make this suite pass. Fixed text for the class,
+/// terminated by a period.
 const JOB_RUN_ID_INVALID: &str = "Job Run with given ID doesn't exist.";
 
 /// The same, for the session access-grant path: it names the INPUT MEMBER whose value
 /// resolved to no session, and carries neither that value nor the application's.
 const SESSION_ID_INVALID: &str = "SessionId is invalid.";
 
-/// What the job-run REPORTS say for the same unresolvable id — the not-found class of
-/// this service, whose phrase carries no terminating period.
+/// What the job-run paths say for an id that IS of this service's form and names no run —
+/// the not-found class of this service, whose phrase carries no terminating period.
 const JOB_RUN_NOT_FOUND: &str = "Job Run with given ID doesn't exist";
 
-/// The same, for an application that does not exist.
-const APPLICATION_NOT_FOUND: &str = "Application does not exist";
+/// An id of the width this service writes its own ids to (16 characters of `^[0-9a-z]+$`,
+/// the width `CreateApplication` and `StartJobRun` answer with) that names no job run.
+const ABSENT_RUN_OF_ID_FORM: &str = "00fakeidnonexist";
 
-/// Identifiers that name nothing, differing along what the rule generalises over: the
-/// length (1, 12, 32 and the modelled maximum 64 — `ApplicationId`, `JobRunId` and
-/// `SessionId` are all `@length(min: 1, max: 64)`, `@pattern ^[0-9a-z]+$`) and the
-/// characters (digits only, letters only, both).
+/// The fixed lead the job-run REPORTS refuse an id of no such form with, followed by the
+/// identifier exactly as the request's URI label carried it.
+const INVALID_ID_LEAD: &str = "Invalid ID: ";
+
+/// Identifiers that are of NO width this service's ids have, differing along what the rule
+/// generalises over: the length (1, 12, 32 and the modelled maximum 64 — `ApplicationId`,
+/// `JobRunId` and `SessionId` are all `@length(min: 1, max: 64)`, `@pattern ^[0-9a-z]+$`)
+/// and the characters (digits only, letters only, both).
 fn unresolvable_ids() -> Vec<String> {
     vec![
         "7".to_string(),
@@ -95,7 +101,7 @@ struct Refusal {
     uri: String,
     status: u16,
     shape: &'static str,
-    message: &'static str,
+    message: String,
 }
 
 /// Assert `refusal` is answered with the status, error shape and sentence it names, and
@@ -134,11 +140,16 @@ async fn assert_refused(router: &MultiServiceRouter, refusal: &Refusal, submitte
         "case {case:?}: expected the fixed sentence {message:?}, got {:?}",
         answer.body
     );
-    assert!(
-        !answer.body.to_string().contains(submitted_id),
-        "case {case:?}: the submitted identifier {submitted_id:?} must not be echoed, got {:?}",
-        answer.body
-    );
+    // A refusal that states its resource CLASS carries no part of the request; the one
+    // that refuses the identifier's own FORM carries that identifier, which is then the
+    // message's single variable part and nothing more.
+    if !message.contains(submitted_id) {
+        assert!(
+            !answer.body.to_string().contains(submitted_id),
+            "case {case:?}: the submitted identifier {submitted_id:?} must not be echoed, got {:?}",
+            answer.body
+        );
+    }
 }
 
 /// The rule, over the table of unresolvable identifiers: an access-grant read refuses one
@@ -195,7 +206,7 @@ async fn an_access_grant_read_refuses_an_unresolvable_target_as_input_validation
                 uri: format!("/applications/{job_application}/jobruns/{unknown}/dashboard"),
                 status: 400,
                 shape: "ValidationException",
-                message: JOB_RUN_ID_INVALID,
+                message: JOB_RUN_ID_INVALID.to_string(),
             },
             Refusal {
                 case: format!("GetSessionEndpoint(unknown session {unknown})"),
@@ -205,7 +216,7 @@ async fn an_access_grant_read_refuses_an_unresolvable_target_as_input_validation
                 ),
                 status: 400,
                 shape: "ValidationException",
-                message: SESSION_ID_INVALID,
+                message: SESSION_ID_INVALID.to_string(),
             },
             // A session id names one session service-wide, so the reference is resolved
             // as a whole: an application that does not exist means the session asked for
@@ -216,7 +227,7 @@ async fn an_access_grant_read_refuses_an_unresolvable_target_as_input_validation
                 uri: format!("/applications/{unknown}/sessions/{session_id}/endpoint"),
                 status: 400,
                 shape: "ValidationException",
-                message: SESSION_ID_INVALID,
+                message: SESSION_ID_INVALID.to_string(),
             },
             Refusal {
                 case: format!("GetSessionEndpoint(neither id resolves, {unknown})"),
@@ -224,17 +235,19 @@ async fn an_access_grant_read_refuses_an_unresolvable_target_as_input_validation
                 uri: format!("/applications/{unknown}/sessions/{unknown}/endpoint"),
                 status: 400,
                 shape: "ValidationException",
-                message: SESSION_ID_INVALID,
+                message: SESSION_ID_INVALID.to_string(),
             },
-            // The other side of the rule: a REPORT of the same resource keeps the
-            // not-found class, and so does the application a job-run grant is scoped to.
+            // The other side of the rule: an id that IS of this service's form and names
+            // no run is the job run's not-found class, on the grant path and on the report
+            // alike — and so is a job-run route whose APPLICATION label resolves to
+            // nothing, because the route's two labels name one run together.
             Refusal {
-                case: format!("GetJobRun(unknown job run {unknown})"),
+                case: format!("GetJobRun(malformed job run {unknown})"),
                 method: "GET",
                 uri: format!("/applications/{job_application}/jobruns/{unknown}"),
-                status: 404,
-                shape: "ResourceNotFoundException",
-                message: JOB_RUN_NOT_FOUND,
+                status: 400,
+                shape: "ValidationException",
+                message: format!("{INVALID_ID_LEAD}{unknown}"),
             },
             Refusal {
                 case: format!("GetDashboardForJobRun(unknown application {unknown})"),
@@ -242,12 +255,36 @@ async fn an_access_grant_read_refuses_an_unresolvable_target_as_input_validation
                 uri: format!("/applications/{unknown}/jobruns/{job_run_id}/dashboard"),
                 status: 404,
                 shape: "ResourceNotFoundException",
-                message: APPLICATION_NOT_FOUND,
+                message: JOB_RUN_NOT_FOUND.to_string(),
             },
         ];
         for row in &rows {
             assert_refused(&router, row, &unknown).await;
         }
+    }
+
+    // An id that IS of this service's form and names no run: both paths answer the job
+    // run's own not-found class, which is what makes the validation sentence above a
+    // refusal of the identifier's FORM rather than of the resource's absence.
+    for (case, uri) in [
+        (
+            "GetDashboardForJobRun(absent run of this service's id form)",
+            format!("/applications/{job_application}/jobruns/{ABSENT_RUN_OF_ID_FORM}/dashboard"),
+        ),
+        (
+            "GetJobRun(absent run of this service's id form)",
+            format!("/applications/{job_application}/jobruns/{ABSENT_RUN_OF_ID_FORM}"),
+        ),
+    ] {
+        let row = Refusal {
+            case: case.to_string(),
+            method: "GET",
+            uri,
+            status: 404,
+            shape: "ResourceNotFoundException",
+            message: JOB_RUN_NOT_FOUND.to_string(),
+        };
+        assert_refused(&router, &row, ABSENT_RUN_OF_ID_FORM).await;
     }
 
     // The sentence the grant path states differs from the report's only by the period the
@@ -328,6 +365,14 @@ async fn a_refused_access_grant_read_leaves_the_stored_resources_alone() {
             refused.status, refused.body
         );
     }
+    // The same for an id of this service's own form that names no run, which is refused as
+    // the job run's not-found instead: neither refusal writes anything.
+    let absent = get_dashboard(&router, &application_id, ABSENT_RUN_OF_ID_FORM, "").await;
+    assert_eq!(
+        absent.status, 404,
+        "case {ABSENT_RUN_OF_ID_FORM:?}: expected 404, got {} with {:?}",
+        absent.status, absent.body
+    );
     let after = get_job_run(&router, &application_id, &job_run_id).await;
     assert_eq!(
         after.body, before.body,

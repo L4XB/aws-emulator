@@ -929,17 +929,22 @@ async fn the_reported_statuses_are_the_modelled_catalog() {
 }
 
 #[tokio::test]
-async fn a_domain_name_outside_the_documented_length_is_refused() {
+async fn a_domain_name_is_held_to_the_rule_its_documented_length_states() {
     let emulator = emulator();
-    // `StringWithLengthBetween1And512` is "A string with a length between [1-512]", so
-    // each published bound is exercised and so is one character past each of them.
+    // `StringWithLengthBetween1And512` is "A string with a length between [1-512]" and
+    // carries no `@length` trait, so the window is documentation: a name is stored at the
+    // documented bounds and past the maximum alike, and a create carrying no name at all is
+    // what is refused.
     let at_bound = "x".repeat(DOMAIN_NAME_MAX_LENGTH);
     let past_bound = "x".repeat(DOMAIN_NAME_MAX_LENGTH + 1);
-    let accepted = [("1 character", "y"), ("512 characters", at_bound.as_str())];
-    let refused = [
-        ("0 characters", ""),
+    let far_past_bound = "x".repeat(4 * DOMAIN_NAME_MAX_LENGTH);
+    let accepted = [
+        ("1 character", "y"),
+        ("512 characters", at_bound.as_str()),
         ("513 characters", past_bound.as_str()),
+        ("2048 characters", far_past_bound.as_str()),
     ];
+    let refused = [("0 characters", "")];
 
     // Every row carries one endpoint configuration, so the name's length is the only
     // thing that can decide the answer.
@@ -953,6 +958,11 @@ async fn a_domain_name_outside_the_documented_length_is_refused() {
         assert_eq!(
             status, 201,
             "case {label:?}: expected 201 from CreateDomainName, got {status} {body}"
+        );
+        assert_eq!(
+            body.get("domainName").and_then(Value::as_str),
+            Some(domain),
+            "case {label:?}: expected the DomainName the request carried, got {body}"
         );
     }
     for (label, domain) in refused {

@@ -3,16 +3,17 @@
 //! Where a gateway-response body ENDS, over the REQUESTS that earn one refusal and over the
 //! TEMPLATES an api renders it from.
 //!
-//! RULE under test: **the body a deployed REST stage serves for a refusal is the rendered
-//! template and nothing after it — no line terminator is appended, whatever the request that
-//! earned the refusal looked like, and a template whose own text ends in a line terminator
-//! keeps it, because the serializer neither appends one nor strips one — and the
-//! `content-length` the answer announces is that body's own byte length.**
+//! RULE under test: **the body a deployed REST stage serves for a refusal it rendered ITSELF
+//! is that document terminated by exactly one LF, whatever the request that earned the refusal
+//! looked like, while a body an api's own template rendered is sent as written — a template
+//! whose own text ends in a line terminator keeps it and no other, because the serializer
+//! neither appends one to a developer's template nor strips one — and the `content-length` the
+//! answer announces is that body's own byte length.**
 //!
 //! Why it matters: API Gateway publishes these payloads as the text a caller may customise and
 //! assert on, so a client that byte-compares, hashes or length-checks a refusal — and the
-//! stage's own access log, whose `$context.responseLength` is that body's byte count — reads
-//! one byte more than AWS sent for every extra terminator.
+//! stage's own access log, whose `$context.responseLength` is that body's byte count — reads a
+//! byte less than AWS sent for every terminator dropped.
 //!
 //! The sibling `default_gateway_response_body_terminator` suite spans the refusal CLASSES of
 //! one stage and what the api declares for a response type; the rows here span the two
@@ -44,8 +45,8 @@ const REFUSED_TYPE: &str = "MISSING_AUTHENTICATION_TOKEN";
 const REFUSED_CLASS: &str = "MissingAuthenticationTokenException";
 
 /// The default body of that response type, as its own template renders it: the compact
-/// document, with nothing after it.
-const REFUSED_BODY: &str = r#"{"message":"Missing Authentication Token"}"#;
+/// document, terminated by its one LF.
+const REFUSED_BODY: &str = "{\"message\":\"Missing Authentication Token\"}\n";
 
 /// An api with one `MOCK` `GET` route under its root, released to [`STAGE`].
 async fn deployed_api(gateway: &Gateway, name: &str) -> (String, String) {
@@ -92,11 +93,11 @@ fn assert_framed(case: &str, answered: &Invoked, status: u16, expected: &str) {
     );
 }
 
-/// RULE: a refusal's default body ends at the rendered document — nothing, not a line
-/// terminator, follows it — whatever about the request earned the refusal, and the answer
+/// RULE: a refusal's default body is the rendered document terminated by exactly one LF —
+/// nothing more follows it — whatever about the request earned the refusal, and the answer
 /// announces exactly those bytes.
 #[tokio::test]
-async fn a_refusal_ends_at_the_rendered_document_whatever_earned_it() {
+async fn a_refusal_is_terminated_at_one_line_feed_whatever_earned_it() {
     let gateway = Gateway::new();
     let (api, _root) = deployed_api(&gateway, "gateway-response-request-shapes").await;
     deploy(&gateway, &api, STAGE).await;
@@ -128,12 +129,12 @@ async fn a_refusal_ends_at_the_rendered_document_whatever_earned_it() {
     for (case, verb, path) in rows {
         let answered = invoke(&gateway, &api, verb, path, &[]).await;
         assert_framed(case, &answered, 403, REFUSED_BODY);
-        // Nothing follows the document: a line terminator, a space or a carriage return would
-        // be whitespace this endpoint never sends.
+        // ONE terminator and no more: a second line terminator, a space or a carriage return
+        // would be whitespace this endpoint never sends.
         assert_eq!(
-            answered.body.trim_end(),
-            answered.body,
-            "case {case:?}: expected nothing after the document, got {:?}",
+            &answered.body[answered.body.trim_end().len()..],
+            "\n",
+            "case {case:?}: expected the document and one line feed, got {:?}",
             answered.body
         );
         assert_eq!(

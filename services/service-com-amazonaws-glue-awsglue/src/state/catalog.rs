@@ -1396,6 +1396,11 @@ pub const ICEBERG_TABLE_TYPE: &str = "ICEBERG";
 /// The table parameter carrying the location of an Iceberg table's current metadata file,
 /// which is what an Iceberg client reads a table's schema and snapshots from.
 pub const ICEBERG_METADATA_LOCATION_PARAMETER: &str = "metadata_location";
+/// The table parameter carrying the location of the metadata file an Iceberg table stood in
+/// BEFORE the commit that moved it, which a commit records beside the new one: a commit leaves
+/// the file it replaced where it was, so this is how a client reaches the table as it was and
+/// how it tells that a commit has happened at all.
+pub const ICEBERG_PREVIOUS_METADATA_LOCATION_PARAMETER: &str = "previous_metadata_location";
 /// The table parameter carrying an Iceberg table's format version — the property Iceberg
 /// itself names that version under, which is where the version a create asked for
 /// (`IcebergInput$Version`) is observable afterwards.
@@ -1482,7 +1487,42 @@ pub fn new_iceberg_metadata_location(location: &str) -> String {
         &MINTED_ICEBERG_METADATA_FILES,
         ICEBERG_METADATA_ID_WORDS,
     ));
-    format!("{base}/{ICEBERG_METADATA_DIRECTORY}/00000-{id}.metadata.json")
+    // The commit number of the FIRST metadata file, written as every metadata file's number
+    // is written, through the one statement of both this crate has — which is what the
+    // SUCCESSOR of a file reads back and advances
+    // ([`super::iceberg_metadata::successor_metadata_location`]).
+    let number = format!(
+        "{:0width$}",
+        super::iceberg_metadata::FIRST_COMMIT_NUMBER,
+        width = super::iceberg_metadata::METADATA_NUMBER_WIDTH
+    );
+    format!("{base}/{ICEBERG_METADATA_DIRECTORY}/{number}-{id}.metadata.json")
+}
+
+/// Whether a submitted `TableInput` states anything about the table BEYOND its name.
+///
+/// A `TableInput` is "an updated `TableInput` object to define the metadata table in the
+/// catalog": every member but `Name` describes the definition to store. So a caller that
+/// states only a name has addressed a table without defining one — which is how a write that
+/// changes something other than the definition (an open-table-format commit) names the table it
+/// applies to — while one that states any other member has supplied a definition, and a path
+/// that would not write that definition refuses the request rather than dropping it.
+#[must_use]
+pub fn states_more_than_a_table_name(input: &TableInput) -> bool {
+    input.description.is_some()
+        || input.owner.is_some()
+        || input.table_type.is_some()
+        || input.retention != 0
+        || input.parameters.is_some()
+        || input.storage_descriptor.is_some()
+        || input.partition_keys.is_some()
+        || input.view_original_text.is_some()
+        || input.view_expanded_text.is_some()
+        || input.view_definition.is_some()
+        || input.target_table.is_some()
+        || input.federated_table.is_some()
+        || input.last_access_time.is_some()
+        || input.last_analyzed_time.is_some()
 }
 
 /// The Hive-style table definition an Iceberg create describes, for a request that carries

@@ -1,15 +1,30 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op BatchDeleteAdvancedPromptOptimizationJob
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `BatchDeleteAdvancedPromptOptimizationJob`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`BatchDeleteAdvancedPromptOptimizationJob::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! ## What this handler does
+//!
+//! Deletes the advanced prompt optimization jobs the `jobIdentifiers` name — each of them
+//! the job's ARN or the bare minted id, the two spellings
+//! `AdvancedPromptOptimizationJobIdentifier` admits, so the same job named twice in one
+//! request is one job. Each job of the batch is decided on its own, which is what the
+//! response's two lists are for:
+//!
+//! * a job in a terminal status ([`crate::state::ADVANCED_PROMPT_OPTIMIZATION_JOB_DELETABLE_STATUSES`])
+//!   moves to `Deleting` and is reported under `advancedPromptOptimizationJobs` by the ARN it
+//!   is addressed by, with that status; the clock owes it its removal from the store
+//!   ([`crate::state::ADVANCED_PROMPT_OPTIMIZATION_JOB_DELETED_AFTER`]), after which
+//!   `GetAdvancedPromptOptimizationJob` no longer finds it;
+//! * a job in any other status has work a deletion would interrupt, so it is left as it
+//!   stands and reported under `errors` with the HTTP status of that failure
+//!   ([`NOT_DELETABLE_CODE`]) and the status it is in ([`not_deletable_message`]);
+//! * an identifier no stored job of this account and Region answers to deletes nothing, so it
+//!   is reported under `errors` by the ARN it addresses, with the HTTP status a read of that
+//!   same identifier answers ([`NOT_FOUND_CODE`]).
+//!
+//! An ARN naming another Region names no job this endpoint serves and refuses the whole
+//! request with 400 `ValidationException`, ahead of any lookup — the same answer the read and
+//! the stop of one job give that value.
 //!
 //! ## Shape of an operation
 //!
@@ -76,6 +91,49 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+
+/// The `code` a per-job error carries for an identifier no stored advanced prompt
+/// optimization job answers to: the HTTP status a read of that same identifier answers with
+/// (`ResourceNotFoundException` is modelled `@httpError(404)` on
+/// `GetAdvancedPromptOptimizationJob`).
+///
+/// RECORDED: Amazon Bedrock reports the per-job failures of a batch delete by the HTTP status
+/// of the failure, which is also what the sibling batch delete of this service answers
+/// (`crate::ops::batch_delete_evaluation_job`).
+const NOT_FOUND_CODE: &str = "404";
+
+/// What this operation answers as the per-job message for an identifier no stored job answers
+/// to: fixed text — "Job not found: " — around the ARN the identifier addresses, which is its
+/// only variable part.
+///
+/// RECORDED, and this OPERATION's own sentence: the read of one job words the same diagnosis
+/// its own way ([`crate::state::advanced_prompt_optimization_job_not_found_message`]), as the
+/// operations of this service's other job families also do
+/// (`crate::state::job_identifiers`).
+#[must_use]
+pub fn job_not_found_message(job_arn: &str) -> String {
+    format!("Job not found: {job_arn}")
+}
+
+/// The `code` a per-job error carries for a job whose status does not admit a deletion: the
+/// HTTP status of that failure — `ValidationException` is modelled `@httpError(400)` — read
+/// the same way [`NOT_FOUND_CODE`] is.
+const NOT_DELETABLE_CODE: &str = "400";
+
+/// What this operation answers as the per-job message for a job whose status does not admit
+/// a deletion: fixed text naming what could not be done, around the status the job is in —
+/// its only variable part, read off the stored record.
+///
+/// RECORDED: the sentence is about the JOB of the item it is reported under, which the item's
+/// own `jobIdentifier` names, so the message carries no identifier of its own.
+#[must_use]
+pub fn not_deletable_message(status: &str) -> String {
+    format!(
+        "The job cannot be deleted because it is in {status} status. Only jobs in {} status \
+         can be deleted.",
+        crate::state::ADVANCED_PROMPT_OPTIMIZATION_JOB_DELETABLE_STATUSES.join(", ")
+    )
+}
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -148,18 +206,142 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `BatchDeleteAdvancedPromptOptimizationJob` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(BatchDeleteAdvancedPromptOptimizationJobErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("BatchDeleteAdvancedPromptOptimizationJob"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                BatchDeleteAdvancedPromptOptimizationJobErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: Some(
+                            "advanced prompt optimization job state is not available on this \
+                             engine"
+                                .to_string(),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        };
+        // Each `AdvancedPromptOptimizationJobIdentifier` is the job's ARN or the bare minted
+        // id, so the region the request addressed is what completes the bare spelling —
+        // exactly as it does for a read or a stop of one job.
+        let region = crate::state::request_region(ctx.parts());
+
+        // An ARN naming another Region names no job this endpoint serves, so it is refused
+        // as an ARN this service cannot read rather than resolved against the store, which
+        // is what the read and the stop of one job answer for the same value
+        // (`crate::state::job_identifiers`). One such identifier refuses the REQUEST: the
+        // value is not a job of this endpoint at all, so there is nothing to report about it
+        // per job.
+        if input.job_identifiers.iter().any(|identifier| {
+            crate::state::arn_names_region_other_than(
+                identifier,
+                crate::state::ADVANCED_PROMPT_OPTIMIZATION_JOB_RESOURCE_TYPE,
+                &region,
+            )
+        }) {
+            return Err(refusal(crate::state::JOB_ARN_INVALID.to_string()));
+        }
+
+        // The same job named twice in one request is ONE job — both spellings address the
+        // same record — so the repeats are dropped and the rest kept in request order, which
+        // is the order the response reports them in. The modelled `@length(1..25)` on
+        // `AdvancedPromptOptimizationJobIdentifiers` is enforced ahead of this handler.
+        let mut identifiers: Vec<String> = Vec::with_capacity(input.job_identifiers.len());
+        for identifier in input.job_identifiers {
+            if !identifiers.contains(&identifier) {
+                identifiers.push(identifier);
+            }
+        }
+
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+
+        let mut advanced_prompt_optimization_jobs: Vec<
+            BatchDeleteAdvancedPromptOptimizationJobItem,
+        > = Vec::new();
+        let mut errors: Vec<BatchDeleteAdvancedPromptOptimizationJobError2> = Vec::new();
+        for identifier in identifiers {
+            // A job is reported by the ARN it is addressed by, whichever of the two spellings
+            // the request carried — including one no job answers to, whose bare id completes
+            // to an ARN exactly as the lookup completes it.
+            let addressed = addressed_job_arn(&identifier, &region);
+            match store.advanced_prompt_optimization_job(&identifier, &region, now) {
+                // Deleting is asynchronous — the operation answers the modelled 202 — so the
+                // job is reported `Deleting` from here onwards and the clock owes it its
+                // removal. What the caller is told is read back out of the STORED record, so
+                // it is exactly what a later `GetAdvancedPromptOptimizationJob` finds.
+                //
+                // The item reports the job's identity as the ARN it is addressed by, which
+                // is the identifier of the job itself rather than whichever of the two
+                // spellings the request happened to carry, so a caller that named a bare id
+                // is told the full identity of what was deleted.
+                //
+                // A job may be deleted only in a terminal status
+                // ([`crate::state::ADVANCED_PROMPT_OPTIMIZATION_JOB_DELETABLE_STATUSES`]):
+                // one whose optimization is still in flight, one being wound down and one
+                // already being removed each have work a deletion would interrupt, so the
+                // deletion of that job does not happen and is reported under `errors`
+                // beside the jobs that were deleted. Each job of the batch is decided on its
+                // own: one that cannot be deleted leaves the rest of the batch alone.
+                Some(job) if job.is_deletable() => {
+                    job.delete(now);
+                    advanced_prompt_optimization_jobs.push(
+                        BatchDeleteAdvancedPromptOptimizationJobItem {
+                            job_identifier: job.arn.clone(),
+                            job_status: job.status.to_string(),
+                        },
+                    );
+                }
+                Some(job) => errors.push(BatchDeleteAdvancedPromptOptimizationJobError2 {
+                    job_identifier: job.arn.clone(),
+                    code: NOT_DELETABLE_CODE.to_string(),
+                    message: Some(not_deletable_message(job.status)),
+                }),
+                // "The identifier of the job that could not be deleted"
+                // (`smithy_query(query="shape",shape="BatchDeleteAdvancedPromptOptimizationJobError")`):
+                // an identifier no stored job answers to deletes nothing, so it is reported
+                // by the ARN it addresses, with the status and the sentence this operation
+                // answers for a job that is not there.
+                None => errors.push(BatchDeleteAdvancedPromptOptimizationJobError2 {
+                    job_identifier: addressed.clone(),
+                    code: NOT_FOUND_CODE.to_string(),
+                    message: Some(job_not_found_message(&addressed)),
+                }),
+            }
+        }
+
+        Ok(BatchDeleteAdvancedPromptOptimizationJobOutput {
+            errors,
+            advanced_prompt_optimization_jobs,
+        })
     }
+}
+
+/// The `AdvancedPromptOptimizationJobArn` an identifier addresses, whether or not a job
+/// answers to it.
+///
+/// The identifier is the job's ARN or the bare minted id
+/// (`smithy_query(query="shape",shape="AdvancedPromptOptimizationJobIdentifier")`), and only
+/// the ARN alternative of that pattern carries the `arn:` prefix — so a bare id is completed
+/// to the ARN of the account and Region the request addresses, exactly as the lookup of a
+/// stored job completes it
+/// (`crate::state::BedrockState::advanced_prompt_optimization_job_arn_of`). That is the
+/// identity this operation reports a job by, so the two spellings of one job are reported
+/// alike.
+fn addressed_job_arn(identifier: &str, region: &str) -> String {
+    if identifier.starts_with("arn:") {
+        identifier.to_string()
+    } else {
+        crate::state::advanced_prompt_optimization_job_arn(region, identifier)
+    }
+}
+
+/// A refusal of the whole request, as the modelled `ValidationException` (`@httpError(400)`)
+/// carrying `message`.
+fn refusal(message: String) -> BatchDeleteAdvancedPromptOptimizationJobError {
+    BatchDeleteAdvancedPromptOptimizationJobErrorModeled::ValidationException(
+        ValidationException {
+            message: Some(message),
+        },
+    )
+    .into()
 }

@@ -2340,13 +2340,14 @@ async fn the_announced_clone_urls_name_the_endpoint_the_read_reached() {
     // handed the URL is already talking, with the repository under the same
     // `/v1/repos/<name>` path the transport serves it at.
     //
-    // Rows: an AWS endpoint of ANOTHER Region (with its credential scope), a loopback
-    // address with a port, an IPv6 literal with a port, a container endpoint, and a
-    // request with no Host at all (only an in-process caller sends none). The first and
-    // the last reached this emulator at no address of their own — a host AWS publishes
+    // Rows: an AWS endpoint of this service's own Region (with its credential scope), a
+    // loopback address with a port, an IPv6 literal with a port, a container endpoint,
+    // and a request with no Host at all (only an in-process caller sends none). The first
+    // and the last reached this emulator at no address of their own — a host AWS publishes
     // its own endpoints at is answered here but is not an address this emulator is
-    // reached at — so both are announced the ONE endpoint this process is served at,
-    // whatever Region the call was signed for.
+    // reached at — so both are announced the ONE endpoint this process is served at. The
+    // repository is read at its own Region's endpoint throughout, because that is the only
+    // Region that holds it (`crate::service::regional_scope`).
     let repository = "endpoints";
     let region = crate::repository_lifecycle::REGION;
     let served = smithy_server_runtime::UNSERVED_URL_BASE
@@ -2354,9 +2355,9 @@ async fn the_announced_clone_urls_name_the_endpoint_the_read_reached() {
         .to_string();
     let cases: Vec<(&str, Option<&str>, &str, String)> = vec![
         (
-            "another Region's endpoint",
-            Some("codecommit.eu-west-1.amazonaws.com"),
-            "eu-west-1",
+            "this service's own AWS endpoint",
+            Some(crate::repository_lifecycle::ENDPOINT_AUTHORITY),
+            region,
             served.clone(),
         ),
         (

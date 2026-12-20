@@ -86,13 +86,18 @@ pub struct TargetFacts {
     /// answered, and whether it answered at all is what decides a database this
     /// service knows nothing about. Every reader below takes these out.
     pub dropped_databases: Vec<String>,
-    /// The ARN of the warehouse itself — the address a statement that ran on it
-    /// is reported against. A provisioned cluster's ARN is a documented function
-    /// of its identifier, Region and account ([`cluster_arn`]); a serverless
-    /// workgroup's is minted by the control plane that owns it, so it is READ
-    /// from that owner and is none when the owner could not be asked and the
-    /// request did not name the workgroup by ARN.
-    pub arn: Option<String>,
+    /// The ARN of the Amazon Redshift CLUSTER the statement runs on — the
+    /// address a statement that ran on this warehouse is reported against.
+    ///
+    /// A provisioned cluster's ARN is a documented function of its identifier,
+    /// Region and account ([`cluster_arn`]). A serverless workgroup is compute
+    /// too: its statements run on the cluster the workgroup is provisioned as,
+    /// whose identifier is built from the workgroup's own id
+    /// ([`serverless_cluster_identifier`]) — so this is that cluster's ARN and
+    /// never the workgroup's own, which names a resource of a different service
+    /// namespace. `None` when the warehouse could not be named at all: neither
+    /// the owner's answer nor the request itself carried what names it.
+    pub cluster_arn: Option<String>,
     /// How many SLICES the warehouse's compute has, which is what its storage
     /// system tables report a table's blocks per
     /// ([`super::storage_blocks::cluster_slices`]). A provisioned cluster's
@@ -150,7 +155,7 @@ impl TargetFacts {
             resolution,
             provisioned_databases: Vec::new(),
             dropped_databases: Vec::new(),
-            arn: None,
+            cluster_arn: None,
             slices: super::storage_blocks::cluster_slices(None, 0),
             namespace: None,
             admin_user: None,
@@ -158,9 +163,10 @@ impl TargetFacts {
         }
     }
 
-    /// The same facts, carrying the warehouse's own ARN.
-    fn with_arn(mut self, arn: Option<String>) -> Self {
-        self.arn = arn;
+    /// The same facts, carrying the ARN of the cluster the warehouse's
+    /// statements run on.
+    fn with_cluster_arn(mut self, cluster_arn: Option<String>) -> Self {
+        self.cluster_arn = cluster_arn;
         self
     }
 
@@ -250,23 +256,39 @@ pub fn cluster_arn(identifier: &str, region: &str) -> String {
     ::engine::emulator_arn("redshift", region, &format!("cluster:{identifier}"))
 }
 
-/// The namespace IDENTIFIER a namespace ARN names: the token the ARN's resource
-/// part ends with.
+/// The IDENTIFIER an ARN's resource part ends with: the token following its last
+/// separator, whichever separator the minting service used.
 ///
-/// Both control planes that hold a namespace name it in an ARN whose resource is
-/// the namespace — `namespace:<identifier>` for a provisioned cluster
+/// The two identifiers read out of an ARN here are both named that way. A
+/// namespace is the resource of the ARN its owner publishes it in —
+/// `namespace:<identifier>` for a provisioned cluster
 /// (`Cluster$ClusterNamespaceArn`) and `namespace/<identifier>` for Amazon
-/// Redshift Serverless (`Namespace$namespaceArn`) — so the identifier is what
-/// follows the last separator of either form. `None` for a value that carries no
-/// identifier at all, so nothing is read out of an empty or truncated ARN.
+/// Redshift Serverless (`Namespace$namespaceArn`) — and a serverless workgroup
+/// likewise carries its own id as the resource of its `Workgroup$workgroupArn`
+/// (`workgroup/<workgroupId>`). `None` for a value that carries no identifier at
+/// all, so nothing is read out of an empty or truncated ARN.
 #[must_use]
-pub fn namespace_identifier(namespace_arn: &str) -> Option<String> {
-    let identifier = namespace_arn
-        .rsplit([':', '/'])
-        .next()
-        .unwrap_or_default()
-        .trim();
+pub fn arn_resource_id(arn: &str) -> Option<String> {
+    let identifier = arn.rsplit([':', '/']).next().unwrap_or_default().trim();
     (!identifier.is_empty()).then(|| identifier.to_string())
+}
+
+/// The identifier of the Amazon Redshift cluster ONE serverless workgroup's
+/// compute runs as: `serverless-<account>-<workgroup id>`.
+///
+/// A workgroup is compute provisioned for a namespace, and the warehouse serving
+/// its statements is a Redshift cluster of that identifier — which is why a
+/// statement run on a workgroup is reported against a cluster of the `redshift`
+/// namespace rather than against the workgroup resource itself (recorded
+/// behaviour of the status change a statement publishes). The account is this
+/// emulator's own, the one every ARN it mints carries
+/// ([`::engine::EMULATOR_ACCOUNT_ID`]).
+#[must_use]
+pub fn serverless_cluster_identifier(workgroup_id: &str) -> String {
+    format!(
+        "serverless-{}-{workgroup_id}",
+        ::engine::EMULATOR_ACCOUNT_ID
+    )
 }
 
 /// The message a connection to a database the warehouse has none of fails with.
@@ -609,7 +631,7 @@ async fn describe_cluster(
             // out of it by the operation that read these facts
             // ([`TargetFacts::without_dropped`]).
             dropped_databases: Vec::new(),
-            arn,
+            cluster_arn: arn,
             slices: answer
                 .clusters()
                 .iter()
@@ -630,7 +652,7 @@ async fn describe_cluster(
                 .clusters()
                 .iter()
                 .filter_map(::aws_sdk_redshift::types::Cluster::cluster_namespace_arn)
-                .find_map(namespace_identifier),
+                .find_map(arn_resource_id),
             // The cluster's master user and the connection endpoint it
             // publishes, both as the owner reports them: the account the
             // warehouse authenticates a password for, and where it answers one.
@@ -650,7 +672,8 @@ async fn describe_cluster(
                 .as_service_error()
                 .is_some_and(::aws_sdk_redshift::operation::describe_clusters::DescribeClustersError::is_cluster_not_found_fault)
             {
-                return TargetFacts::without_databases(TargetResolution::Absent).with_arn(arn);
+                return TargetFacts::without_databases(TargetResolution::Absent)
+                    .with_cluster_arn(arn);
             }
             // Visible at default verbosity: a statement admitted because the
             // owner could not be asked reads exactly like one admitted because
@@ -661,7 +684,7 @@ async fn describe_cluster(
                 error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
                 "the cluster a statement names could not be resolved"
             );
-            TargetFacts::without_databases(TargetResolution::Unresolvable).with_arn(arn)
+            TargetFacts::without_databases(TargetResolution::Unresolvable).with_cluster_arn(arn)
         }
     }
 }
@@ -693,16 +716,25 @@ async fn describe_workgroup(
     name: &str,
 ) -> TargetFacts {
     let resolved = resolve_workgroup(ctx, region, name).await;
-    // A workgroup's ARN is the serverless control plane's own, so it is taken
-    // from that owner's answer; a request that named the workgroup BY its ARN
-    // already carries it, which is what a target the owner could not be asked
-    // about is still addressable by.
-    let arn = resolved
+    // The workgroup's own ARN, as the serverless control plane that owns it
+    // minted it — or, for a target that owner could not be asked about, as the
+    // request that named the workgroup BY its ARN carried it. It ends with the
+    // workgroup's own id, which is what names the cluster below.
+    let workgroup_arn = resolved
         .arn
         .clone()
         .or_else(|| name.starts_with("arn:").then(|| name.to_string()));
+    // What the workgroup's statements really run on: the cluster its compute is
+    // provisioned as, named from the workgroup's own id
+    // ([`serverless_cluster_identifier`]) — taken from the owner's answer, and
+    // otherwise from the ARN that names the workgroup.
+    let cluster = resolved
+        .id
+        .clone()
+        .or_else(|| workgroup_arn.as_deref().and_then(arn_resource_id))
+        .map(|workgroup_id| cluster_arn(&serverless_cluster_identifier(&workgroup_id), region));
     if resolved.resolution != TargetResolution::Exists {
-        return TargetFacts::without_databases(resolved.resolution).with_arn(arn);
+        return TargetFacts::without_databases(resolved.resolution).with_cluster_arn(cluster);
     }
     let mut provisioned_databases: Vec<String> = WORKGROUP_OWN_DATABASES
         .iter()
@@ -722,7 +754,7 @@ async fn describe_workgroup(
         // As for a cluster: what the owner answered, with the drops this service
         // records taken out by the operation that read these facts.
         dropped_databases: Vec::new(),
-        arn,
+        cluster_arn: cluster,
         // Redshift Serverless publishes no node type for a workgroup's compute,
         // so its slices are at the published floor.
         slices: super::storage_blocks::cluster_slices(None, 0),
@@ -745,6 +777,10 @@ struct ResolvedWorkgroup {
     resolution: TargetResolution,
     namespace: Option<String>,
     arn: Option<String>,
+    /// The unique identifier its owner minted for it (`Workgroup$workgroupId`),
+    /// which names the cluster its compute runs as
+    /// ([`serverless_cluster_identifier`]).
+    id: Option<String>,
     /// The endpoint the workgroup publishes (`Workgroup$endpoint`), where a
     /// session on it is opened.
     endpoint: Option<WarehouseEndpoint>,
@@ -758,6 +794,7 @@ impl ResolvedWorkgroup {
             resolution,
             namespace: None,
             arn: None,
+            id: None,
             endpoint: None,
         }
     }
@@ -793,6 +830,10 @@ async fn resolve_workgroup(
             arn: answer
                 .workgroup()
                 .and_then(::aws_sdk_redshiftserverless::types::Workgroup::workgroup_arn)
+                .map(str::to_string),
+            id: answer
+                .workgroup()
+                .and_then(::aws_sdk_redshiftserverless::types::Workgroup::workgroup_id)
                 .map(str::to_string),
             endpoint: answer
                 .workgroup()
@@ -912,6 +953,7 @@ async fn resolve_workgroup_arn(
                 resolution: TargetResolution::Exists,
                 namespace: workgroup.namespace_name().map(str::to_string),
                 arn: workgroup.workgroup_arn().map(str::to_string),
+                id: workgroup.workgroup_id().map(str::to_string),
                 endpoint: workgroup
                     .endpoint()
                     .and_then(|endpoint| published_endpoint(endpoint.address(), endpoint.port())),

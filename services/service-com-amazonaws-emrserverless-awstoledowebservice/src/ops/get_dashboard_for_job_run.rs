@@ -157,27 +157,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // The id the route names is read BEFORE anything is resolved: a value that is not
+        // of this service's id form at all names no job run of any application, so it is a
+        // fault in the request rather than a resource that went missing. This path words
+        // that fault with the job-run class's own sentence rather than echoing the id
+        // (`crate::state::job_run_id_invalid`), as the grant path's recorded refusal does.
+        if !crate::state::is_resource_id_form(&input.job_run_id) {
+            return Err(GetDashboardForJobRunErrorModeled::ValidationException(
+                crate::state::job_run_id_invalid(),
+            )
+            .into());
+        }
+
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
         // The operation "Creates and returns a URL": it MINTS a grant rather than
         // reporting one, so the grant it mints is recorded on the job run. The only
         // other write is materialising the state changes the clock already owed.
-        let record = store
-            .settled_mut(&input.application_id, now)
+        //
+        // The route's two labels name ONE run together (`settled_job_run_mut`), so a pair
+        // naming none is the JOB RUN's not-found refusal, whichever half of it did not
+        // resolve.
+        let job_run = store
+            .settled_job_run_mut(&input.application_id, &input.job_run_id, now)
             .ok_or_else(|| {
                 GetDashboardForJobRunErrorModeled::ResourceNotFoundException(
-                    crate::state::application_not_found(),
+                    crate::state::job_run_not_found(),
                 )
             })?;
-        let job_run = record.job_runs.get_mut(&input.job_run_id).ok_or_else(|| {
-            // The grant is minted FOR the job run the request names, so a job-run id
-            // that resolves to nothing is a fault in the request rather than a resource
-            // that went missing: this access-grant path refuses it as input validation
-            // (400), while the job-run REPORTS answer their own 404 not-found class.
-            GetDashboardForJobRunErrorModeled::ValidationException(
-                crate::state::job_run_id_invalid(),
-            )
-        })?;
 
         // `attempt` is "an optimal parameter that indicates the amount of attempts for
         // the job. If not specified, this value defaults to the attempt of the latest

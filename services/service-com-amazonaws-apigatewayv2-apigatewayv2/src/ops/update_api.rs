@@ -248,16 +248,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(bad_request(&message));
         }
 
-        // The same windows `CreateApi` holds a new api's string members to, over the
-        // members THIS request rewrites: a patch cannot put a value outside the shape's
-        // documented length on an api a later reader reports back. Checked BEFORE
-        // anything is written, so a refused patch leaves the api exactly as it was.
+        // The same rule `CreateApi` holds a new api's string members to, over the members
+        // THIS request rewrites: the window each shape documents is prose rather than a
+        // constraint, so a longer value is stored, and a member that has to carry a value is
+        // refused when it carries none (`crate::state::validate_member_length`). Checked
+        // BEFORE anything is written, so a refused patch leaves the api exactly as it was.
         //
         // An OPTIONAL member is the exception: carried empty, it describes no value to
-        // hold to a window at all — it asks for the stored one to be removed
+        // hold to a rule at all — it asks for the stored one to be removed
         // ([`crate::state::cleared_by_empty`]). `Name` is NOT one of them, because the
-        // modelled `Api` always reports one, so the empty string stays outside its window
-        // there and the patch is refused.
+        // modelled `Api` always reports one, so the empty string names no name there and
+        // the patch is refused.
         for (member, value, window, clearable) in [
             (
                 "Name",
@@ -321,11 +322,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The MERGED CORS document is what the api would carry, so that is what has to
         // hold together (see `crate::state::validate_cors_configuration`): widening the
         // allowed origins to the wildcard on a configuration that already allows
-        // credentials is refused, and nothing is written.
-        if let Some(cors) = updated.cors_configuration.as_ref() {
-            if let Err(message) = crate::state::validate_cors_configuration(cors) {
+        // credentials is refused, and nothing is written. What the api is left CARRYING is
+        // that document's canonical form, the one the create stores
+        // (`crate::state::canonical_cors_configuration`).
+        if let Some(cors) = updated.cors_configuration.take() {
+            if let Err(message) = crate::state::validate_cors_configuration(&cors) {
                 return Err(bad_request(&message));
             }
+            updated.cors_configuration = Some(crate::state::canonical_cors_configuration(cors));
         }
 
         // And the MERGED route selection expression is the one this api would select a

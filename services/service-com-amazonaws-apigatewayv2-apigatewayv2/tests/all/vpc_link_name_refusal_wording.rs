@@ -14,19 +14,20 @@
 //!   [`VPC_LINK_NAME_NULL_OR_EMPTY_MESSAGE`], fixed text that names neither the member,
 //!   nor the documented length window, nor the length observed — from every writer of the
 //!   member, the create that mints a link as much as the patch that renames one.
-//! * **A `Name` that IS present but longer than the documented maximum keeps this
-//!   service's member/length-window sentence**, which does name the member, the window and
-//!   the length the request carried; the dedicated sentence is the empty case only, and
-//!   another member's empty value (an api's `Name`, the same
-//!   `StringWithLengthBetween1And128`) is still worded as a window violation.
+//! * **A `Name` that IS present is stored at whatever length it carries**: the window
+//!   `StringWithLengthBetween1And128` documents is prose on a shape carrying no `@length`
+//!   trait, so a name past the documented maximum is accepted and reported back character for
+//!   character; the member/length-window sentence this service words its own constraint
+//!   rejections with is the NO-VALUE case, which another member supplied empty (an api's
+//!   `Name`, the same `StringWithLengthBetween1And128`) still takes.
 //! * **A refused patch writes nothing and does not spend the link**: the link keeps the
 //!   `Name` and `SecurityGroupIds` it had, and a valid rename straight after the refusal
 //!   still applies — both read back through `GetVpcLink`.
 //!
 //! The rows vary what the rules generalise over: which writer carries the name, the shape
 //! of the link it is sent to (how many subnets, security groups and tags it holds, and
-//! whether an earlier patch already renamed it), and how far past the published maximum an
-//! over-long name reaches. The recorded `UpdateVpcLink(Name="")` that filed the issue is
+//! whether an earlier patch already renamed it), and how far past the documented maximum a
+//! long name reaches. The recorded `UpdateVpcLink(Name="")` that filed the issue is
 //! ONE row of the first table.
 
 use serde_json::{json, Value};
@@ -204,10 +205,11 @@ async fn a_vpc_link_name_carrying_nothing_is_refused_in_api_gateways_own_words()
 }
 
 /// RULE: the dedicated sentence is the EMPTY case of the refusal — a name that is present
-/// but longer than the documented maximum, and another member supplied empty, both keep
-/// the member/length-window sentence this service words its own constraint rejections with.
+/// but longer than the documented maximum is STORED, the window being documentation rather
+/// than a constraint, while another member supplied empty keeps the member/length-window
+/// sentence this service words a member left with no value with.
 #[tokio::test]
-async fn a_name_past_the_documented_maximum_keeps_the_member_and_length_sentence() {
+async fn a_name_past_the_documented_maximum_is_stored_and_reported_back() {
     let emulator = emulator();
     let case = "a VPC link whose patched Name runs past the documented maximum";
     let vpc_link_id = create_link(
@@ -218,38 +220,55 @@ async fn a_name_past_the_documented_maximum_keeps_the_member_and_length_sentence
     .await;
     let uri = format!("{VPC_LINKS}/{vpc_link_id}");
 
-    // One character past the published bound, and far past it: every over-long name is
-    // worded as the window violation it is.
+    // One character past the documented bound, and far past it: every such name is stored and
+    // read back, by the patch that renames a link and the create that mints one.
     for extra in [1usize, 2, 97] {
         let length = MAX_VPC_LINK_NAME_LEN + extra;
         let name = "n".repeat(length);
-        let expected = length_window_message("Name", length);
 
-        let (status, refused) = call(&emulator, "PATCH", &uri, Some(json!({ "name": name }))).await;
-        assert_bad_request(
-            &format!("UpdateVpcLink with a {length}-character Name"),
-            status,
-            &refused,
-            &expected,
+        let (status, patched) =
+            call(&emulator, "PATCH", &uri, Some(json!({ "name": name }))).await;
+        assert_eq!(
+            status, 200,
+            "case \"UpdateVpcLink with a {length}-character Name\": expected 200, got {status} \
+             {patched}"
+        );
+        assert_eq!(
+            as_str(&patched, "name"),
+            name,
+            "case \"UpdateVpcLink with a {length}-character Name\": expected the Name the \
+             request carried, got {patched}"
+        );
+        let read_back = get_link(&emulator, case, &vpc_link_id).await;
+        assert_eq!(
+            as_str(&read_back, "name"),
+            name,
+            "case \"GetVpcLink after a {length}-character rename\": expected the stored Name, \
+             got {read_back}"
         );
 
-        let (status, refused) = call(
+        let (status, created) = call(
             &emulator,
             "POST",
             VPC_LINKS,
-            Some(json!({ "name": "n".repeat(length), "subnetIds": ["subnet-0a1b2c3d"] })),
+            Some(json!({ "name": name, "subnetIds": ["subnet-0a1b2c3d"] })),
         )
         .await;
-        assert_bad_request(
-            &format!("CreateVpcLink with a {length}-character Name"),
-            status,
-            &refused,
-            &expected,
+        assert_eq!(
+            status, 201,
+            "case \"CreateVpcLink with a {length}-character Name\": expected 201, got {status} \
+             {created}"
+        );
+        assert_eq!(
+            as_str(&created, "name"),
+            name,
+            "case \"CreateVpcLink with a {length}-character Name\": expected the Name the \
+             request carried, got {created}"
         );
     }
 
     // A different member that targets the same `StringWithLengthBetween1And128` is NOT a
-    // VPC link's name, so an empty value for it is still the window violation.
+    // VPC link's name, so a request leaving it with no value keeps the window sentence.
     let (status, refused) = call(
         &emulator,
         "POST",

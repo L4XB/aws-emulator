@@ -287,8 +287,8 @@ impl Edit {
                 403,
                 Some("MissingAuthenticationTokenException".to_owned()),
                 None,
-                // The uncustomized body of this response type: the rendered document and
-                // nothing after it, like the customization deployed below.
+                // The uncustomized body of this response type: the rendered document under its
+                // own terminator, unlike the customization deployed below.
                 gateway_body("message", "\"Missing Authentication Token\""),
             ),
             _ => (200, None, None, SERVED_BODY.to_owned()),
@@ -360,8 +360,9 @@ fn authorization_body(sentence: &str) -> String {
 }
 
 /// The body API Gateway's OWN default gateway-response template renders: the sentence under
-/// the member the response type carries it in, written compactly and with nothing after the
-/// document — the bytes the endpoint sends for an UNCUSTOMIZED refusal.
+/// the member the response type carries it in, written compactly and terminated by the one LF
+/// the endpoint ends a body it rendered itself with — the bytes the endpoint sends for an
+/// UNCUSTOMIZED refusal.
 ///
 /// A body a DEVELOPER's own `responseTemplates` entry rendered is served exactly as the
 /// template wrote it ([`CUSTOM_REFUSAL_BODY`]), which is the contrast the rows below read the
@@ -373,7 +374,7 @@ fn authorization_body(sentence: &str) -> String {
 /// reads its `Forbidden` envelope from here).
 pub(crate) fn gateway_body(member: &str, quoted_value: &str) -> String {
     format!(
-        "{{{member}:{quoted_value}}}",
+        "{{{member}:{quoted_value}}}\n",
         member = Value::String(member.to_owned()),
     )
 }

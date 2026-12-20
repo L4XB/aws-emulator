@@ -21,7 +21,9 @@
 //! A row the import could not land — one whose fields do not describe a sample,
 //! or one naming a stream this account does not hold — is a FAILED row, which is
 //! what takes an otherwise complete job to `COMPLETED_WITH_FAILURES`
-//! ([`BulkImportJobRecord::status`]).
+//! ([`BulkImportJobRecord::status`]). Such a row is kept as the TEXT it had in the
+//! source ([`RejectedRow`]), because that text is what the job's error report
+//! names it by ([`super::bulk_import_settlement`]).
 
 use super::*;
 
@@ -73,13 +75,32 @@ pub const MAX_IMPORT_FILE_BYTES: usize = 1024 * 1024;
 pub const MAX_IMPORTED_ROWS: usize = 20_000;
 
 /// What one import's rows did.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ImportedRows {
     /// How many rows landed as a sample of a stream this account holds.
     pub stored: usize,
-    /// How many rows could not: their fields describe no sample, or the stream
-    /// they name is not one this account holds.
-    pub failed: usize,
+    /// The rows that could not: the stream they name is not one this account
+    /// holds, or it holds no value a row writes. Each is kept as the text it had
+    /// in the source, which is what the job's error report names it by.
+    pub rejected: Vec<RejectedRow>,
+}
+
+/// A row the import could NOT process, as the job's error report names it.
+///
+/// Both steps of an import reject rows — the reading of a file's text, where a
+/// row whose fields describe no sample at all is rejected, and the landing of the
+/// rows that do, where a row naming a stream this account does not hold is — and
+/// a report lists them in ONE order, so each one records where it stood among the
+/// rows the import read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RejectedRow {
+    /// Where this row stood among the rows the import read, counted across the
+    /// files in the order the request listed them.
+    pub at: usize,
+    /// The row exactly as it appeared in the source: the text between where the
+    /// record started and where the next one did, without the line terminators
+    /// around it.
+    pub source: String,
 }
 
 /// One `csv` file an import read: the column list that says what its fields are,
@@ -181,7 +202,12 @@ impl Fields<'_> {
     }
 
     /// The row these fields describe, or `None` when they describe none.
-    fn row(&self) -> Option<ImportRow> {
+    ///
+    /// `at` and `source` are where the row stood in the import and the text it
+    /// had there: the row carries them so a row this step accepts and the
+    /// LANDING step then rejects is still named by its own source text in the
+    /// job's error report.
+    fn row(&self, at: usize, source: &str) -> Option<ImportRow> {
         let data_type = self.field(COLUMN_DATA_TYPE)?;
         let value = typed_variant(data_type, self.field(COLUMN_VALUE)?)?;
         let timestamp = TimeInNanos {
@@ -210,6 +236,8 @@ impl Fields<'_> {
             return None;
         }
         Some(ImportRow {
+            at,
+            source: source.to_string(),
             alias,
             pair,
             data_type: data_type.to_string(),
@@ -226,6 +254,10 @@ impl Fields<'_> {
 /// and the sample it carries.
 #[derive(Debug, Clone)]
 pub struct ImportRow {
+    /// Where this row stood among the rows the import read ([`RejectedRow::at`]).
+    pub at: usize,
+    /// The row exactly as it appeared in the source ([`RejectedRow::source`]).
+    pub source: String,
     /// The alias the row names, when it names one.
     pub alias: Option<String>,
     /// The `(assetId, propertyId)` pair it names, when it names that instead.
@@ -238,7 +270,8 @@ pub struct ImportRow {
 }
 
 /// The rows the files of `read` hold: the ones whose fields describe a sample,
-/// and HOW MANY did not.
+/// and the ones whose fields describe none, each kept as the text it had in the
+/// source.
 ///
 /// Parsed away from the store — nothing here looks anything up — so the state
 /// lock is held only for the writes the rows make
@@ -247,9 +280,12 @@ pub struct ImportRow {
 /// across every file, so one import cannot grow this process further than the
 /// files it was allowed to read.
 #[must_use]
-pub fn import_rows(read: &[ImportFile]) -> (Vec<ImportRow>, usize) {
+pub fn import_rows(read: &[ImportFile]) -> (Vec<ImportRow>, Vec<RejectedRow>) {
     let mut rows = Vec::new();
-    let mut malformed = 0usize;
+    let mut rejected = Vec::new();
+    // Where the next row stands among the rows the whole import reads, counted
+    // across the files in the order the request listed them.
+    let mut at = 0usize;
     for file in read {
         let mut reader = ::csv::ReaderBuilder::new()
             // The column list is the job's, so the file itself carries no header
@@ -258,35 +294,66 @@ pub fn import_rows(read: &[ImportFile]) -> (Vec<ImportRow>, usize) {
             .has_headers(false)
             .flexible(true)
             .from_reader(file.text.as_bytes());
-        for record in reader.records() {
-            if rows.len() + malformed >= MAX_IMPORTED_ROWS {
-                return (rows, malformed);
+        let mut record = ::csv::StringRecord::new();
+        loop {
+            if at >= MAX_IMPORTED_ROWS {
+                return (rows, rejected);
             }
-            let Ok(fields) = record else {
-                malformed += 1;
-                continue;
-            };
+            // The reader's position is the byte the NEXT record is read from, so
+            // the span between the position before a record is read and the one
+            // after it is that record's OWN text — the row "exactly as it
+            // appeared in the source", which is what a rejected row is named by.
+            // Both ends are record boundaries of text, so both are character
+            // boundaries, and the line terminators around the row are not part of
+            // it (a span may open on the blank lines the reader passed over).
+            let from = usize::try_from(reader.position().byte()).unwrap_or(usize::MAX);
+            let read_one = reader.read_record(&mut record);
+            let to = usize::try_from(reader.position().byte()).unwrap_or(usize::MAX);
+            let source = file
+                .text
+                .get(from..to)
+                .unwrap_or_default()
+                .trim_matches(['\n', '\r']);
+            match read_one {
+                // The file is read to its end.
+                Ok(false) => break,
+                Ok(true) => {}
+                // A line this reader cannot read as a record at all is a row the
+                // import could not process. The reader is left standing at it, so
+                // this file is read no further.
+                Err(_) => {
+                    rejected.push(RejectedRow {
+                        at,
+                        source: source.to_string(),
+                    });
+                    break;
+                }
+            }
             // A line holding nothing at all is no row: a trailing newline ends the
             // last row rather than starting an empty one.
-            if fields.iter().all(|field| field.trim().is_empty()) {
+            if record.iter().all(|field| field.trim().is_empty()) {
                 continue;
             }
             let fields = Fields {
                 columns: &file.columns,
-                fields: &fields,
+                fields: &record,
             };
-            match fields.row() {
+            match fields.row(at, source) {
                 Some(row) => rows.push(row),
-                None => malformed += 1,
+                None => rejected.push(RejectedRow {
+                    at,
+                    source: source.to_string(),
+                }),
             }
+            at += 1;
         }
     }
-    (rows, malformed)
+    (rows, rejected)
 }
 
 impl ComAmazonawsIotsitewiseAwsiotsitewiseState {
     /// Land `rows` in the streams they name, as of `now`, answering how many
-    /// landed and how many could not.
+    /// landed and which could not.
     ///
     /// Every row goes through the ONE write path a time series of this store has
     /// ([`Self::record_stream_value`]), so an imported sample is stored on exactly
@@ -345,7 +412,10 @@ impl ComAmazonawsIotsitewiseAwsiotsitewiseState {
             let stream = stream.filter(|stream| self.unwritable_property_type(stream).is_none());
             match stream.filter(|stream| self.record_stream_value(stream, row.sample.clone())) {
                 Some(_) => outcome.stored += 1,
-                None => outcome.failed += 1,
+                None => outcome.rejected.push(RejectedRow {
+                    at: row.at,
+                    source: row.source.clone(),
+                }),
             }
         }
         outcome
@@ -381,5 +451,157 @@ impl ComAmazonawsIotsitewiseAwsiotsitewiseState {
         }
         self.create_disassociated_time_series(alias, data_type, now)
             .then(|| SeriesKey::Disassociated(alias.to_string()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The column list the files below are read under: the pair form of an
+    /// identifier, the data type, the timestamp and the value
+    /// (`smithy_query(query="shape", shape="ColumnName")`).
+    fn columns() -> Vec<String> {
+        [
+            COLUMN_ASSET_ID,
+            COLUMN_PROPERTY_ID,
+            COLUMN_DATA_TYPE,
+            COLUMN_TIMESTAMP_SECONDS,
+            COLUMN_VALUE,
+        ]
+        .iter()
+        .map(|column| (*column).to_string())
+        .collect()
+    }
+
+    /// RULE: a row whose fields describe no sample is rejected, and a rejected
+    /// row is kept as the text it had in the source — the bytes between where its
+    /// record started and where the next one did, without the terminator.
+    ///
+    /// The rows span what the rule generalises over: where in the file the
+    /// rejected row stands (first, in the middle, last), what makes it no row (a
+    /// line that is not a row of this format at all, one leaving a required
+    /// column unsaid, one whose timestamp is not a number), how its line ends
+    /// (`\n`, `\r\n`, and no terminator at the end of the file), and a row
+    /// carrying a quoted field with a separator inside it, which is one field
+    /// rather than two and so is no defect of the row.
+    #[test]
+    fn a_rejected_row_is_kept_as_the_text_the_source_held() {
+        let good = "a1,p1,DOUBLE,1700000000,1.5";
+        let not_a_row = "{\"reading\": 1.5, \"at\": \"now\"}";
+        let short = "a1,p1";
+        let not_a_number = "a1,p1,DOUBLE,yesterday,1.5";
+        let quoted = "a1,p1,STRING,1700000000,\"idle, waiting\"";
+        let cases: &[(&str, String, Vec<&str>, usize)] = &[
+            (
+                "a line that is no row of this format, after a good one",
+                format!("{good}\n{not_a_row}\n"),
+                vec![not_a_row],
+                1,
+            ),
+            (
+                "a line that is no row of this format, before a good one",
+                format!("{not_a_row}\n{good}\n"),
+                vec![not_a_row],
+                1,
+            ),
+            (
+                "a row leaving required columns unsaid, in the middle",
+                format!("{good}\n{short}\n{good}\n"),
+                vec![short],
+                2,
+            ),
+            (
+                "a row whose timestamp is no number, with no terminator at all",
+                format!("{good}\n{not_a_number}"),
+                vec![not_a_number],
+                1,
+            ),
+            (
+                "rows ended the way a Windows editor ends them",
+                format!("{good}\r\n{short}\r\n"),
+                vec![short],
+                1,
+            ),
+            (
+                "a quoted field holding the separator is one field, so no row is rejected",
+                format!("{good}\n{quoted}\n"),
+                vec![],
+                2,
+            ),
+            (
+                "every row rejected, in the order the file held them",
+                format!("{not_a_row}\n{short}\n{not_a_number}\n"),
+                vec![not_a_row, short, not_a_number],
+                0,
+            ),
+            (
+                "blank lines are no rows at all",
+                format!("\n{good}\n\n{short}\n"),
+                vec![short],
+                1,
+            ),
+        ];
+        for (case, text, expected, landed) in cases {
+            let read = [ImportFile {
+                columns: columns(),
+                text: text.clone(),
+            }];
+            let (rows, rejected) = import_rows(&read);
+            let sources: Vec<&str> = rejected.iter().map(|row| row.source.as_str()).collect();
+            assert_eq!(
+                sources, *expected,
+                "case {case:?}: expected the rejected rows {expected:?}, got {sources:?}"
+            );
+            assert_eq!(
+                rows.len(),
+                *landed,
+                "case {case:?}: expected {landed} rows to describe a sample, got {:?}",
+                rows.iter().map(|row| row.source.clone()).collect::<Vec<_>>()
+            );
+            // Every row carries its own place in the import, so a report lists
+            // the rows one step rejected and the rows the other did in one order.
+            let mut places: Vec<usize> = rows.iter().map(|row| row.at).collect();
+            places.extend(rejected.iter().map(|row| row.at));
+            places.sort_unstable();
+            places.dedup();
+            assert_eq!(
+                places.len(),
+                rows.len() + rejected.len(),
+                "case {case:?}: every row stands at a place of its own, got {places:?}"
+            );
+        }
+    }
+
+    /// RULE: the place a row stands at is counted across the FILES of one import,
+    /// in the order the request listed them, so two files cannot claim one place.
+    #[test]
+    fn rows_are_placed_across_every_file_of_one_import() {
+        let read = [
+            ImportFile {
+                columns: columns(),
+                text: "first-bad\na1,p1,DOUBLE,1700000000,1.5\n".to_string(),
+            },
+            ImportFile {
+                columns: columns(),
+                text: "a1,p1,DOUBLE,1700000060,2.5\nsecond-bad\n".to_string(),
+            },
+        ];
+        let (rows, rejected) = import_rows(&read);
+        let placed: Vec<(usize, &str)> = rejected
+            .iter()
+            .map(|row| (row.at, row.source.as_str()))
+            .collect();
+        assert_eq!(
+            placed,
+            vec![(0, "first-bad"), (3, "second-bad")],
+            "expected the rejected rows of both files, got {placed:?}"
+        );
+        let places: Vec<usize> = rows.iter().map(|row| row.at).collect();
+        assert_eq!(
+            places,
+            vec![1, 2],
+            "expected the landed rows to stand between them, got {places:?}"
+        );
     }
 }

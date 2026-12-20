@@ -49,6 +49,9 @@ pub mod iceberg_time_travel;
 pub mod hive_alter_table;
 /// The `CREATE DATABASE` clauses Hive's DDL grammar takes beyond the general parser.
 pub mod hive_database;
+/// What the Hive DDL engine says about a column declaration whose type its grammar has no
+/// production for.
+pub mod hive_ddl_declarations;
 /// The statements that REPORT what the catalog holds for one table, as Hive's DDL grammar
 /// writes them.
 pub mod hive_metadata;
@@ -116,6 +119,16 @@ pub const ERROR_TYPE_CATALOG_LAYER: i32 = 1006;
 /// metastore refused: a statement that would define an object the catalog already holds,
 /// and one that would drop a database that still holds tables.
 pub const ERROR_TYPE_DDL_TASK: i32 = ERROR_TYPE_CATALOG_LAYER;
+
+/// The `AthenaError$ErrorType` Athena publishes for a catalog entry whose METADATA is
+/// malformed: a table a statement reads whose stored definition does not describe a table that
+/// can be read at all — the class a client branches on to tell a defect in the metadata from
+/// any other user error.
+///
+/// RECORDED behaviour: a client drops a table's `StorageDescriptor` through the catalog's own
+/// `UpdateTable`, leaving the entry with no column list, and a `SELECT` of that table settles
+/// FAILED with this type beside [`ERROR_CATEGORY_USER`].
+pub const ERROR_TYPE_MALFORMED_METADATA: i32 = 1200;
 
 /// The `AthenaError$ErrorType` Athena publishes for a failure the query's EVALUATION raises
 /// over the values it was given rather than one its analysis or the catalog raises: a cast
@@ -801,6 +814,53 @@ impl Failure {
         )
     }
 
+    /// A read cannot be PLANNED against a table's catalog entry because that entry declares NO
+    /// COLUMN AT ALL: a table whose stored definition carries no storage descriptor, and so no
+    /// column list, describes nothing a statement could read.
+    ///
+    /// Athena's MALFORMED-METADATA class rather than the generic user-error one
+    /// ([`ERROR_TYPE_MALFORMED_METADATA`]): what the caller has to fix is the catalog entry, and
+    /// a client branches on the type to tell a metadata defect from any other user error. Fixed
+    /// text, with the database and the table the statement read as the variable parts.
+    pub fn table_without_columns(database: &str, table: &str) -> Self {
+        Self::classified(
+            format!("Table '{database}.{table}' has no columns, so nothing can be read from it"),
+            ERROR_CATEGORY_USER,
+            ERROR_TYPE_MALFORMED_METADATA,
+        )
+    }
+
+    /// A statement the HIVE DDL engine performs declares a column with a type text that
+    /// grammar has no production for ([`hive_types::names_a_ddl_type`]).
+    ///
+    /// The engine stops while it PARSES the statement, so what it reports is its parser's own
+    /// diagnostic: the exception class, where in the submitted text the reading stopped, the
+    /// tokens it stopped on and the production it was reading — all fixed text around the
+    /// position and the tokens the submitted statement itself supplies
+    /// ([`hive_ddl_declarations::ParseStop`]).
+    ///
+    /// RECORDED behaviour: the failure is the caller's ([`ERROR_CATEGORY_USER`]) and carries
+    /// the type Athena publishes for the DATA CATALOG LAYER ([`ERROR_TYPE_CATALOG_LAYER`]),
+    /// which is the layer that refused it — the DDL engine never reached the query engine, and
+    /// never reached the metastore either. The engine wrote nothing beside the diagnostic, so
+    /// the reason it reports is that same text.
+    fn hive_column_type_unreadable(stop: &hive_ddl_declarations::ParseStop) -> Self {
+        Self::classified(
+            format!(
+                "{HIVE_PARSE_EXCEPTION} line {}:{} {CANNOT_RECOGNIZE_INPUT} {} {IN_COLUMN_TYPE}",
+                stop.at.line,
+                stop.at.column,
+                stop.near
+                    .iter()
+                    .map(|token| format!("'{token}'"))
+                    .collect::<Vec<String>>()
+                    .join(" ")
+            ),
+            ERROR_CATEGORY_USER,
+            ERROR_TYPE_CATALOG_LAYER,
+        )
+    }
+
     /// A read cannot be PLANNED against a table's catalog entry because the type text one
     /// of its columns carries names no type ([`hive_types::names_a_type`]).
     ///
@@ -1023,6 +1083,18 @@ pub const BYTES_SCANNED_LIMIT_EXCEEDED: &str = "Bytes scanned limit was exceeded
 /// the metastore raised.
 const DDL_TASK_FAILED: &str =
     "FAILED: Execution Error, return code 1 from org.apache.hadoop.hive.ql.exec.DDLTask.";
+
+/// What the Hive DDL engine's own PARSER writes about a statement it could not read: the
+/// driver line for a failed parse, which opens with the exception that parser raises. Fixed
+/// text; the position and the tokens after it are the submitted statement's own.
+const HIVE_PARSE_EXCEPTION: &str = "FAILED: ParseException";
+
+/// What that diagnostic says about the tokens it stopped on, in front of them. Fixed text.
+const CANNOT_RECOGNIZE_INPUT: &str = "cannot recognize input near";
+
+/// What it says after them: the production it was reading when it stopped, which for a column
+/// declaration of the DDL grammar is the column's TYPE. Fixed text.
+const IN_COLUMN_TYPE: &str = "in column type";
 
 /// What the Hive DDL engine says about a database it cannot resolve while compiling a
 /// statement, and the error number its own catalogue gives that semantic error.
@@ -2359,6 +2431,13 @@ fn perform<Eng: Send + Sync + 'static>(
     submission: &Submission<'_>,
 ) -> Result<StoredResultSet, Failure> {
     let now = submission.now;
+    // A statement the HIVE DDL engine performs is PARSED before anything about it is resolved,
+    // so a column declared with a type that grammar has no production for stops the statement
+    // there — before the catalog it names is looked up, before any entry it would have written
+    // is read, and so before anything is written (see [`hive_ddl_declarations`]).
+    if let Some(refusal) = hive_ddl_declarations::refusal(statement, sql) {
+        return Err(refusal);
+    }
     let (catalog, at) = match statement {
         CatalogStatement::CreateDatabase(database) => {
             (database.target.catalog.clone(), database.target.at)

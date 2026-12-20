@@ -1439,6 +1439,9 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             // The connector the service declares, captured with the rest of the configuration
             // this release records.
             gateway_connectors: service.gateway_connectors.clone(),
+            // The monitoring configuration the service states, captured with the rest of the
+            // configuration this release records.
+            monitoring: service.monitoring.clone(),
             created_at: at,
         }
     }
@@ -1483,9 +1486,12 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             // "The gateway connectors that attach the service to a gateway ingress path", as
             // the release that captured this revision recorded them.
             gateway_connectors: Some(record.gateway_connectors.clone()),
-            // The optional monitoring configuration a service sets, which nothing in this
-            // slice lets a service set.
-            monitoring: None,
+            // "The optional monitoring configuration for the service, which defines the
+            // resolution for the service-level CPUUtilization and MemoryUtilization Amazon
+            // CloudWatch metrics": the configuration the release that captured this revision
+            // was deploying, and nothing at all for a service that stated none (which runs on
+            // "the default resolution of 60 seconds").
+            monitoring: record.monitoring.clone(),
         }
     }
 

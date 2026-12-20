@@ -169,6 +169,9 @@ use crate::ops::types::{
 //   reads over.
 // * `bulk_import_rows` — what the `csv` files of an accepted bulk import really
 //   ingest, and which of their rows could not be landed.
+// * `bulk_import_settlement` — what an accepted bulk import leaves behind in
+//   Amazon S3: the error report naming the rows it could not process, and the
+//   source files a job created with `deleteFilesAfterImport` removes.
 // * `dataset_refusals` — what every operation addressing a dataset refuses a
 //   request with: how a dataset's absence is stated, and the per-source-type
 //   detail a dataset source has to carry.
@@ -182,6 +185,7 @@ mod assistant;
 mod asset_records;
 mod batch_requests;
 mod bulk_import_rows;
+mod bulk_import_settlement;
 mod capture_ingest;
 mod capture_rendering;
 mod computation_models;
@@ -210,6 +214,7 @@ pub use asset_records::*;
 pub use assistant::*;
 pub use batch_requests::*;
 pub use bulk_import_rows::*;
+pub use bulk_import_settlement::*;
 pub use capture_ingest::*;
 pub use capture_rendering::*;
 pub use computation_models::*;
@@ -4914,7 +4919,7 @@ pub const BULK_IMPORT_JOB_COMPLETED: &str = "COMPLETED";
 /// import data from Amazon S3 with errors".
 ///
 /// Recorded only over rows the import really read and really could not land
-/// ([`ImportedRows::failed`]) — a row whose fields describe no sample, or one
+/// ([`ImportedRows::rejected`]) — a row whose fields describe no sample, or one
 /// naming a stream this account does not hold — so no job a caller starts looks
 /// broken when nothing about the data was.
 pub const BULK_IMPORT_JOB_COMPLETED_WITH_FAILURES: &str = "COMPLETED_WITH_FAILURES";

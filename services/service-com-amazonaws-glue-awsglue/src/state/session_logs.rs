@@ -38,8 +38,9 @@
 
 use super::*;
 
-/// The first path segment, on this emulator, the addresses of ONE session's own documents are
-/// served under.
+/// The path segment the addresses of ONE session's own documents are served under, below the
+/// kind of log it is for a log ([`session_system_logs_path`]) and below the Region for the
+/// other documents of a session.
 pub const SESSION_LOGS_PATH_PREFIX: &str = "sessions";
 
 /// The path segment the LOGS of one resource are served under, below the address of the
@@ -53,8 +54,9 @@ pub const LOGS_PATH_SEGMENT: &str = "logs";
 pub const SYSTEM_LOG_PATH_SEGMENT: &str = "system";
 
 /// The media type the system log is served as: the document [`SessionEntry::system_log`]
-/// renders is lines of text.
-pub const SYSTEM_LOGS_MEDIA_TYPE: &str = "text/plain; charset=utf-8";
+/// renders is lines of text, which is the media type the object a caller downloads from the
+/// address this service hands out carries — plain text, with no parameter beside it.
+pub const SYSTEM_LOGS_MEDIA_TYPE: &str = "text/plain";
 
 /// How long an address this service hands out for a session's system logs stays valid.
 ///
@@ -68,14 +70,22 @@ pub const SESSION_LOGS_URL_VALIDITY: Duration = Duration::from_secs(60 * 60);
 /// served at. Decoded, as the signer takes it, and read back by the route that serves it
 /// ([`session_in_system_logs_path`]).
 ///
+/// Below the kind of log it is ([`SYSTEM_LOG_PATH_SEGMENT`]) the path NAMES the session it is
+/// the log of, as the location of a session's system log is laid out —
+/// `sessions/<session id>`, the same way a job run's log names its run
+/// ([`super::job_run_logs`]). A client that holds a session's id can
+/// therefore build the location of its log, and one that downloaded an object can read back
+/// which session it is the log of.
+///
 /// The Region is part of the path because it is part of a session's address: a session is
 /// served only through the endpoint that created it, so two Regions may each hold a session
-/// under one id and each of those has a log of its own.
+/// under one id and each of those has a log of its own. It stands ABOVE the kind of log, so
+/// what the kind holds is the session's own address and nothing else.
 #[must_use]
 pub fn session_system_logs_path(region: &str, session_id: &str) -> String {
     format!(
-        "/{SESSION_LOGS_PATH_PREFIX}/{region}/{session_id}/{LOGS_PATH_SEGMENT}/\
-         {SYSTEM_LOG_PATH_SEGMENT}"
+        "/{region}/{LOGS_PATH_SEGMENT}/{SYSTEM_LOG_PATH_SEGMENT}/{SESSION_LOGS_PATH_PREFIX}/\
+         {session_id}"
     )
 }
 
@@ -87,7 +97,7 @@ pub fn session_system_logs_path(region: &str, session_id: &str) -> String {
 #[must_use]
 pub fn session_in_system_logs_path(segments: &[String]) -> Option<(String, String)> {
     match segments {
-        [prefix, region, session_id, logs, kind]
+        [region, logs, kind, prefix, session_id]
             if prefix == SESSION_LOGS_PATH_PREFIX
                 && logs == LOGS_PATH_SEGMENT
                 && kind == SYSTEM_LOG_PATH_SEGMENT
@@ -298,5 +308,72 @@ impl SessionEntry {
             ));
         }
         lines
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The address of a session's system log NAMES the session it is the log of under the kind
+    /// of log it is — `sessions/<session id>` — and the route that serves it reads back exactly
+    /// the Region and session the signer wrote; a path that is no session log of this service
+    /// resolves to no session.
+    ///
+    /// The rows differ along what the rule generalises over: the Region and the form of the
+    /// session's id.
+    #[test]
+    fn the_address_of_a_session_log_names_the_session_under_the_system_segment() {
+        let cases: &[(&str, &str, &str)] = &[
+            ("a plain id", "us-east-1", "s-0123"),
+            ("another Region", "eu-west-2", "s-0456"),
+            ("an id carrying a space", "us-east-1", "session one"),
+        ];
+        for (case, region, session_id) in cases {
+            let path = session_system_logs_path(region, session_id);
+            let segments: Vec<String> = path
+                .trim_start_matches('/')
+                .split('/')
+                .map(str::to_string)
+                .collect();
+            let at = segments
+                .iter()
+                .position(|segment| segment == SYSTEM_LOG_PATH_SEGMENT)
+                .unwrap_or_else(|| {
+                    panic!("case {case:?}: the path names the kind of log it is, got {path:?}")
+                });
+            assert_eq!(
+                segments[at + 1..],
+                [SESSION_LOGS_PATH_PREFIX.to_string(), (*session_id).to_string()],
+                "case {case:?}: the address names the session it is the log of, got {path:?}"
+            );
+            assert_eq!(
+                session_in_system_logs_path(&segments),
+                Some(((*region).to_string(), (*session_id).to_string())),
+                "case {case:?}: the route reads back the session the signer wrote, got {path:?}"
+            );
+        }
+        let not_a_log: Vec<Vec<String>> = vec![
+            Vec::new(),
+            vec!["us-east-1", "logs", "system", "jobs", "nightly"]
+                .into_iter()
+                .map(str::to_string)
+                .collect(),
+            vec!["us-east-1", "logs", "system", "sessions", ""]
+                .into_iter()
+                .map(str::to_string)
+                .collect(),
+            vec!["us-east-1", "logs", "driver", "sessions", "s-1"]
+                .into_iter()
+                .map(str::to_string)
+                .collect(),
+        ];
+        for segments in not_a_log {
+            let resolved = session_in_system_logs_path(&segments);
+            assert!(
+                resolved.is_none(),
+                "case {segments:?}: expected no session, got {resolved:?}"
+            );
+        }
     }
 }

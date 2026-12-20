@@ -217,14 +217,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(not_found(&input.transform_id));
         };
 
+        // What the run REPORTS as its output path: the object the export wrote, which is the
+        // file under the path the request named ([`crate::state::write_label_file`]) — so a
+        // client reading the run resolves the labels it exported rather than the directory
+        // they went under. An export that wrote nothing reports the path as the request named
+        // it, because no object of its own exists to name.
+        let exported_to = match &written {
+            Ok(object) => object.clone(),
+            Err(_) => input.output_s3_path.clone(),
+        };
         // What the run IS, in the modelled shape every reader of it reports: an exporting
         // labels task, carrying the one property that kind of task has — "the Amazon Simple
-        // Storage Service (Amazon S3) path where you will export the labels", as the
-        // request named it.
+        // Storage Service (Amazon S3) path where you will export the labels".
         let properties = TaskRunProperties {
             task_type: Some(crate::state::ML_TASK_TYPE_EXPORT_LABELS.to_string()),
             export_labels_task_run_properties: Some(ExportLabelsTaskRunProperties {
-                output_s3_path: Some(input.output_s3_path.clone()),
+                output_s3_path: Some(exported_to),
             }),
             // The properties of the other task kinds belong to the runs those starts
             // record, not to this one.
@@ -289,10 +297,7 @@ fn not_found(transform_id: &str) -> StartExportLabelsTaskRunError {
 /// provided was not valid."
 fn invalid_path(path: &str) -> StartExportLabelsTaskRunError {
     StartExportLabelsTaskRunErrorModeled::InvalidInputException(InvalidInputException {
-        message: Some(crate::state::messages::invalid_label_file_path(
-            "OutputS3Path",
-            path,
-        )),
+        message: Some(crate::state::messages::invalid_label_file_path(path)),
         from_federation_source: None,
     })
     .into()

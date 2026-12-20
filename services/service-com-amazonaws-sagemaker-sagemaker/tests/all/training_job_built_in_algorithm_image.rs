@@ -213,6 +213,7 @@ const LOGGED_TOKENS: &[(&str, &str)] = &[
     ("binary_f_beta", "binary_f_\\S+"),
     ("macro_f_beta", "macro_f_\\S+"),
     ("binary_log_loss", "binary_logloss"),
+    ("multiclass_log_loss", "multiclass_logloss"),
     ("binary_balanced_accuracy", "balanced_accuracy"),
     ("multiclass_balanced_accuracy", "balanced_accuracy"),
     ("multiclass_top_k_accuracy", "multiclass_top_k_accuracy_\\S+"),
@@ -230,9 +231,7 @@ fn reads_its_own_token(channel: &str, metric: &str, regex: &str) -> bool {
     }
     if metric == "throughput" {
         return regex
-            == format!(
-                "#throughput_metric: host=\\S+, {channel} throughput <records/second>=(\\S+)"
-            );
+            == format!("#throughput_metric: host=\\S+, {channel} throughput=(\\S+) records/second");
     }
     let token = LOGGED_TOKENS
         .iter()

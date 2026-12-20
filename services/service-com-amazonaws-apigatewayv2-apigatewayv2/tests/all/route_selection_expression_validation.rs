@@ -8,16 +8,18 @@
 //! sees.
 //!
 //! The rule these cases assert, one level above the recorded case (one WEBSOCKET api
-//! patched from `$request.body.action` to a bare `$request.body`):
+//! created with `$request.header.x`):
 //!
-//! > A `RouteSelectionExpression` has to name a variable the api's `ProtocolType` selects
-//! > a route key with. On a WEBSOCKET api, whose route keys are matched against the
-//! > message body, that is a FIELD of the body (`$request.body.<path>`); an expression
-//! > naming anything else — the whole body, another part of the request, a namespace the
-//! > service does not evaluate — selects no route key, so it is refused with HTTP 400 /
-//! > `BadRequestException` and the message `Unexpected variable in selection expression: `
-//! > plus the variable reference as the request wrote it, and NOTHING is written: the
-//! > create mints no api and the patch leaves the stored expression exactly as it was.
+//! > A `RouteSelectionExpression` has to name a namespace the service evaluates
+//! > (`$request`, `$context`, `$stageVariables`); an expression naming anything else is no
+//! > selector at all and is refused with HTTP 400 / `BadRequestException` and the message
+//! > `Unexpected variable in selection expression: ` plus the variable reference as the
+//! > request wrote it, and NOTHING is written: the create mints no api and the patch leaves
+//! > the stored expression exactly as it was. An expression that names one of those
+//! > namespaces is STORED as written, whatever part of the call it reaches: a WEBSOCKET api
+//! > matches each message against a FIELD of the message body (`$request.body.<path>`), and
+//! > an expression that selects nothing in a message is the documented `$default` case ("The
+//! > $default route … acts as a catch-all") rather than a create the service refuses.
 //!
 //! The rows span what the rule generalises over: the form of the reference (bare,
 //! braced, dotted path, trailing dot, mixed case), which part of the request it names,
@@ -51,9 +53,10 @@ struct Row {
 
 /// The table: every row is a `RouteSelectionExpression` on a WEBSOCKET api.
 ///
-/// The accepted rows are the forms a body field is written in; the refused ones name a
-/// part of the request a route key cannot be selected from. The recorded case is the
-/// second refused row (`$request.body`).
+/// The accepted rows are the forms a reference into a namespace the service evaluates is
+/// written in — a body field, the whole body, and the parts of a call a message does not
+/// carry, which select nothing and so route to `$default`; the refused one names a namespace
+/// the service evaluates nothing from. The recorded case is the header row.
 fn rows() -> Vec<Row> {
     vec![
         Row {
@@ -84,47 +87,52 @@ fn rows() -> Vec<Row> {
         Row {
             case: "the whole body, with no field selector",
             expression: "$request.body",
-            refused_reference: Some("$request.body"),
+            refused_reference: None,
         },
         Row {
             case: "the braced whole body",
             expression: "${request.body}",
-            refused_reference: Some("$request.body"),
+            refused_reference: None,
         },
         Row {
             case: "a body path with no field after the dot",
             expression: "$request.body.",
-            refused_reference: Some("$request.body."),
+            refused_reference: None,
         },
         Row {
             case: "the method, which a frame does not carry",
             expression: "$request.method",
-            refused_reference: Some("$request.method"),
+            refused_reference: None,
         },
         Row {
-            case: "a request header",
+            case: "a request header, the recorded case",
             expression: "$request.header.x-action",
-            refused_reference: Some("$request.header.x-action"),
+            refused_reference: None,
         },
         Row {
             case: "a stage variable",
             expression: "$stageVariables.action",
-            refused_reference: Some("$stageVariables.action"),
+            refused_reference: None,
         },
         Row {
             case: "a context key",
             expression: "$context.routeKey",
-            refused_reference: Some("$context.routeKey"),
+            refused_reference: None,
         },
         Row {
-            case: "two references, the second unselectable",
+            case: "two references into namespaces the service evaluates",
             expression: "$request.body.action $request.path",
-            refused_reference: Some("$request.path"),
+            refused_reference: None,
         },
         Row {
             case: "a namespace the service evaluates nothing from",
             expression: "$message.action",
             refused_reference: Some("$message"),
+        },
+        Row {
+            case: "a body field beside a namespace the service evaluates nothing from",
+            expression: "$request.body.action $frame.kind",
+            refused_reference: Some("$frame"),
         },
     ]
 }
@@ -148,7 +156,7 @@ async fn api_count(emulator: &smithy_server_runtime::MultiServiceRouter) -> usiz
 }
 
 #[tokio::test]
-async fn create_api_stores_only_a_route_selection_expression_a_websocket_api_can_route_with() {
+async fn create_api_stores_a_route_selection_expression_naming_a_namespace_it_evaluates() {
     for (index, row) in rows().into_iter().enumerate() {
         // One emulator per row, so the api count below counts only this row's create.
         let emulator = emulator();
@@ -214,7 +222,7 @@ async fn create_api_stores_only_a_route_selection_expression_a_websocket_api_can
 }
 
 #[tokio::test]
-async fn update_api_keeps_the_stored_expression_when_the_patch_cannot_route() {
+async fn update_api_keeps_the_stored_expression_when_the_patch_names_no_namespace() {
     for (index, row) in rows().into_iter().enumerate() {
         let emulator = emulator();
         let (status, created) = call(
@@ -290,9 +298,9 @@ async fn update_api_keeps_the_stored_expression_when_the_patch_cannot_route() {
     }
 }
 
-/// An HTTP api selects a route by method and path, so the body-field rule is not its:
-/// its documented expression is accepted on the create and on a patch, while a reference
-/// to a namespace the service evaluates nothing from is refused for either protocol.
+/// An HTTP api reads the same namespace rule: its documented expression is accepted on the
+/// create and on a patch, while a reference to a namespace the service evaluates nothing from
+/// is refused for either protocol.
 #[tokio::test]
 async fn an_http_api_keeps_its_own_route_selection_expression_rule() {
     // (case, the expression, the refusal's variable reference or None)

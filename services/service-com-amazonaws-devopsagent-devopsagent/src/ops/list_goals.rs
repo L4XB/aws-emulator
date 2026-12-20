@@ -168,9 +168,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A `nextToken` this service did not issue cannot name a position in the
         // listing: refuse it with the modelled client error, in the words this
-        // service words that refusal in. The refusal names no member and echoes no
-        // value: the token is not a violation of a modelled constraint on the
-        // member, so there is no field to report one against.
+        // service words that refusal in. The refusal echoes no value: the token is
+        // not a violation of a modelled constraint on the member, so there is no
+        // field to report one against.
         let resume_after = match input.next_token.as_deref() {
             None => None,
             Some(token) => Some(crate::state::decode_goal_token(token).ok_or_else(|| {

@@ -12,8 +12,9 @@
 //!   neither is refused `400 BadRequestException` with `Invalid format for origin <origin>`,
 //!   while what a caller writes after the authority (a port, a path, a query, a fragment) is
 //!   stored verbatim;
-//! * **its `AllowMethods` entry is an HTTP method the gateway serves**, or the wildcard, and
-//!   any other value is refused with `Method <method> is not supported`;
+//! * **its `AllowMethods` entry is an HTTP method the gateway serves**, in any case, or the
+//!   wildcard — the stored configuration spells the method canonically — and any other value
+//!   is refused with `Method <method> is not supported`;
 //! * **its `MaxAge` is bounded by NEITHER end of the range its shape declares**: whatever
 //!   integer it carries is stored and reported back;
 //! * **a route's `RequestParameters` are accepted on an api of EITHER protocol** and read
@@ -182,29 +183,33 @@ async fn an_allowed_origin_is_the_wildcard_or_a_scheme_and_host() {
 async fn an_allowed_method_is_the_wildcard_or_a_method_the_gateway_serves() {
     let emulator = emulator();
 
-    // Every method an api of this control plane serves a route for, the wildcard, and the
-    // ways a value stops being one: another verb, the wrong case, the catch-all a route key
-    // names (which is no HTTP method), a list written as one value, and the empty value.
-    // The published catalog is the one the service's own OpenAPI import reads an operation
-    // under (`crate::ops::import_api`'s `OPERATION_KEYS`).
-    let rows: &[(&str, bool)] = &[
-        ("GET", true),
-        ("PUT", true),
-        ("POST", true),
-        ("DELETE", true),
-        ("OPTIONS", true),
-        ("HEAD", true),
-        ("PATCH", true),
-        ("*", true),
-        ("BOGUS", false),
-        ("get", false),
-        ("ANY", false),
-        ("TRACE", false),
-        ("GET,POST", false),
-        ("", false),
+    // Every method an api of this control plane serves a route for, the wildcard, the case
+    // forms a method may be written in, and the ways a value stops being one: another verb,
+    // the catch-all a route key names (which is no HTTP method), a list written as one value,
+    // and the empty value. The published catalog is the one the service's own OpenAPI import
+    // reads an operation under (`crate::ops::import_api`'s `OPERATION_KEYS`).
+    //
+    // The third column is the method the api REPORTS: an entry names its method whatever case
+    // it is written in, and the configuration the api carries spells it canonically.
+    let rows: &[(&str, bool, &str)] = &[
+        ("GET", true, "GET"),
+        ("PUT", true, "PUT"),
+        ("POST", true, "POST"),
+        ("DELETE", true, "DELETE"),
+        ("OPTIONS", true, "OPTIONS"),
+        ("HEAD", true, "HEAD"),
+        ("PATCH", true, "PATCH"),
+        ("*", true, "*"),
+        ("get", true, "GET"),
+        ("Patch", true, "PATCH"),
+        ("BOGUS", false, ""),
+        ("ANY", false, ""),
+        ("TRACE", false, ""),
+        ("GET,POST", false, ""),
+        ("", false, ""),
     ];
 
-    for (index, (method, accepted)) in rows.iter().enumerate() {
+    for (index, (method, accepted, reported)) in rows.iter().enumerate() {
         let (status, body) = create_api_with_cors(
             &emulator,
             &format!("method-{index}"),
@@ -219,8 +224,8 @@ async fn an_allowed_method_is_the_wildcard_or_a_method_the_gateway_serves() {
             assert_eq!(
                 body.get("corsConfiguration")
                     .and_then(|cors| cors.get("allowMethods")),
-                Some(&json!([method])),
-                "case {method:?}: expected the api to report the method it was given, got \
+                Some(&json!([reported])),
+                "case {method:?}: expected the api to report the method {reported:?}, got \
                  {body}"
             );
             continue;

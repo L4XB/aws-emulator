@@ -11,6 +11,12 @@
 //! all. Everything else — routing, request deserialization and every success body — is the
 //! framework's own `awsJson1_0`, delegated to unchanged.
 //!
+//! This is also the seam the ONE member set that is not the shared shape's is chosen at: the
+//! answer to a cluster UPDATE reports the cluster without the two instants its lifecycle is
+//! reported at (see [`super::cluster_update_projection`]). A member the generated shape
+//! always carries cannot be left out by a handler, so it is left out HERE — from the output
+//! the handler returned, so the two can never disagree about a member either reports.
+//!
 //! ## The form an instant takes
 //!
 //! Every timestamp member this model declares — `createdAt` and `modifiedAt` on the
@@ -189,6 +195,18 @@ impl ServerProtocol for PcsJsonProtocol {
         operation_name: &str,
         success_status: u16,
     ) -> Result<Self::Response, ProtocolError> {
+        // The answer to a cluster UPDATE reports the member set that answer carries, which
+        // is the shared cluster projection without its two lifecycle instants; every other
+        // operation's output is rendered exactly as its handler produced it.
+        if super::cluster_update_projection::projects_the_update_view(operation_name) {
+            let projected = super::cluster_update_projection::UpdatedCluster::new(output);
+            return self.inner.serialize_output(
+                &projected,
+                output_schema,
+                operation_name,
+                success_status,
+            );
+        }
         self.inner
             .serialize_output(output, output_schema, operation_name, success_status)
     }

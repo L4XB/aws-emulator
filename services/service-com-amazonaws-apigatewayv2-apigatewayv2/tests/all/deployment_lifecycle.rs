@@ -358,27 +358,29 @@ async fn a_deployment_naming_an_api_or_stage_that_does_not_exist_is_refused() {
         );
     }
 
-    // One past the upper bound of `StringWithLengthBetween0And1024` is refused, and
-    // the deployment is not created: the id a later create mints is the api's first.
+    // One past the upper bound of the window `StringWithLengthBetween0And1024` DOCUMENTS is
+    // stored like any other description: the shape carries no `@length` trait, so the window
+    // is no constraint the create refuses against.
+    let past_the_documented_bound = "d".repeat(MAX_DESCRIPTION_LEN + 1);
     let (status, body) = call(
         &emulator,
         "POST",
         &format!("/v2/apis/{api_id}/deployments"),
-        Some(json!({ "description": "d".repeat(MAX_DESCRIPTION_LEN + 1) })),
+        Some(json!({ "description": past_the_documented_bound })),
     )
     .await;
     assert_eq!(
-        status, 400,
-        "a Description one character past its bound must be refused, got {status} {body}"
+        status, 201,
+        "a Description one character past the documented bound must be stored, got {status} \
+         {body}"
     );
     assert_eq!(
-        error_code(&body),
-        "BadRequestException",
-        "expected BadRequestException for a Description past its bound, got {body}"
+        body.get("description").and_then(Value::as_str),
+        Some(past_the_documented_bound.as_str()),
+        "expected the Description the request carried, got {body}"
     );
 
-    // A refused create stored nothing: the api that only saw refusals has no
-    // deployment to read.
+    // A refused create stored nothing: no deployment is keyed by an id nothing minted.
     let (status, body) = call(
         &emulator,
         "GET",

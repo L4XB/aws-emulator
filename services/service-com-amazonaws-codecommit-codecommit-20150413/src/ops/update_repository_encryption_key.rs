@@ -12,14 +12,20 @@
 //! over — and a key selector that names no KMS key is refused, leaving the
 //! repository exactly as it was.
 //!
-//! Of the modelled errors, this handler reports the three it can judge: a
+//! Of the modelled errors, this handler reports the ones it can judge: a
 //! `repositoryName` the account does not hold (`RepositoryDoesNotExistException`),
 //! a `kmsKeyId` that selects no key in any form KMS documents for `KeyId`
 //! (`EncryptionKeyInvalidIdException`) and a `kmsKeyId` that resolves to a key KMS
 //! cannot use because it is disabled (`EncryptionKeyDisabledException`): pointing a
 //! repository at a key is CodeCommit taking that key into use, so a key in KMS's
 //! `Disabled` state is refused and the repository is left on the key it already had
-//! (`crate::state::disabled_encryption_key_named`).
+//! (`crate::state::disabled_encryption_key_named`). Taking the key into use is also
+//! what the remaining three are about (`crate::state::rejected_encryption_key`): a key
+//! that performs no data-key operation at all
+//! (`EncryptionKeyInvalidUsageException`), a key at another Region's endpoint
+//! (`EncryptionKeyNotFoundException`), and a key whose own policy, the caller's
+//! identity policies and the grants on it do not let this caller have CodeCommit use
+//! it for this repository (`EncryptionKeyAccessDeniedException`).
 //! `EncryptionKeyRequiredException` is
 //! unreachable — the model makes `kmsKeyId` required under a pattern no blank
 //! value satisfies, so the boundary validator refuses it first. The rest
@@ -194,9 +200,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         // The repository is addressed by the name in the body, and the key it takes
         // is the one the body names: neither is read off the request, so the
-        // request's region plays no part (the repository keeps the region its ARN
-        // and clone URLs were built for).
-        let _ = ctx;
+        // request's region plays no part in resolving them (the repository keeps the
+        // region its ARN and clone URLs were built for). What the request IS read for
+        // is the principal it speaks for, which is who the key's own authorities are
+        // asked about below.
 
         // `kmsKeyId` is modelled required with the pattern `^[a-zA-Z0-9:/_-]+$`,
         // which no empty or blank value satisfies, so the boundary validator
@@ -245,11 +252,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // repository keeps the region its ARN was built for whatever region this
         // request was signed for. Read under a guard that is released before KMS is
         // asked, so no request holds two stores' guards at once.
-        let region = state
+        let (region, repository_id) = state
             .lock()
             .repositories
             .get(&input.repository_name)
-            .map(|repository| repository.region.clone())
+            .map(|repository| {
+                (
+                    repository.region.clone(),
+                    repository.repository_id.clone(),
+                )
+            })
             .ok_or_else(does_not_exist)?;
 
         // Which KEY the accepted selector names is KMS's answer.
@@ -271,6 +283,42 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 UpdateRepositoryEncryptionKeyErrorModeled::EncryptionKeyDisabledException(disabled)
                     .into(),
             );
+        }
+
+        // The rest of what KMS says about the key this repository would be pointed at,
+        // asked under the repository's own id — the encryption context CodeCommit uses
+        // a repository's key under, so a key policy scoped to another repository's id
+        // admits nothing here — and before the store is written, so a refused rotation
+        // leaves the repository on the key it already had: a key that cannot generate a
+        // data key at all, a key at another Region's endpoint, and a key whose
+        // authorities do not let this caller have CodeCommit use it
+        // (`crate::state::rejected_encryption_key`).
+        if let Some(rejected) = crate::state::rejected_encryption_key(
+            &*self.engine,
+            ctx,
+            &region,
+            &kms_key_id,
+            &repository_id,
+            &crate::state::rotated_encryption_key_name(&input.kms_key_id),
+        ) {
+            return Err(match rejected {
+                crate::state::RejectedEncryptionKey::NotFound(not_found) => {
+                    UpdateRepositoryEncryptionKeyErrorModeled::EncryptionKeyNotFoundException(
+                        not_found,
+                    )
+                }
+                crate::state::RejectedEncryptionKey::InvalidUsage(invalid) => {
+                    UpdateRepositoryEncryptionKeyErrorModeled::EncryptionKeyInvalidUsageException(
+                        invalid,
+                    )
+                }
+                crate::state::RejectedEncryptionKey::AccessDenied(denied) => {
+                    UpdateRepositoryEncryptionKeyErrorModeled::EncryptionKeyAccessDeniedException(
+                        denied,
+                    )
+                }
+            }
+            .into());
         }
 
         // The write: the stored repository now depends on the requested key, which

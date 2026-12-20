@@ -174,6 +174,35 @@ pub(crate) fn is_connection_arn(value: &str) -> bool {
     matches_connection_arn_expression(value)
 }
 
+/// The sentence this service answers for a provider endpoint that is NOT a URL.
+///
+/// Recorded behaviour: `CreateHost` refuses a `ProviderEndpoint` that is not a URL with HTTP
+/// 400 and the error code [`VALIDATION_EXCEPTION`], carrying this fixed sentence. It names
+/// neither the endpoint the request sent nor the operation that read it — the rule is a
+/// property of the member, so one sentence covers every call that carries one.
+pub(crate) const PROVIDER_ENDPOINT_NOT_VALID: &str = "Provider endpoint is not valid";
+
+/// Whether `value` is the URL a provider endpoint has to be: an absolute URL that names a
+/// HOST.
+///
+/// Every provider-endpoint member of this service is modelled `Url` — `CreateHost`'s and
+/// `UpdateHost`'s `ProviderEndpoint`, and `CreateConnection`'s tenant endpoint
+/// (`smithy_query(query="operation",
+/// operation="CreateHost,UpdateHost,CreateConnection")`) — and that shape's own constraints
+/// are only a length and the `.*` pattern, so the FORM the shape is named for is the
+/// service's to enforce: "the endpoint of the infrastructure to be represented by the host"
+/// is something a provider is dialled at, and a value that addresses no host addresses
+/// nothing.
+///
+/// Read by the `url` crate rather than transcribed here: RFC 3986's grammar is what a URL
+/// is, and a hand-written subset of it would admit or refuse values that grammar does not.
+/// A value with no scheme (`not-a-url`) is no absolute URL at all, and one whose authority
+/// names no host (`https://`, or a scheme with no authority like `mailto:a@example.com`)
+/// addresses nothing — both of which this refuses.
+pub(crate) fn is_provider_endpoint_url(value: &str) -> bool {
+    ::url::Url::parse(value).is_ok_and(|parsed| parsed.has_host())
+}
+
 /// Whether `path` names a member that holds a connection ARN — the last segment of the
 /// path, so a connection ARN nested inside a structure or a collection is recognised too.
 fn names_a_connection_arn(path: &str) -> bool {
@@ -546,6 +575,54 @@ mod tests {
             assert_eq!(
                 actual, expected,
                 "case {case:?} ({arn:?}): expected {expected}, got {actual}"
+            );
+        }
+    }
+
+    /// A provider endpoint is a URL that names a HOST, and nothing else is one. The rows
+    /// differ along what the rule generalises over: the scheme, whether an authority is
+    /// stated at all, whether that authority names a host, the port, the path and query
+    /// beyond it, and the shape of a value that is no URL — the recorded case (a bare word)
+    /// being one row of the class rather than the rule.
+    #[test]
+    fn a_provider_endpoint_is_a_url_that_names_a_host() {
+        let rows: [(&str, &str, bool); 14] = [
+            ("the https endpoint a host is dialled at", "https://ghe.example.com", true),
+            ("an http endpoint", "http://ghe.example.com", true),
+            (
+                "an endpoint naming a port and a path",
+                "https://ghe.example.com:8443/api/v3",
+                true,
+            ),
+            (
+                "an endpoint carrying a query",
+                "https://ghe.example.com/api?version=3",
+                true,
+            ),
+            ("an endpoint whose host is an address", "https://10.0.0.7", true),
+            (
+                "an endpoint in another scheme that still names a host",
+                "ssh://ghe.example.com",
+                true,
+            ),
+            ("the recorded value, a bare word", "not-a-url", false),
+            ("the empty value", "", false),
+            ("a host with no scheme at all", "ghe.example.com", false),
+            ("a scheme-relative reference", "//ghe.example.com", false),
+            ("a path, which addresses no host", "/api/v3", false),
+            ("a scheme with an empty authority", "https://", false),
+            (
+                "a scheme that states no authority",
+                "mailto:admin@example.com",
+                false,
+            ),
+            ("a sentence that merely contains one", "see https://x.example.com", false),
+        ];
+        for (case, endpoint, expected) in rows {
+            let actual = is_provider_endpoint_url(endpoint);
+            assert_eq!(
+                actual, expected,
+                "case {case:?} ({endpoint:?}): expected {expected}, got {actual}"
             );
         }
     }

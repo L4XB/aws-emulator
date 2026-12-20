@@ -15,9 +15,10 @@
 //!
 //! The configurations are seeded through the store those configurations' writers write
 //! (`state::ComAmazonawsCloudwatchGraniteserviceversion20100801State::keep_resource_metrics_configuration`),
-//! because `CreateResourceMetricsConfiguration` and `UpdateResourceMetricsConfiguration` are
-//! still scaffolds — each the subject of its own stub issue — so what this suite reads back is
-//! the store a read reports from rather than anything the read itself made up.
+//! so what this suite reads back is the store a read reports from rather than anything the read
+//! itself made up. What a WRITE of that store records, and what it refuses, is the sibling suite
+//! `crate::resource_metrics_configuration_creation`, which drives
+//! `CreateResourceMetricsConfiguration` end to end.
 
 use crate::harness::{
     build_router_with_engine, call, call_in_query_mode, call_in_region, error_message,

@@ -292,18 +292,20 @@ fn read_paths(planted: &Planted, remainder_nanos: u64) -> Vec<ReadPath> {
             ],
         },
         ReadPath {
-            // With no version named AWS returns the latest one, whose own cut is when the
-            // blueprint that read reports was last modified.
+            // With no version named AWS returns the latest state of the blueprint — its own
+            // live record, which an update replaces — so the instants reported are the
+            // blueprint's own, at the number of the latest cut.
             label: "GetBlueprint of a versioned blueprint".to_string(),
             operation: "GetBlueprint",
             request: json!({ "BlueprintArn": planted.versioned_blueprint_arn.clone() }),
             carrier: Carrier::Body,
             expected: vec![
                 ("CreationTime", at(240, remainder_nanos)),
-                ("LastModifiedTime", at(360, remainder_nanos)),
+                ("LastModifiedTime", at(300, remainder_nanos)),
             ],
         },
         ReadPath {
+            // A pinned version is the immutable cut, so it reports when that cut was taken.
             label: "GetBlueprint of a pinned version".to_string(),
             operation: "GetBlueprint",
             request: json!({

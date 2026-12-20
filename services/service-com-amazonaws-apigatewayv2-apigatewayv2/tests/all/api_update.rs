@@ -12,9 +12,10 @@
 //!   `ApiId` the store does not hold — one never minted, or one a `DeleteApi` removed — is
 //!   `NotFoundException` (404, `smithy_query(query="operation", operation="UpdateApi")`).
 //! * **A CORS configuration that allows credentialed requests cannot answer them with
-//!   the wildcard**, so such a document is refused with `BadRequestException` (400) and
-//!   nothing is written. The rule belongs to the configuration, so every writer of one
-//!   applies it: `CreateApi` and `UpdateApi` are both driven here.
+//!   the wildcard ORIGIN**, so such a document is refused with `BadRequestException` (400)
+//!   and nothing is written, while the wildcard in `AllowMethods` or `AllowHeaders` beside
+//!   allowed credentials is stored. The rule belongs to the configuration, so every writer of
+//!   one applies it: `CreateApi` and `UpdateApi` are both driven here.
 //! * **An `AllowOrigins` entry carries the scheme and host an origin names an endpoint by**,
 //!   and whatever follows the authority is stored verbatim, so a front end on an explicit
 //!   port or under a path prefix is allowed as written; a value stating no endpoint is
@@ -366,7 +367,7 @@ fn cors_rows() -> Vec<CorsRow> {
                 "allowMethods": ["*"],
                 "allowCredentials": true
             }),
-            accepted: false,
+            accepted: true,
         },
         CorsRow {
             case: "the wildcard header with credentials allowed",
@@ -375,7 +376,7 @@ fn cors_rows() -> Vec<CorsRow> {
                 "allowHeaders": ["*"],
                 "allowCredentials": true
             }),
-            accepted: false,
+            accepted: true,
         },
         CorsRow {
             case: "the wildcard origin with credentials not allowed",
@@ -412,7 +413,7 @@ fn cors_rows() -> Vec<CorsRow> {
 }
 
 #[tokio::test]
-async fn a_cors_configuration_allowing_credentials_cannot_allow_the_wildcard() {
+async fn a_cors_configuration_allowing_credentials_cannot_allow_the_wildcard_origin() {
     let emulator = emulator();
 
     for (index, row) in cors_rows().into_iter().enumerate() {

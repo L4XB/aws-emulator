@@ -872,8 +872,10 @@ async fn mutations_on_absent_resources_answer_the_modelled_error() {
 }
 
 /// A member these mutations cannot serve faithfully is REFUSED, never accepted and
-/// dropped: the transactional and versioned write paths and the view/open-table-format
-/// updates answer 501 `NotImplemented` ("nobody has written it yet"), while a request
+/// dropped: the transactional and versioned write paths and the view updates answer 501
+/// `NotImplemented` ("nobody has written it yet") — including where they are asked for
+/// alongside the open-table-format commit that IS served, which writes no transaction, no
+/// view and no catalog definition — while a request
 /// that names no table to update at all is the modelled `InvalidInputException`.
 #[tokio::test]
 async fn unsupported_update_members_are_refused_not_silently_dropped() {
@@ -924,13 +926,47 @@ async fn unsupported_update_members_are_refused_not_silently_dropped() {
             }),
         ),
         (
-            "UpdateTable with UpdateOpenTableFormatInput",
+            // The open-table-format commit path is served, but a request that asks for it
+            // TOGETHER with a member no path honours still asks for that member: a
+            // transactional commit, a view update, or a catalog definition the commit path
+            // does not write.
+            "UpdateTable with UpdateOpenTableFormatInput and TransactionId",
             "UpdateTable",
             json!({
                 "DatabaseName": "guarded_db",
                 "Name": "events",
+                "TransactionId": "txn-1",
                 "UpdateOpenTableFormatInput": {
-                    "UpdateIcebergInput": { "UpdateIcebergTableInput": { "Updates": [] } }
+                    "UpdateIcebergInput": { "UpdateIcebergTableInput": { "Updates": [
+                        { "Location": "s3://guarded/events", "Schema": { "Fields": [] } }
+                    ] } }
+                }
+            }),
+        ),
+        (
+            "UpdateTable with UpdateOpenTableFormatInput and ViewUpdateAction",
+            "UpdateTable",
+            json!({
+                "DatabaseName": "guarded_db",
+                "Name": "events",
+                "ViewUpdateAction": "REPLACE",
+                "UpdateOpenTableFormatInput": {
+                    "UpdateIcebergInput": { "UpdateIcebergTableInput": { "Updates": [
+                        { "Location": "s3://guarded/events", "Schema": { "Fields": [] } }
+                    ] } }
+                }
+            }),
+        ),
+        (
+            "UpdateTable with UpdateOpenTableFormatInput and a TableInput definition",
+            "UpdateTable",
+            json!({
+                "DatabaseName": "guarded_db",
+                "TableInput": { "Name": "events", "Description": "redefined" },
+                "UpdateOpenTableFormatInput": {
+                    "UpdateIcebergInput": { "UpdateIcebergTableInput": { "Updates": [
+                        { "Location": "s3://guarded/events", "Schema": { "Fields": [] } }
+                    ] } }
                 }
             }),
         ),

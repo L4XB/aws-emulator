@@ -45,6 +45,34 @@ pub fn resource_not_found_message(resource_arn: &str) -> String {
     format!("Resource with ARN '{resource_arn}' not found")
 }
 
+/// How a resource metrics configuration operation states that the resource the ARN names
+/// ALREADY has one, with the ARN exactly as the request spelled it as its ONE variable part.
+///
+/// The refusal is the modelled `ConflictException` (HTTP 409): "This operation attempted to
+/// create a resource that already exists."
+/// (`smithy_query(query="shape",shape="ConflictException")`), and what already exists is the
+/// resource's ONE configuration — "Each Amazon Web Services resource can have only one resource
+/// metrics configuration. If a configuration already exists for the specified resource ARN, this
+/// operation returns a ConflictException."
+/// (`smithy_query(query="doc",shape="CreateResourceMetricsConfiguration")`). So the sentence is
+/// about the RESOURCE the ARN names, which is the key its configuration is held under, and it is
+/// worded as the counterpart of [`resource_not_found_message`]: the same subject, stating what
+/// the service found instead of not finding it.
+#[must_use]
+pub fn configuration_exists_message(resource_arn: &str) -> String {
+    format!("Resource with ARN '{resource_arn}' already exists")
+}
+
+/// A capacity bound on this in-memory store, not an AWS quota: how many resource metrics
+/// configurations this emulator holds at once.
+///
+/// AWS publishes no limit on the number of resources an account can configure detailed metric
+/// collection for, and the creating operation models no limit error — so this is the point at
+/// which the emulator has failed to serve the request rather than a refusal a caller can repair,
+/// and it is reported as the server fault that says so. It is the same bound the other
+/// per-resource stores of this service carry.
+pub const MAX_RESOURCE_METRICS_CONFIGURATIONS: usize = 10_000;
+
 /// The resource types this service collects DETAILED metrics for, each as the
 /// `(vendor, resource type)` pair the ARN of one such resource carries — the service namespace
 /// that owns it, and the token its resource field names the type with

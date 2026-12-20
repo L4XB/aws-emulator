@@ -194,8 +194,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Order the live repositories by the requested key. The name is unique, so
         // it also breaks a tie between two repositories modified in the same instant
-        // and keeps paging stable.
-        let mut ordered: Vec<&crate::state::Repository> = store.repositories.values().collect();
+        // and keeps paging stable. A repository exists in the Region that created it
+        // and nowhere else (`crate::service::regional_scope`), so a listing reports
+        // the repositories of the Region it was addressed to.
+        let region = crate::state::region_of(ctx.parts());
+        let mut ordered: Vec<&crate::state::Repository> = store
+            .repositories
+            .values()
+            .filter(|repository| repository.region == region)
+            .collect();
         ordered.sort_by(|left, right| match sort_by.as_str() {
             SORT_BY_LAST_MODIFIED => left
                 .last_modified_date

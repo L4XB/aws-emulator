@@ -176,6 +176,16 @@ fn job_run_body(token: &str, extra: Value) -> Value {
     body
 }
 
+/// An id of the WIDTH this service writes its own ids to, derived from `seed` so rows
+/// differ in their characters, that names no job run of this emulator.
+///
+/// Source for the width: the ids `CreateApplication` and `StartJobRun` answer with, which
+/// are 16 characters of `^[0-9a-z]+$`.
+fn absent_run_id(seed: &str) -> String {
+    let body: String = seed.chars().take(16).collect();
+    format!("{body:0<16}")
+}
+
 /// Create an application, bring it to `STARTED`, and return its id.
 async fn started_application(router: &MultiServiceRouter, token: &str) -> String {
     let created = call(
@@ -208,7 +218,10 @@ async fn started_application(router: &MultiServiceRouter, token: &str) -> String
 
 /// Rule 1: a resource that does not exist is refused with the fixed phrase for its
 /// RESOURCE CLASS, on every operation that reports one, and the id the request asked
-/// for appears nowhere in the body.
+/// for appears nowhere in the body. The class is the one the ROUTE addresses: a job-run
+/// route names one run through both its labels, so either label failing to resolve is the
+/// job run's phrase, and the application's belongs to the operations that address an
+/// application itself.
 ///
 /// The rows differ along the identifier — its length (1, 12 and the modelled maximum of
 /// 64: `ApplicationId` / `JobRunId` are `length 1..64`, `pattern ^[0-9a-z]+$`), its
@@ -247,6 +260,11 @@ async fn a_not_found_refusal_states_the_resource_class_and_never_the_requested_i
     ];
 
     for unknown in unknown_ids {
+        // A JOB-RUN route reads its `jobRunId` label's FORM before it resolves anything and
+        // refuses any other width as client input (`job_run_attempt_listing.rs` owns that
+        // rule), so the job-run rows below carry an absent id of this service's own width,
+        // derived from the row's value so each row still differs in its characters.
+        let unknown_run = absent_run_id(unknown);
         // One row per operation whose model declares `ResourceNotFoundException`, with
         // the resource class each one fails to find.
         let cases: Vec<(String, &str, String, Option<Value>, &str)> = vec![
@@ -293,19 +311,19 @@ async fn a_not_found_refusal_states_the_resource_class_and_never_the_requested_i
                 "GET",
                 format!("/applications/{unknown}/jobruns/{job_run_id}"),
                 None,
-                APPLICATION_NOT_FOUND,
+                JOB_RUN_NOT_FOUND,
             ),
             (
-                format!("GetJobRun(unknown job run {unknown})"),
+                format!("GetJobRun(unknown job run {unknown_run})"),
                 "GET",
-                format!("/applications/{application_id}/jobruns/{unknown}"),
+                format!("/applications/{application_id}/jobruns/{unknown_run}"),
                 None,
                 JOB_RUN_NOT_FOUND,
             ),
             (
-                format!("CancelJobRun(unknown job run {unknown})"),
+                format!("CancelJobRun(unknown job run {unknown_run})"),
                 "DELETE",
-                format!("/applications/{application_id}/jobruns/{unknown}"),
+                format!("/applications/{application_id}/jobruns/{unknown_run}"),
                 None,
                 JOB_RUN_NOT_FOUND,
             ),

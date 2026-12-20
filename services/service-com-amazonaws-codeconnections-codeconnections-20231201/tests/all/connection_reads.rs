@@ -404,13 +404,21 @@ fn endpoint_cases() -> Vec<EndpointCase> {
         endpoint: "https://tenant.ghe.com".to_string(),
         accepted: false,
     });
-    // The endpoint forms, on the provider that carries one: the member's published
-    // minimum and maximum length, and an endpoint with a port and a path.
+    // The endpoint forms, on the provider that carries one: the shortest and the longest value
+    // inside the member's published bounds that its own form admits — the service holds a
+    // provider endpoint to being a URL that names a host, so the bound's own minimum is a length
+    // a URL cannot be written in — and an endpoint with a port and a path.
     for endpoint in [
-        "x".repeat(ENDPOINT_MIN_LEN),
+        "http://t".to_string(),
         format!("https://{}", "e".repeat(ENDPOINT_MAX_LEN - "https://".len())),
         "https://tenant.ghe.com:8443/my-org".to_string(),
     ] {
+        assert!(
+            (ENDPOINT_MIN_LEN..=ENDPOINT_MAX_LEN).contains(&endpoint.len()),
+            "case {endpoint:?}: every accepted endpoint is inside the member's published bounds \
+             {ENDPOINT_MIN_LEN}..={ENDPOINT_MAX_LEN}, this one is {} characters",
+            endpoint.len()
+        );
         cases.push(EndpointCase {
             label: format!("an endpoint of {} characters", endpoint.len()),
             provider: Some(TENANT_ENDPOINT_PROVIDER),

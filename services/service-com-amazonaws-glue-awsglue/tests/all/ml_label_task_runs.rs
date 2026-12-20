@@ -334,7 +334,9 @@ async fn an_imported_label_file_round_trips_through_the_export() {
             "case {case:?}: expected the transform to hold {labels} labels, got {counted}"
         );
 
-        // The export writes those same labels back out, under the path it was given.
+        // The export writes those same labels back out, under the path it was given, and the
+        // run reports the OBJECT it wrote rather than the directory it wrote under: a client
+        // reading the run resolves the labels it exported.
         let out = output_path(key);
         let export = start_export(&router, &transform, &out).await;
         let exported = settled_run(&router, &engine, &transform, &export).await;
@@ -343,8 +345,8 @@ async fn an_imported_label_file_round_trips_through_the_export() {
             exported
                 .pointer("/Properties/ExportLabelsTaskRunProperties/OutputS3Path")
                 .and_then(Value::as_str),
-            Some(out.as_str()),
-            "case {case:?}: expected the run to carry the path it exported to, got {exported}"
+            Some(format!("{out}{export}.csv").as_str()),
+            "case {case:?}: expected the run to carry the object it exported, got {exported}"
         );
 
         let written = objects_under(&router, &output_prefix(key)).await;
@@ -512,9 +514,11 @@ async fn a_label_task_run_of_nothing_is_refused_and_starts_no_run() {
     };
     // The paths that are no Amazon S3 path: another scheme, a bare relative path, a value
     // naming no bucket, and — for an import, which reads ONE object — a path naming the
-    // bucket alone.
+    // bucket alone. The refusal is the reading of the URI itself, so it names the value and
+    // not the member it arrived in.
     let bad_path = |member: &str, path: &str| {
-        format!("{member} {path} is not a valid Amazon S3 path of the form s3://bucket/key")
+        let _ = member;
+        format!("Invalid S3 URI: no hostname: {path}")
     };
 
     let rows: &[RefusalRow<'_>] = &[

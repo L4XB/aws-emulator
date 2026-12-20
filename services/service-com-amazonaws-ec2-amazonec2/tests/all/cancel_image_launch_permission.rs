@@ -14,12 +14,20 @@
 //! organizational unit) and along how many times the call is made, which is what the rule
 //! generalises over; no row is the specification.
 //!
-//! Three suites:
+//! Beside it, the SCOPE the call resolves its AMI in: "the ID of the AMI that was shared with
+//! your Amazon Web Services account" (`$ImageId`), so the images it may name are the ones the
+//! calling account owns or that carry a per-account launch permission for it, and an AMI it can
+//! merely SEE — a public one, whose visibility comes from the `all` group and from no grant of
+//! the account's — is refused like an id no image carries. The rows of that suite differ along
+//! who owns the image and which grantee, if any, holds a permission on it.
+//!
+//! Four suites:
 //!
 //! 1. the write table — what the attribute reads as after the cancel, read back through
 //!    `DescribeImageAttribute` and, for the group, through `DescribeImages`;
 //! 2. the refusal table — the ids it refuses, with the code and the sentence each carries;
-//! 3. the `DryRun` probe — the verdict, and that a dry run leaves every grant where it was.
+//! 3. the resolution-scope table — which images the call resolves and which it refuses;
+//! 4. the `DryRun` probe — the verdict, and that a dry run leaves every grant where it was.
 //!
 //! The images are seeded through the store's own writer
 //! (`ComAmazonawsEc2Amazonec2State::insert_image`, what a register operation calls), because
@@ -414,8 +422,19 @@ struct Refusal {
     message: String,
 }
 
+/// The one sentence this operation refuses an AMI it resolves no share of with, naming both of
+/// its causes at once — an id no image carries and an image the account holds no share of — so a
+/// caller cannot tell which it met.
+fn not_shared_directly(image_id: &str) -> String {
+    format!(
+        "The image id \"{image_id}\" belongs to an AMI which does not exist or is not shared \
+         directly with your account."
+    )
+}
+
 /// RULE: the id is resolved before anything is written — a value this service cannot read as
-/// an AMI id is malformed, and a readable id the account can see no image for does not exist.
+/// an AMI id is malformed, and an id this call resolves no AMI of the caller's for is refused as
+/// not found.
 #[tokio::test]
 async fn it_refuses_an_image_id_it_cannot_resolve() {
     let (router, engine) = super::ec2_query::emulator();
@@ -439,7 +458,7 @@ async fn it_refuses_an_image_id_it_cannot_resolve() {
         case,
         image_id: image_id.to_string(),
         code: INVALID_AMI_ID_NOT_FOUND,
-        message: format!("The image id '[{image_id}]' does not exist"),
+        message: not_shared_directly(image_id),
     };
     let rows: Vec<Refusal> = vec![
         malformed("the AMI id prefix alone", "ami-"),
@@ -476,6 +495,190 @@ async fn it_refuses_an_image_id_it_cannot_resolve() {
             "case {case:?}: expected the sentence {:?}, got body {body}",
             row.message
         );
+    }
+}
+
+/// One row of the resolution-scope table: an AMI described by who owns it, whether it is public
+/// and which grantees hold a permission on it, and whether this call resolves it.
+struct Scope {
+    /// What this row is a case of, named in every assertion of it.
+    case: &'static str,
+    /// The account that owns the AMI — `None` for one the calling account registered itself.
+    owner: Option<&'static str>,
+    /// Whether the AMI has public launch permissions (`Image$Public`, the `all` group).
+    public: bool,
+    /// "The Amazon Web Services account ID" of each account holding a permission on it.
+    user_ids: Vec<String>,
+    /// "The Amazon Resource Name (ARN) of an organization" of each organization holding one.
+    organization_arns: Vec<String>,
+    /// Whether the call resolves the image — true for one the account owns or that names it by
+    /// account id, false for one it can at most see.
+    resolved: bool,
+}
+
+/// RULE: the AMIs this call resolves are the ones the calling account OWNS or that carry a
+/// per-account launch permission for it ("the ID of the AMI that was shared with your Amazon Web
+/// Services account", `$ImageId`) — an AMI it can merely see, a public one of another account,
+/// is refused `InvalidAMIID.NotFound` with the sentence that names both causes at once, before
+/// anything is written.
+#[tokio::test]
+async fn it_resolves_only_amis_the_account_owns_or_holds_a_permission_on() {
+    let (router, engine) = super::ec2_query::emulator();
+    let own = own_account();
+
+    let rows: Vec<Scope> = vec![
+        Scope {
+            case: "the calling account's own private AMI, shared with nobody",
+            owner: None,
+            public: false,
+            user_ids: Vec::new(),
+            organization_arns: Vec::new(),
+            resolved: true,
+        },
+        Scope {
+            case: "the calling account's own PUBLIC AMI",
+            owner: None,
+            public: true,
+            user_ids: Vec::new(),
+            organization_arns: Vec::new(),
+            resolved: true,
+        },
+        Scope {
+            case: "the calling account's own AMI shared with itself by name",
+            owner: None,
+            public: false,
+            user_ids: vec![own.clone()],
+            organization_arns: Vec::new(),
+            resolved: true,
+        },
+        Scope {
+            case: "another account's PRIVATE AMI shared with the calling account by name",
+            owner: Some(PARTNER_ACCOUNT),
+            public: false,
+            user_ids: vec![own.clone()],
+            organization_arns: Vec::new(),
+            resolved: true,
+        },
+        Scope {
+            case: "another account's PUBLIC AMI shared with the calling account by name",
+            owner: Some(PARTNER_ACCOUNT),
+            public: true,
+            user_ids: vec![own.clone()],
+            organization_arns: Vec::new(),
+            resolved: true,
+        },
+        Scope {
+            case: "another account's PUBLIC AMI shared with nobody by name",
+            owner: Some(PARTNER_ACCOUNT),
+            public: true,
+            user_ids: Vec::new(),
+            organization_arns: Vec::new(),
+            resolved: false,
+        },
+        Scope {
+            case: "another account's PUBLIC AMI shared with a third account by name",
+            owner: Some(PARTNER_ACCOUNT),
+            public: true,
+            user_ids: vec![OTHER_GRANTEE_ACCOUNT.to_string()],
+            organization_arns: Vec::new(),
+            resolved: false,
+        },
+        Scope {
+            case: "another account's PUBLIC AMI shared with an organization only",
+            owner: Some(PARTNER_ACCOUNT),
+            public: true,
+            user_ids: Vec::new(),
+            organization_arns: vec![ORGANIZATION_ARN.to_string()],
+            resolved: false,
+        },
+        Scope {
+            case: "another account's private AMI shared with nobody by name",
+            owner: Some(PARTNER_ACCOUNT),
+            public: false,
+            user_ids: Vec::new(),
+            organization_arns: Vec::new(),
+            resolved: false,
+        },
+    ];
+
+    for (index, row) in rows.iter().enumerate() {
+        let case = row.case;
+        let image_id = insert_image(
+            &engine,
+            &format!("cancel-launch-permission-scope-{index}"),
+            row.owner,
+            row.public,
+        );
+        if !row.user_ids.is_empty() || !row.organization_arns.is_empty() {
+            // Granted through the store's own writer rather than over the wire, because only an
+            // AMI's OWNER may modify its attributes and most rows are another account's image.
+            engine
+                .state::<Ec2State>()
+                .lock()
+                .grant_image_launch_permissions(
+                    &image_id,
+                    &ImageLaunchPermissionGrantees {
+                        user_ids: row.user_ids.clone(),
+                        organization_arns: row.organization_arns.clone(),
+                        ..ImageLaunchPermissionGrantees::default()
+                    },
+                );
+        }
+
+        let (status, body) = cancel(&router, &image_id, &[]).await;
+        if row.resolved {
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected HTTP 200, got {status} with body {body}"
+            );
+            assert_eq!(
+                element(&body, "return").as_deref(),
+                Some("true"),
+                "case {case:?}: expected <return>true</return>, got body {body}"
+            );
+        } else {
+            assert_eq!(
+                status, 400,
+                "case {case:?}: expected HTTP 400, got {status} with body {body}"
+            );
+            assert_eq!(
+                error_code(&body),
+                INVALID_AMI_ID_NOT_FOUND,
+                "case {case:?}: expected {INVALID_AMI_ID_NOT_FOUND}, got body {body}"
+            );
+            assert_eq!(
+                error_message(&body),
+                not_shared_directly(&image_id),
+                "case {case:?}: expected the sentence {:?}, got body {body}",
+                not_shared_directly(&image_id)
+            );
+        }
+
+        // What the store holds afterwards: the calling account's permission is off exactly the
+        // images the call resolved, and every grant on a refused image stands untouched.
+        let store = engine.state::<Ec2State>();
+        let guard = store.lock();
+        let held = guard.image_launch_permissions.get(&image_id);
+        let holds_own = held.is_some_and(|held| held.user_ids.contains(&own));
+        let expected_own = !row.resolved && row.user_ids.contains(&own);
+        assert_eq!(
+            holds_own, expected_own,
+            "case {case:?}: expected the calling account's permission on {image_id} to be \
+             {expected_own}, got {holds_own} from {held:?}"
+        );
+        for arn in &row.organization_arns {
+            assert!(
+                held.is_some_and(|held| held.organization_arns.contains(arn)),
+                "case {case:?}: the organization permission {arn} on {image_id} must stand, got \
+                 {held:?}"
+            );
+        }
+        for user_id in row.user_ids.iter().filter(|granted| *granted != &own) {
+            assert!(
+                held.is_some_and(|held| held.user_ids.contains(user_id)),
+                "case {case:?}: the permission of {user_id} on {image_id} must stand, got {held:?}"
+            );
+        }
     }
 }
 

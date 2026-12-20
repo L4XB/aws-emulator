@@ -15,8 +15,8 @@
 //! > of the field the error is about, under the response keys the query used, while the
 //! > `errorInfo` beside it is reported whole.
 //!
-//! > `util.unauthorized()` reports the field being resolved under the type that DECLARES it,
-//! > at the path the query addressed that field by.
+//! > `util.unauthorized()` in a RESPONSE handler reports the field being resolved under the
+//! > type that DECLARES it, at the path the query addressed that field by.
 //!
 //! > `runtime.earlyReturn(value)` in a pipeline FUNCTION ends that function and the pipeline
 //! > carries on; the same call naming the END action ends the PIPELINE, after which no later

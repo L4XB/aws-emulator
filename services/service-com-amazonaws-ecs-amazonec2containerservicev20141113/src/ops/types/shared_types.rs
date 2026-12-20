@@ -1403,13 +1403,13 @@ pub struct GatewayConnectorDeregistrationDelay {
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.ecs#MonitoringConfiguration")]
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MonitoringConfiguration {
     pub metric_configurations: Option<Vec<MetricConfiguration>>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.ecs#MetricConfiguration")]
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MetricConfiguration {
     pub metric_names: Vec<String>,
     pub resolution_seconds: i32,

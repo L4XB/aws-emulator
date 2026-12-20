@@ -1154,6 +1154,20 @@ fn mapped_gateway_parameter(value: &str, call: Option<&TemplateInputs>) -> Optio
     None
 }
 
+/// The status, body and headers the endpoint answers a request that reaches NO api of the
+/// account with: the `ACCESS_DENIED` gateway response's own default rendering ([`FORBIDDEN`]),
+/// uncustomized because the refusal is taken with no api's records resolved at all.
+///
+/// `pub(crate)` for the FRONT DOOR a regional custom domain name publishes
+/// ([`crate::service::custom_domain_socket`]), which turns such a request away itself: one
+/// renderer answers that refusal whether the request arrived on the api's own `execute-api`
+/// host or on a custom domain name, so the two cannot send different bytes — the body, the
+/// status and the exception class are this module's, as they are for every other refusal of
+/// this plane.
+pub(crate) fn front_door_refusal() -> RenderedRefusal {
+    refusal_rendering(None, FORBIDDEN, None)
+}
+
 /// API Gateway's OWN default body for `refusal`: the refusal's message under the member the
 /// response type carries it in, as that type's own default template
 /// ([`crate::state::DEFAULT_GATEWAY_RESPONSE_TEMPLATE`]) renders it — so a class the gateway
@@ -1164,10 +1178,11 @@ fn mapped_gateway_parameter(value: &str, call: Option<&TemplateInputs>) -> Optio
 /// what API Gateway sends: the bodies the service serializes itself carry a space after the
 /// separator ([`SERVICE_SERIALIZED_RESPONSE_TYPES`], written by [`serialized_envelope`]),
 /// while the ones its GATEWAY-RESPONSE template renders carry none, so a client comparing or
-/// hashing the payload sees the bytes the service sends. Nothing follows the rendered
-/// document: a gateway response body is the template's rendering and no line terminator after
-/// it, whichever response type it is answered through and whether the api customized the
-/// template or the endpoint rendered its own default.
+/// hashing the payload sees the bytes the service sends. A body that template renders is
+/// TERMINATED by exactly one LF ([`GATEWAY_RESPONSE_BODY_TERMINATOR`]), which the length the
+/// answer announces counts; the envelopes the service serializes itself end at the document,
+/// as does a body an api's own `responseTemplates` renders ([`refusal_rendering`], which
+/// sends that rendering exactly as the template wrote it).
 /// The member name is written as a JSON string and the sentence is quoted the way that
 /// serializer quotes one ([`serialized_sentence`]).
 pub(super) fn default_refusal_body(refusal: &GatewayRefusal) -> Vec<u8> {
@@ -1185,8 +1200,25 @@ pub(super) fn default_refusal_body(refusal: &GatewayRefusal) -> Vec<u8> {
     // The message as the response type's own default template renders it, so a class the
     // gateway sets none for answers the JSON `null` that template produces.
     let message = refusal.quoted_message();
-    format!("{{{member}:{message}}}").into_bytes()
+    format!("{{{member}:{message}}}{GATEWAY_RESPONSE_BODY_TERMINATOR}").into_bytes()
 }
+
+/// What the `execute-api` endpoint sends AFTER a body it rendered from a gateway response
+/// type's own default template: exactly one LF.
+///
+/// Recorded behaviour of this data plane, which no Smithy model covers — the model carries the
+/// gateway-response surface (`PutGatewayResponse$responseType` targets `GatewayResponseType`,
+/// `statusCode` is constrained `^[1-5]\d\d$`) and nothing of the body bytes. A refusal answered
+/// through a response type's own default template is served as that document followed by this
+/// one byte, and the `Content-Length` the answer announces — and the `$context.responseLength`
+/// the stage's access log reports — count it, so a client that compares the body byte for byte,
+/// hashes it or reads its length off the response sees what the endpoint sent.
+///
+/// It terminates the body the ENDPOINT renders, not one a developer wrote: a
+/// `responseTemplates` entry of the api reaches the caller exactly as the template rendered it
+/// ([`refusal_rendering`]), and so do the envelopes the service serializes itself for a failure
+/// of the call's own performance ([`serialized_envelope`]).
+pub(super) const GATEWAY_RESPONSE_BODY_TERMINATOR: char = '\n';
 
 /// One sentence under one member, serialized the way API Gateway serializes a body it
 /// renders ITSELF rather than through a gateway response's own default template: a SPACE

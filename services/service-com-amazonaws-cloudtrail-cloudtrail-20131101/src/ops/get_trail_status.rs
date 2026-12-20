@@ -211,9 +211,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // `Name` is a bare name (the caller's Region) or a trail ARN (the ARN's
         // Region); either way exactly one Region's trail is addressed, and the
-        // not-found refusal names that trail's ARN.
-        let key = store
-            .addressed_key(&input.name, &region)
+        // not-found refusal names that trail's ARN. A trail is addressable only from
+        // its home Region and — as a shadow copy — from every Region when it is a
+        // multi-Region trail, which is the one resolution every trail read shares
+        // (`crate::state::ComAmazonawsCloudtrailCloudtrail20131101State::resolve_addressed`).
+        let addressed = store
+            .resolve_addressed(&input.name, &region)
             .map_err(|rejection| {
                 if rejection.is_arn_syntax() {
                     GetTrailStatusErrorModeled::CloudTrailARNInvalidException(
@@ -229,13 +232,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     )
                 }
             })?;
-        let (name, addressed) = (&key.0, &key.1);
-        let record = store.trails.get(&key).ok_or_else(|| {
+        let record = addressed.record.ok_or_else(|| {
             // The model says 404 for this error; CloudTrail answers 400. See
             // `crate::state::TRAIL_NOT_FOUND_STATUS`.
             crate::scaffolded::Scaffolded::modeled_with_status(
                 GetTrailStatusErrorModeled::TrailNotFoundException(TrailNotFoundException {
-                    message: Some(crate::state::trail_not_found_arn_message(addressed, name)),
+                    message: Some(addressed.not_found_message()),
                 }),
                 crate::state::TRAIL_NOT_FOUND_STATUS,
             )

@@ -302,13 +302,13 @@ pub fn reply_status(status: Option<&str>) -> Option<u16> {
 /// The route key the api's `RouteSelectionExpression` selects for `body`, or `None` when the
 /// expression selects nothing in this message.
 ///
-/// A WEBSOCKET api's expression names a PATH INTO THE MESSAGE BODY
-/// (`crate::state::WEBSOCKET_ROUTE_SELECTION_REFERENCE_PREFIX`, the rule every writer of the
-/// member is held to), so the key is the value that path reaches: `$request.body.action`
+/// A message's route key is selected from the MESSAGE BODY
+/// (`crate::state::WEBSOCKET_ROUTE_SELECTION_REFERENCE_PREFIX`, the reference this data plane
+/// resolves per message), so the key is the value that path reaches: `$request.body.action`
 /// selects the value of `action`, and `$request.body.meta.kind` the value of `kind` inside
-/// `meta`. A message that is not a JSON object, or that carries no such value, selects
-/// nothing — which is the "route selection expression cannot be evaluated" case `$default`
-/// exists for.
+/// `meta`. A message that is not a JSON object, one that carries no such value, and an api
+/// whose expression names any other part of a call select nothing — which is the "route
+/// selection expression cannot be evaluated" case `$default` exists for.
 pub fn selected_route_key(api: &Api, body: &str) -> Option<String> {
     let reference = crate::state::selection_expression_references(&api.route_selection_expression)
         .into_iter()
@@ -316,9 +316,9 @@ pub fn selected_route_key(api: &Api, body: &str) -> Option<String> {
     // WHICH part of the call the reference names is the one reading of that set
     // (`crate::state::selection_reference`): the namespace is read case-insensitively, the
     // way the writer of the member reads it, and the PATH exactly as written, because a JSON
-    // member name is case-sensitive. A WEBSOCKET api's expression names a path into the BODY
-    // (`crate::state::WEBSOCKET_ROUTE_SELECTION_REFERENCE_PREFIX`, the rule every writer of
-    // the member is held to), so a reference naming anything else selects nothing.
+    // member name is case-sensitive. A message carries its BODY and nothing else
+    // (`crate::state::WEBSOCKET_ROUTE_SELECTION_REFERENCE_PREFIX`), so a reference naming
+    // anything else selects nothing and the message takes the catch-all route.
     let (namespace, path) = crate::state::selection_reference(&reference)?;
     if namespace != crate::state::SelectionNamespace::RequestBody {
         return None;

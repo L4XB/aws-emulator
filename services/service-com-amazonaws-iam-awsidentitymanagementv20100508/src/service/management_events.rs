@@ -17,7 +17,7 @@
 //! * the resources a call addressed, read off the identifiers its request carried
 //!   ([`super::audited_resources`]);
 //! * which of its refusals are decided BEFORE the operation runs, whose records carry no
-//!   request parameters at all ([`AuditedService::stopped_at_authorization`]); and
+//!   request parameters at all ([`AuditedService::stopped_before_dispatch`]); and
 //! * which operations REPORT state and which CHANGE it — the one fact a record cannot read
 //!   off a request, so it is stated per operation in [`audited_table`].
 //!
@@ -195,7 +195,7 @@ impl<Eng: Send + Sync + 'static> AuditedService for IamAudit<Eng> {
         OMITTED_MEMBERS
     }
 
-    fn stopped_at_authorization(
+    fn stopped_before_dispatch(
         &self,
         operation: &str,
         shape_name: &str,

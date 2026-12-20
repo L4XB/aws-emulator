@@ -193,17 +193,12 @@ fn rows() -> Vec<Row> {
             supported_by: WEBSOCKET_PROTOCOL_TYPE,
             read_back: ReadBack::Collection,
         },
-        Row {
-            case: "CreateIntegration$PassthroughBehavior, an enum member",
-            collection: "integrations",
-            request: with(
-                proxy_integration(),
-                "passthroughBehavior",
-                json!("WHEN_NO_TEMPLATES"),
-            ),
-            supported_by: WEBSOCKET_PROTOCOL_TYPE,
-            read_back: ReadBack::Collection,
-        },
+        // NOT a row of this table either: `CreateIntegration$PassthroughBehavior`. Its
+        // documentation carries the same "Supported only for WebSocket APIs" clause, but the
+        // service ACCEPTS the member on an integration of an api of either protocol — the
+        // setting simply configures nothing where the protocol gives it no behaviour, so no
+        // reader of such an integration reports it (`server_applied_defaults` owns which
+        // api's integration carries one).
         Row {
             case: "CreateIntegration$RequestTemplates, a non-empty map",
             collection: "integrations",
@@ -370,10 +365,6 @@ fn expected_message(case: &str) -> &'static str {
         "CreateIntegration$ContentHandlingStrategy, an enum member" => {
             "Currently, a ContentHandlingStrategy is not supported for APIs with a protocol \
              type of HTTP"
-        }
-        "CreateIntegration$PassthroughBehavior, an enum member" => {
-            "Currently, PassthroughBehavior is not permitted for APIs with a protocol type \
-             of HTTP"
         }
         "CreateIntegration$RequestTemplates, a non-empty map" => {
             "Currently, RequestTemplates is not permitted for APIs with a protocol type of \

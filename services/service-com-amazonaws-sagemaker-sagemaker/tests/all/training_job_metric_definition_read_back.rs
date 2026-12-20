@@ -304,7 +304,7 @@ async fn a_published_expression_reads_the_metric_whatever_the_run_configured() {
         (
             "how many records a second the fit consumed of a channel",
             "train:throughput",
-            "#throughput_metric: host=algo-1, train throughput <records/second>=25000.0",
+            "#throughput_metric: host=algo-1, train throughput=25000.0 records/second",
             "25000.0",
         ),
     ];
@@ -347,7 +347,7 @@ async fn a_published_expression_reads_the_metric_whatever_the_run_configured() {
         (
             "the throughput of a channel against a quality line",
             "train:throughput",
-            "#quality_metric: host=algo-1, train throughput <records/second>=100.0",
+            "#quality_metric: host=algo-1, train throughput=100.0 records/second",
         ),
     ];
     for (case, metric, line) in rejected {

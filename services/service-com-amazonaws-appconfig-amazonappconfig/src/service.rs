@@ -288,13 +288,42 @@ fn decimal_bound(bound: &str) -> String {
     }
 }
 
-/// The same violation with the two things this service words differently restated: how a
-/// `@pattern` requirement is quoted ([`quoted_pattern`]), and how a FLOATING-POINT member's
-/// value and `@range` bound are written ([`decimal_bound`]).
+/// `violation` with the admissible values of an enumerated type listed in the order this
+/// service's front door states them, and every other requirement class returned unchanged.
 ///
-/// Every other requirement class — a null member, a length, an enum value set, a uniqueness
-/// demand — and every INTEGRAL member's bound is handed back untouched, so its wording, the
-/// member path and the echoed value stay the framework's and cannot drift per operation.
+/// A refusal of a value outside an enumerated type names the values that type admits, and
+/// the ORDER they are named in is a property of the front door that holds them, not of the
+/// model: this one holds the admissible values in a hash table keyed on each value's own
+/// text and enumerates that table, so a set is listed in ascending bucket — the low bits of
+/// the 31-polynomial hash of the value — with two values that share a bucket read from the
+/// head each was pushed onto, so the later-declared of the two comes first. That derivation
+/// is the fleet's one home for the order
+/// (`service_common::validation_message::in_hashed_enum_order`), which is called rather than
+/// restated here; this service's recordings show its refusals listing
+/// `DeletionProtectionCheck`, `GrowthType`, `ExperimentDefinitionStatus` and
+/// `ExperimentRunStatus` exactly that way — neither the model's declaration order nor its
+/// reverse nor lexicographic — and `an_enum_value_set_is_listed_from_its_own_table` pins
+/// each of the four against the model.
+///
+/// Because the order is computed from the declared values themselves it belongs to the
+/// enumerated TYPE: every member targeting one enum, in any operation, in whatever binding
+/// carried the value and at any depth, is listed alike, and a type the model gains needs no
+/// row anywhere. MEMBERSHIP is never decided here — which values a member admits stays the
+/// enum the member targets — and the CLAUSE stays the framework's, so the member path, the
+/// echoed value and the requirement's wording keep coming from the one place that writes
+/// them.
+fn in_listed_enum_order(violation: &Violation) -> Violation {
+    service_common::validation_message::in_hashed_enum_order(violation)
+}
+
+/// The same violation with the three things this service words differently restated: how a
+/// `@pattern` requirement is quoted ([`quoted_pattern`]), how a FLOATING-POINT member's
+/// value and `@range` bound are written ([`decimal_bound`]), and the ORDER an enumerated
+/// type's admissible values are listed in ([`in_listed_enum_order`]).
+///
+/// Every other requirement class — a null member, a length, a uniqueness demand — and every
+/// INTEGRAL member's bound is handed back untouched, so its wording, the member path and the
+/// echoed value stay the framework's and cannot drift per operation.
 pub(crate) fn as_stated(violation: &Violation) -> Violation {
     // The VALUE half first, since a float member's value is written as a decimal whichever
     // requirement that value broke.
@@ -302,6 +331,8 @@ pub(crate) fn as_stated(violation: &Violation) -> Violation {
         violation,
         is_floating_point_member,
     );
+    // Then the value SET of an enumerated type, which only re-orders what the clause lists.
+    let stated = in_listed_enum_order(&stated);
     let restated = match &stated.kind {
         ViolationKind::Pattern(pattern) => Some(ViolationKind::Pattern(quoted_pattern(pattern))),
         ViolationKind::MinValue(bound) if is_floating_point_member(&stated.path) => {
@@ -967,11 +998,12 @@ mod tests {
         }
     }
 
-    /// RULE: a `@pattern` requirement and a FLOATING-POINT member's value and `@range`
-    /// bound are restated — every other class, and every integral member's bound, keeps
-    /// the framework's own wording, member path and echoed value.
+    /// RULE: a `@pattern` requirement, a FLOATING-POINT member's value and `@range` bound,
+    /// and the ORDER an enumerated type's values are listed in are restated — every other
+    /// class, and every integral member's bound, keeps the framework's own wording, member
+    /// path and echoed value.
     #[test]
-    fn only_a_pattern_and_a_float_members_bound_are_restated() {
+    fn only_a_pattern_a_float_members_bound_and_an_enum_listing_are_restated() {
         let pattern = Violation {
             path: "flagKey".to_string(),
             kind: ViolationKind::Pattern(r"^[a-z][a-zA-Z0-9_-]{1,64}$".to_string()),
@@ -1075,6 +1107,8 @@ mod tests {
             ViolationKind::MaxLength(64),
             ViolationKind::MinValue("0".to_string()),
             ViolationKind::MaxValue("1440".to_string()),
+            // A one-value set has one listing, so even the class whose ORDER is restated
+            // is handed back untouched here.
             ViolationKind::EnumValue(vec!["NONE".to_string()]),
             ViolationKind::UniqueItems,
         ] {
@@ -1344,6 +1378,161 @@ mod tests {
                  InServiceDialect; this one is missing from wrap_operations!, so a \
                  constraint refusal of it quotes a shortened value and its detail text \
                  lands in the framework's own member"
+            );
+        }
+    }
+
+    /// RULE: a refusal lists an enumerated type's admissible values in the order this
+    /// service's own table of them is walked ([`in_listed_enum_order`]) — not the order the
+    /// model declares them in, not reversed and not sorted.
+    ///
+    /// The rows are the value sets this service's refusals are recorded listing, which span
+    /// what the order generalises over: sets of two and of three values, a set whose values
+    /// share a bucket (and so is listed in reverse declaration order), and one whose listing
+    /// is neither the declaration order nor its reverse.
+    ///
+    /// The declared half of each row is written in the order the model DECLARES the values
+    /// in (`smithy_query(query="shape",
+    /// shape="DeletionProtectionCheck,GrowthType,ExperimentDefinitionStatus,ExperimentRunStatus")`),
+    /// which is the order the compiled schema presents them to the constraint walk in, and
+    /// which decides the listing only where two values share a bucket. It is written out
+    /// rather than read back from the model's JSON because an object's member order survives
+    /// that reader only while something in the build asks `serde_json` to preserve it, and
+    /// the whole-surface half below is asserted over properties that hold in either order.
+    #[test]
+    fn an_enum_value_set_is_listed_from_its_own_table() {
+        // (the enumerated type, the member path a clause names it under, the values as the
+        // model declares them, the values as this service lists them)
+        let rows: [(&str, &str, &[&str], &[&str]); 4] = [
+            (
+                "DeletionProtectionCheck",
+                "deletionProtectionCheck",
+                &["ACCOUNT_DEFAULT", "APPLY", "BYPASS"],
+                &["BYPASS", "APPLY", "ACCOUNT_DEFAULT"],
+            ),
+            // Both values sit in one bucket, so the chain is read from the head each was
+            // pushed onto and the later-declared value is listed first.
+            (
+                "GrowthType",
+                "growthType",
+                &["LINEAR", "EXPONENTIAL"],
+                &["EXPONENTIAL", "LINEAR"],
+            ),
+            (
+                "ExperimentDefinitionStatus",
+                "status",
+                &["ACTIVE", "IDLE", "ARCHIVED"],
+                &["ARCHIVED", "ACTIVE", "IDLE"],
+            ),
+            (
+                "ExperimentRunStatus",
+                "status",
+                &["RUNNING", "DONE"],
+                &["DONE", "RUNNING"],
+            ),
+        ];
+        for (shape, path, declared, listed) in rows {
+            let values: Vec<String> = declared.iter().map(|value| (*value).to_string()).collect();
+            let violation = Violation {
+                path: path.to_string(),
+                kind: ViolationKind::EnumValue(values.clone()),
+                value: Some("NOT_A_MEMBER".to_string()),
+                sensitive: false,
+            };
+            let stated = as_stated(&violation);
+            let expected: Vec<String> = listed.iter().map(|value| (*value).to_string()).collect();
+            assert_eq!(
+                stated.kind,
+                ViolationKind::EnumValue(expected.clone()),
+                "case {shape}: expected the values listed {expected:?}, got {:?}",
+                stated.kind
+            );
+            assert_eq!(
+                (stated.path.as_str(), stated.value.as_deref()),
+                (path, Some("NOT_A_MEMBER")),
+                "case {shape}: the clause's member path and echoed value stay the \
+                 framework's, got {:?}",
+                (stated.path.as_str(), stated.value.as_deref())
+            );
+            // MEMBERSHIP is the model's: only the order moves.
+            let mut as_declared = values.clone();
+            as_declared.sort();
+            let mut as_listed = expected.clone();
+            as_listed.sort();
+            assert_eq!(
+                as_listed, as_declared,
+                "case {shape}: the listed set must hold exactly the declared values, got \
+                 {as_listed:?} against {as_declared:?}"
+            );
+        }
+
+        // RULE over the whole surface: EVERY enumerated type this model declares is listed
+        // from the same table, so a type the model gains needs no row above — its values
+        // come out holding exactly what the model declares, in ascending bucket. Both
+        // properties are independent of the order the values reached the clause in, which is
+        // why they can be read off the model's JSON. What this half carries is the
+        // MEMBERSHIP and the class over every type at once: the bucket it reads is the one
+        // the listing is derived from, so the independent evidence for the ORDER is the rows
+        // above, whose listings are the ones this service's refusals are recorded with.
+        let model = std::fs::read_to_string(MODEL_PATH)
+            .expect("the model that generated this crate ships beside it");
+        let model: serde_json::Value =
+            serde_json::from_str(&model).expect("the model that generated this crate is JSON");
+        let shapes = model["shapes"]
+            .as_object()
+            .expect("a Smithy model declares shapes");
+        let enums: Vec<(&String, Vec<String>)> = shapes
+            .iter()
+            .filter(|(_, shape)| shape["type"] == "enum")
+            .map(|(id, shape)| {
+                // A member's `@enumValue` is the text that reaches the wire; without one
+                // the member name is that text.
+                let values = shape["members"]
+                    .as_object()
+                    .unwrap_or_else(|| panic!("case {id}: an enumerated type declares members"))
+                    .iter()
+                    .map(|(name, member)| {
+                        member["traits"]["smithy.api#enumValue"]
+                            .as_str()
+                            .unwrap_or(name)
+                            .to_string()
+                    })
+                    .collect();
+                (id, values)
+            })
+            .collect();
+        assert!(
+            !enums.is_empty(),
+            "case the model's surface: this service declares enumerated types"
+        );
+        for (id, values) in enums {
+            let shape = id.rsplit('#').next().unwrap_or(id);
+            let violation = Violation {
+                path: "status".to_string(),
+                kind: ViolationKind::EnumValue(values.clone()),
+                value: Some("NOT_A_MEMBER".to_string()),
+                sensitive: false,
+            };
+            let ViolationKind::EnumValue(listed) = as_stated(&violation).kind else {
+                panic!("case {shape}: an enumerated type's requirement stays its own class")
+            };
+            let mut as_declared = values.clone();
+            as_declared.sort();
+            let mut as_listed = listed.clone();
+            as_listed.sort();
+            assert_eq!(
+                as_listed, as_declared,
+                "case {shape}: the listed set must hold exactly the declared values, got \
+                 {as_listed:?} against {as_declared:?}"
+            );
+            let buckets: Vec<u32> = listed
+                .iter()
+                .map(|value| service_common::validation_message::enum_value_bucket(value))
+                .collect();
+            assert!(
+                buckets.windows(2).all(|pair| pair[0] <= pair[1]),
+                "case {shape}: expected the values listed in ascending bucket, got \
+                 {listed:?} at buckets {buckets:?}"
             );
         }
     }

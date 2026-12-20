@@ -401,7 +401,7 @@ impl ParsedUpdate {
         expression: &str,
         substitutions: Substitutions<'_>,
     ) -> Result<Self, RequestError> {
-        let read = tokenize_expression_spanned(member, expression)?;
+        let read = tokenize_update_expression_spanned(member, expression)?;
         let mut parser = ExprParser::over(member, &read, substitutions);
         let actions = parser.update_actions()?;
         // This member groups with parentheses too — an arithmetic operand pair may be

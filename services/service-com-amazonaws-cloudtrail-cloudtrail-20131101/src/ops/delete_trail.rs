@@ -234,20 +234,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> DeleteTrail<Eng> 
             })?;
         let (name, addressed) = key.clone();
         if addressed != region {
-            return Err(DeleteTrailErrorModeled::InvalidHomeRegionException(
-                InvalidHomeRegionException {
-                    message: Some(crate::state::invalid_home_region_message(
-                        &region, &addressed,
-                    )),
-                },
-            )
-            .into());
+            // An identifier pinning another Region addresses that Region's trail, which
+            // a call made here reaches only as the shadow copy of a multi-Region trail;
+            // a single-Region trail there is no part of this Region's CloudTrail, so
+            // the identifier names no trail at all
+            // (`crate::state::TrailRecord::addressable_from`).
+            let shadow = store
+                .trails
+                .get(&key)
+                .is_some_and(|record| record.is_multi_region_trail);
+            return Err(if shadow {
+                DeleteTrailErrorModeled::InvalidHomeRegionException(InvalidHomeRegionException {
+                    message: Some(crate::state::invalid_home_region_message(&region, &addressed)),
+                })
+                .into()
+            } else {
+                // The model says 404 for a not-found trail; CloudTrail answers 400. See
+                // `crate::state::TRAIL_NOT_FOUND_STATUS`.
+                crate::scaffolded::Scaffolded::modeled_with_status(
+                    DeleteTrailErrorModeled::TrailNotFoundException(TrailNotFoundException {
+                        message: Some(crate::state::trail_not_found_arn_message(&addressed, &name)),
+                    }),
+                    crate::state::TRAIL_NOT_FOUND_STATUS,
+                )
+            });
         }
 
         if store.trails.remove(&key).is_some() {
             return Ok(DeleteTrailOutput {});
         }
-        Err(match store.home_regions_of(&name).into_iter().next() {
+        // Only a MULTI-Region trail of this name casts a shadow into this Region for the
+        // bare name to address; a single-Region trail elsewhere is not addressable from
+        // here, so the name names no trail at all.
+        Err(match store.shadow_home_regions_of(&name).into_iter().next() {
             Some(home_region) => DeleteTrailErrorModeled::InvalidHomeRegionException(
                 InvalidHomeRegionException {
                     message: Some(crate::state::invalid_home_region_message(

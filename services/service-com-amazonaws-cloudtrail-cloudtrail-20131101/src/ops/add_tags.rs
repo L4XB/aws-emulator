@@ -241,6 +241,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // looked up, so a tag a caller cannot ask for is refused whether or not the
         // ARN names something.
         //
+        // "Adds one or more tags to a trail, event data store, dashboard, or channel":
+        // a request carrying an EMPTY `TagsList` adds none, which no resource can
+        // satisfy, so it is refused before any resource is looked up and the tags of
+        // whatever the ARN names are left exactly as they were. The member's modelled
+        // `@length(min: 0)` admits the empty list, so the rule is enforced here rather
+        // than at the framework boundary
+        // ([`crate::state::EMPTY_TAG_LIST_MESSAGE`]).
+        if input.tags_list.is_empty() {
+            return Err(AddTagsErrorModeled::InvalidTagParameterException(
+                InvalidTagParameterException {
+                    message: Some(crate::state::EMPTY_TAG_LIST_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        }
         // `InvalidTagParameterException` covers "duplicate tags": "Tag key names must
         // be unique; you cannot have two keys with the same name but different
         // values", so one request cannot carry a key twice.

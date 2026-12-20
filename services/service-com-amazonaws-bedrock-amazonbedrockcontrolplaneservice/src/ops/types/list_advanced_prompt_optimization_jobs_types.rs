@@ -27,7 +27,16 @@ pub struct ListAdvancedPromptOptimizationJobsOutput {
     pub next_token: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.bedrock#AdvancedPromptOptimizationJobSummary")]
+/// `AdvancedPromptOptimizationJobSummary`. Its schema and codec come from
+/// [`bedrock_schema_and_codec!`] rather than `#[smithy_macros::smithy(shape = ...)]`
+/// because `creationTime` and `lastModifiedTime` carry `@timestampFormat("date-time")`
+/// (`smithy_query(query="shape",shape="AdvancedPromptOptimizationJobSummary")`), which the
+/// derive does not put on a member schema — see `types/date_time_wire.rs` for that whole
+/// story. The two instants are the ones `GetAdvancedPromptOptimizationJob` reports for the
+/// same job, so a listed summary and a read of that one job state them in ONE wire form.
+///
+/// The member list below is the model's, member for member: same shape ids, same wire
+/// names, same order, same shape types.
 #[derive(Debug, Clone)]
 pub struct AdvancedPromptOptimizationJobSummary {
     pub job_arn: String,
@@ -36,4 +45,31 @@ pub struct AdvancedPromptOptimizationJobSummary {
     pub creation_time: ::aws_smithy_types::DateTime,
     pub last_modified_time: Option<::aws_smithy_types::DateTime>,
 }
+
+bedrock_schema_and_codec!(
+    AdvancedPromptOptimizationJobSummary,
+    ADVANCED_PROMPT_OPTIMIZATION_JOB_SUMMARY_SCHEMA,
+    "com.amazonaws.bedrock#AdvancedPromptOptimizationJobSummary",
+    "com.amazonaws.bedrock",
+    "AdvancedPromptOptimizationJobSummary",
+    (M_JOB_ARN, job_arn, "jobArn", 0, req, string),
+    (M_JOB_NAME, job_name, "jobName", 1, req, string),
+    (M_JOB_STATUS, job_status, "jobStatus", 2, req, string),
+    (
+        M_CREATION_TIME,
+        creation_time,
+        "creationTime",
+        3,
+        req,
+        date_time
+    ),
+    (
+        M_LAST_MODIFIED_TIME,
+        last_modified_time,
+        "lastModifiedTime",
+        4,
+        opt,
+        date_time
+    ),
+);
 

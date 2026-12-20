@@ -194,6 +194,24 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
         crate::state::provisioner::arc_region_switch_plans::ARC_REGION_SWITCH_PLAN => {
             crate::state::provisioner::arc_region_switch_plans::PLAN_REPLACEMENT_PROPERTIES
         }
+        // An AWS CodeConnections CONNECTION keeps the provider it talks to and the host it is
+        // installed on: that service publishes no call that reconfigures a connection at all
+        // (`smithy_query(query="digest")` on its model lists a create, a read, a list and a
+        // delete and no update), so a declaration restating either asks for a DIFFERENT
+        // connection, which CloudFormation replaces. (Its `ConnectionName` is in that position
+        // through [`name_is_create_only`], and its `Tags` are reconciled in place by the arm
+        // that owns the type.)
+        crate::state::provisioner::codeconnections_resources::CODECONNECTIONS_CONNECTION => {
+            crate::state::provisioner::codeconnections_resources::CONNECTION_REPLACEMENT_PROPERTIES
+        }
+        // A HOST keeps the provider installed on it: `UpdateHost` carries the host's
+        // `ProviderEndpoint` and `VpcConfiguration` and no member for its provider type — so a
+        // declaration restating that asks for a DIFFERENT host, which CloudFormation replaces.
+        // (Its `Name` is in that position through [`name_is_create_only`], and the other two
+        // properties are members of that update.)
+        crate::state::provisioner::codeconnections_resources::CODECONNECTIONS_HOST => {
+            crate::state::provisioner::codeconnections_resources::HOST_REPLACEMENT_PROPERTIES
+        }
         // An IAM INSTANCE PROFILE keeps the PATH it was created under: that path is part of
         // the profile's ARN, and the only calls IAM publishes on a profile that exists put a
         // role in it, take a role out of it or read it — none of them moves a profile to

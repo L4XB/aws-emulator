@@ -57,9 +57,21 @@ const REFUSED_STATUS: u16 = 400;
 /// Seconds in a day, the unit the Insights retention cutoffs are documented in.
 const SECONDS_PER_DAY: i64 = 86_400;
 
-/// The `Period` values the `ListInsightsMetricData` doc says CloudTrail serves:
-/// "valid values are 60, 300, and 3600".
-const SERVED_PERIODS: [i64; 3] = [60, 300, 3600];
+/// Each `Period` the `ListInsightsMetricData` doc says CloudTrail serves ("valid values
+/// are 60, 300, and 3600") with how many days back its data points reach, from the same
+/// doc: "Data points with a period of 60 seconds (1-minute) are available for 15 days.
+/// Data points with a period of 300 seconds (5-minute) are available for 63 days. Data
+/// points with a period of 3600 seconds (1 hour) are available for 90 days."
+const PERIOD_RETENTION_DAYS: [(i64, i64); 3] = [(60, 15), (300, 63), (3600, 90)];
+
+/// The refusal text for a `StartTime` reaching further back than the requested `Period`
+/// serves: fixed text around the one variable part, the period the request asked for.
+fn period_unavailable(period: i64) -> String {
+    format!(
+        "The Period {period} is not available for this time range. Please specify a later \
+         StartTime to use this Period."
+    )
+}
 
 /// How far into the past a `StartTime` may reach: the longest retention the operation
 /// doc publishes ("data points with a period of 3600 seconds (1 hour) are available for
@@ -434,52 +446,46 @@ async fn a_destination_outside_the_s3_naming_rules_is_refused_as_a_bad_name() {
         );
 }
 
-/// The Insights metric window: a `StartTime` inside the retention bound is served, and
-/// one further in the past is refused with CloudTrail's fixed sentence — for every
-/// `Period` the service serves, because the bound is the service's and not the
-/// period's.
+/// The Insights metric window: a `StartTime` inside the retention the requested `Period`
+/// publishes is served, one further back than that period's cutoff is refused naming the
+/// period, and one past the service's overall bound is refused with CloudTrail's fixed
+/// sentence for that bound.
 #[tokio::test]
 async fn an_insights_start_time_past_the_retention_bound_is_refused() {
     let emulator = Emulator::new();
 
-    // (case, how far back StartTime reaches in seconds, whether it is served).
-    // The bound is 90 days; the row AT it is kept a minute inside, because the clock
-    // moves between this line and the handler reading its own "time of request".
-    let rows: Vec<(String, i64, bool)> = vec![
-        ("the time of request".to_string(), 0, true),
-        ("an hour back".to_string(), 3600, true),
-        ("a day back".to_string(), SECONDS_PER_DAY, true),
-        ("15 days back".to_string(), 15 * SECONDS_PER_DAY, true),
-        ("63 days back".to_string(), 63 * SECONDS_PER_DAY, true),
+    // (case, how far back StartTime reaches in seconds). Each row is kept an hour clear
+    // of whichever cutoff decides it, because the clock moves between this line and the
+    // handler reading its own "time of request".
+    let rows: Vec<(String, i64)> = vec![
+        // Not the time of request itself: `EndTime` defaults to it, and a window whose
+        // start is not before its end spans no instant
+        // (`tests/all/insights_metric_data.rs`).
+        ("a minute back".to_string(), 60),
+        ("an hour back".to_string(), 3600),
+        ("a day back".to_string(), SECONDS_PER_DAY),
+        ("just inside 15 days".to_string(), 15 * SECONDS_PER_DAY - 3600),
+        ("just past 15 days".to_string(), 15 * SECONDS_PER_DAY + 3600),
+        ("just inside 63 days".to_string(), 63 * SECONDS_PER_DAY - 3600),
+        ("just past 63 days".to_string(), 63 * SECONDS_PER_DAY + 3600),
         (
-            "at the bound".to_string(),
-            MAX_LOOKBACK_DAYS * SECONDS_PER_DAY - 60,
-            true,
+            "just inside the bound".to_string(),
+            MAX_LOOKBACK_DAYS * SECONDS_PER_DAY - 3600,
         ),
         (
             "an hour past the bound".to_string(),
             MAX_LOOKBACK_DAYS * SECONDS_PER_DAY + 3600,
-            false,
         ),
         (
             "a day past the bound".to_string(),
             (MAX_LOOKBACK_DAYS + 1) * SECONDS_PER_DAY,
-            false,
         ),
-        (
-            "120 days back".to_string(),
-            120 * SECONDS_PER_DAY,
-            false,
-        ),
-        (
-            "a year back".to_string(),
-            365 * SECONDS_PER_DAY,
-            false,
-        ),
+        ("120 days back".to_string(), 120 * SECONDS_PER_DAY),
+        ("a year back".to_string(), 365 * SECONDS_PER_DAY),
     ];
 
-    for period in SERVED_PERIODS {
-        for (row, age, served) in &rows {
+    for (period, retention_days) in PERIOD_RETENTION_DAYS {
+        for (row, age) in &rows {
             let case = format!("period {period}, {row}");
             let reply = emulator
                 .call(
@@ -493,9 +499,9 @@ async fn an_insights_start_time_past_the_retention_bound_is_refused() {
                     }),
                 )
                 .await;
-            if *served {
-                reply.expect_ok(&case);
-            } else {
+            // Past the service's overall bound first: that is the sentence the recorded
+            // response carries however coarse the period asked for.
+            if *age > MAX_LOOKBACK_DAYS * SECONDS_PER_DAY {
                 reply.expect_error(&case, REFUSED_STATUS, "InvalidParameterException");
                 assert_eq!(
                     reply.message(),
@@ -504,6 +510,17 @@ async fn an_insights_start_time_past_the_retention_bound_is_refused() {
                      outside the retention bound, got {:?}",
                     reply.body
                 );
+            } else if *age > retention_days * SECONDS_PER_DAY {
+                reply.expect_error(&case, REFUSED_STATUS, "InvalidParameterException");
+                let expected = period_unavailable(period);
+                assert_eq!(
+                    reply.message(),
+                    expected,
+                    "case {case:?}: expected {expected:?}, got {:?}",
+                    reply.body
+                );
+            } else {
+                reply.expect_ok(&case);
             }
         }
     }

@@ -618,6 +618,67 @@ pub const ADVANCED_PROMPT_OPTIMIZATION_JOB_STATUS_STOPPED: &str = "Stopped";
 /// the next call that touches the record rather than waited on, so no handler sleeps.
 pub const ADVANCED_PROMPT_OPTIMIZATION_JOB_STOPPED_AFTER: Duration = Duration::from_millis(500);
 
+/// `AdvancedPromptOptimizationJobStatus` — the optimization ran over every entry of the
+/// submitted input.
+///
+/// No call here mints it, for the reason
+/// [`ADVANCED_PROMPT_OPTIMIZATION_JOB_STATUS_IN_PROGRESS`] gives: the optimization itself is
+/// work this emulator does not perform. It is named because a job that HOLDS it is one a
+/// deletion admits ([`ADVANCED_PROMPT_OPTIMIZATION_JOB_DELETABLE_STATUSES`]).
+pub const ADVANCED_PROMPT_OPTIMIZATION_JOB_STATUS_COMPLETED: &str = "Completed";
+
+/// `AdvancedPromptOptimizationJobStatus` — the optimization ran and ended in a failure. The
+/// other terminal value a run reaches, beside
+/// [`ADVANCED_PROMPT_OPTIMIZATION_JOB_STATUS_COMPLETED`] and
+/// [`ADVANCED_PROMPT_OPTIMIZATION_JOB_STATUS_PARTIALLY_COMPLETED`], and named here for the
+/// same reason.
+pub const ADVANCED_PROMPT_OPTIMIZATION_JOB_STATUS_FAILED: &str = "Failed";
+
+/// `AdvancedPromptOptimizationJobStatus` — the optimization ran over some of the submitted
+/// entries and not over the rest. Named here for the reason
+/// [`ADVANCED_PROMPT_OPTIMIZATION_JOB_STATUS_COMPLETED`] is.
+pub const ADVANCED_PROMPT_OPTIMIZATION_JOB_STATUS_PARTIALLY_COMPLETED: &str =
+    "PartiallyCompleted";
+
+/// `AdvancedPromptOptimizationJobStatus` — the job a batch delete accepted is being removed.
+///
+/// The status `BatchDeleteAdvancedPromptOptimizationJob` moves an accepted job to: deleting
+/// is asynchronous (that operation answers the modelled 202), so this is the non-terminal
+/// status the job carries from the call that accepted it until
+/// [`ADVANCED_PROMPT_OPTIMIZATION_JOB_DELETED_AFTER`] has passed, at which point the job is
+/// gone and an identifier that named it names nothing.
+pub const ADVANCED_PROMPT_OPTIMIZATION_JOB_STATUS_DELETING: &str = "Deleting";
+
+/// The statuses an advanced prompt optimization job may be DELETED in: every TERMINAL value
+/// of `AdvancedPromptOptimizationJobStatus`
+/// (`smithy_query(query="shape",shape="AdvancedPromptOptimizationJobStatus")`) — the three an
+/// optimization run ends in, and the one a caller's stop ends in.
+///
+/// Every other value of the enum is a job whose work is still in flight
+/// ([`ADVANCED_PROMPT_OPTIMIZATION_JOB_STATUS_IN_PROGRESS`]), one being wound down
+/// ([`ADVANCED_PROMPT_OPTIMIZATION_JOB_STATUS_STOPPING`]) or one already being removed
+/// ([`ADVANCED_PROMPT_OPTIMIZATION_JOB_STATUS_DELETING`]), so there is work a deletion would
+/// have to interrupt. That is the same line the sibling batch delete of this service draws
+/// over its own family, whose documentation states it as a sentence
+/// ([`EVALUATION_JOB_DELETABLE_STATUSES`]).
+pub const ADVANCED_PROMPT_OPTIMIZATION_JOB_DELETABLE_STATUSES: [&str; 4] = [
+    ADVANCED_PROMPT_OPTIMIZATION_JOB_STATUS_COMPLETED,
+    ADVANCED_PROMPT_OPTIMIZATION_JOB_STATUS_FAILED,
+    ADVANCED_PROMPT_OPTIMIZATION_JOB_STATUS_PARTIALLY_COMPLETED,
+    ADVANCED_PROMPT_OPTIMIZATION_JOB_STATUS_STOPPED,
+];
+
+/// How long after `BatchDeleteAdvancedPromptOptimizationJob` an accepted job's `Deleting`
+/// status is owed its move to being gone.
+///
+/// CHOSEN, not documented: AWS publishes no duration for deleting an advanced prompt
+/// optimization job, so this is the emulator's span, the one
+/// [`EVALUATION_JOB_DELETED_AFTER`] uses for the same kind of removal. It is non-zero, so a
+/// caller that reads a job straight after the delete still observes the `Deleting` status the
+/// response reported; and it is materialised from the stored due instant on the next call
+/// that touches the family rather than waited on, so no handler sleeps.
+pub const ADVANCED_PROMPT_OPTIMIZATION_JOB_DELETED_AFTER: Duration = Duration::from_millis(500);
+
 /// The most advanced prompt optimization jobs this account may hold at once, past which a
 /// create is refused with `ServiceQuotaExceededException`.
 ///

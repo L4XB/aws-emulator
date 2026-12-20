@@ -1578,12 +1578,14 @@ impl Execution<'_> {
                 // Unauthorized for the field being resolved" — is reported as the error
                 // AppSync words that refusal with, whatever language the resolver is written
                 // in: the class is the resolver's own, and the sentence names the field being
-                // resolved beside the type that DECLARES that field, neither of which the code
-                // that refused can name itself — the type a request carries for the field being
-                // resolved ([`unauthorized_field`]), whichever half of whichever definition
-                // raised the refusal.
+                // resolved beside ONE type, neither of which the code that refused can name
+                // itself ([`Self::refusal_type`] says which type that is).
                 let reported = match failure.refuses_the_field() {
-                    true => unauthorized_field(path, type_name, &field.name),
+                    true => unauthorized_field(
+                        path,
+                        &self.refusal_type(type_name, &field.name, &failure),
+                        &field.name,
+                    ),
                     false => selection_cut(failure.document(path), &field.selections),
                 };
                 self.field_fault(field.location, reported);
@@ -1959,6 +1961,27 @@ impl Execution<'_> {
             .unwrap_or_default()
     }
 
+    /// WHICH type the sentence of a REFUSED field names ([`unauthorized_field`]): the type the
+    /// API's schema declares FOR the field where the refusal was raised before anything of the
+    /// field resolved — the REQUEST half of the definition attached to the field itself, which
+    /// runs ahead of that definition's data source and ahead of every function of a pipeline —
+    /// and the type that DECLARES the field for every refusal raised once the resolution is
+    /// under way: a response half, a function of a pipeline, and the authorization in front of
+    /// the API, which refuses before any definition runs at all.
+    ///
+    /// A field the schema declares no type for is named by its declaring type, which is the one
+    /// type such a refusal still has.
+    fn refusal_type(&self, type_name: &str, field_name: &str, failure: &Failure) -> String {
+        if !failure.before_resolving() {
+            return type_name.to_string();
+        }
+        let declared = self.field_type_name(type_name, field_name);
+        match declared.is_empty() {
+            true => type_name.to_string(),
+            false => declared,
+        }
+    }
+
     /// The TYPE the API's schema declares for `field_name` of `type_name`, with everything it
     /// is wrapped in, or `None` when the schema declares none.
     fn field_type(&self, type_name: &str, field_name: &str) -> Option<crate::state::TypeRef> {
@@ -2074,7 +2097,7 @@ impl Execution<'_> {
                 max_batch_size: plan.max_batch_size,
             };
             return self
-                .run_step(&step, &base, &mut stash, None)
+                .run_step(&step, &base, &mut stash, None, true)
                 .await
                 .map(|stepped| stepped.value);
         }
@@ -2090,7 +2113,8 @@ impl Execution<'_> {
                 let context = step_context(&base, &stash, &Json::Null, None, &Json::Null);
                 let evaluated = self
                     .evaluated(code, REQUEST_FUNCTION, &context, &mut stash)
-                    .await?;
+                    .await
+                    .map_err(before_resolving)?;
                 if evaluated.early {
                     return Ok(evaluated.value);
                 }
@@ -2099,8 +2123,11 @@ impl Execution<'_> {
             (None, Some(templates)) => match &templates.request {
                 Some(template) => {
                     let context = step_context(&base, &stash, &Json::Null, None, &Json::Null);
-                    let rendered = self.rendered(template, &context, &mut stash).await?;
-                    let produced = rendered.value()?;
+                    let rendered = self
+                        .rendered(template, &context, &mut stash)
+                        .await
+                        .map_err(before_resolving)?;
+                    let produced = rendered.value().map_err(before_resolving)?;
                     // An early `#return` in the BEFORE template ends the RESOLVER: its
                     // functions and its after template do not run, and the value that
                     // `#return` named is the field's — exactly as
@@ -2120,7 +2147,7 @@ impl Execution<'_> {
         }
         for step in &plan.functions {
             let stepped = self
-                .run_step(step, &base, &mut stash, Some(&previous))
+                .run_step(step, &base, &mut stash, Some(&previous), false)
                 .await
                 .map_err(|failure| failure.prefixed(&step.name))?;
             previous = stepped.value;
@@ -2165,12 +2192,16 @@ impl Execution<'_> {
     /// function invokes it over the field's own context document and takes what it returned as
     /// the field's value ([`Self::run_direct`]). A step carrying neither on any other data
     /// source really has nothing to run.
+    /// `own_definition` says whether this step IS the definition attached to the field — a
+    /// UNIT resolver rather than one function of a pipeline — which is what makes its REQUEST
+    /// half the one that runs before anything of the field resolved ([`before_resolving`]).
     async fn run_step(
         &mut self,
         step: &PipelineStep,
         base: &FieldContext,
         stash: &mut Json,
         previous: Option<&Json>,
+        own_definition: bool,
     ) -> Result<Evaluated, Failure> {
         let Some(code) = &step.code else {
             // A definition written as VTL MAPPING TEMPLATES rather than as APPSYNC_JS
@@ -2181,7 +2212,7 @@ impl Execution<'_> {
             // written in, as the default early return of a function does.
             return match &step.templates {
                 Some(templates) => self
-                    .run_templates(step, templates, base, stash, previous)
+                    .run_templates(step, templates, base, stash, previous, own_definition)
                     .await
                     .map(Evaluated::plain),
                 None => self
@@ -2194,7 +2225,11 @@ impl Execution<'_> {
         let context = step_context(base, stash, &Json::Null, previous, &Json::Null);
         let requested = self
             .evaluated(code, REQUEST_FUNCTION, &context, stash)
-            .await?;
+            .await
+            .map_err(|failure| match own_definition {
+                true => before_resolving(failure),
+                false => failure,
+            })?;
         if requested.early {
             // The step generated no request for a data source, so its trace carries none:
             // what it produced is the answer the code ended it with. WHETHER the pipeline it
@@ -2362,6 +2397,8 @@ impl Execution<'_> {
     /// refused write reported as the refusal it is rather than as a field that resolved to
     /// nothing. A step with no response half to run reports the failure itself, and so does one
     /// whose data source was never called at all ([`DataSourceOutcome`]).
+    ///
+    /// `own_definition` carries what [`Self::run_step`] states about it.
     async fn run_templates(
         &mut self,
         step: &PipelineStep,
@@ -2369,14 +2406,19 @@ impl Execution<'_> {
         base: &FieldContext,
         stash: &mut Json,
         previous: Option<&Json>,
+        own_definition: bool,
     ) -> Result<Json, Failure> {
         let recorded = self.recorded_step(&step.name);
+        let raised = |failure| match own_definition {
+            true => before_resolving(failure),
+            false => failure,
+        };
         let requested = match &templates.request {
             Some(template) => {
                 let context = step_context(base, stash, &Json::Null, previous, &Json::Null);
                 // The REQUEST half, which runs before the data source is called.
-                let rendered = self.rendered(template, &context, stash).await?;
-                let produced = rendered.value()?;
+                let rendered = self.rendered(template, &context, stash).await.map_err(raised)?;
+                let produced = rendered.value().map_err(raised)?;
                 // An early `#return` in the request template ends THIS STEP with the value it
                 // named: the data source the step names is not called and its response
                 // template does not run, so the step generated no request for a data source
@@ -3439,21 +3481,29 @@ impl Execution<'_> {
         in_pipeline: bool,
     ) -> Result<Evaluated, Failure> {
         let previous = in_pipeline.then_some(&Json::Null);
+        // The request half of the definition attached to the field itself runs before anything
+        // of the field resolved, exactly as it does for a resolution of its own
+        // ([`Self::run_step`]).
+        let raised = |failure| match in_pipeline {
+            true => failure,
+            false => before_resolving(failure),
+        };
         match (&step.code, &step.templates) {
             (Some(code), _) => {
                 let context = step_context(base, stash, &Json::Null, previous, &Json::Null);
                 self.evaluated(code, REQUEST_FUNCTION, &context, stash)
                     .await
+                    .map_err(raised)
             }
             (None, Some(templates)) => match &templates.request {
                 Some(template) => {
                     let context = step_context(base, stash, &Json::Null, previous, &Json::Null);
-                    let rendered = self.rendered(template, &context, stash).await?;
+                    let rendered = self.rendered(template, &context, stash).await.map_err(raised)?;
                     // An early `#return` ends this member's step with the value it named, as
                     // `runtime.earlyReturn(value)` does ([`Evaluated`]). A template names no
                     // action for the pipeline, so it ends the step and nothing more.
                     Ok(Evaluated {
-                        value: rendered.value()?,
+                        value: rendered.value().map_err(raised)?,
                         early: rendered.early,
                         ends_the_pipeline: false,
                     })
@@ -3801,6 +3851,21 @@ enum Failure {
     /// What a mapping template RAISED, boxed: it carries everything `$util.error` was
     /// handed, which is far larger than the rest of this error channel.
     Raised(Box<Raised>),
+    /// The same, raised BEFORE anything of the field resolved: by the REQUEST half of the
+    /// definition attached to the field itself, which runs ahead of that definition's data
+    /// source and ahead of every function of a pipeline. Held apart from [`Self::Raised`]
+    /// because a REFUSAL raised there names another type than one raised later
+    /// ([`Execution::refusal_type`]); in every other way the two are one failure.
+    RaisedBeforeResolving(Box<Raised>),
+}
+
+/// `failure` as one raised before anything of the field resolved
+/// ([`Failure::RaisedBeforeResolving`]) — what a request half hands back.
+fn before_resolving(failure: Failure) -> Failure {
+    match failure {
+        Failure::Raised(raised) => Failure::RaisedBeforeResolving(raised),
+        held => held,
+    }
 }
 
 impl Failure {
@@ -3808,7 +3873,7 @@ impl Failure {
     fn document(&self, path: &[Json]) -> Json {
         match self {
             Self::Message(message) => field_error(path, message),
-            Self::Raised(raised) => raised.document(path),
+            Self::Raised(raised) | Self::RaisedBeforeResolving(raised) => raised.document(path),
         }
     }
 
@@ -3817,7 +3882,17 @@ impl Failure {
     /// refusal and nothing else. An error the resolver worded ITSELF is not one, whatever
     /// class it names — `util.error("…", "Unauthorized")` keeps its own sentence.
     fn refuses_the_field(&self) -> bool {
-        matches!(self, Self::Raised(raised) if raised.refuses_the_field)
+        matches!(
+            self,
+            Self::Raised(raised) | Self::RaisedBeforeResolving(raised)
+                if raised.refuses_the_field
+        )
+    }
+
+    /// Whether it was raised before anything of the field resolved
+    /// ([`Self::RaisedBeforeResolving`]).
+    fn before_resolving(&self) -> bool {
+        matches!(self, Self::RaisedBeforeResolving(_))
     }
 
     /// This failure as one a NAMED step of a pipeline produced.
@@ -3828,6 +3903,10 @@ impl Failure {
                 raised.message = format!("{name}: {}", raised.message);
                 Self::Raised(raised)
             }
+            Self::RaisedBeforeResolving(mut raised) => {
+                raised.message = format!("{name}: {}", raised.message);
+                Self::RaisedBeforeResolving(raised)
+            }
         }
     }
 
@@ -3836,7 +3915,7 @@ impl Failure {
     fn message(&self) -> String {
         match self {
             Self::Message(message) => message.clone(),
-            Self::Raised(raised) => raised.message.clone(),
+            Self::Raised(raised) | Self::RaisedBeforeResolving(raised) => raised.message.clone(),
         }
     }
 
@@ -3845,7 +3924,7 @@ impl Failure {
     fn reported(&self) -> Json {
         match self {
             Self::Message(message) => json!({"message": message, "type": Json::Null}),
-            Self::Raised(raised) => json!({
+            Self::Raised(raised) | Self::RaisedBeforeResolving(raised) => json!({
                 "message": raised.message,
                 "type": raised.error_type.clone(),
             }),
@@ -3863,7 +3942,9 @@ impl Failure {
     fn reported_value(&self) -> Json {
         match self {
             Self::Message(_) => Json::Null,
-            Self::Raised(raised) => raised.data.clone().unwrap_or(Json::Null),
+            Self::Raised(raised) | Self::RaisedBeforeResolving(raised) => {
+                raised.data.clone().unwrap_or(Json::Null)
+            }
         }
     }
 }
@@ -4660,10 +4741,11 @@ const ERROR_INFO_MEMBER: &str = "errorInfo";
 /// ([`super::field_auth::unauthorized_field_message`]), which a template's own
 /// `$util.unauthorized` states as well.
 ///
-/// `type_name` is the type that DECLARES the field: every way a field is refused — the
-/// authorization in front of the API, a mode directive, the group guard and a resolver's own
-/// `util.unauthorized` in either half of either language — names that one type, because what a
-/// refusal is about is the field of that type the request addressed.
+/// `type_name` is the ONE type the sentence names, which is not the same type for every way a
+/// field is refused ([`Execution::refusal_type`]): the type that DECLARES the field for a
+/// refusal raised once its resolution is under way or by the authorization in front of the
+/// API, and the type the schema declares FOR the field where its own definition refused it in
+/// the request half, before anything of it resolved.
 fn unauthorized_field(path: &[Json], type_name: &str, field_name: &str) -> Json {
     json!({
         "path": path.to_vec(),

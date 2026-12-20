@@ -3323,6 +3323,12 @@ pub use client_vpn_authorization_policies::*;
 /// handler reaches it as `crate::state::require_enclave_certificate_arn` like any helper of
 /// this module.
 pub mod enclave_certificate_iam_roles;
+/// The certificate BUNDLE one of those associations uploads — the Amazon S3 bucket it stands
+/// up and the object it writes at `role_arn/certificate_arn`, where that service owns both, and
+/// the removal a disassociation performs — in a file of its own rather than as more lines here.
+/// Everything it declares is re-exported below, so a handler reaches it as
+/// `crate::state::upload_enclave_certificate_bundle` like any helper of this module.
+pub mod enclave_certificate_bundle;
 /// The Amazon S3 destination a flow log publishes to, and the permissions the log delivery
 /// service needs on that bucket — read out of the destination ARN and written into the
 /// bucket's own policy, where Amazon S3 owns it, in a file of its own rather than as more
@@ -3901,6 +3907,8 @@ pub use network_acl_store::*;
 pub use account_attributes::*;
 
 pub use enclave_certificate_iam_roles::*;
+
+pub use enclave_certificate_bundle::*;
 
 pub use flow_log_s3_delivery::*;
 

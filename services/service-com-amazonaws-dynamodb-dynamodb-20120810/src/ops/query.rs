@@ -886,12 +886,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .as_ref()
             .filter(|index| index.global)
             .map(|index| index.name.to_string());
-        // The read is ADMITTED against the read capacity the table is provisioned for:
-        // the units it consumes are the ones this response bills — every item the page
+        // The read is ADMITTED against the read capacity in force for what it read: the
+        // units it consumes are the ones this response bills — every item the page
         // read, filtered or not — and a read past that capacity is refused rather than
-        // served. A read served from an index spends the TABLE's provisioned capacity
-        // here, because an index of a provisioned table has no capacity of its own in
-        // this store.
+        // served. A read served from a GLOBAL secondary index spends that index's own
+        // provisioned capacity ([`crate::state::Table::admit_read_from`]).
         if let Err(throttle) = store
             .active_table_mut(&region, &name, now)
             .map_err(lift)?
@@ -913,7 +912,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
             return Err(QueryErrorModeled::ProvisionedThroughputExceededException(
                 crate::state::read_throughput_exceeded(
-                    &crate::state::table_arn(&region, &name),
+                    &crate::state::read_throttled_resource(
+                        &region,
+                        &name,
+                        billed_index.as_deref(),
+                        throttle,
+                    ),
                     throttle,
                 ),
             )

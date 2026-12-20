@@ -82,10 +82,10 @@ const ROWS: &[Row] = &[
         grace: "",
     },
     Row {
-        case: "six job runs cancelled with an hour of shutdown grace",
+        case: "six job runs cancelled with the longest shutdown grace the service admits",
         runs: 6,
         uncancelled: &[],
-        grace: "?shutdownGracePeriodInSeconds=3600",
+        grace: "?shutdownGracePeriodInSeconds=1800",
     },
     Row {
         case: "three job runs, the middle one never cancelled",
@@ -294,7 +294,7 @@ async fn stop_application_counts_an_accepted_cancel_as_cancelled() {
 /// precondition is satisfied by the ACCEPTED cancel and not by a terminal state.
 #[tokio::test]
 async fn an_application_stops_while_its_cancelled_runs_are_still_cancelling() {
-    let case = "a cancel with an hour of shutdown grace";
+    let case = "a cancel with the longest shutdown grace the service admits";
     let router = emulator();
     let application_id = started_application(&router, case, "tok-grace-stop").await;
 
@@ -314,7 +314,7 @@ async fn an_application_stops_while_its_cancelled_runs_are_still_cancelling() {
         &router,
         &application_id,
         &job_run_id,
-        "?shutdownGracePeriodInSeconds=3600",
+        "?shutdownGracePeriodInSeconds=1800",
     )
     .await;
     assert_eq!(

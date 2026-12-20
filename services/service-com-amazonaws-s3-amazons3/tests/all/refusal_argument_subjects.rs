@@ -15,9 +15,11 @@
 //!    store minted keeps resolving and a token like it does not.
 //! 2. An `InvalidArgument` refusal about the SERVER-SIDE ENCRYPTION parameters of a request
 //!    names the `x-amz-server-side-encryption` header those parameters belong to in its
-//!    `<ArgumentName>` and echoes no value — the members carry a secret key and a digest of
-//!    one. The refusal answered under another code, the digest of the key not matching the key
-//!    (`InvalidDigest`), names no argument: the pair belongs to the `InvalidArgument` document.
+//!    `<ArgumentName>`, and echoes a value only where the fault IS one the request named — an
+//!    encryption algorithm, which also carries its own `InvalidEncryptionAlgorithmError` code.
+//!    The key and its digest are never echoed: those members carry a secret. A set whose
+//!    members are USABLE but are presented for an object sealed with no key of its own is
+//!    refused as inapplicable to that object instead, before the digest it carries is checked.
 //! 3. An `InvalidArgument` refusal about one MEMBER inside a container names that member by its
 //!    dotted wire path — a key-name filter rule's `Name` is `FilterRule.Name`, not the
 //!    `FilterRule` element carrying it — while a refusal whose fault is the container itself
@@ -68,16 +70,25 @@ const SSE_CUSTOMER_ALGORITHM: &str = "AES256";
 /// The fixed sentences S3 answers each unusable set of those members with.
 const NEEDS_ALGORITHM: &str = "Requests specifying Server Side Encryption with Customer \
                                provided keys must provide a valid encryption algorithm.";
+const UNSUPPORTED_ALGORITHM: &str =
+    "The Encryption request you specified is not valid. Supported value: AES256.";
 const NEEDS_KEY: &str = "Requests specifying Server Side Encryption with Customer provided \
                          keys must provide an appropriate secret key.";
+const UNUSABLE_KEY: &str = "The secret key was invalid for the specified algorithm.";
 const NEEDS_DIGEST: &str = "Requests specifying Server Side Encryption with Customer provided \
                             keys must provide the client calculated MD5 of the secret key.";
 const DIGEST_MISMATCH: &str = "The calculated MD5 hash of the key did not match the hash that \
                                was provided.";
 
-/// The code the last of those carries: the digest a request computed for its own payload is
-/// not the digest the service computes ("InvalidDigest", Amazon S3 *Error responses*).
-const INVALID_DIGEST: &str = "InvalidDigest";
+/// The sentence S3 answers a request presenting such parameters FOR an object sealed with no
+/// key of its own, and the code it carries: the parameters are well formed and are not this
+/// object's, which is a request S3 cannot carry out rather than a value it cannot read.
+const NOT_APPLICABLE: &str = "The encryption parameters are not applicable to this object.";
+const INVALID_REQUEST: &str = "InvalidRequest";
+
+/// The dedicated code S3 answers an encryption algorithm it does not serve with (Amazon S3
+/// *Error responses*), which is a class of its own rather than the generic refusal above.
+const INVALID_ENCRYPTION_ALGORITHM: &str = "InvalidEncryptionAlgorithmError";
 
 /// The `<ArgumentName>` a refusal about one filter rule's `Name` names, and the one a document
 /// its rules leave ambiguous names.
@@ -349,16 +360,15 @@ async fn an_entity_tag_is_not_a_version_id_wherever_one_is_taken() {
     );
 }
 
+/// The whole answer one such refusal carries: the `<Code>`, the `<Message>`, the
+/// `<ArgumentName>` and the `<ArgumentValue>` (each `None` where the document carries none).
+type Refusal<'a> = (&'a str, &'a str, Option<&'a str>, Option<&'a str>);
+
 /// One row of the encryption-parameter table: the case, the three members as the request
-/// carried them, and the code, the sentence and the `<ArgumentName>` the refusal must carry
-/// (`None` for the one answered under a code whose document names no argument).
-type EncryptionRow<'a> = (
-    &'a str,
-    Vec<(&'a str, String)>,
-    &'a str,
-    &'a str,
-    Option<&'a str>,
-);
+/// carried them, the answer a WRITE naming them is refused with, and the answer a READ of a
+/// stored object presenting them carries — the same one wherever the members' own form is what
+/// is wrong, and the object's own where the members are usable but do not belong to it.
+type EncryptionRow<'a> = (&'a str, Vec<(&'a str, String)>, Refusal<'a>, Refusal<'a>);
 
 #[tokio::test]
 async fn an_encryption_parameter_refusal_names_the_server_side_encryption_header() {
@@ -383,9 +393,10 @@ async fn an_encryption_parameter_refusal_names_the_server_side_encryption_header
     };
 
     // The rows differ along WHICH of the three members cannot be used and how: the algorithm
-    // absent, the algorithm not the one S3 serves, the key absent, the key not base64, the key
-    // of another length, the digest absent, and the digest not the digest of the key beside it
-    // — the last being the one answered under another code.
+    // absent, the algorithm not one S3 serves, the key absent, the key not base64, the key of
+    // another length, the digest absent, and the digest not the digest of the key beside it.
+    // Each names the same header, and only the two refusals whose fault IS a value the request
+    // named echo one.
     let rows: Vec<EncryptionRow<'_>> = vec![
         (
             "a key with no algorithm",
@@ -393,9 +404,18 @@ async fn an_encryption_parameter_refusal_names_the_server_side_encryption_header
                 (SSE_CUSTOMER_KEY_HEADER, first_key.clone()),
                 (SSE_CUSTOMER_KEY_MD5_HEADER, first_digest.clone()),
             ],
-            INVALID_ARGUMENT,
-            NEEDS_ALGORITHM,
-            Some(SERVER_SIDE_ENCRYPTION_HEADER),
+            (
+                INVALID_ARGUMENT,
+                NEEDS_ALGORITHM,
+                Some(SERVER_SIDE_ENCRYPTION_HEADER),
+                None,
+            ),
+            (
+                INVALID_ARGUMENT,
+                NEEDS_ALGORITHM,
+                Some(SERVER_SIDE_ENCRYPTION_HEADER),
+                None,
+            ),
         ),
         (
             "an algorithm S3 does not serve",
@@ -404,9 +424,18 @@ async fn an_encryption_parameter_refusal_names_the_server_side_encryption_header
                 (SSE_CUSTOMER_KEY_HEADER, first_key.clone()),
                 (SSE_CUSTOMER_KEY_MD5_HEADER, first_digest.clone()),
             ],
-            INVALID_ARGUMENT,
-            NEEDS_ALGORITHM,
-            Some(SERVER_SIDE_ENCRYPTION_HEADER),
+            (
+                INVALID_ENCRYPTION_ALGORITHM,
+                UNSUPPORTED_ALGORITHM,
+                Some(SERVER_SIDE_ENCRYPTION_HEADER),
+                Some("AES128"),
+            ),
+            (
+                INVALID_ENCRYPTION_ALGORITHM,
+                UNSUPPORTED_ALGORITHM,
+                Some(SERVER_SIDE_ENCRYPTION_HEADER),
+                Some("AES128"),
+            ),
         ),
         (
             "an algorithm and no key",
@@ -414,9 +443,18 @@ async fn an_encryption_parameter_refusal_names_the_server_side_encryption_header
                 SSE_CUSTOMER_ALGORITHM_HEADER,
                 SSE_CUSTOMER_ALGORITHM.to_string(),
             )],
-            INVALID_ARGUMENT,
-            NEEDS_KEY,
-            Some(SERVER_SIDE_ENCRYPTION_HEADER),
+            (
+                INVALID_ARGUMENT,
+                NEEDS_KEY,
+                Some(SERVER_SIDE_ENCRYPTION_HEADER),
+                None,
+            ),
+            (
+                INVALID_ARGUMENT,
+                NEEDS_KEY,
+                Some(SERVER_SIDE_ENCRYPTION_HEADER),
+                None,
+            ),
         ),
         (
             "a key that is not base64 at all",
@@ -428,9 +466,18 @@ async fn an_encryption_parameter_refusal_names_the_server_side_encryption_header
                 (SSE_CUSTOMER_KEY_HEADER, "not base64".to_string()),
                 (SSE_CUSTOMER_KEY_MD5_HEADER, first_digest.clone()),
             ],
-            INVALID_ARGUMENT,
-            NEEDS_KEY,
-            Some(SERVER_SIDE_ENCRYPTION_HEADER),
+            (
+                INVALID_ARGUMENT,
+                UNUSABLE_KEY,
+                Some(SERVER_SIDE_ENCRYPTION_HEADER),
+                None,
+            ),
+            (
+                INVALID_ARGUMENT,
+                UNUSABLE_KEY,
+                Some(SERVER_SIDE_ENCRYPTION_HEADER),
+                None,
+            ),
         ),
         (
             "a key of another length",
@@ -442,9 +489,18 @@ async fn an_encryption_parameter_refusal_names_the_server_side_encryption_header
                 (SSE_CUSTOMER_KEY_HEADER, short_key.clone()),
                 (SSE_CUSTOMER_KEY_MD5_HEADER, first_digest.clone()),
             ],
-            INVALID_ARGUMENT,
-            NEEDS_KEY,
-            Some(SERVER_SIDE_ENCRYPTION_HEADER),
+            (
+                INVALID_ARGUMENT,
+                UNUSABLE_KEY,
+                Some(SERVER_SIDE_ENCRYPTION_HEADER),
+                None,
+            ),
+            (
+                INVALID_ARGUMENT,
+                UNUSABLE_KEY,
+                Some(SERVER_SIDE_ENCRYPTION_HEADER),
+                None,
+            ),
         ),
         (
             "a key with no digest of it",
@@ -455,9 +511,16 @@ async fn an_encryption_parameter_refusal_names_the_server_side_encryption_header
                 ),
                 (SSE_CUSTOMER_KEY_HEADER, first_key.clone()),
             ],
-            INVALID_ARGUMENT,
-            NEEDS_DIGEST,
-            Some(SERVER_SIDE_ENCRYPTION_HEADER),
+            (
+                INVALID_ARGUMENT,
+                NEEDS_DIGEST,
+                Some(SERVER_SIDE_ENCRYPTION_HEADER),
+                None,
+            ),
+            // The read addresses an object sealed with no key of its own, so what it is told is
+            // that these parameters do not apply to it — before the digest they are missing is
+            // asked about at all.
+            (INVALID_REQUEST, NOT_APPLICABLE, None, None),
         ),
         (
             "another key's digest",
@@ -469,25 +532,35 @@ async fn an_encryption_parameter_refusal_names_the_server_side_encryption_header
                 (SSE_CUSTOMER_KEY_HEADER, other_key.clone()),
                 (SSE_CUSTOMER_KEY_MD5_HEADER, first_digest.clone()),
             ],
-            INVALID_DIGEST,
-            DIGEST_MISMATCH,
-            None,
+            (
+                INVALID_ARGUMENT,
+                DIGEST_MISMATCH,
+                Some(SERVER_SIDE_ENCRYPTION_HEADER),
+                None,
+            ),
+            (INVALID_REQUEST, NOT_APPLICABLE, None, None),
         ),
     ];
 
-    for (case, headers, code, message, argument) in rows {
+    for (case, headers, written_answer, read_answer) in rows {
         let borrowed: Vec<(&str, &str)> = headers
             .iter()
             .map(|(name, value)| (*name, value.as_str()))
             .collect();
 
         // The same members, on a READ of a stored object and on a WRITE of a new one: one rule
-        // reads them wherever they arrive.
+        // reads them wherever they arrive, and only what they are judged AGAINST differs — the
+        // write names the encryption of the object it stores, the read addresses one already
+        // sealed with no key of its own.
         let read = get_object(&router, name, key, "", &borrowed).await;
         let stored = put_object(&router, name, "sealed/written.bin", b"body", &borrowed).await;
 
-        for (operation, answer) in [("GetObject", &read), ("PutObject", &stored)] {
+        for (operation, answer, expected) in [
+            ("GetObject", &read, read_answer),
+            ("PutObject", &stored, written_answer),
+        ] {
             let case = format!("{case}/{operation}");
+            let (code, message, argument, value) = expected;
             assert_eq!(
                 answer.status,
                 INVALID_ARGUMENT_STATUS,
@@ -514,9 +587,9 @@ async fn an_encryption_parameter_refusal_names_the_server_side_encryption_header
                 text(answer)
             );
             assert_eq!(
-                answer.element("ArgumentValue"),
-                None,
-                "case {case:?}: an encryption-parameter refusal echoes no value, got body {:?}",
+                answer.element("ArgumentValue").as_deref(),
+                value,
+                "case {case:?}: expected the refusal to carry the value {value:?}, got body {:?}",
                 text(answer)
             );
         }

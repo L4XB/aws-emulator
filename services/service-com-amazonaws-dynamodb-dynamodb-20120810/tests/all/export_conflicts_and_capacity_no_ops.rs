@@ -749,7 +749,7 @@ async fn a_capacity_pair_already_in_force_is_refused_for_the_table_and_for_its_i
                     "ProvisionedThroughput": {"ReadCapacityUnits": 3, "WriteCapacityUnits": 4},
                 }}],
             }),
-            unchanged_message("the index ByOwner", "the index", 3, 4),
+            unchanged_message("the index ByOwner", "index ByOwner", 3, 4),
         ),
     ];
 

@@ -1421,6 +1421,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // connector the request declares, stored on the service. The GATEWAY ROUTES it
             // brings into being are settled below, once the record exists.
             gateway_connectors: input.gateway_connectors.clone().unwrap_or_default(),
+            // "The optional monitoring configuration for the service, which defines the
+            // resolution for the service-level CPUUtilization and MemoryUtilization Amazon
+            // CloudWatch metrics": stored on the service, which is the only place it is kept —
+            // no member of `Service` reports it, so the release below is what publishes it, on
+            // the service revision it captures.
+            monitoring: input.monitoring.clone(),
             // "If you do not specify a health check grace period value, the default
             // value of 0 is used."
             health_check_grace_period_seconds: Some(

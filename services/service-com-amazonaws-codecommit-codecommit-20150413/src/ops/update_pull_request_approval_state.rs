@@ -255,6 +255,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::scaffolded::Scaffolded::validation("the repository store is unavailable")
         })?;
         let mut store = state.lock();
+        // An approval is recorded in the repository holding the pull request, under
+        // that repository's KMS key, so this call takes the same gate every other call
+        // on a repository's stored data takes: the key has to be one KMS can use, and
+        // the caller has to be one the key's own policy, its own identity policies and
+        // the grants on the key reach. A `pullRequestId` the account holds no record of
+        // addresses no repository and is answered below.
+        if let Some(repository) = store.repository_of_pull_request(pull_request_id) {
+            if let Some(denied) =
+                crate::state::encryption_key_write_denied(&*self.engine, ctx, repository)
+            {
+                return Err(
+                    UpdatePullRequestApprovalStateErrorModeled::EncryptionKeyAccessDeniedException(
+                        denied,
+                    )
+                    .into(),
+                );
+            }
+            if let Some(disabled) = crate::state::disabled_encryption_key(&*self.engine, repository)
+            {
+                return Err(
+                    UpdatePullRequestApprovalStateErrorModeled::EncryptionKeyDisabledException(
+                        disabled,
+                    )
+                    .into(),
+                );
+            }
+        }
         let pull_request = store.pull_request_mut(pull_request_id).ok_or_else(|| {
             UpdatePullRequestApprovalStateErrorModeled::PullRequestDoesNotExistException(
                 PullRequestDoesNotExistException {

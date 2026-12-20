@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! The AWS Glue ETL library a job script finds on its import path: the `awsglue` package,
-//! and the Spark runtime under it.
+//! the data quality transform in `awsgluedq` ([`data_quality`]), and the Spark runtime under
+//! them.
 //!
 //! "Starts a job run using a job definition" (`StartJobRun`), and a job definition names the
 //! script it runs: a run of a job IS one execution of that script
@@ -46,6 +47,7 @@
 
 mod bookmark;
 mod context;
+mod data_quality;
 mod frames;
 mod table_data;
 
@@ -89,6 +91,13 @@ pub fn glue_etl_modules(glue_version: &str, settings: &[(String, String)]) -> Ve
     ]
     .into_iter()
     .map(|(path, source)| (path.to_string(), source))
+    // The DATA QUALITY transform, in the package AWS Glue ships it in: a script importing
+    // `awsgluedq.transforms` finds it on the same path ([`data_quality`]).
+    .chain(
+        data_quality::AWSGLUEDQ_MODULES
+            .into_iter()
+            .map(|(path, source)| (path.to_string(), source.to_string())),
+    )
     .chain(::service_common::spark_runtime::pyspark_modules_of(
         // A Glue job's own environment leaves no success marker: its output committer's
         // `mapreduce.fileoutputcommitter.marksuccessfuljobs` is off, so what a run leaves

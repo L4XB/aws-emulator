@@ -2,8 +2,8 @@
 
 //! @op AssociateEnclaveCertificateIamRole
 //! IMPLEMENTED: associates one IAM role with one ACM certificate for ACM for Nitro
-//! Enclaves, and answers where the certificate bundle that association uploads lives — the
-//! Amazon S3 bucket, the object key `role_arn/certificate_arn`, and the KMS key the private
+//! Enclaves, uploads that certificate's bundle into Amazon S3 and answers where it put it —
+//! the Amazon S3 bucket, the object key `role_arn/certificate_arn`, and the KMS key the private
 //! key is encrypted with. A value that is not an ACM certificate ARN and a value that is not
 //! an IAM role ARN are each refused with the code that says which of the two the request got
 //! wrong, and write nothing; a certificate already holding the documented maximum of roles
@@ -203,40 +203,81 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let state_handle = state::require_service_state(&*self.engine)?;
-        let mut store = state_handle.lock();
-        // The clock-owed moves this call must see before it decides, the way every operation
-        // of this crate that touches the store applies them: each was due at its instant
-        // whether or not anybody called.
-        store.materialize_due_transitions();
-
-        // "You can associate up to 16 IAM roles with an ACM certificate"
-        // (`…Request$RoleArn`). A role the certificate ALREADY holds is not a seventeenth
-        // one: that request names the association already in force, so it is not refused
-        // here. AWS publishes no wording for this refusal, so the message is built from the
-        // certificate the request named and the documented ceiling.
-        if !store.enclave_certificate_has_iam_role(certificate_arn, role_arn)
-            && store.enclave_certificate_iam_role_count(certificate_arn)
-                >= state::MAX_ENCLAVE_CERTIFICATE_IAM_ROLES
-        {
-            return Err(state::resource_limit_exceeded(format!(
-                "The certificate {certificate_arn} is already associated with {max} IAM \
-                 roles, which is as many as it may have",
-                max = state::MAX_ENCLAVE_CERTIFICATE_IAM_ROLES,
-            )));
-        }
-
         // The association, with the bucket and the encryption key the certificate's bundle
         // was stored under — minted for the certificate the first time a role is associated
         // with it, so this call and `GetAssociatedEnclaveCertificateIamRoles` report one
-        // bundle.
-        let Some(association) =
-            store.associate_enclave_certificate_iam_role(certificate_arn, role_arn, &region)
-        else {
-            return Err(crate::scaffolded::Scaffolded::request_limit_exceeded(
-                "This emulator has no room left to store another enclave certificate \
-                 association",
-            ));
+        // bundle. The guard is released before the bundle is uploaded below: that upload
+        // AWAITS another service.
+        let (association, was_already_associated) = {
+            let mut store = state_handle.lock();
+            // The clock-owed moves this call must see before it decides, the way every
+            // operation of this crate that touches the store applies them: each was due at its
+            // instant whether or not anybody called.
+            store.materialize_due_transitions();
+
+            // "You can associate up to 16 IAM roles with an ACM certificate"
+            // (`…Request$RoleArn`). A role the certificate ALREADY holds is not a seventeenth
+            // one: that request names the association already in force, so it is not refused
+            // here. AWS publishes no wording for this refusal, so the message is built from the
+            // certificate the request named and the documented ceiling.
+            let was_already_associated =
+                store.enclave_certificate_has_iam_role(certificate_arn, role_arn);
+            if !was_already_associated
+                && store.enclave_certificate_iam_role_count(certificate_arn)
+                    >= state::MAX_ENCLAVE_CERTIFICATE_IAM_ROLES
+            {
+                return Err(state::resource_limit_exceeded(format!(
+                    "The certificate {certificate_arn} is already associated with {max} IAM \
+                     roles, which is as many as it may have",
+                    max = state::MAX_ENCLAVE_CERTIFICATE_IAM_ROLES,
+                )));
+            }
+
+            let Some(association) =
+                store.associate_enclave_certificate_iam_role(certificate_arn, role_arn, &region)
+            else {
+                return Err(crate::scaffolded::Scaffolded::request_limit_exceeded(
+                    "This emulator has no room left to store another enclave certificate \
+                     association",
+                ));
+            };
+            (association, was_already_associated)
         };
+
+        // "The certificate, certificate chain, and encrypted private key are placed in an
+        // Amazon S3 location that only the associated IAM role can access"
+        // (`AssociateEnclaveCertificateIamRole`): the names this call is about to answer are a
+        // bucket and an object key of Amazon S3, so the bundle is UPLOADED there — into the
+        // store of the service that owns them — and a role granted `s3:GetObject` on them reads
+        // the certificate back ([`crate::state::upload_enclave_certificate_bundle`]). It is
+        // done with no state guard held, after the association is in force, because it awaits
+        // that service.
+        let bucket = association.certificate_s3_bucket_name.clone().unwrap_or_default();
+        let object_key = association.certificate_s3_object_key.clone().unwrap_or_default();
+        if let Err(answer) = state::upload_enclave_certificate_bundle(
+            ctx,
+            &region,
+            &bucket,
+            &object_key,
+            certificate_arn,
+        )
+        .await
+        {
+            // The object store REFUSED the upload, so there is no bundle at the names this
+            // call would report — and an association whose bundle cannot be read is the state
+            // this operation must not leave behind. What this call wrote is taken back (an
+            // association that was already in force is left exactly as it was, since this call
+            // did not make it), and the failure is answered as this service's own rather than
+            // as the caller's.
+            if !was_already_associated {
+                state_handle
+                    .lock()
+                    .disassociate_enclave_certificate_iam_role(certificate_arn, role_arn);
+            }
+            return Err(crate::scaffolded::Scaffolded::internal_error(format!(
+                "The certificate bundle could not be uploaded to {bucket}/{object_key}: {answer}"
+            )));
+        }
 
         // Every member of the answer comes off the STORED association, so nothing this call
         // reports can drift from what a later report of the same association reads.

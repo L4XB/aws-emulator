@@ -156,6 +156,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // The same input validation `CreateHost` applies to the member this call carries
+        // too: the form the `Url` shape is named for is this service's to enforce, and a
+        // value outside it is refused before anything is written
+        // (`crate::service::validation`).
+        if input
+            .provider_endpoint
+            .as_deref()
+            .is_some_and(|endpoint| !crate::service::validation::is_provider_endpoint_url(endpoint))
+        {
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::service::validation::PROVIDER_ENDPOINT_NOT_VALID,
+            ));
+        }
+
         let mut store = state.lock();
 
         // The resource this call addresses is resolved FIRST, before anything is written:

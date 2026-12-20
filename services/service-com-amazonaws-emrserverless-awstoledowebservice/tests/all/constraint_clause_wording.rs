@@ -738,11 +738,15 @@ async fn the_values_the_model_admits_are_still_served() {
             200,
         ),
         (
+            // The boundary validator admits it — `JobRunId` is `length 1..64` — and the
+            // handler then refuses it for the one thing the model does not state: it is of
+            // no width an id of this service is written to, so it names no job run at all.
+            // Either way the answer carries no constraint clause.
             "GetJobRun(a well-formed id of the maximum length)",
             "GET",
             format!("/applications/{application_id}/jobruns/{sixty_four_lowercase}"),
             None,
-            404,
+            400,
         ),
         (
             "CreateApplication(a name the expression admits)",

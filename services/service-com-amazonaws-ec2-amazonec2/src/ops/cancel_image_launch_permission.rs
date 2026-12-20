@@ -18,14 +18,16 @@
 //! granted to an organization or an organizational unit, which name no account; the `all`
 //! group is "the value is `true` if this image has public launch permissions"
 //! (`Image$Public`) rather than a permission of any one account, so a public AMI stays
-//! public. An account that holds no grant on the image has nothing to take off, and the call
-//! still succeeds: "returns true if the request succeeds" (`$Return`) is a claim about the
+//! public. An account that holds no grant on an image it OWNS has nothing to take off, and the
+//! call still succeeds: "returns true if the request succeeds" (`$Return`) is a claim about the
 //! REQUEST, not about a permission having been found.
 //!
 //! The refusals: a value this service cannot read as an AMI id is `InvalidAMIID.Malformed`,
-//! and a readable id the account can see no image for is `InvalidAMIID.NotFound` — the one
-//! reading the attribute operations of an AMI share
-//! ([`crate::state::require_resolvable_image`]). A `DryRun` request that would have gone on
+//! and an AMI the calling account neither OWNS nor holds a per-account launch permission on —
+//! an id no image of the Region carries, and a merely public one just the same — is
+//! `InvalidAMIID.NotFound`, because "the ID of the AMI that was SHARED WITH your Amazon Web
+//! Services account" (`$ImageId`) is the only image this call resolves
+//! ([`crate::state::require_directly_shared_image`]). A `DryRun` request that would have gone on
 //! is `DryRunOperation`, answered after everything that would have refused the call and
 //! before the revoke, so a dry run leaves no trace.
 //!
@@ -157,7 +159,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::{
             ImageLaunchPermissionGrantees, dry_run_operation, echoed_resource_id, internal_error,
-            request_region, require_resolvable_image, require_service_state,
+            request_region, require_directly_shared_image, require_service_state,
         };
 
         // `ctx` carries the Region this request was signed for, which is the Region whose AMIs
@@ -176,11 +178,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store.materialize_due_transitions();
 
         // "The ID of the AMI that was shared with your Amazon Web Services account"
-        // (`$ImageId`): the image is resolved first, through the reading the attribute
-        // operations of an AMI share — a value that is no AMI id this service could have
-        // issued is malformed, and a readable id this Region holds no image the account can see
-        // for does not exist.
-        require_resolvable_image(&store, &region, &input.image_id)?;
+        // (`$ImageId`): the image is resolved first, and against the SHARE the calling account
+        // holds rather than against everything it can see — a value that is no AMI id this
+        // service could have issued is malformed, and an AMI the account neither owns nor holds a
+        // per-account launch permission on is no AMI that was shared with it, whether this Region
+        // holds no image under that id at all or holds one the account can see only because it is
+        // public.
+        require_directly_shared_image(&store, &region, &input.image_id)?;
 
         // The permission question, answered once everything that would have refused this
         // request has had its say and before the one write, so a dry run of a call that would

@@ -238,6 +238,7 @@ struct PatchRow {
 
 fn patch_rows() -> Vec<PatchRow> {
     let longest_variable_value = "v".repeat(MAX_STAGE_VARIABLE_VALUE_LEN);
+    let past_the_documented_description = "d".repeat(MAX_DESCRIPTION_LEN + 1);
     vec![
         PatchRow {
             case: "one string member",
@@ -267,6 +268,17 @@ fn patch_rows() -> Vec<PatchRow> {
         PatchRow {
             case: "a stage variable value at the published bound",
             patch: json!({ "stageVariables": { "bounded": longest_variable_value } }),
+        },
+        // The window the Description shape DOCUMENTS carries no `@length` trait, so a value
+        // past it is stored and reported back like any other; a stage variable value is
+        // bounded by the service's own quota instead of by the characters it carries.
+        PatchRow {
+            case: "a description one character past the documented bound",
+            patch: json!({ "description": past_the_documented_description }),
+        },
+        PatchRow {
+            case: "a stage variable value carrying a space",
+            patch: json!({ "stageVariables": { "spaced": "example.com /v1" } }),
         },
         PatchRow {
             case: "an empty route settings map clears the stored map",
@@ -448,8 +460,6 @@ struct RefusalRow {
 }
 
 fn refusal_rows() -> Vec<RefusalRow> {
-    let too_long_description = "d".repeat(MAX_DESCRIPTION_LEN + 1);
-    let too_long_variable_value = "v".repeat(MAX_STAGE_VARIABLE_VALUE_LEN + 1);
     vec![
         RefusalRow {
             case: "an ApiId no api holds",
@@ -492,41 +502,11 @@ fn refusal_rows() -> Vec<RefusalRow> {
             code: "BadRequestException",
         },
         RefusalRow {
-            case: "a Description one character past its shape's bound",
-            protocol: "WEBSOCKET",
-            api_id: None,
-            stage_name: None,
-            patch: json!({ "description": too_long_description }),
-            deployment: DeploymentRef::None,
-            status: 400,
-            code: "BadRequestException",
-        },
-        RefusalRow {
             case: "a stage variable name outside the documented alphabet",
             protocol: "WEBSOCKET",
             api_id: None,
             stage_name: None,
             patch: json!({ "stageVariables": { "not-a-name": "ok" } }),
-            deployment: DeploymentRef::None,
-            status: 400,
-            code: "BadRequestException",
-        },
-        RefusalRow {
-            case: "a stage variable value outside the documented pattern",
-            protocol: "WEBSOCKET",
-            api_id: None,
-            stage_name: None,
-            patch: json!({ "stageVariables": { "table": "two words" } }),
-            deployment: DeploymentRef::None,
-            status: 400,
-            code: "BadRequestException",
-        },
-        RefusalRow {
-            case: "a stage variable value one character past its shape's bound",
-            protocol: "WEBSOCKET",
-            api_id: None,
-            stage_name: None,
-            patch: json!({ "stageVariables": { "table": too_long_variable_value } }),
             deployment: DeploymentRef::None,
             status: 400,
             code: "BadRequestException",

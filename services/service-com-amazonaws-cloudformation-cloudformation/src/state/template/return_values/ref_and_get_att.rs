@@ -51,6 +51,9 @@ mod gamelift_estate;
 mod arc_zonal_shift;
 /// The ARC Region Switch plan row, carried in a file of its own for the same reason.
 mod arc_region_switch;
+/// The two AWS CodeConnections rows — the connection and the host — carried in a file of their
+/// own for the same reason.
+mod codeconnections;
 /// The AWS Auto Scaling scaling-plan row, carried in a file of its own for the same reason.
 mod autoscaling_plans;
 /// The Amazon SageMaker AI family's rows — the five types that control plane holds the

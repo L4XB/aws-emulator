@@ -3992,7 +3992,8 @@ impl ComAmazonawsRedshiftdataRedshiftdataState {
                 return Cancellation::AlreadyStopped(observed);
             }
             // Stopping a statement is a status change of it too, so a submission
-            // that asked to be told how it ended is told that it was aborted.
+            // that asked to be told how it ended is told the terminal state the
+            // stop left it in ([`Statement::event_state`]).
             let event = if statement.with_event {
                 Some(statement_events::StatementEvent::of(statement))
             } else {
@@ -4659,6 +4660,7 @@ fn build_statement(shared: &Shared<'_>, recorded: Recorded) -> Statement {
         target: submission.target.clone(),
         status: StatementStatus::Submitted,
         terminal_status: StatementStatus::Submitted,
+        cancelled_from: StatementStatus::Submitted,
         due_at: None,
         completed_at: shared.created_at,
         interrupt: recorded.interrupt,

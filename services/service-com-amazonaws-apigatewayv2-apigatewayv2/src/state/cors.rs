@@ -20,11 +20,13 @@
 //!   ([`super::cors_origin`]);
 //! * `AllowMethods` carries HTTP METHODS, which is what `Access-Control-Allow-Methods`
 //!   lists ([`validate_cors_methods`]), read from the single catalog of the methods this
-//!   control plane serves a route for (`crate::ops::import_api::route_methods`);
+//!   control plane serves a route for (`crate::ops::import_api::route_methods`) — a method
+//!   NAMES one of them whatever case it is written in, and the configuration the api carries
+//!   holds the canonical spelling ([`canonical_cors_configuration`]);
 //! * either list may carry the wildcard [`CORS_WILDCARD`] instead, "the special value `*`
 //!   which allows all" of them;
 //! * and a configuration that allows CREDENTIALED requests may carry the wildcard in
-//!   neither, nor in `AllowHeaders` (see [`validate_cors_configuration`]).
+//!   `AllowOrigins` (see [`validate_cors_configuration`]).
 //!
 //! `AllowHeaders` and `ExposeHeaders` carry header NAMES, which the HTTP field-name grammar
 //! admits almost any token for, and `MaxAge` is a number the member's own schema bounds —
@@ -74,10 +76,12 @@ pub fn validate_cors_protocol(protocol_type: &str, configured: bool) -> Result<(
 ///   ([`validate_cors_methods`]): a preflight's `Access-Control-Allow-Methods` lists the
 ///   methods a route may be called with, and a value that is no method names none of them;
 /// * a configuration that allows CREDENTIALED cross-origin requests cannot answer them with
-///   the wildcard. A browser rejects a credentialed response whose
-///   `Access-Control-Allow-Origin` (or `-Methods`, or `-Headers`) is `*`, so the pair
-///   describes a policy no client could ever use and the service refuses it instead of
-///   storing a document that would never work.
+///   the wildcard ORIGIN. A browser rejects a credentialed response whose
+///   `Access-Control-Allow-Origin` is `*`, so the pair describes a policy no client could
+///   ever use and the service refuses it instead of storing a document that would never work.
+///   It is the origin alone: API Gateway serves a credentialed configuration whose
+///   `AllowHeaders` or `AllowMethods` carries the wildcard (201, the document reported back),
+///   so neither is weighed here.
 ///
 /// What is NOT a rule here is an upper bound on `MaxAge`: see the note on the schema that
 /// shape's `maxAge` member is validated against (`crate::ops::types::Cors`).
@@ -99,17 +103,15 @@ pub fn validate_cors_configuration(cors: &wire::Cors) -> Result<(), String> {
     }
     // The message names the response header the wildcard would go into, which is what
     // the browser rule it states is about: `access-control-allow-origin: *` cannot
-    // answer a credentialed request, and neither can the method or header forms.
-    for (header, values) in [
-        ("allow-origin", cors.allow_origins.as_ref()),
-        ("allow-methods", cors.allow_methods.as_ref()),
-        ("allow-headers", cors.allow_headers.as_ref()),
-    ] {
-        if values.is_some_and(|values| values.iter().any(|value| value == CORS_WILDCARD)) {
-            return Err(format!(
-                "allow-credentials is not supported if '{header}' is {CORS_WILDCARD}"
-            ));
-        }
+    // answer a credentialed request.
+    if cors
+        .allow_origins
+        .as_ref()
+        .is_some_and(|values| values.iter().any(|value| value == CORS_WILDCARD))
+    {
+        return Err(format!(
+            "allow-credentials is not supported if 'allow-origin' is {CORS_WILDCARD}"
+        ));
     }
     Ok(())
 }
@@ -119,9 +121,12 @@ pub fn validate_cors_configuration(cors: &wire::Cors) -> Result<(), String> {
 ///
 /// The methods a configuration may allow are the ones this control plane serves a route
 /// for, read from their single source — the OpenAPI operation keys this service's own import
-/// maps to a verb (`crate::ops::import_api::route_methods`) — so the two cannot drift. The
-/// catch-all a route key may name instead of a method is not one of them: it is no HTTP
-/// method, so no `Access-Control-Allow-Methods` lists it.
+/// maps to a verb (`crate::ops::import_api::route_methods`) — so the two cannot drift. An
+/// entry NAMES one of them whatever case it is written in: an HTTP method is a case-insensitive
+/// token to this member, which is why API Gateway answers a configuration spelled in lower case
+/// with the canonical upper-case method ([`canonical_cors_configuration`]). The catch-all a
+/// route key may name instead of a method is not one of them: it is no HTTP method, so no
+/// `Access-Control-Allow-Methods` lists it.
 ///
 /// As with the origins, the FIRST offending entry in the order the request lists them is the
 /// one reported.
@@ -130,13 +135,41 @@ where
     I: IntoIterator<Item = &'a str>,
 {
     for method in methods {
-        if method != CORS_WILDCARD
-            && !crate::ops::import_api::route_methods().any(|served| served == method)
-        {
+        if method != CORS_WILDCARD && served_cors_method(method).is_none() {
             return Err(unsupported_method_message(method));
         }
     }
     Ok(())
+}
+
+/// The method of the catalog `method` names, whatever case it is written in, or `None` when
+/// it names none — the ONE reading of a method entry, so what [`validate_cors_methods`]
+/// admits and what [`canonical_cors_configuration`] stores cannot differ.
+fn served_cors_method(method: &str) -> Option<&'static str> {
+    crate::ops::import_api::route_methods().find(|served| served.eq_ignore_ascii_case(method))
+}
+
+/// The configuration an api CARRIES for the one this request describes: the same document,
+/// with every `AllowMethods` entry spelled as the method it names.
+///
+/// A method entry is admitted in any case (see [`validate_cors_methods`]) and API Gateway
+/// reports the configuration back with the method's own canonical spelling, which is also the
+/// spelling a preflight's `Access-Control-Allow-Methods` carries — so the document is
+/// canonicalised where it is STORED and every later reader reports one spelling. The wildcard
+/// is no method and is left as it came, as is every other member of the document.
+///
+/// Shared by every writer of an api's CORS document, so the create, the patch and an import
+/// cannot store the same configuration differently.
+#[must_use]
+pub fn canonical_cors_configuration(mut cors: wire::Cors) -> wire::Cors {
+    if let Some(methods) = cors.allow_methods.as_mut() {
+        for method in methods.iter_mut() {
+            if let Some(served) = served_cors_method(method) {
+                *method = served.to_string();
+            }
+        }
+    }
+    cors
 }
 
 /// How API Gateway words the refusal of one value that is not a method it serves: the fixed
@@ -151,16 +184,17 @@ mod tests {
 
     #[test]
     fn an_allowed_method_is_the_wildcard_or_a_method_this_gateway_serves() {
-        // Every method of the catalog, the wildcard, and the ways a value stops being one:
-        // another verb, the wrong case, the catch-all a route key names (which is no HTTP
-        // method), a list written as one value, and the empty value.
+        // Every method of the catalog, the wildcard, the case forms a method is written in,
+        // and the ways a value stops being one: another verb, the catch-all a route key names
+        // (which is no HTTP method), a list written as one value, and the empty value.
         let mut rows: Vec<(&str, bool)> = crate::ops::import_api::route_methods()
             .map(|method| (method, true))
             .collect();
         rows.extend([
             ("*", true),
+            ("get", true),
+            ("Get", true),
             ("BOGUS", false),
-            ("get", false),
             (crate::ops::import_api::ANY_METHOD, false),
             ("TRACE", false),
             ("CONNECT", false),
@@ -191,6 +225,55 @@ mod tests {
             validated,
             Err("Method BOGUS is not supported".to_string()),
             "expected the first unsupported entry to be named, got {validated:?}"
+        );
+    }
+
+    /// One document to canonicalise and the `AllowMethods` the api carries afterwards. The
+    /// rows vary what the rule generalises over: the CASE each entry is written in, how many
+    /// entries the list carries, and the entry that is no method at all.
+    #[test]
+    fn a_stored_configuration_spells_every_method_it_allows_canonically() {
+        let rows: Vec<(&str, Vec<&str>, Vec<&str>)> = vec![
+            ("one method in lower case", vec!["get"], vec!["GET"]),
+            ("one method in mixed case", vec!["pAtCh"], vec!["PATCH"]),
+            (
+                "a method already canonical",
+                vec!["DELETE"],
+                vec!["DELETE"],
+            ),
+            (
+                "several entries in several cases, in the order given",
+                vec!["post", "Head", "OPTIONS"],
+                vec!["POST", "HEAD", "OPTIONS"],
+            ),
+            ("the wildcard, which is no method", vec!["*"], vec!["*"]),
+            ("no entry at all", vec![], vec![]),
+        ];
+        for (case, written, expected) in rows {
+            let cors = wire::Cors {
+                allow_methods: Some(written.iter().map(|value| (*value).to_string()).collect()),
+                ..wire::Cors::default()
+            };
+            let stored = canonical_cors_configuration(cors);
+            assert_eq!(
+                stored.allow_methods.as_deref(),
+                Some(
+                    expected
+                        .iter()
+                        .map(|value| (*value).to_string())
+                        .collect::<Vec<String>>()
+                        .as_slice()
+                ),
+                "case {case:?}: expected {expected:?}, got {:?}",
+                stored.allow_methods
+            );
+        }
+        // A document that configures no methods at all is carried as it came.
+        let without = canonical_cors_configuration(wire::Cors::default());
+        assert!(
+            without.allow_methods.is_none(),
+            "case \"no AllowMethods member\": expected the member to stay absent, got {:?}",
+            without.allow_methods
         );
     }
 }

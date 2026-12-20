@@ -1577,6 +1577,28 @@ impl ComAmazonawsEmrserverlessAwstoledowebserviceState {
         Some(record)
     }
 
+    /// The job run a JOB-RUN-SCOPED route names, with every state change the clock owes
+    /// it already materialised, or `None` when the route's labels name no run.
+    ///
+    /// A run id is scoped to the application that owns it, so the two labels of
+    /// `/applications/{applicationId}/jobruns/{jobRunId}` name ONE job run together and
+    /// the pair is resolved AS A WHOLE: an application holding no run under that id and an
+    /// `applicationId` naming no application at all are the same condition — the pair
+    /// names no run — and a caller that asked about a run learns that about the RUN
+    /// ([`job_run_not_found`]). [`APPLICATION_NOT_FOUND_MESSAGE`] stays for the operations
+    /// that address an application ITSELF (its own reports, its lifecycle calls, and a
+    /// submission that creates a run under it).
+    pub fn settled_job_run_mut(
+        &mut self,
+        application_id: &str,
+        job_run_id: &str,
+        now: SystemTime,
+    ) -> Option<&mut JobRunRecord> {
+        self.settled_mut(application_id, now)?
+            .job_runs
+            .get_mut(job_run_id)
+    }
+
     /// Materialise every state change the clock owes, for a caller about to report on
     /// all of them.
     pub fn settle_all(&mut self, now: SystemTime) {
@@ -2574,12 +2596,24 @@ pub fn state_group_rank(states: &[String], state: &str) -> usize {
 /// operation refused and whatever id was asked for. Recorded responses show it on both
 /// an application report and a job submission, so the phrase belongs to the resource,
 /// not to the operation — hence one constant every handler that addresses an application
-/// BY ITS ID shares. The tagging operations address their subject by ARN rather than by
-/// id and are answered by their own front door, whose generic phrase is
-/// [`TAGGED_RESOURCE_NOT_FOUND_MESSAGE`].
+/// ITSELF shares: its reports, its lifecycle calls, the listings of what it holds and a
+/// submission that creates a resource under it. A route that addresses a resource INSIDE
+/// an application by that resource's own id states the inner resource's phrase instead,
+/// because its labels name that resource together (see [`JOB_RUN_NOT_FOUND_MESSAGE`]). The
+/// tagging operations address their subject by ARN rather than by id and are answered by
+/// their own front door, whose generic phrase is [`TAGGED_RESOURCE_NOT_FOUND_MESSAGE`].
 pub const APPLICATION_NOT_FOUND_MESSAGE: &str = "Application does not exist";
 
 /// The same, for the job run a request names.
+///
+/// A run id is scoped to the application that owns it, so the two labels of a job-run
+/// route name ONE run together and the pair is resolved as a whole
+/// ([`ComAmazonawsEmrserverlessAwstoledowebserviceState::settled_job_run_mut`]): a request
+/// whose pair names no stored run is answered with this sentence whether the application
+/// holds no such run, holds it under another application, or does not exist at all —
+/// recorded on a cancel of an absent run, which names the RUN even when the application id
+/// resolves to nothing. [`APPLICATION_NOT_FOUND_MESSAGE`] stays for the operations that
+/// address an application itself.
 pub const JOB_RUN_NOT_FOUND_MESSAGE: &str = "Job Run with given ID doesn't exist";
 
 /// The same, for a job run ATTEMPT a request names that the run does not have.
@@ -2594,6 +2628,37 @@ pub const JOB_RUN_ATTEMPT_NOT_FOUND_MESSAGE: &str = "Job Run with given attempt 
 /// State-agnostic on purpose: it states the condition the operation refuses on (the run
 /// is not in a state a cancel can act on), not the state the run happens to be in.
 pub const JOB_RUN_NOT_CANCELLABLE_MESSAGE: &str = "Job run is not in a cancellable state";
+
+/// The shortest wait a cancel may ask for before the job is forcefully terminated.
+///
+/// `CancelJobRunRequest$shutdownGracePeriodInSeconds` is "the duration in seconds to wait
+/// before forcefully terminating the job after cancellation is requested" and carries no
+/// modelled range, but the service bounds the window it will hold a cancelling run in:
+/// RECORDED behaviour refuses a value outside it as client input and states BOTH bounds in
+/// the refusal, so the window is the service's own rule rather than one request's value.
+pub const SHUTDOWN_GRACE_PERIOD_MIN_SECONDS: i32 = 15;
+
+/// The longest such wait, from the same recorded refusal.
+pub const SHUTDOWN_GRACE_PERIOD_MAX_SECONDS: i32 = 1800;
+
+/// Whether `seconds` is a wait a cancel may ask for.
+pub fn is_shutdown_grace_period(seconds: i32) -> bool {
+    (SHUTDOWN_GRACE_PERIOD_MIN_SECONDS..=SHUTDOWN_GRACE_PERIOD_MAX_SECONDS).contains(&seconds)
+}
+
+/// The `ValidationException` payload for a wait outside that window.
+///
+/// The sentence states the window's two bounds, read from the constants above so neither
+/// can drift from the value the handler enforces, and carries no part of the request: the
+/// submitted value is not echoed.
+pub fn shutdown_grace_period_out_of_range() -> ValidationException {
+    ValidationException {
+        message: format!(
+            "Shutdown grace period must be between {SHUTDOWN_GRACE_PERIOD_MIN_SECONDS} \
+             seconds and {SHUTDOWN_GRACE_PERIOD_MAX_SECONDS} seconds."
+        ),
+    }
+}
 
 /// The same, for the session a request names: one phrase for the resource class, naming
 /// no identifier, as this service's other not-found refusals do.
@@ -2641,12 +2706,12 @@ pub fn job_run_attempt_not_found() -> ResourceNotFoundException {
 /// The lead of what a `ValidationException` says when a request carries an identifier
 /// that is not of this service's id form at all ([`is_resource_id_form`]).
 ///
-/// RECORDED behaviour, on the attempts listing of a job run: such a request is refused as
-/// client input (HTTP 400) and the message is this fixed lead followed by ONE variable
-/// part — the identifier exactly as the request's URI label carried it. It is the one
-/// refusal of this API that echoes the identifier it was given, because the identifier's
-/// own form is what it refuses, rather than a resource being absent: a caller told only
-/// the resource class would be left without the datum that names the fault.
+/// RECORDED behaviour, on the attempts listing and the reports of a job run: such a request
+/// is refused as client input (HTTP 400) and the message is this fixed lead followed by ONE
+/// variable part — the identifier exactly as the request's URI label carried it. It is the
+/// one refusal of this API that echoes the identifier it was given, because the
+/// identifier's own form is what it refuses, rather than a resource being absent: a caller
+/// told only the resource class would be left without the datum that names the fault.
 pub const INVALID_ID_LEAD: &str = "Invalid ID: ";
 
 /// The `ValidationException` payload for such an identifier.
@@ -2694,14 +2759,17 @@ pub fn tagged_resource_not_found() -> ResourceNotFoundException {
 
 /// What a `ValidationException` says when an ACCESS-GRANT read — an operation that mints
 /// a URL or an authentication token for a resource inside an application, rather than
-/// reporting that resource — is given a job-run id naming no job run.
+/// reporting that resource — is given a job-run id that is not of this service's id form
+/// at all ([`is_resource_id_form`]).
 ///
-/// An access grant is minted FOR a resource the request names, so a name that resolves
-/// to nothing is a fault in the request rather than a resource that went missing: this
-/// service answers that class as input validation (HTTP 400), with the sentence for the
-/// identifier's resource class as fixed text terminated by a period, and with no part of
-/// the request inside it. Recorded on the job-run dashboard path; the resource REPORTS
-/// (`GetJobRun`, `CancelJobRun`) keep [`JOB_RUN_NOT_FOUND_MESSAGE`] and its 404.
+/// Such an id addresses no job run of any application, so the fault is in the request
+/// rather than in a resource that went missing: this service answers that class as input
+/// validation (HTTP 400), with the sentence for the identifier's resource class as fixed
+/// text terminated by a period, and with no part of the request inside it. Recorded on the
+/// job-run dashboard path, which words the malformed id this way instead of echoing it as
+/// the resource reports and the attempts listing do ([`INVALID_ID_LEAD`]). An id that IS of
+/// the form and names no run is [`JOB_RUN_NOT_FOUND_MESSAGE`] and its 404, on this path as
+/// on the reports.
 pub const JOB_RUN_ID_INVALID_MESSAGE: &str = "Job Run with given ID doesn't exist.";
 
 /// The same, for a session id naming no session reachable through the access-grant read

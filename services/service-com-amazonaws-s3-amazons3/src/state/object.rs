@@ -298,7 +298,7 @@ pub struct ObjectEncryption {
     pub sse_customer_algorithm: Option<String>,
     /// `SSECustomerKeyMD5` — the digest of that key, which is the only thing about it S3
     /// keeps and what a later read's own key is matched against
-    /// ([`sse_customer::read_refusal`]).
+    /// ([`sse_customer::checked_against`]).
     pub sse_customer_key_md5: Option<String>,
 }
 

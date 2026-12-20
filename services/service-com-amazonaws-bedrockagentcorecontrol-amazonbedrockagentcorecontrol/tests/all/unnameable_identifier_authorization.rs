@@ -14,8 +14,9 @@
 //! The decision is then IAM's own, for every caller alike:
 //!
 //! * a principal no readable statement allows the action to falls to IAM's default deny and is
-//!   refused HTTP 403 `AccessDeniedException`, in the wording that family states a denial in,
-//!   with no report about the member at all — including the credential this emulator
+//!   refused HTTP 403 `AccessDeniedException`, in a sentence that closes at the ACTION — the
+//!   decision was taken on no resource of the account, so the refusal names none, and it carries
+//!   no report about the member either — including for the credential this emulator
 //!   publishes, which is an IAM user ARN holding no document and which every call addressing a
 //!   resource of the account reaches the operation with;
 //! * a principal whose readable documents DO allow the action reaches the operation's own
@@ -92,9 +93,9 @@ fn ambient_principal() -> String {
     service_com_amazonaws_sts_awssecuritytokenservicev20110615::state::ambient_identity().arn
 }
 
-/// The sentence every family but the runtime one states: the principal, the action, the
-/// resource the decision was taken against, and which of IAM's rules withheld the grant —
-/// here IAM's own default deny, the rule for a principal no readable statement allows.
+/// The sentence stated for a call that NAMES a resource of its family: the principal, the
+/// action, the resource the decision was taken against, and which of IAM's rules withheld the
+/// grant — here IAM's own default deny, the rule for a principal no readable statement allows.
 fn not_authorized_on(principal: &str, operation: &str, resource: &str) -> String {
     let action = format!("{ACTION_PREFIX}:{operation}");
     format!(
@@ -113,11 +114,6 @@ fn family_arn(resource_type: &str, identifier: &str) -> String {
         "arn:aws:bedrock-agentcore:{REGION}:{}:{resource_type}/{identifier}",
         ::engine::emulator_account_id()
     )
-}
-
-/// The ARN of one capacity provider of this account ([`family_arn`]).
-fn capacity_provider_arn(identifier: &str) -> String {
-    family_arn("capacity-provider", identifier)
 }
 
 /// The clause a counted-form family states for a `@pattern` the value broke, with the value
@@ -148,8 +144,9 @@ fn pointer_pattern_clause(member: &str, modelled: &str) -> String {
 }
 
 /// One request of the refusal table: the operation it names, how it is sent, the identifier it
-/// addresses its resource by, and the resource a refusal of that family names — `None` for the
-/// family whose sentence closes at the action.
+/// addresses its resource by, and the resource a refusal of that family names — `None` where the
+/// sentence closes at the action, which is the runtime family's own wording and the wording of
+/// every call that names no resource of its family at all.
 struct Addressed {
     case: &'static str,
     operation: &'static str,
@@ -218,7 +215,9 @@ fn unnameable_rows() -> Vec<Addressed> {
             uri: "/capacity-providers/9notaprovider-abcdefghij".to_string(),
             body: None,
             carried: "9notaprovider-abcdefghij",
-            resource: Some(capacity_provider_arn("9notaprovider-abcdefghij")),
+            // No capacity provider can be addressed by this identifier, so the decision was
+            // taken on no resource of the account and the refusal states none.
+            resource: None,
         },
         Addressed {
             case: "UpdateCapacityProvider, a capacityProviderId whose suffix is one past",
@@ -227,7 +226,7 @@ fn unnameable_rows() -> Vec<Addressed> {
             uri: "/capacity-providers/probeProvider-abcdefghijk".to_string(),
             body: Some(json!({})),
             carried: "probeProvider-abcdefghijk",
-            resource: Some(capacity_provider_arn("probeProvider-abcdefghijk")),
+            resource: None,
         },
     ]
 }
@@ -382,6 +381,18 @@ async fn a_caller_carrying_a_grant_this_emulator_cannot_read_reaches_the_operati
     }
 }
 
+/// One row of the per-family table: what it is a case of, the method and URI it is sent as, the
+/// operation it names, the member a constraint clause about it names, and the resource a refusal
+/// of that call states — `None` where the sentence closes at the action.
+type FamilyRow = (
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    Option<String>,
+);
+
 /// THE RULE'S BOUNDARY, over the families: the decision is the service's, so a family whose
 /// backend words a denial differently states ITS sentence for the same request, and every
 /// family's addressing member is still the modelled constraint refusal for a caller the
@@ -391,25 +402,27 @@ async fn every_family_is_decided_alike_and_worded_its_own_way() {
     let harness = Harness::new();
     let user = harness.given_user();
 
-    // (case, method, uri, the operation, the member the clause names, the resource a refusal
-    // of that family names) — one family per row, across the five this endpoint fronts beside
-    // the two above.
-    let rows: [(&str, &str, &str, &str, &str, String); 5] = [
+    // One family per row ([`FamilyRow`]), across the five this endpoint fronts beside the two
+    // above.
+    let rows: [FamilyRow; 5] = [
         (
             "GetMemory, a memoryId with a leading digit",
             "GET",
             "/memories/1notamemory-abcdefghij/details",
             "GetMemory",
             "memoryId",
-            family_arn("memory", "1notamemory-abcdefghij"),
+            Some(family_arn("memory", "1notamemory-abcdefghij")),
         ),
         (
+            // A gateway-addressed call is one of the calls decided BEFORE the member's
+            // constraint is read, so this identifier names no gateway of the account and the
+            // refusal closes at the action.
             "GetGateway, a gatewayIdentifier carrying upper case",
             "GET",
             "/gateways/BADGATEWAY-abcdefghij/",
             "GetGateway",
             "gatewayIdentifier",
-            family_arn("gateway", "BADGATEWAY-abcdefghij"),
+            None,
         ),
         (
             "GetHarness, a harnessId carrying no minted suffix",
@@ -417,7 +430,7 @@ async fn every_family_is_decided_alike_and_worded_its_own_way() {
             "/harnesses/1notaharness",
             "GetHarness",
             "harnessId",
-            family_arn("harness", "1notaharness"),
+            Some(family_arn("harness", "1notaharness")),
         ),
         (
             "GetPaymentManager, a paymentManagerId carrying upper case",
@@ -425,7 +438,7 @@ async fn every_family_is_decided_alike_and_worded_its_own_way() {
             "/payments/managers/BADMANAGER-abcdefghij",
             "GetPaymentManager",
             "paymentManagerId",
-            family_arn("payment-manager", "BADMANAGER-abcdefghij"),
+            Some(family_arn("payment-manager", "BADMANAGER-abcdefghij")),
         ),
         (
             "GetConfigurationBundle, a bundleId with a leading digit",
@@ -433,13 +446,13 @@ async fn every_family_is_decided_alike_and_worded_its_own_way() {
             "/configuration-bundles/9bundle-abcdefghij",
             "GetConfigurationBundle",
             "bundleId",
-            family_arn("configuration-bundle", "9bundle-abcdefghij"),
+            Some(family_arn("configuration-bundle", "9bundle-abcdefghij")),
         ),
     ];
 
-    // A principal no readable statement allows: each family states its own sentence, and
-    // every one of them names the resource and the rule — only `/runtimes` closes at the
-    // action.
+    // A principal no readable statement allows: each family states its own sentence — the ones
+    // whose backend reads the member's constraint first name the resource and the rule, and the
+    // ones that decide access first close at the action, as `/runtimes` does for every call.
     harness.given_policy(None);
     for (case, method, uri, operation, _, resource) in &rows {
         let answer = harness
@@ -453,7 +466,10 @@ async fn every_family_is_decided_alike_and_worded_its_own_way() {
             answer.code,
             answer.message
         );
-        let expected = not_authorized_on(&user, operation, resource);
+        let expected = match resource {
+            None => not_authorized(&user, operation),
+            Some(resource) => not_authorized_on(&user, operation, resource),
+        };
         assert_eq!(
             answer.message, expected,
             "case {case:?}: expected {expected:?}, got {:?}",

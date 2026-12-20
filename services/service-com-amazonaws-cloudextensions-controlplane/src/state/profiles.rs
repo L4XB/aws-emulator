@@ -116,6 +116,15 @@ impl Profile {
         })
     }
 
+    /// [`Self::entry`], for a caller about to write to the entry.
+    pub fn entry_mut(&mut self, identifier: &str) -> Option<&mut ProfileEntry> {
+        let id = match self.entries.contains_key(identifier) {
+            true => identifier.to_string(),
+            false => self.entry_names.get(identifier)?.clone(),
+        };
+        self.entries.get_mut(&id)
+    }
+
     /// The entries of this profile in entry-id order, starting at `start` (inclusive) when
     /// a page resumes there — the order every `ListProfileEntries` page of this profile
     /// walks.

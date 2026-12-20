@@ -1,22 +1,31 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! How a gateway-response body ENDS on the wire: what, if anything, the `execute-api` data
-//! plane sends after the rendered document.
+//! How a gateway-response body ENDS on the wire: what the `execute-api` data plane sends after
+//! the rendered document.
 //!
 //! THE RULE UNDER TEST, one level above any one api:
 //!
-//! > The body of a refusal is the rendered document and nothing after it — no line terminator
-//! > is appended, whichever gateway RESPONSE TYPE the refusal is answered through and whether
-//! > the body came from that type's own default template or from a `responseTemplates` entry
-//! > the api declared — and an integration's own answer is likewise sent as written. The
-//! > `Content-Length` the answer announces is the body's own byte count, so a client that
-//! > compares the bytes, hashes them or reads the length off the response sees what the
-//! > endpoint sent.
+//! > The body of a refusal the endpoint rendered ITSELF from a gateway RESPONSE TYPE's own
+//! > default template is that document terminated by exactly one LF, whichever type the refusal
+//! > is answered through and whatever status the api answers that type under — while a body a
+//! > `responseTemplates` entry the api declared rendered, and an integration's own answer, are
+//! > sent exactly as written. The `Content-Length` the answer announces is the body's own byte
+//! > count, terminator included, so a client that compares the bytes, hashes them or reads the
+//! > length off the response sees what the endpoint sent.
 //!
 //! Why it matters: a refusal body is a requirement, and a client that compares it byte for
-//! byte, appends to it, or trusts the length it announced cannot normalise a byte the service
-//! never sent away — and the stage's own access log reports that same byte count as
+//! byte, appends to it, or trusts the length it announced cannot put back a byte the service
+//! sent — and the stage's own access log reports that same byte count as
 //! `$context.responseLength`.
+//!
+//! The rows span what the rule generalises over: HOW a refusal of the type a call carrying no
+//! placeable credential or route earns is reached (an `AWS_IAM` method reached with no
+//! credential at all, and a route the deployment holds no method for), the OTHER default
+//! bodies a 403 of the same stage carries (a key-required method reached with no key, a stage
+//! the api does not hold), the answer of a method that is SERVED, and — across three apis
+//! standing the same routes up — what the api declares for that response type: nothing, a
+//! `PutGatewayResponse` carrying a response template of its own, and one carrying a status code
+//! ALONE, which leaves the type's own default body in force under a status the developer chose.
 //!
 //! The rows span what the rule generalises over: HOW a refusal of the type a call carrying no
 //! placeable credential or route earns is reached (an `AWS_IAM` method reached with no
@@ -44,16 +53,20 @@ const STAGE: &str = "term";
 /// is answered through.
 const REFUSED_TYPE: &str = "MISSING_AUTHENTICATION_TOKEN";
 
-/// The document that response type's own default template renders, which is the whole of the
-/// body it is served as. Recorded behaviour of the `execute-api` data plane, which no
-/// Smithy model covers (`smithy_query(query="shape",
+/// The document that response type's own default template renders, which the endpoint serves
+/// terminated by its one LF ([`TERMINATOR`]). Recorded behaviour of the `execute-api` data
+/// plane, which no Smithy model covers (`smithy_query(query="shape",
 /// shape="com.amazonaws.apigateway#GatewayResponseType")` carries the type's values only, and
 /// nothing of any body).
 const REFUSED_DOCUMENT: &str = "{\"message\":\"Missing Authentication Token\"}";
 
+/// What the endpoint sends AFTER a body it rendered from a response type's own default
+/// template: one LF, and nothing else.
+const TERMINATOR: &str = "\n";
+
 /// The document the endpoint answers the OTHER 403s of this suite with — a key-required method
 /// reached with no key (`INVALID_API_KEY`) and a stage the api does not hold (`ACCESS_DENIED`)
-/// — under the same compact rendering and with nothing after it.
+/// — under the same compact rendering and the same terminator.
 const FORBIDDEN_DOCUMENT: &str = "{\"message\":\"Forbidden\"}";
 
 /// The body the served `MOCK` routes answer from their own response template.
@@ -109,13 +122,19 @@ impl Declared {
     /// The status and body the refusals of that type earn under this declaration.
     fn refusal(self) -> (u16, String) {
         match self {
-            Self::Nothing => (DEFAULT_STATUS, REFUSED_DOCUMENT.to_string()),
+            Self::Nothing => (DEFAULT_STATUS, terminated(REFUSED_DOCUMENT)),
             // A developer's own template is rendered and NOTHING is appended to it.
             Self::Template => (TEMPLATED_STATUS, CUSTOM_DOCUMENT.to_string()),
             // A status alone leaves the type's own default body in force.
-            Self::StatusOnly => (STATUS_ONLY_STATUS, REFUSED_DOCUMENT.to_string()),
+            Self::StatusOnly => (STATUS_ONLY_STATUS, terminated(REFUSED_DOCUMENT)),
         }
     }
+}
+
+/// `document` as the endpoint SENDS it where it rendered the body itself: the document and its
+/// one terminator.
+fn terminated(document: &str) -> String {
+    format!("{document}{TERMINATOR}")
 }
 
 /// What a row expects.
@@ -123,9 +142,12 @@ enum Answer {
     /// The refusal of the response type the api customizes, whose status and body its own
     /// declaration decides ([`Declared::refusal`]).
     RefusedType,
-    /// A status and a body of this row's own, which no declaration of that type
-    /// changes.
-    Fixed(u16, &'static str),
+    /// A refusal of a status and DEFAULT document of this row's own, which no declaration of
+    /// that type changes: the endpoint renders it and terminates it.
+    Refused(u16, &'static str),
+    /// The answer of a method that is SERVED, which is the integration's own and reaches the
+    /// caller exactly as it answered.
+    Served(u16, &'static str),
 }
 
 /// One request this suite sends to a deployed stage.
@@ -154,18 +176,18 @@ const ROWS: &[Row] = &[
         case: "a key-required method reached with no key",
         verb: "GET",
         path: "keyed",
-        answer: Answer::Fixed(403, FORBIDDEN_DOCUMENT),
+        answer: Answer::Refused(403, FORBIDDEN_DOCUMENT),
     },
     Row {
         case: "the open method of the same deployment",
         verb: "GET",
         path: "open",
-        answer: Answer::Fixed(200, SERVED_DOCUMENT),
+        answer: Answer::Served(200, SERVED_DOCUMENT),
     },
 ];
 
 #[tokio::test]
-async fn a_default_gateway_response_body_ends_at_the_rendered_document() {
+async fn a_default_gateway_response_body_is_terminated_by_one_line_feed() {
     let gateway = Gateway::new();
     for declared in [Declared::Nothing, Declared::Template, Declared::StatusOnly] {
         let api = deployed_api(&gateway, declared).await;
@@ -173,7 +195,8 @@ async fn a_default_gateway_response_body_ends_at_the_rendered_document() {
             let case = format!("{} under a {} api", row.case, declared.name());
             let (status, expected) = match row.answer {
                 Answer::RefusedType => declared.refusal(),
-                Answer::Fixed(status, body) => (status, body.to_string()),
+                Answer::Refused(status, document) => (status, terminated(document)),
+                Answer::Served(status, body) => (status, body.to_string()),
             };
             let answered = invoke_bytes(
                 &gateway,
@@ -202,7 +225,7 @@ async fn a_default_gateway_response_body_ends_at_the_rendered_document() {
             &format!("a stage the api does not hold, under a {} api", declared.name()),
             &answered,
             403,
-            FORBIDDEN_DOCUMENT,
+            &terminated(FORBIDDEN_DOCUMENT),
         );
     }
 }

@@ -205,10 +205,19 @@ pub fn encryption_key_disabled_message(kms_key_id: &str) -> String {
 /// ([`canonical_encryption_key`]), and a key id or an alias name leaves the Region
 /// unsaid, so it is looked for at the endpoint of the Region the repository lives in.
 fn encryption_key_region<'a>(kms_key_id: &'a str, repository_region: &'a str) -> &'a str {
-    match kms_arn_fields(kms_key_id) {
-        Some([_, _, _, region, _, _]) => region,
-        None => repository_region,
-    }
+    encryption_key_arn_region(kms_key_id).unwrap_or(repository_region)
+}
+
+/// The Region the key identifier `kms_key_id` names ITSELF, for an identifier that names
+/// one, and `None` for one that leaves it unsaid.
+///
+/// Of the four forms KMS documents for `KeyId`, the two ARN forms carry the Region of the
+/// endpoint holding the key and a bare key id or alias name carries none. Read out of the
+/// one parse of a KMS ARN this module has ([`kms_arn_fields`]), so the Region a repository
+/// looks its key up in ([`encryption_key_region`]) and the Region a key is REFUSED for
+/// being in ([`super::encryption_key_use`]) cannot be read differently.
+pub fn encryption_key_arn_region(kms_key_id: &str) -> Option<&str> {
+    kms_arn_fields(kms_key_id).map(|[_, _, _, region, _, _]| region)
 }
 
 /// The refusal a call on `repository`'s CONTENTS answers while the KMS key that

@@ -64,10 +64,41 @@ fn text(body: &Value, member: &str) -> String {
 }
 
 /// Create a trail over the wire and hand back the ARN the service minted for it.
+///
+/// A MULTI-Region trail, so the rows that read it from another Region address the shadow
+/// copy such a trail has there; a single-Region trail is no part of another Region's
+/// CloudTrail (`tests/all/trail_region_isolation.rs`).
 async fn create_trail(emulator: &Emulator, name: &str) -> String {
-    let request = json!({"Name": name, "S3BucketName": format!("bucket-for-{name}")});
+    let request = json!({
+        "Name": name,
+        "S3BucketName": format!("bucket-for-{name}"),
+        "IsMultiRegionTrail": true,
+    });
     let reply = emulator.call("CreateTrail", &request).await;
     text(reply.expect_ok(&format!("CreateTrail {name}")), "TrailARN")
+}
+
+/// Configure the trail `name` to log DATA events, which "the trail must log read or write
+/// data events" (model doc for `PutInsightSelectors`) makes a prerequisite of Insights on
+/// that category.
+async fn log_data_events(emulator: &Emulator, name: &str) {
+    let request = json!({
+        "TrailName": name,
+        "AdvancedEventSelectors": [
+            {
+                "Name": "management events",
+                "FieldSelectors": [{"Field": "eventCategory", "Equals": [DEFAULT_CATEGORY]}],
+            },
+            {
+                "Name": "data events",
+                "FieldSelectors": [{"Field": "eventCategory", "Equals": [DATA_CATEGORY]}],
+            },
+        ],
+    });
+    emulator
+        .call("PutEventSelectors", &request)
+        .await
+        .expect_ok(&format!("PutEventSelectors logging data events on {name}"));
 }
 
 /// Create an event data store over the wire that collects `category`, and hand back
@@ -184,6 +215,14 @@ async fn a_trail_statement_is_reported_from_state_through_either_identifier_form
     for (index, (case, types, categories, expected_categories)) in rows.into_iter().enumerate() {
         let name = format!("insights-trail-{index}");
         let arn = create_trail(&emulator, &name).await;
+        // Insights on data events need a trail that logs data events, so a row naming
+        // that category configures the selectors it needs first.
+        if categories
+            .as_deref()
+            .is_some_and(|named| named.contains(&DATA_CATEGORY))
+        {
+            log_data_events(&emulator, &name).await;
+        }
         emulator
             .call(
                 "PutInsightSelectors",
@@ -197,8 +236,9 @@ async fn a_trail_statement_is_reported_from_state_through_either_identifier_form
 
         let expected = reported(&types, &expected_categories);
         // A bare name names the trail in the Region the call was made in; an ARN
-        // names the Region it carries, and the read — unlike the write — carries no
-        // home-Region rule, so the same ARN answers from another Region too.
+        // names the Region it carries, and a multi-Region trail's shadow copy answers
+        // from every other Region too — the read, unlike the write, carries no
+        // home-Region rule.
         for (form, region, identifier) in [
             ("by bare name", HOME_REGION, name.clone()),
             ("by ARN", HOME_REGION, arn.clone()),

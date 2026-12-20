@@ -365,7 +365,7 @@ struct MintedVolume {
     /// The Region the create was signed for: where the volume lives, and so where its key is
     /// asked about.
     region: String,
-    /// Customer key to check after acceptance, including an inherited regional override.
+    /// Requested key, inherited snapshot key or regional selection for a new disk.
     kms_key_id: Option<String>,
     /// The instant the create was accepted at, which the states this call reports are read as
     /// of.
@@ -651,16 +651,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateVolume<Eng>
             _ => input.kms_key_id.clone(),
         };
 
-        // The caller-chosen bytes this create would retain for the process's lifetime:
-        // the tags, the KMS key identifier and the client token the token map keeps,
-        // counted by the ONE definition of that charge. A COUNT ceiling admits gigabytes
-        // on its own, because each record holds strings the caller chose the length of,
-        // so both are asked below.
-        let payload_bytes = volume_payload_bytes(
-            &tag_list(&tags),
-            effective_key.as_deref(),
-            input.client_token.as_deref(),
-        );
+        // The snapshot the EBS DIRECT APIs hold under this id, if they hold one: read BEFORE
+        // this store's guard is taken, because reading it reaches ANOTHER service's store —
+        // no lock of this store is held while another service's is taken, which is the one
+        // lock order this crate keeps.
+        let direct_api_snapshot = input.snapshot_id.as_deref().and_then(|snapshot_id| {
+            crate::state::direct_api_snapshot(
+                &*self.engine,
+                snapshot_id,
+                ::std::time::SystemTime::now(),
+            )
+        });
 
         let mut store = state.lock();
         if let Some((enabled, selected)) = regional {
@@ -675,11 +676,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateVolume<Eng>
         // "The snapshot from which to create the volume" (`CreateVolumeRequest$SnapshotId`):
         // the id is resolved against the snapshots this ACCOUNT holds — the ones this store
         // keeps and the ones the EBS direct APIs keep, which are snapshots of the same
-        // account ([`crate::state::direct_api_snapshot`]) — and a value that resolves to
-        // none is refused with this operation's own classification
+        // account ([`crate::state::direct_api_snapshot`], read above) — and a value that
+        // resolves to none is refused with this operation's own classification
         // ([`crate::state::volume_source_snapshot_unresolvable`]) rather than restored from
-        // nothing. The snapshot's own size and encryption state are what the volume restores,
-        // so both are read here, under the guard the write below takes.
+        // nothing. The snapshot's own size, encryption state and encryption KEY are what the
+        // volume restores, so all three are read here, under the guard the write below takes.
         let source_snapshot = match input.snapshot_id.as_deref() {
             None => None,
             Some(snapshot_id) => {
@@ -687,16 +688,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateVolume<Eng>
                     Some(record) if record.region != region => {
                         return Err(volume_source_snapshot_unresolvable(snapshot_id));
                     }
-                    record => record.map(|r| (r.view.volume_size, r.view.encrypted)),
+                    record => record.map(|r| (r.view.volume_size, r.view.encrypted, r.view.kms_key_id.clone())),
                 };
                 let resolved = match held_here {
                     Some(facts) => Some(facts),
-                    None => crate::state::direct_api_snapshot(
-                        &*self.engine,
-                        snapshot_id,
-                        ::std::time::SystemTime::now(),
-                    )
-                    .map(|snapshot| (snapshot.volume_size, snapshot.encrypted)),
+                    None => direct_api_snapshot.map(|snapshot| {
+                        (snapshot.volume_size, snapshot.encrypted, snapshot.kms_key_id)
+                    }),
                 };
                 Some(
                     resolved
@@ -704,7 +702,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateVolume<Eng>
                 )
             }
         };
-        let snapshot_size = source_snapshot.and_then(|(volume_size, _)| volume_size);
+        let snapshot_size = source_snapshot
+            .as_ref()
+            .and_then(|(volume_size, _, _)| *volume_size);
 
         // "You must specify either a snapshot ID or a volume size. If you specify a snapshot,
         // the default is the snapshot size, and you can specify a volume size that is equal
@@ -757,9 +757,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateVolume<Eng>
         // the write.
         let encrypted = input.encrypted.unwrap_or(false)
             || crate::state::restored_device_is_encrypted(
-                source_snapshot.and_then(|(_, encrypted)| encrypted),
+                source_snapshot.as_ref().and_then(|(_, encrypted, _)| *encrypted),
             )
             || store.ebs_encryption_by_default(&region);
+
+        // The CMK the volume is protected by: "the identifier of the KMS key to use for
+        // Amazon EBS encryption" the request named, and otherwise — for a volume restored
+        // from an ENCRYPTED snapshot — the key that snapshot is encrypted under, because
+        // "volumes that are created from encrypted snapshots are also automatically
+        // encrypted" and the key such a volume is encrypted under is the snapshot's unless
+        // the request names another one. `Volume$KmsKeyId` is "the ARN of the KMS key that
+        // was used to protect the volume encryption key for the volume", so the reference is
+        // carried through as the snapshot holds it, which is how `crate::ops::copy_volumes`
+        // and `crate::ops::copy_snapshot` carry their own source's key. A volume that is not
+        // encrypted at all has no key. For new disks the effective key already accounts
+        // for the regional selection and any explicit override.
+        let kms_key_id = effective_key.clone().or_else(|| {
+            source_snapshot
+                .as_ref()
+                .and_then(|(_, _, kms_key_id)| kms_key_id.clone())
+                .filter(|_| encrypted)
+        });
+
+        // The caller-chosen bytes this create would retain for the process's lifetime:
+        // the tags, the KMS key identifier the record keeps and the client token the token
+        // map keeps, counted by the ONE definition of that charge. A COUNT ceiling admits
+        // gigabytes on its own, because each record holds strings the caller chose the
+        // length of, so both are asked below.
+        let payload_bytes = volume_payload_bytes(
+            &tag_list(&tags),
+            kms_key_id.as_deref(),
+            input.client_token.as_deref(),
+        );
 
         // Idempotency: "Unique, case-sensitive identifier that you provide to ensure the
         // idempotency of the request" (`CreateVolumeRequest$ClientToken`) — one token
@@ -795,7 +824,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateVolume<Eng>
                 ),
                 trim_on_attach: Some(trim_on_attach.clone()),
                 encrypted: Some(encrypted),
-                kms_key_id: input.kms_key_id.clone(),
+                // An inherited regional selection is absent from both client requests.
+                kms_key_id: if input.snapshot_id.is_none() {
+                    input.kms_key_id.clone()
+                } else {
+                    kms_key_id.clone()
+                },
                 tags: tags
                     .iter()
                     .map(|(key, value)| (key.clone(), value.clone()))
@@ -862,7 +896,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateVolume<Eng>
                 iops,
                 throughput,
                 encrypted: Some(encrypted),
-                kms_key_id: effective_key.clone(),
+                kms_key_id: kms_key_id.clone(),
                 // "The snapshot from which the volume was created, if applicable"
                 // (`Volume$SnapshotId`): the snapshot resolved above, which this volume
                 // really restores.
@@ -890,7 +924,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateVolume<Eng>
             region,
             // The regional customer key is subject to the same per-volume check as an
             // explicit one. The service-managed alias was resolved before taking the lock.
-            kms_key_id: if managed { None } else { effective_key },
+            kms_key_id: if managed { None } else { kms_key_id },
             accepted_at: now,
         }))
     }

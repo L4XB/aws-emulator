@@ -2169,6 +2169,9 @@ fn resolve_indexes(
                 // read, which is the backfill its description reports until those items
                 // have been processed ([`crate::state::IndexBackfill`]).
                 backfill,
+                // An index added now has only just come into being, so its credit is what
+                // has accrued since ([`crate::state::CapacityBudget::accrued_since`]).
+                read_budget: crate::state::CapacityBudget::accrued_since(now),
             });
         }
         if let Some(delete) = &update.delete {
@@ -2241,7 +2244,12 @@ fn resolve_indexes(
                     return Err(crate::state::RequestError::Validation(
                         crate::state::throughput_unchanged_message(
                             &format!("the index {}", change.index_name),
-                            "the index",
+                            // Every `provisioned for …` clause names the resource whose
+                            // capacity would not change, so the index is named by the name
+                            // the table declared it under: a table carries several, and a
+                            // clause that drops the name cannot say which of them the
+                            // request re-stated.
+                            &format!("index {}", change.index_name),
                             current,
                             requested,
                         ),

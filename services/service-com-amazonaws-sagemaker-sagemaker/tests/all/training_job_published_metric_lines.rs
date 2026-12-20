@@ -51,7 +51,7 @@ const PUBLISHED_SEQUENCE: &[&str] = &[
     "test:multiclass_accuracy",
     "validation:absolute_loss",
     "train:binary_f_beta",
-    "validation:macro_f_beta",
+    "test:recall",
     "validation:macro_recall",
     "test:macro_f_beta",
     "test:objective_loss",
@@ -64,11 +64,12 @@ const PUBLISHED_SEQUENCE: &[&str] = &[
     "validation:binary_classification_accuracy",
     "train:absolute_loss",
     "test:binary_classification_accuracy",
-    "validation:mse",
+    "validation:multiclass_log_loss",
     "train:throughput",
-    "test:mae",
+    "validation:macro_f_beta",
     "test:macro_precision",
-    "test:binary_balanced_accuracy",
+    "validation:mse",
+    "test:roc_auc_score",
 ];
 
 /// The `AlgorithmSpecification.MetricDefinitions` a job launched on `image` is reported with.
@@ -135,6 +136,116 @@ async fn a_job_on_a_published_image_reports_the_algorithms_own_sequence() {
     }
 }
 
+/// One published entry under test: the metric the catalog names, a line that algorithm's
+/// container writes, and the value the entry's expression must read out of it — `None` where the
+/// line belongs to another metric, so the entry must read nothing from it.
+struct LineRow {
+    case: &'static str,
+    metric: &'static str,
+    line: &'static str,
+    captured: Option<&'static str>,
+}
+
+/// RULE: every entry of the published catalog reads the metric it NAMES out of the line that
+/// algorithm's container writes that metric on — the channel measured, the token the metric is
+/// logged as and the kind of value behind it — so a line is read by the entry whose metric it
+/// carries and by no other.
+#[tokio::test]
+async fn every_published_entry_reads_the_line_its_own_metric_is_logged_on() {
+    let emulator = Emulator::new();
+    let image = format!(
+        "{}:1",
+        image_path("811284229777", "us-east-1", "linear-learner")
+    );
+    let reported = published_set(&emulator, "published-lines", &image).await;
+    let expression_of = |metric: &str| -> ::regex::Regex {
+        let entry = reported
+            .iter()
+            .find(|entry| entry.get("Name").and_then(Value::as_str) == Some(metric))
+            .unwrap_or_else(|| panic!("expected the published metric {metric:?} in {reported:?}"));
+        let regex = entry
+            .get("Regex")
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| panic!("MetricDefinition.Regex is required, got {entry}"));
+        ::regex::Regex::new(regex)
+            .unwrap_or_else(|error| panic!("{regex:?} is no expression: {error}"))
+    };
+
+    // Rows differ along what the rule generalises over: the channel the measurement was taken on,
+    // the kind of value its line carries (a score, a loss, neither — which that container writes
+    // as its own `None`), whether the logged token carries a value the run configured into it (an
+    // F-score's beta), the line the metric is written on (a quality line, the container's own
+    // throughput line), and whether the line belongs to the metric at all.
+    let rows = [
+        LineRow {
+            case: "a score measured on the channel held out of the fit and the validation",
+            metric: "test:recall",
+            line: "#quality_metric: host=algo-1, test recall <score>=0.8125",
+            captured: Some("0.8125"),
+        },
+        LineRow {
+            case: "the ranking score of a fitted model on that same channel",
+            metric: "test:roc_auc_score",
+            line: "#quality_metric: host=algo-2, test roc_auc_score <score>=0.97",
+            captured: Some("0.97"),
+        },
+        LineRow {
+            case: "a log loss, whose line carries neither a loss nor a score",
+            metric: "validation:multiclass_log_loss",
+            line: "#quality_metric: host=algo-1, validation multiclass_logloss <None>=1.0986",
+            captured: Some("1.0986"),
+        },
+        LineRow {
+            case: "an F-score, logged with the beta it was computed for",
+            metric: "validation:macro_f_beta",
+            line: "#quality_metric: host=algo-1, validation macro_f_0.5 <score>=0.42",
+            captured: Some("0.42"),
+        },
+        LineRow {
+            case: "a loss measured on the channel held out while the model is fitted",
+            metric: "validation:mse",
+            line: "#quality_metric: host=algo-1, validation mse <loss>=1.5e-2",
+            captured: Some("1.5e-2"),
+        },
+        LineRow {
+            case: "how many records a second the fit consumed, on the throughput line",
+            metric: "train:throughput",
+            line: "#throughput_metric: host=algo-1, train throughput=25000.0 records/second",
+            captured: Some("25000.0"),
+        },
+        LineRow {
+            case: "another channel's line against this metric's expression",
+            metric: "test:recall",
+            line: "#quality_metric: host=algo-1, validation recall <score>=0.5",
+            captured: None,
+        },
+        LineRow {
+            case: "another metric's line against a log loss's expression",
+            metric: "validation:multiclass_log_loss",
+            line: "#quality_metric: host=algo-1, validation binary_logloss <None>=0.3",
+            captured: None,
+        },
+    ];
+
+    for row in rows {
+        let LineRow {
+            case,
+            metric,
+            line,
+            captured: expected,
+        } = row;
+        let captured = expression_of(metric)
+            .captures(line)
+            .and_then(|captured| captured.get(1))
+            .map(|value| value.as_str().to_string());
+        assert_eq!(
+            captured.as_deref(),
+            expected,
+            "case {case:?}: {metric:?} must read {expected:?} out of {line:?}, got {captured:?}"
+        );
+    }
+}
+
 /// RULE: a metric the container writes on a line of its OWN — how many records a second the fit
 /// consumed of a channel, which it writes on a throughput line — is read off that line, and that
 /// expression reads no quality line.
@@ -161,22 +272,22 @@ async fn the_throughput_of_a_channel_is_read_off_the_containers_throughput_line(
     let rows: [(&str, &str, Option<&str>); 4] = [
         (
             "a decimal rate",
-            "#throughput_metric: host=algo-1, train throughput <records/second>=25000.0",
+            "#throughput_metric: host=algo-1, train throughput=25000.0 records/second",
             Some("25000.0"),
         ),
         (
             "an exponent form on another host",
-            "#throughput_metric: host=algo-2, train throughput <records/second>=2.5e4",
+            "#throughput_metric: host=algo-2, train throughput=2.5e4 records/second",
             Some("2.5e4"),
         ),
         (
             "the throughput of another channel",
-            "#throughput_metric: host=algo-1, validation throughput <records/second>=100.0",
+            "#throughput_metric: host=algo-1, validation throughput=100.0 records/second",
             None,
         ),
         (
             "a quality line",
-            "#quality_metric: host=algo-1, train throughput <records/second>=100.0",
+            "#quality_metric: host=algo-1, train throughput=100.0 records/second",
             None,
         ),
     ];

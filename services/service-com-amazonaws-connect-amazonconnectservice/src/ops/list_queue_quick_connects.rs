@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListQueueQuickConnects
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListQueueQuickConnects`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListQueueQuickConnects::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Listing the quick connects associated with ONE queue: the associations are the
+//! identifiers the queue record holds, and the summaries reported for them are projected
+//! off the instance's own quick-connect records
+//! ([`crate::state::InstanceRecord::associated_quick_connects`]), so an identifier no
+//! record of the instance answers to is reported by nothing. The page is cut in ascending
+//! identifier order, and the two `LastModified*` members report the addressed resource —
+//! the queue.
 //!
 //! ## Shape of an operation
 //!
@@ -157,18 +156,94 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListQueueQuickConnects` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListQueueQuickConnectsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListQueueQuickConnects"))
+        let _ = ctx;
+        // Both path labels are checked BEFORE any state is resolved: a label the service
+        // could never have minted is a client-input fault, so it is answered as one
+        // (`InvalidParameterException`, HTTP 400) whatever the store happens to hold, and
+        // the refusal names which parameter was wrong.
+        if !crate::state::is_resource_id(&input.instance_id) {
+            return Err(invalid_parameter("InstanceId"));
+        }
+        if !crate::state::is_resource_id(&input.queue_id) {
+            return Err(invalid_parameter("QueueId"));
+        }
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListQueueQuickConnectsErrorModeled::InternalServiceException(InternalServiceException {
+                message: Some("the Amazon Connect store is unavailable".to_string()),
+            })
+        })?;
+
+        // A cursor this service never issued names no position in the scan, so the page is
+        // refused as the parameter this operation cannot act on rather than read as a restart
+        // from the beginning of the collection.
+        let cursor = match input.next_token.as_deref() {
+            Some(token) => {
+                Some(crate::state::decode_page_token(token).ok_or_else(invalid_next_token)?)
+            }
+            None => None,
+        };
+
+        let store = state.lock();
+        // The instance is resolved on its own first and then the queue inside it, so a request
+        // naming a resource this account does not hold is refused rather than answered with an
+        // empty page. Connect states ONE not-found sentence for every resource
+        // (`crate::state::resource_not_found`), quoting nothing the request carried.
+        let instance = store
+            .instances
+            .get(&input.instance_id)
+            .ok_or_else(resource_not_found)?;
+        let queue = instance
+            .queues
+            .get(&input.queue_id)
+            .ok_or_else(resource_not_found)?;
+
+        // The association is the identifier the queue holds; the quick connect itself is the
+        // INSTANCE's record, so every summary is projected off that record rather than built
+        // from the identifier.
+        let entries = instance.associated_quick_connects(&queue.quick_connect_ids);
+        // The resource this listing addresses is the queue, so the members reporting when and
+        // where "this resource" was last modified are the queue's own.
+        let last_modified_time = crate::state::to_date_time(queue.last_modified_time);
+        let last_modified_region = queue.last_modified_region.clone();
+        drop(store);
+
+        let (quick_connect_summary_list, next_token) = crate::state::paginate(
+            entries,
+            cursor.as_deref(),
+            input.max_results,
+            crate::state::LIST_QUEUE_QUICK_CONNECTS_DEFAULT_PAGE_SIZE,
+        );
+
+        Ok(ListQueueQuickConnectsOutput {
+            quick_connect_summary_list: Some(quick_connect_summary_list),
+            next_token,
+            last_modified_time: Some(last_modified_time),
+            last_modified_region: Some(last_modified_region),
+        })
     }
+}
+
+/// The modelled `InvalidParameterException` (HTTP 400) a label this operation cannot accept is
+/// refused with, naming the member ([`crate::state::invalid_parameter`]).
+fn invalid_parameter(member: &str) -> ListQueueQuickConnectsError {
+    ListQueueQuickConnectsErrorModeled::InvalidParameterException(crate::state::invalid_parameter(
+        member,
+    ))
+    .into()
+}
+
+/// The same modelled refusal for a page cursor that names no position in this scan, in the one
+/// sentence every paginated operation of this service states for one
+/// ([`crate::state::invalid_next_token`]).
+fn invalid_next_token() -> ListQueueQuickConnectsError {
+    ListQueueQuickConnectsErrorModeled::InvalidParameterException(crate::state::invalid_next_token())
+        .into()
+}
+
+/// This service's one not-found sentence (HTTP 404), stated for the instance and for the queue
+/// inside it alike ([`crate::state::resource_not_found`]).
+fn resource_not_found() -> ListQueueQuickConnectsError {
+    ListQueueQuickConnectsErrorModeled::ResourceNotFoundException(crate::state::resource_not_found())
+        .into()
 }

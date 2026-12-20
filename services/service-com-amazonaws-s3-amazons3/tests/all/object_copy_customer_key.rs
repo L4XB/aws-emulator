@@ -461,7 +461,7 @@ async fn the_destination_key_members_of_a_copy_are_judged_as_a_writes_own_are() 
                 (KEY_HEADER, key.clone()),
                 (KEY_MD5_HEADER, digest.clone()),
             ],
-            "InvalidArgument",
+            "InvalidEncryptionAlgorithmError",
         ),
         (
             "the algorithm with no key beside it",
@@ -492,7 +492,7 @@ async fn the_destination_key_members_of_a_copy_are_judged_as_a_writes_own_are() 
                 (KEY_HEADER, key.clone()),
                 (KEY_MD5_HEADER, key_digest(&customer_key(29))),
             ],
-            "InvalidDigest",
+            "InvalidArgument",
         ),
         (
             "a customer key beside a request for an S3-managed algorithm",

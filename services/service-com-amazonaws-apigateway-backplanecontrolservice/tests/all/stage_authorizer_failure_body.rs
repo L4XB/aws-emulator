@@ -9,8 +9,9 @@
 //! `messageString` is the QUOTED value of `$context.error.message` — so a refusal class the
 //! gateway sets no error message for renders the quoted value of nothing, which is JSON
 //! `null`. A call whose `CUSTOM` authorizer produced no decision is such a class, whatever
-//! left it undecided: its body is exactly `{"message":null}`, with the `null` a JSON literal
-//! rather than a quoted sentence. A refusal class that DOES set a message keeps its own
+//! left it undecided: its body is exactly `{"message":null}` terminated by one LF, with the
+//! `null` a JSON literal rather than a quoted sentence. A refusal class that DOES set a message
+//! keeps its own
 //! sentence, so the same api answers an integration it cannot perform
 //! `{"message": "Internal server error"}` and a token the authorizer refused its own `403`
 //! sentence. The CLASS the refusal names in `x-amzn-errortype` splits the same way: a call no
@@ -73,8 +74,8 @@ const ALLOWED: &str = "allowed";
 
 /// The body a call no authorizer decided is answered with: the response type's own default
 /// template rendered with no message set, so the `message` member is the JSON literal `null`,
-/// with nothing after the rendered document.
-const NO_DECISION: (u16, &str) = (500, r#"{"message":null}"#);
+/// terminated by the one LF the endpoint ends a body it rendered itself with.
+const NO_DECISION: (u16, &str) = (500, "{\"message\":null}\n");
 
 /// The status and body a method whose INTEGRATION cannot be performed earns — a class the
 /// gateway DOES set a message for, which is what makes the row above a distinction a client
@@ -83,7 +84,7 @@ const UNSERVABLE_INTEGRATION: (u16, &str) = (500, r#"{"message": "Internal serve
 
 /// The status and body a call that authenticated nobody earns: the sentence API Gateway words
 /// the refusal a `TOKEN` authorizer raises `Unauthorized` for.
-const UNAUTHORIZED: (u16, &str) = (401, r#"{"message":"Unauthorized"}"#);
+const UNAUTHORIZED: (u16, &str) = (401, "{\"message\":\"Unauthorized\"}\n");
 
 /// The sentence a call the returned policy explicitly DENIES is refused with, and its status:
 /// the clause names the identity-based class of the document the deny was stated in.

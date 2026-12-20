@@ -32,9 +32,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use service_com_amazonaws_codepipeline_codepipeline_20150709::service::management_events::EVENT_SOURCE;
-use service_common::management_events::{
-    ManagementEvent, ManagementEventLog, HIDDEN_SENSITIVE_VALUE,
-};
+use service_common::management_events::HIDDEN_SENSITIVE_VALUE;
 
 use crate::execution_engine::{artifact_bucket, creation_run, source_stage, Emulator, WAIT};
 use crate::pipeline_lifecycle::ROLE_ARN;
@@ -65,21 +63,15 @@ const CLIENT_TOKEN: &str = "n0t-in-the-trail-client";
 const JOB_NONCE: &str = "n0t-in-the-trail-nonce";
 
 /// Every record in the shared log, oldest first, as the CloudTrail event document a lookup
-/// reports.
+/// reports — the shared harness's reader, which this suite's two Emulators' engines are both
+/// read through ([`crate::pipeline_lifecycle::recorded_events`]).
 fn records(emulator: &Emulator) -> Vec<Value> {
-    let log = emulator.engine().state::<ManagementEventLog>();
-    let held = log.lock();
-    held.iter()
-        .map(ManagementEvent::to_cloudtrail_event_json)
-        .collect()
+    crate::pipeline_lifecycle::recorded_events(emulator.engine())
 }
 
 /// The records of the calls to `event_name`, oldest first.
 fn records_of(emulator: &Emulator, event_name: &str) -> Vec<Value> {
-    records(emulator)
-        .into_iter()
-        .filter(|event| event.get("eventName") == Some(&json!(event_name)))
-        .collect()
+    crate::pipeline_lifecycle::recorded_events_of(emulator.engine(), event_name)
 }
 
 /// One row of the served-call table: the call it makes, what the caller sees and what the

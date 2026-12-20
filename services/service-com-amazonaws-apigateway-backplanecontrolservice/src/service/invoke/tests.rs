@@ -402,10 +402,11 @@ fn a_substituted_gateway_context_value_is_never_scanned_for_another_reference() 
     }
 }
 
-/// RULE: the default body of a gateway response is the rendered document and nothing after it
-/// — no line terminator, for any response type — so a client that compares, hashes or reads
-/// `Content-Length` off a refusal sees exactly the document the endpoint rendered, whichever
-/// of the two serializations it carries.
+/// RULE: the body a response type's OWN DEFAULT TEMPLATE renders is that document terminated
+/// by exactly one LF, while the envelopes the service serializes itself and the refusal it
+/// states as text end at the document — so a client that compares, hashes or reads
+/// `Content-Length` off a refusal sees exactly the bytes the endpoint rendered for the
+/// serialization it carries.
 ///
 /// Rows span every dimension the rule generalises over: the compact rendering of a response
 /// type's own default template and the envelope the service serializes itself
@@ -414,91 +415,111 @@ fn a_substituted_gateway_context_value_is_never_scanned_for_another_reference() 
 /// whose text is read off the request, and the one refusal the endpoint states with a text
 /// media type, whose body is the sentence itself.
 #[test]
-fn a_default_gateway_response_body_is_the_rendered_document_and_nothing_after_it() {
-    /// One row: what the refusal is, the refusal itself, and the bytes it owes.
+fn a_default_gateway_response_body_carries_the_terminator_of_its_serialization() {
+    /// One row: what the refusal is, the refusal itself, the document it renders and whether
+    /// that document is TERMINATED by its one LF.
     struct Body {
         case: &'static str,
         refusal: GatewayRefusal,
-        expected: String,
+        document: String,
+        /// `true` for a body the response type's own default template renders, which the
+        /// endpoint terminates; `false` for the envelopes the service serializes itself and
+        /// for the refusal it states as text, which end at the document.
+        terminated: bool,
     }
     let cases = vec![
         Body {
             case: "an api, stage or endpoint that serves nothing",
             refusal: FORBIDDEN,
-            expected: r#"{"message":"Forbidden"}"#.to_string(),
+            document: r#"{"message":"Forbidden"}"#.to_string(),
+            terminated: true,
         },
         Body {
             case: "a route the deployment holds no method for",
             refusal: MISSING_AUTHENTICATION_TOKEN,
-            expected: r#"{"message":"Missing Authentication Token"}"#.to_string(),
+            document: r#"{"message":"Missing Authentication Token"}"#.to_string(),
+            terminated: true,
         },
         Body {
             case: "a key-required method reached with no key",
             refusal: INVALID_API_KEY,
-            expected: r#"{"message":"Forbidden"}"#.to_string(),
+            document: r#"{"message":"Forbidden"}"#.to_string(),
+            terminated: true,
         },
         Body {
             case: "a call that authenticated nobody",
             refusal: UNAUTHORIZED,
-            expected: r#"{"message":"Unauthorized"}"#.to_string(),
+            document: r#"{"message":"Unauthorized"}"#.to_string(),
+            terminated: true,
         },
         Body {
             case: "an identity token whose own expiry has passed",
             refusal: EXPIRED_IDENTITY_TOKEN,
-            expected: r#"{"message":"The incoming token has expired"}"#.to_string(),
+            document: r#"{"message":"The incoming token has expired"}"#.to_string(),
+            terminated: true,
         },
         Body {
             case: "a request the usage plan's rate admits no more of",
             refusal: THROTTLED,
-            expected: r#"{"message":"Too Many Requests"}"#.to_string(),
+            document: r#"{"message":"Too Many Requests"}"#.to_string(),
+            terminated: true,
         },
         Body {
             case: "a request the usage plan's quota admits no more of",
             refusal: QUOTA_EXCEEDED,
-            expected: r#"{"message":"Limit Exceeded"}"#.to_string(),
+            document: r#"{"message":"Limit Exceeded"}"#.to_string(),
+            terminated: true,
         },
         Body {
             // One of the three classes the service serializes ITSELF, whose envelope carries
-            // a SPACE after the member separator.
+            // a SPACE after the member separator and ends at the document.
             case: "a content type the integration maps nothing for",
             refusal: UNSUPPORTED_MEDIA_TYPE,
-            expected: r#"{"message": "Unsupported Media Type"}"#.to_string(),
+            document: r#"{"message": "Unsupported Media Type"}"#.to_string(),
+            terminated: false,
         },
         Body {
             case: "a request the stage's web ACL blocked",
             refusal: WAF_FILTERED,
-            expected: r#"{"message":"Forbidden"}"#.to_string(),
+            document: r#"{"message":"Forbidden"}"#.to_string(),
+            terminated: true,
         },
         Body {
             case: "an authorizer whose decision could not be obtained",
             refusal: AUTHORIZER_CONFIGURATION_ERROR,
-            expected: r#"{"message":null}"#.to_string(),
+            document: r#"{"message":null}"#.to_string(),
+            terminated: true,
         },
         Body {
             case: "an authorizer that ran and decided nothing",
             refusal: AUTHORIZER_FAILURE,
-            expected: r#"{"message":null}"#.to_string(),
+            document: r#"{"message":null}"#.to_string(),
+            terminated: true,
         },
         Body {
             case: "a call the api's own resource policy denied",
             refusal: access_denied("User is not authorized to access this resource".to_string()),
-            expected: r#"{"Message":"User is not authorized to access this resource"}"#
+            document: r#"{"Message":"User is not authorized to access this resource"}"#
                 .to_string(),
+            terminated: true,
         },
         Body {
             case: "a call the api's configuration cannot serve",
             refusal: API_CONFIGURATION_ERROR,
-            expected: r#"{"message": "Internal server error"}"#.to_string(),
+            document: r#"{"message": "Internal server error"}"#.to_string(),
+            terminated: false,
         },
         Body {
             case: "an integration that did not answer in time",
             refusal: INTEGRATION_TIMEOUT,
-            expected: r#"{"message": "Endpoint request timed out"}"#.to_string(),
+            document: r#"{"message": "Endpoint request timed out"}"#.to_string(),
+            terminated: false,
         },
         Body {
             case: "a payload the method's model does not admit",
             refusal: bad_request_body("object has missing required properties".to_string()),
-            expected: r#"{"message": "Invalid request body"}"#.to_string(),
+            document: r#"{"message": "Invalid request body"}"#.to_string(),
+            terminated: false,
         },
         Body {
             case: "a request missing the parameters the method requires",
@@ -506,17 +527,19 @@ fn a_default_gateway_response_body_is_the_rendered_document_and_nothing_after_it
                 "X-Required".to_string(),
                 "tenant".to_string(),
             ]),
-            expected: r#"{"message": "Missing required request parameters: [X-Required, tenant]"}"#
+            document: r#"{"message": "Missing required request parameters: [X-Required, tenant]"}"#
                 .to_string(),
+            terminated: false,
         },
         Body {
             // The one refusal the endpoint states with a text media type: its body is the
-            // sentence itself, which the rule bounds the same way.
+            // sentence itself, which ends at the sentence.
             case: "a payload over the endpoint's own size limit",
             refusal: request_too_large(MAX_REQUEST_PAYLOAD_BYTES),
-            expected: ::service_common::front_door::content_length_exceeded_message(
+            document: ::service_common::front_door::content_length_exceeded_message(
                 MAX_REQUEST_PAYLOAD_BYTES,
             ),
+            terminated: false,
         },
     ];
     for row in &cases {
@@ -524,17 +547,21 @@ fn a_default_gateway_response_body_is_the_rendered_document_and_nothing_after_it
         let text = String::from_utf8(body.clone()).unwrap_or_else(|_| {
             panic!("case {:?}: the body must be UTF-8, got {body:?}", row.case)
         });
+        let expected = match row.terminated {
+            true => format!("{}{GATEWAY_RESPONSE_BODY_TERMINATOR}", row.document),
+            false => row.document.clone(),
+        };
         assert_eq!(
-            text, row.expected,
-            "case {:?}: expected {:?}, got {text:?}",
-            row.case, row.expected
+            text, expected,
+            "case {:?}: expected {expected:?}, got {text:?}",
+            row.case
         );
-        // Nothing follows the document: a newline, a space or a carriage return would be
-        // whitespace this endpoint never sends.
+        // What follows the document is the row's own ending and no more: a second LF, a space
+        // or a carriage return would be whitespace this endpoint never sends.
         assert_eq!(
             &text[text.trim_end().len()..],
-            "",
-            "case {:?}: expected nothing after the document, got {text:?}",
+            &expected[row.document.trim_end().len()..],
+            "case {:?}: expected the body to end as {expected:?} does, got {text:?}",
             row.case
         );
     }
@@ -555,14 +582,15 @@ fn an_authorizer_refusal_carries_its_own_response_types_default_body() {
     /// outcome that evaluation reached.
     const EVALUATED_DENY: &str = "User is not authorized to access this resource with an \
                                   explicit deny in an identity-based policy";
-    /// One row: what was refused, the refusal itself, and the response type, status and body
-    /// it owes.
+    /// One row: what was refused, the refusal itself, and the response type, status and
+    /// document it owes. Every row is a body the response type's own default template renders,
+    /// so each is served as its document terminated by one LF.
     struct Refused {
         case: &'static str,
         refusal: GatewayRefusal,
         response_type: &'static str,
         status: &'static str,
-        expected: String,
+        document: String,
     }
     let cases = vec![
         Refused {
@@ -570,14 +598,14 @@ fn an_authorizer_refusal_carries_its_own_response_types_default_body() {
             refusal: cognito_refusal(cognito_user_pools::Refusal::Unauthorized),
             response_type: "UNAUTHORIZED",
             status: "401",
-            expected: r#"{"message":"Unauthorized"}"#.to_string(),
+            document: r#"{"message":"Unauthorized"}"#.to_string(),
         },
         Refused {
             case: "a trusted pool's token whose own expiry has passed",
             refusal: cognito_refusal(cognito_user_pools::Refusal::Expired),
             response_type: "UNAUTHORIZED",
             status: "401",
-            expected: r#"{"message":"The incoming token has expired"}"#.to_string(),
+            document: r#"{"message":"The incoming token has expired"}"#.to_string(),
         },
         Refused {
             // The credential never authenticated, so nothing evaluated a document for it and
@@ -586,7 +614,7 @@ fn an_authorizer_refusal_carries_its_own_response_types_default_body() {
             refusal: cognito_refusal(cognito_user_pools::Refusal::Unverified),
             response_type: ACCESS_DENIED_TYPE,
             status: "403",
-            expected: r#"{"Message":"Access Denied"}"#.to_string(),
+            document: r#"{"Message":"Access Denied"}"#.to_string(),
         },
         Refused {
             // The other half of the same response type: a caller the endpoint DID identify,
@@ -595,7 +623,7 @@ fn an_authorizer_refusal_carries_its_own_response_types_default_body() {
             refusal: access_denied(EVALUATED_DENY.to_string()),
             response_type: ACCESS_DENIED_TYPE,
             status: "403",
-            expected: format!(r#"{{"Message":"{EVALUATED_DENY}"}}"#),
+            document: format!(r#"{{"Message":"{EVALUATED_DENY}"}}"#),
         },
     ];
     for row in &cases {
@@ -617,10 +645,11 @@ fn an_authorizer_refusal_carries_its_own_response_types_default_body() {
         let text = String::from_utf8(body.clone()).unwrap_or_else(|_| {
             panic!("case {:?}: the body must be UTF-8, got {body:?}", row.case)
         });
+        let expected = format!("{}{GATEWAY_RESPONSE_BODY_TERMINATOR}", row.document);
         assert_eq!(
-            text, row.expected,
-            "case {:?}: expected {:?}, got {text:?}",
-            row.case, row.expected
+            text, expected,
+            "case {:?}: expected {expected:?}, got {text:?}",
+            row.case
         );
     }
 }
@@ -651,9 +680,11 @@ fn customization(
 }
 
 /// RULE: the HTTP response a gateway-response refusal is SENT as carries the rendered document
-/// and nothing else — the body's bytes are that rendering exactly, with no line terminator
-/// appended to it and none the configured template itself states taken off it — and the
-/// `Content-Length` the answer announces is that body's own byte length.
+/// under the ending its serialization states — a body the response type's own default template
+/// rendered is terminated by exactly one LF, while the envelope the service serializes itself,
+/// the refusal it states as text and a developer's own template end at the document, with none
+/// of the template's own line terminator taken off it — and the `Content-Length` the answer
+/// announces is that body's own byte length.
 ///
 /// Rows span what the rule generalises over: the refusal CLASS (4xx and 5xx, a class the
 /// gateway sets a sentence for and one it sets none for), both serializations of the default
@@ -682,7 +713,7 @@ fn a_served_refusal_is_the_rendered_document_under_the_length_it_announces() {
             refusal: UNAUTHORIZED,
             status: 401,
             content_type: JSON_CONTENT_TYPE,
-            expected: r#"{"message":"Unauthorized"}"#.to_string(),
+            expected: "{\"message\":\"Unauthorized\"}\n".to_string(),
         },
         Sent {
             case: "a key-required method reached with no key",
@@ -690,7 +721,7 @@ fn a_served_refusal_is_the_rendered_document_under_the_length_it_announces() {
             refusal: INVALID_API_KEY,
             status: 403,
             content_type: JSON_CONTENT_TYPE,
-            expected: r#"{"message":"Forbidden"}"#.to_string(),
+            expected: "{\"message\":\"Forbidden\"}\n".to_string(),
         },
         Sent {
             case: "a request the usage plan's rate admits no more of",
@@ -698,7 +729,7 @@ fn a_served_refusal_is_the_rendered_document_under_the_length_it_announces() {
             refusal: THROTTLED,
             status: 429,
             content_type: JSON_CONTENT_TYPE,
-            expected: r#"{"message":"Too Many Requests"}"#.to_string(),
+            expected: "{\"message\":\"Too Many Requests\"}\n".to_string(),
         },
         Sent {
             // A class the gateway sets no error message for: its own default template renders
@@ -708,7 +739,7 @@ fn a_served_refusal_is_the_rendered_document_under_the_length_it_announces() {
             refusal: AUTHORIZER_CONFIGURATION_ERROR,
             status: 500,
             content_type: JSON_CONTENT_TYPE,
-            expected: r#"{"message":null}"#.to_string(),
+            expected: "{\"message\":null}\n".to_string(),
         },
         Sent {
             // The envelope the service serializes ITSELF, whose separator carries a space.
@@ -726,7 +757,7 @@ fn a_served_refusal_is_the_rendered_document_under_the_length_it_announces() {
             refusal: access_denied("User is not authorized to access this resource".to_string()),
             status: 403,
             content_type: JSON_CONTENT_TYPE,
-            expected: r#"{"Message":"User is not authorized to access this resource"}"#
+            expected: "{\"Message\":\"User is not authorized to access this resource\"}\n"
                 .to_string(),
         },
         Sent {
@@ -855,10 +886,12 @@ fn served_body(case: &str, sent: &RtResponse) -> String {
         .unwrap_or_else(|_| panic!("case {case:?}: the body must be UTF-8, got {body:?}"))
 }
 
-/// RULE: the body a gateway-response refusal is served with is the rendered document and
-/// nothing after it — no line terminator after the DEFAULT body of any class, and none after
-/// a developer's own template whatever class it customizes — and the `Content-Length` the
-/// answer announces is that body's own byte length.
+/// RULE: the body a gateway-response refusal is served with is the rendered document under the
+/// ending its serialization states — the DEFAULT body a response type's own template renders is
+/// terminated by exactly one LF, the envelopes the service serializes itself and the refusal it
+/// states as text end at the document, and a developer's own template reaches the caller exactly
+/// as written whatever class it customizes — and the `Content-Length` the answer announces is
+/// that body's own byte length.
 ///
 /// The tables above span the classes a refusal has been observed in; these rows span the WHOLE
 /// set a stage answers a refusal through, so no other class can take an ending of its own.
@@ -871,7 +904,7 @@ fn served_body(case: &str, sent: &RtResponse) -> String {
 /// sets none — the `{"message":null}` both authorizer classes carry — and a developer's
 /// customization of that very type, whose own document has to reach the caller byte for byte.
 #[test]
-fn every_refusal_class_is_served_as_the_rendered_document_and_nothing_after_it() {
+fn every_refusal_class_is_served_under_the_ending_its_serialization_states() {
     // A customization naming the response type that fired and nothing the CALL decides, so
     // the document it renders to is known for every row.
     const CUSTOM_TEMPLATE: &str = r#"{"served":"$context.error.responseType"}"#;
@@ -898,10 +931,19 @@ fn every_refusal_class_is_served_as_the_rendered_document_and_nothing_after_it()
             let case = format!("{response_type}, {form}");
             let sent = refusal_response(None, refusal.clone());
             let served = served_body(&case, &sent);
+            // What the class's own serialization ends with: the terminator for a body the
+            // response type's own default template renders, and nothing for the envelopes the
+            // service serializes itself and the refusal it states as text.
+            let ending = match response_type == REQUEST_TOO_LARGE_TYPE
+                || SERVICE_SERIALIZED_RESPONSE_TYPES.contains(&response_type)
+            {
+                true => String::new(),
+                false => GATEWAY_RESPONSE_BODY_TERMINATOR.to_string(),
+            };
             assert_eq!(
                 &served[served.trim_end().len()..],
-                "",
-                "case {case:?}: expected nothing after the rendered document, got {served:?}"
+                ending,
+                "case {case:?}: expected the document followed by {ending:?}, got {served:?}"
             );
             // The same class under the developer's own customization of it: the body is that
             // template's rendering exactly, with nothing appended to it either.

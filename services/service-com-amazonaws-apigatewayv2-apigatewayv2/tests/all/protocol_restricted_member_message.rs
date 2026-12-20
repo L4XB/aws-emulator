@@ -161,21 +161,10 @@ fn rows() -> Vec<Row> {
                     .to_string()
             },
         },
-        Row {
-            case: "CreateIntegration$PassthroughBehavior, an enum, on an HTTP api",
-            collection: "integrations",
-            base: proxy_integration(),
-            id_member: "integrationId",
-            member: "PassthroughBehavior",
-            json_name: "passthroughBehavior",
-            value: json!("WHEN_NO_TEMPLATES"),
-            supported_by: WEBSOCKET_PROTOCOL_TYPE,
-            expected: |_| {
-                "Currently, PassthroughBehavior is not permitted for APIs with a \
-                 protocol type of HTTP"
-                    .to_string()
-            },
-        },
+        // NOT a row: `CreateIntegration$PassthroughBehavior`. It carries the same clause, but
+        // the service ACCEPTS the member on an integration of an api of either protocol — it
+        // configures nothing where the protocol gives it no behaviour — so there is no
+        // sentence to word.
         Row {
             case: "CreateStage$ClientCertificateId, a string, on an HTTP api",
             collection: "stages",

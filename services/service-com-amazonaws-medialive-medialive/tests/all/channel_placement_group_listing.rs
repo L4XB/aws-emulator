@@ -19,9 +19,11 @@
 //!    described group can never disagree, in the transient `ASSIGNING` state or
 //!    once the clock has made `ASSIGNED` due; and a group is reported only through
 //!    the cluster it was created in.
-//! 3. A listing request the service cannot read (a `MaxResults` below 1, or a
-//!    `ClusterId` naming no cluster) is refused with the modelled 400
-//!    `BadRequestException` and changes nothing, a `NextToken` past the end of the
+//! 3. A listing request the service cannot read (a `MaxResults` below 1) is
+//!    refused with the modelled 400 `BadRequestException` and changes nothing, a
+//!    `ClusterId` naming no cluster resolves to no groups and so answers an EMPTY
+//!    page (this operation models no `NotFoundException`, so an unresolvable
+//!    parent id is not a refusal here), a `NextToken` past the end of the
 //!    collection reports an empty last page, and the listing itself is a READ: two
 //!    consecutive walks report the same groups.
 //! 4. The listing reports the groups the cluster HAS, so a group whose delete has
@@ -517,14 +519,16 @@ async fn every_listed_group_is_the_stored_group_describe_reports() {
 }
 
 /// Rule 3: a listing request the service cannot read is refused with the modelled
-/// 400 `BadRequestException` and changes nothing, a `NextToken` naming a position
-/// past the end of the collection reports an empty last page rather than failing a
-/// walk that was valid when it began, and the listing is a READ — walking it twice
-/// reports the same groups.
+/// 400 `BadRequestException` and changes nothing, a `ClusterId` that resolves to no
+/// cluster answers an empty page rather than a refusal, a `NextToken` naming a
+/// position past the end of the collection reports an empty last page rather than
+/// failing a walk that was valid when it began, and the listing is a READ — walking
+/// it twice reports the same groups.
 ///
 /// The rows differ along HOW the request is out of bounds (a page size of zero, a
-/// negative one, a large negative one; a cluster id that names nothing, one that
-/// names another resource type and one that is not an id at all) and along the FORM
+/// negative one, a large negative one), along the FORM of a cluster id that
+/// resolves to nothing (one the service never minted, one that is not an id at all
+/// and one that names another resource type) and along the FORM
 /// of the resume token (an id past every minted one, a non-numeric string, a token
 /// below every minted id and another resource type's id), because that is what the
 /// rule generalises over.
@@ -560,8 +564,12 @@ async fn a_listing_request_the_service_cannot_satisfy_is_refused() {
         );
     }
 
-    // A `ClusterId` that names no cluster names no collection: this operation
-    // models no 404, so it is the request that cannot be read.
+    // A `ClusterId` that names no cluster names no collection either, and this
+    // operation models no `NotFoundException`
+    // (`smithy_query(query="operation",
+    // operation="ListChannelPlacementGroups")`), so the walk answers the empty
+    // page a caller enumerating ids it no longer holds reads rather than a
+    // refusal. The rows span the FORMS such an id can take.
     for (case, bad_cluster) in [
         ("no such cluster", "9999999".to_string()),
         ("not an id at all", "no-such-cluster".to_string()),
@@ -569,13 +577,20 @@ async fn a_listing_request_the_service_cannot_satisfy_is_refused() {
     ] {
         let (status, body) = list(&router, &bad_cluster, "").await;
         assert_eq!(
-            status, 400,
-            "case {case:?}: expected a cluster-less path to be refused, got {status}: {body}"
+            status, 200,
+            "case {case:?}: expected a cluster-less path to answer an empty page, \
+             got {status}: {body}"
         );
         assert_eq!(
-            error_code(status, &body),
-            "BadRequestException",
-            "case {case:?}: expected BadRequestException, got {body}"
+            body["channelPlacementGroups"],
+            json!([]),
+            "case {case:?}: expected no groups under a cluster id that resolves to nothing, \
+             got {body}"
+        );
+        assert_eq!(
+            crate::anywhere_resource_identity::page_token(case, &body),
+            None,
+            "case {case:?}: expected the empty page to end the walk, got {body}"
         );
     }
 

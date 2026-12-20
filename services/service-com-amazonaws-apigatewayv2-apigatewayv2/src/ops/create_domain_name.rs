@@ -167,10 +167,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // The domain name IS the resource's identifier: every other operation on it
-        // addresses it by this value (`/v2/domainnames/{DomainName}`), so the length
-        // bound its target shape documents is checked before anything is keyed on it.
+        // addresses it by this value (`/v2/domainnames/{DomainName}`), so a create carrying
+        // no name at all is refused before anything is keyed on it. The UPPER bound its
+        // target shape documents is prose alone — `StringWithLengthBetween1And512` carries no
+        // `@length` trait — so it is no constraint the service refuses against
+        // (`crate::state::validate_member_length` states the whole rule).
         let character_count = input.domain_name.chars().count();
-        if character_count == 0 || character_count > crate::state::DOMAIN_NAME_MAX_LENGTH {
+        if character_count == 0 {
             return Err(bad_request(&format!(
                 "Invalid value for DomainName: it must be between 1 and {} characters long, \
                  got {character_count}.",

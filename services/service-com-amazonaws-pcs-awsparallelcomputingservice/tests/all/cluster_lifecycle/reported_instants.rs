@@ -8,8 +8,13 @@
 //! and `modifiedAt` on the cluster, compute node group and queue shapes and on each of their
 //! list summaries, all `@required`
 //! (`smithy_query(query="shape",shape="Cluster,ClusterSummary,ComputeNodeGroup,ComputeNodeGroupSummary,Queue,QueueSummary")`)
-//! — so the rule covers every PCS response that reports a resource, on create, read, update
-//! and list alike.
+//! — so the rule covers every instant any PCS response reports, on create, read, update and
+//! list alike.
+//!
+//! WHICH members an answer reports is a separate rule, and one answer of this service reports
+//! no instant at all: a cluster UPDATE reports the cluster without either of them, which is
+//! its own suite (`tests/all/cluster_update_and_endpoints/update_cluster_projection.rs`). So
+//! the update rows below are the two child resources, whose answers report both.
 //!
 //! Of the renderings RFC 3339 admits, this service reports one at MILLISECOND precision, the
 //! resolution it mints an instant at ([`now_date_time`]), so the two tests below pin both
@@ -122,9 +127,10 @@ async fn assert_instants_of(
     body
 }
 
-/// RULE: every PCS response that reports a resource serves its instants as date-time
-/// strings. The rows are the whole set of such responses: a create, a read, an update and a
-/// list, for each of the three resource kinds.
+/// RULE: every PCS response that reports an instant serves it as a date-time string. The rows
+/// are the whole set of such responses: a create, a read, an update and a list, for each of
+/// the three resource kinds — except the cluster update, whose answer reports neither instant
+/// at all (see the module header).
 #[tokio::test]
 async fn every_reported_instant_is_an_rfc3339_date_time_string() {
     let router = emulator();
@@ -227,16 +233,33 @@ async fn every_reported_instant_is_an_rfc3339_date_time_string() {
         }),
     )
     .await;
-    assert_instants_of(
+    // The cluster update is NOT a row of the rule above: its answer reports the cluster
+    // WITHOUT either instant, so there is no instant on it to serve in any form. That member
+    // set is pinned over the whole class in
+    // `tests/all/cluster_update_and_endpoints/update_cluster_projection.rs`; here the same
+    // call is asserted to report neither member, so this suite cannot pass while the update
+    // reports one in the wrong form either.
+    let (status, updated) = call(
         &router,
         "UpdateCluster",
-        "cluster",
         &json!({
             "clusterIdentifier": cluster,
             "slurmConfiguration": {"scaleDownIdleTimeInSeconds": 600},
         }),
     )
     .await;
+    assert_eq!(
+        status, 200,
+        "case UpdateCluster: expected the call to be served, got {status} with {updated}"
+    );
+    for member in INSTANT_MEMBERS {
+        assert_eq!(
+            updated["cluster"].get(member),
+            None,
+            "case UpdateCluster: expected the cluster update to report no {member}, got \
+             {updated}"
+        );
+    }
 }
 
 /// RULE: a reported instant is the one the RECORD holds — so the same record reports the

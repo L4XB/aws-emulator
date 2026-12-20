@@ -233,14 +233,17 @@ async fn the_published_bounds_themselves_are_accepted() {
         );
     }
 
-    // `CreateHost`'s `Name` 1..64 and `ProviderEndpoint` 1..512, both at their maximum.
+    // `CreateHost`'s `Name` 1..64 and `ProviderEndpoint` 1..512, both at their maximum. The
+    // endpoint is written as a URL: the service holds that member to being one (see
+    // `service::validation::is_provider_endpoint_url`), so the length bound alone is not what
+    // decides it.
     let (status, body) = call(
         &router,
         "CreateHost",
         serde_json::json!({
             "Name": "n".repeat(64),
             "ProviderType": "GitHubEnterpriseServer",
-            "ProviderEndpoint": "e".repeat(512),
+            "ProviderEndpoint": format!("https://{}", "e".repeat(512 - "https://".len())),
         }),
     )
     .await;

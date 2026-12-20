@@ -184,16 +184,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .remove_blueprint_version(&input.blueprint_arn, wanted)
                     .map_err(DeleteBlueprintErrorModeled::ResourceNotFoundException)?;
             }
-            // "If omitted, the entire blueprint and all of its versions are deleted." The
-            // removal IS the lookup, under one lock, so two concurrent deletes of one
-            // blueprint cannot both report having removed it.
+            // "If omitted, the entire blueprint and all of its versions are deleted." — but
+            // a version is cut so that projects can pin to it, so the blueprint is not
+            // dropped out from under its versions: while any immutable version remains the
+            // delete is refused and nothing is removed. The check and the removal are under
+            // ONE lock, so two concurrent deletes of one blueprint cannot both report having
+            // removed it.
             None => {
-                if store.remove_blueprint(&input.blueprint_arn).is_none() {
+                let Some(blueprint) = store.blueprint_by_arn(&input.blueprint_arn) else {
                     return Err(DeleteBlueprintErrorModeled::ResourceNotFoundException(
                         intelligence::blueprint_not_found(),
                     )
                     .into());
+                };
+                if !blueprint.versions.is_empty() {
+                    return Err(DeleteBlueprintErrorModeled::ValidationException(
+                        intelligence::blueprint_has_versions(),
+                    )
+                    .into());
                 }
+                store.remove_blueprint(&input.blueprint_arn);
             }
         }
 

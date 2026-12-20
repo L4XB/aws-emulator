@@ -14,9 +14,11 @@
 //! that is how a client reaches a node, and a cluster the account does not hold
 //! takes no node at all (asserted below).
 
+use std::time::{Duration, Instant};
+
 use serde_json::{json, Value};
 use service_com_amazonaws_medialive_medialive::state::{
-    node_state, MAX_NODES, MAX_NODE_INTERFACE_MAPPINGS,
+    node_state, MAX_NODES, MAX_NODE_INTERFACE_MAPPINGS, NO_INSTANCE_ARN,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -177,6 +179,34 @@ pub(crate) async fn described(
     body
 }
 
+/// The node once `DescribeNode` reports it in `state` — a state the clock owes
+/// it — as that read reported it.
+///
+/// Polls the CONDITION rather than waiting a fixed span, and gives up only on a
+/// deadline generous enough that a loaded host cannot fail it. The one
+/// poll-until-state helper the node suites share.
+pub(crate) async fn described_once_in(
+    router: &MultiServiceRouter,
+    case: &str,
+    cluster: &str,
+    node: &str,
+    state: &str,
+) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let body = described(router, case, cluster, node).await;
+        if body["state"] == json!(state) {
+            return body;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: expected the node to reach {state}, it still reports {:?}",
+            body["state"]
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
 /// The `id` member of a node-shaped response.
 pub(crate) fn node_id(case: &str, node: &Value) -> String {
     node["id"]
@@ -330,11 +360,13 @@ async fn a_created_node_is_read_back_by_describe() {
             node["sdiSourceMappings"]
         );
         // The EC2 instance hosting the node is infrastructure this emulator does
-        // not provision, so it is not claimed.
+        // not provision, so the member that names it is reported PRESENT AND
+        // EMPTY: a node that has claimed no hardware says so with an empty ARN
+        // rather than by leaving the member out.
         assert_eq!(
             node["instanceArn"],
-            Value::Null,
-            "case {case:?}: expected no instance ARN to be claimed, got {:?}",
+            json!(NO_INSTANCE_ARN),
+            "case {case:?}: expected an empty instance ARN on a node that hosts on none, got {:?}",
             node["instanceArn"]
         );
 
@@ -357,11 +389,10 @@ async fn a_created_node_is_read_back_by_describe() {
 
 /// Rule: a node exists only in a cluster the account holds and its `Id` is
 /// unique in THAT cluster, so `CreateNode` addressed to a cluster id nothing
-/// holds is refused with `BadRequestException` (400, the client error this
-/// create models — it declares no `NotFoundException`) naming that cluster, and
-/// a node id addressed under a cluster it does not belong to names no node —
-/// refused with `NotFoundException` (404), exactly as an id no node ever had is
-/// — leaving the node itself alone.
+/// holds is refused with `NotFoundException` (404) naming that CLUSTER by its
+/// ARN — the cluster is what is not there — and a node id addressed under a
+/// cluster it does not belong to names no node, refused with the same 404 about
+/// the NODE, exactly as an id no node ever had is, leaving the node itself alone.
 ///
 /// The rows differ along which cluster the second request names (another cluster
 /// of the account, one the account does not hold at all) and along which
@@ -442,17 +473,19 @@ async fn a_node_is_only_found_under_its_own_cluster() {
             "case {case:?}: expected NotFoundException, got {body}"
         );
 
-        // A node cannot be created in a cluster the account does not hold.
+        // A node cannot be created in a cluster the account does not hold: the
+        // cluster is what is not there, so it is the same 404 every unresolvable
+        // Anywhere id earns.
         if !other_exists {
             let (status, body) = create_node(&router, &other, json!({ "name": "homeless" })).await;
             assert_eq!(
-                status, 400,
-                "case {case:?}: CreateNode in {other:?}: expected 400, got {status}: {body}"
+                status, 404,
+                "case {case:?}: CreateNode in {other:?}: expected 404, got {status}: {body}"
             );
             assert_eq!(
                 error_code(status, &body),
-                "BadRequestException",
-                "case {case:?}: expected BadRequestException, got {body}"
+                "NotFoundException",
+                "case {case:?}: expected NotFoundException, got {body}"
             );
             assert_eq!(
                 error_message(&body),
@@ -477,8 +510,9 @@ async fn a_node_is_only_found_under_its_own_cluster() {
 /// with that node in `DEREGISTERING` (the state the `NodeState` enum gives a
 /// deletion, which models no `DELETED`), the clock settles it into the terminal
 /// `DEREGISTERED` which `DescribeNode` then reports, and the record stays in the
-/// account in that state; a repeated delete is accepted, answers the state the
-/// node is already in and restarts nothing; no other node is touched.
+/// account in that state with its interface bindings RELEASED; a repeated delete
+/// is accepted, answers the state the node is already in and restarts nothing; no
+/// other node is touched.
 ///
 /// The rows differ along what the node carries (its name, its role, its
 /// interface mappings) and along how many nodes the cluster holds, because the
@@ -573,16 +607,20 @@ async fn a_deleted_node_deregisters_and_settles_into_deregistered() {
 
         // The clock settles the deregistration into the terminal state, which
         // the node then keeps instead of vanishing.
-        wait_for_the_clock();
-        let settled = described(&router, case, &cluster_id, &id).await;
+        let settled =
+            described_once_in(&router, case, &cluster_id, &id, node_state::DEREGISTERED).await;
+        // Completing the deregistration RELEASES the node's interface bindings:
+        // a node that has left its cluster binds none of its logical interfaces
+        // to the hardware any more, so every later read projects the list empty.
         assert_eq!(
-            settled["state"],
-            json!("DEREGISTERED"),
-            "case {case:?}: expected the clock to settle the node into DEREGISTERED, got {:?}",
-            settled["state"]
+            settled["nodeInterfaceMappings"],
+            json!([]),
+            "case {case:?}: expected a deregistered node to have released its interface \
+             mappings, got {:?}",
+            settled["nodeInterfaceMappings"]
         );
         for (member, value) in deleting.as_object().expect("the delete body is an object") {
-            if member == "state" {
+            if member == "state" || member == "nodeInterfaceMappings" {
                 continue;
             }
             assert_eq!(

@@ -13,8 +13,12 @@
 //! while a limit a caller LOWERS starts nothing and stops nothing.**
 //!
 //! The rows differ along what the rule generalises over: the limit the update names (the
-//! documented "no limit" of `0`, and a figure above what the state declared), and the
-//! limit the `Map` state itself declared.
+//! documented "no limit" of `0`, and a figure above what the state declared), where the
+//! state reads its items from (the array the definition carries, and the one the
+//! execution's own input carries), and HOW FAR THROUGH the run the update arrives (at
+//! once, with every item but the first still waiting its turn, and once the run has
+//! already counted an item, so what the raise releases is what is left behind the item
+//! that took its place).
 //!
 //! Nothing here asserts on how fast the host runs: every wait is for a CONDITION (the
 //! items the run reports in flight, the execution leaving `RUNNING`) under a generous
@@ -45,31 +49,59 @@ const ITEM_SECONDS: u64 = 3;
 /// How many items every row fans out over.
 const ITEMS: i64 = 3;
 
+/// Where one row's `Map` state reads the items it fans out over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Source {
+    /// The array the definition itself carries (`Items`).
+    Declared,
+    /// The array the execution's own input carries, which the state reads through
+    /// `ItemsPath`.
+    FromInput,
+}
+
 /// A state machine whose one state is a DISTRIBUTED `Map` over [`ITEMS`] items, admitting
 /// `concurrency` of them at a time, each item's own child workflow execution waiting
 /// [`ITEM_SECONDS`] before it succeeds.
-fn definition(concurrency: i64) -> String {
-    let items: Vec<Value> = (0..ITEMS).map(|id| json!({ "id": id })).collect();
-    json!({
-        "StartAt": "Fan",
-        "States": {
-            "Fan": {
-                "Type": "Map",
-                "Items": items,
-                "MaxConcurrency": concurrency,
-                "ItemProcessor": {
-                    "ProcessorConfig": { "Mode": "DISTRIBUTED", "ExecutionType": "STANDARD" },
-                    "StartAt": "Work",
-                    "States": {
-                        "Work": { "Type": "Wait", "Seconds": ITEM_SECONDS, "Next": "Done" },
-                        "Done": { "Type": "Pass", "End": true },
-                    },
-                },
-                "End": true,
+fn definition(concurrency: i64, source: Source) -> String {
+    let mut state = json!({
+        "Type": "Map",
+        "Label": "Fan",
+        "MaxConcurrency": concurrency,
+        "ItemProcessor": {
+            "ProcessorConfig": { "Mode": "DISTRIBUTED", "ExecutionType": "STANDARD" },
+            "StartAt": "Work",
+            "States": {
+                "Work": { "Type": "Wait", "Seconds": ITEM_SECONDS, "Next": "Done" },
+                "Done": { "Type": "Pass", "End": true },
             },
         },
-    })
-    .to_string()
+        "End": true,
+    });
+    let members = state.as_object_mut().expect("the state is an object");
+    match source {
+        Source::Declared => {
+            let items: Vec<Value> = (0..ITEMS).map(|id| json!({ "id": id })).collect();
+            members.insert("Items".to_string(), Value::Array(items));
+        }
+        Source::FromInput => {
+            members.insert("ItemsPath".to_string(), json!("$.regions"));
+        }
+    }
+    json!({ "StartAt": "Fan", "States": { "Fan": state } }).to_string()
+}
+
+/// The execution input a row starts with: the items themselves for a state that reads them
+/// through `ItemsPath`, and nothing for one whose definition carries them.
+fn execution_input(source: Source) -> String {
+    match source {
+        Source::Declared => "{}".to_string(),
+        Source::FromInput => json!({
+            "regions": (0..ITEMS)
+                .map(|index| Value::String(format!("region-{index}")))
+                .collect::<Vec<Value>>(),
+        })
+        .to_string(),
+    }
 }
 
 /// The ARN of the one Map Run `execution_arn` started.
@@ -106,23 +138,24 @@ fn counts(case: &str, described: &Value) -> (i64, i64, i64) {
     (read("pending"), read("running"), read("succeeded"))
 }
 
-/// Look at the Map Run again until its item counts report `expected`, or [`DEADLINE`]
-/// passes.
-async fn counted_as(
+/// Look at the Map Run again until `settled` holds for its item counts, and report what it
+/// answered then — or fail with what it last answered once [`DEADLINE`] has passed.
+async fn counted_until(
     emulator: &Emulator,
     case: &str,
     map_run_arn: &str,
-    expected: (i64, i64, i64),
+    wanted: &str,
+    settled: impl Fn((i64, i64, i64)) -> bool,
 ) -> Value {
     let deadline = Instant::now() + DEADLINE;
     loop {
         let described = describe_map_run(emulator, map_run_arn).await;
-        if counts(case, &described) == expected {
+        if settled(counts(case, &described)) {
             return described;
         }
         assert!(
             Instant::now() < deadline,
-            "case {case:?}: expected the item counts {expected:?}, got {described:?}"
+            "case {case:?}: expected {wanted}, got {described:?}"
         );
         tokio::time::sleep(POLL).await;
     }
@@ -136,28 +169,63 @@ async fn counted_as(
 async fn a_raised_limit_starts_the_items_the_map_run_was_holding_back() {
     let emulator = Emulator::new();
 
-    // (case, the limit the state declares, the limit the update names)
-    let rows: [(&str, i64, i64); 2] = [
-        ("one at a time, raised to the documented no limit", 1, 0),
-        ("one at a time, raised above the item count", 1, ITEMS + 1),
+    // (case, the limit the state declares, the limit the update names, where the items are
+    //  read from, how many items the run must have COUNTED before the update arrives)
+    let rows: [(&str, i64, i64, Source, i64); 3] = [
+        (
+            "one at a time, raised to the documented no limit",
+            1,
+            0,
+            Source::Declared,
+            0,
+        ),
+        (
+            "one at a time, raised above the item count",
+            1,
+            ITEMS + 1,
+            Source::Declared,
+            0,
+        ),
+        // The raise that arrives WHILE the run is working through its items: one of them
+        // has already been counted and the next is in flight, so what the new limit
+        // releases is every item still queued behind that one.
+        (
+            "items read from the input, raised once an item has been counted",
+            1,
+            0,
+            Source::FromInput,
+            1,
+        ),
     ];
 
-    for (index, (case, declared, raised)) in rows.into_iter().enumerate() {
+    for (index, (case, declared, raised, source, counted)) in rows.into_iter().enumerate() {
         let machine = create_machine(
             &emulator,
             &format!("raised-limit-{index}"),
-            &definition(declared),
+            &definition(declared, source),
         )
         .await;
-        let execution = start_execution(&emulator, &machine, "only", "{}").await;
+        let execution =
+            start_execution(&emulator, &machine, "only", &execution_input(source)).await;
         let map_run = map_run_of(&emulator, case, &execution).await;
 
-        // Under the limit the state declared the run works on ONE item and holds the
-        // rest: that is what the raise has to release.
-        let described = describe_map_run(&emulator, &map_run).await;
+        // Under the limit the state declared the run works on ONE item and holds the rest:
+        // what the raise has to release is whatever it is still holding when the update
+        // arrives, which for a row that lets the run count an item first is the items
+        // behind the one that took its place.
+        let described = counted_until(
+            &emulator,
+            case,
+            &map_run,
+            "one item in flight under the declared limit with this row's items counted",
+            |(pending, running, succeeded)| {
+                succeeded == counted && running == 1 && pending == ITEMS - 1 - counted
+            },
+        )
+        .await;
         assert_eq!(
             counts(case, &described),
-            (ITEMS - 1, 1, 0),
+            (ITEMS - 1 - counted, 1, counted),
             "case {case:?}: expected one item in flight under the declared limit, got \
              {described:?}"
         );
@@ -175,9 +243,17 @@ async fn a_raised_limit_starts_the_items_the_map_run_was_holding_back() {
             "case {case:?}: expected the limit the request named, got {described:?}"
         );
 
-        // The items it was holding back are in flight NOW: the run works on every one of
-        // them at once, which is what the raised limit admits.
-        counted_as(&emulator, case, &map_run, (0, ITEMS, 0)).await;
+        // The items it was holding back are in flight NOW: the run has nothing left
+        // PENDING, because the raised limit admits every item it had not started, and each
+        // of them is either being worked on or already counted.
+        counted_until(
+            &emulator,
+            case,
+            &map_run,
+            "no item left pending, every one of them in flight or counted",
+            |(pending, running, succeeded)| pending == 0 && running + succeeded == ITEMS,
+        )
+        .await;
 
         // And each of them finishes over the work it still had to do, so the run reaches
         // the status its items produced and the execution around it ends. The status
@@ -204,6 +280,12 @@ async fn a_raised_limit_starts_the_items_the_map_run_was_holding_back() {
             counts(case, &described),
             (0, 0, ITEMS),
             "case {case:?}: expected every item succeeded, got {described:?}"
+        );
+        assert_eq!(
+            described.get("maxConcurrency").and_then(Value::as_i64),
+            Some(raised),
+            "case {case:?}: expected the raised limit to stand on the ended run, got \
+             {described:?}"
         );
         let settled = settled_execution(&emulator, case, &execution).await;
         assert_eq!(

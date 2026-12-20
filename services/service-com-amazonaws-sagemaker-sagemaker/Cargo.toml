@@ -143,6 +143,12 @@ service-com-amazonaws-servicequotas-servicequotasv20190624 = { workspace = true 
 # (`state::object_key_access`) rather than re-decided here. That store lives on the same shared
 # engine, so it is read through its own service's accessors.
 service-com-amazonaws-kms-trentservice = { workspace = true }
+# The inference router's DATA PLANE: `InvokeInferenceRouter` is served by that service out of
+# its own registry, whose model binds no operation that writes one, so `CreateInferenceRouter`
+# registers the router it created there (`state::inference_router`). Both stores live on the
+# same shared engine, so the registration goes through that service's own seam rather than
+# through a second copy of the routing configuration here.
+service-com-amazonaws-sagemakerinferencerouterruntime-sagemakerinferencerouterruntime = { workspace = true }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

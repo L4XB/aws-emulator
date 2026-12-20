@@ -5,15 +5,16 @@
 //!
 //! The rules these cases assert:
 //!
-//! * **A `StageName` within the window its shape documents is accepted, and the stage is
-//!   stored and reported under the name as given.** `CreateStage$StageName` targets
-//!   `StringWithLengthBetween1And128`, "A string with a length between [1-128]"
-//!   (`smithy_query(query="shape", shape="StringWithLengthBetween1And128")`), which
-//!   declares no pattern; beside the plain name form the API reference states ("Stage names
-//!   can only contain alphanumeric characters, hyphens, and underscores") the service
-//!   accepts the RESERVED name of the stage that serves an api's root, which is reserved
-//!   without regard to case — so every case form of it is a name a stage is created under,
-//!   while a name that only looks reserved is not one.
+//! * **A `StageName` of an accepted FORM is stored and reported under the name as given, at
+//!   any length.** `CreateStage$StageName` targets `StringWithLengthBetween1And128`, "A
+//!   string with a length between [1-128]" (`smithy_query(query="shape",
+//!   shape="StringWithLengthBetween1And128")`), which declares neither a pattern nor a
+//!   `@length` trait — so the window is documentation and bounds no name; beside the plain
+//!   name form the API reference states ("Stage names can only contain alphanumeric
+//!   characters, hyphens, and underscores") the service accepts the RESERVED name of the
+//!   stage that serves an api's root, which is reserved without regard to case — so every
+//!   case form of it is a name a stage is created under, while a name that only looks
+//!   reserved is not one.
 //! * **A name is an identity within its api**: two names differing in case are two stages,
 //!   and a create naming a stage the api already holds is refused `409 ConflictException`
 //!   with the sentence stating the name is taken, carrying the error type in the
@@ -27,7 +28,7 @@
 //!   no boolean and is refused.
 //!
 //! The rows vary what the rules generalise over: the form, case and length of the stage
-//! name (including both published length bounds and one past the upper one), which member
+//! name (including both documented length bounds and one past the upper one), which member
 //! carries the boolean and at which nesting level, which operation writes it, and the
 //! spelling the boolean is carried in. The recorded case that filed the issue — a
 //! `$Default` stage created under an HTTP api — is ONE row.
@@ -39,7 +40,7 @@ use crate::api_lifecycle::{
     as_str, call, call_reading_headers, carries_nothing, emulator, error_code,
 };
 
-/// The published bounds of `StringWithLengthBetween1And128`, the shape
+/// The bounds of the window `StringWithLengthBetween1And128` documents, the shape
 /// `CreateStage$StageName` targets.
 const STAGE_NAME_LEN: (usize, usize) = (1, 128);
 
@@ -113,18 +114,21 @@ async fn stage_names(emulator: &MultiServiceRouter, api_id: &str) -> Vec<String>
         .collect()
 }
 
-/// RULE: a stage name within the documented window is accepted and the stage is stored and
-/// reported under the name AS GIVEN — including every case form of the reserved name of the
-/// stage that serves an api's root, each of which is a stage of its own.
+/// RULE: a stage name of an accepted FORM is stored and reported under the name AS GIVEN,
+/// at any length — including every case form of the reserved name of the stage that serves an
+/// api's root, each of which is a stage of its own.
 #[tokio::test]
-async fn a_stage_name_within_the_documented_window_is_created_under_the_name_as_given() {
+async fn a_stage_name_of_an_accepted_form_is_created_under_the_name_as_given() {
     let emulator = emulator();
     let api_id = http_api(&emulator, "stage-name-forms").await;
 
     // The reserved name in four case forms, a plain name, a name carrying the other two
-    // characters the plain form admits, and a name at each published length bound.
+    // characters the plain form admits, and a name at each documented length bound and past
+    // the upper one — the window `StringWithLengthBetween1And128` documents carries no
+    // `@length` trait, so it bounds no name.
     let longest = "s".repeat(STAGE_NAME_LEN.1);
     let shortest = "s".repeat(STAGE_NAME_LEN.0);
+    let past_the_bound = "s".repeat(STAGE_NAME_LEN.1 + 1);
     let rows: Vec<(&str, String)> = vec![
         ("the reserved name", "$default".to_string()),
         ("the reserved name capitalised", "$Default".to_string()),
@@ -133,7 +137,11 @@ async fn a_stage_name_within_the_documented_window_is_created_under_the_name_as_
         ("a plain name", "prod".to_string()),
         ("a name carrying a hyphen and an underscore", "pre-prod_v2".to_string()),
         ("a name at the lower length bound", shortest),
-        ("a name at the upper length bound", longest),
+        ("a name at the documented upper bound", longest),
+        (
+            "a name one character past the documented upper bound",
+            past_the_bound,
+        ),
     ];
 
     for (case, stage_name) in &rows {
@@ -179,17 +187,15 @@ async fn a_stage_name_within_the_documented_window_is_created_under_the_name_as_
     );
 }
 
-/// RULE: a name outside the documented window, or outside the forms the service accepts, is
-/// refused `400 BadRequestException` and stores nothing — the acceptance of the reserved
-/// name's case forms does not make every name carrying its sigil a name.
+/// RULE: a name outside the forms the service accepts is refused `400 BadRequestException`
+/// and stores nothing — the acceptance of the reserved name's case forms does not make every
+/// name carrying its sigil a name.
 #[tokio::test]
 async fn a_stage_name_outside_the_accepted_forms_is_refused_as_a_bad_request() {
     let emulator = emulator();
     let api_id = http_api(&emulator, "stage-name-refusals").await;
 
-    let past_the_bound = "s".repeat(STAGE_NAME_LEN.1 + 1);
     let rows: Vec<(&str, String)> = vec![
-        ("one character past the upper length bound", past_the_bound),
         ("a name carrying a space", "pro d".to_string()),
         ("a name carrying a slash", "prod/v1".to_string()),
         (

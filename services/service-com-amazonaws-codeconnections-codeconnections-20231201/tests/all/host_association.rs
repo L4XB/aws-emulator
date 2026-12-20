@@ -108,11 +108,15 @@ pub(crate) fn host_cases() -> Vec<HostCase> {
             tags: vec![("team", "platform"), ("env", "")],
         },
         HostCase {
-            // `HostName` is `length 1..64` and `Url` is `length 1..512`.
-            label: "name and endpoint at their published minimum length",
+            // `HostName` is `length 1..64` and `Url` is `length 1..512`. The endpoint is the
+            // SHORTEST value inside that bound this member's own form admits: the service holds
+            // a provider endpoint to being a URL that names a host (see
+            // `service::validation::is_provider_endpoint_url`), so the bound's own minimum is a
+            // length a URL cannot be written in.
+            label: "name at its published minimum length, the shortest endpoint its form admits",
             name: "h".to_string(),
             provider_type: "AzureDevOps",
-            provider_endpoint: "x".to_string(),
+            provider_endpoint: "http://h".to_string(),
             vpc_configuration: None,
             tags: vec![("only", "one")],
         },
@@ -175,12 +179,27 @@ pub(crate) async fn create_host(router: &MultiServiceRouter, case: &HostCase) ->
 }
 
 /// A host of the simplest shape, named `name`, for a test that only needs one to exist.
+///
+/// The endpoint is built from the name with every character a URL's host cannot carry turned
+/// into a hyphen: the service holds a provider endpoint to being a URL that names a host (see
+/// `service::validation::is_provider_endpoint_url`), so a caller naming its host after a
+/// sentence still gets an endpoint that service accepts.
 pub(crate) fn plain_host(name: &str, provider_type: &'static str) -> HostCase {
+    let label: String = name
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() || character == '-' {
+                character
+            } else {
+                '-'
+            }
+        })
+        .collect();
     HostCase {
         label: "plain host",
         name: name.to_string(),
         provider_type,
-        provider_endpoint: format!("https://{name}.example.internal"),
+        provider_endpoint: format!("https://{label}.example.internal"),
         vpc_configuration: None,
         tags: Vec::new(),
     }

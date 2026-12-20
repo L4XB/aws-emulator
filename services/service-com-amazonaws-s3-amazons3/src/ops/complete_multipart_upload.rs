@@ -431,7 +431,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CompleteMultipart
             input.sse_customer_algorithm.as_deref(),
             input.sse_customer_key.as_deref(),
             input.sse_customer_key_md5.as_deref(),
-            None,
+            crate::state::ManagedEncryptionAsk::default(),
         )
         .map_err(crate::scaffolded::Scaffolded::customer_key)?;
 
@@ -609,11 +609,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CompleteMultipart
         // must present that key, and one of an upload initiated without a key must present
         // none — the same comparison, against the same recorded digest, that a part write and
         // a READ of the finished object are decided by
-        // ([`crate::state::sse_customer::read_refusal`]). Judged before anything is stored,
+        // ([`crate::state::customer_key_use_refusal`]). Judged before anything is stored,
         // so a completion under the wrong key assembles no object and takes no upload away.
-        if let Some(refusal) =
-            crate::state::sse_customer::read_refusal(&upload.encryption, presented_key.as_ref())
-        {
+        if let Some(refusal) = crate::state::customer_key_use_refusal(
+            &upload.encryption,
+            presented_key.as_ref(),
+            crate::state::KeyUse::Read,
+        ) {
             return Err(crate::scaffolded::Scaffolded::customer_key_read(refusal));
         }
 

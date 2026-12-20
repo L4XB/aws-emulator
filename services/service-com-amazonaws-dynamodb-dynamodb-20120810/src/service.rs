@@ -1256,6 +1256,11 @@ const PUBLISHED_ENUM_ORDERS: &[&[&str]] = &[
     // shape="com.amazonaws.dynamodb#InputCompressionType")`), while the service's refusals
     // state the same three in this one.
     &["ZSTD", "NONE", "GZIP"],
+    // `BulkOperationPerformanceTier`, the tier a bulk item write asks to be served at, which
+    // the model declares as `STANDARD ACCELERATED` (`smithy_query(query="shape",
+    // shape="com.amazonaws.dynamodb#BulkOperationPerformanceTier")`), while the service's
+    // refusals state the two in this one.
+    &["ACCELERATED", "STANDARD"],
     // `ConditionalOperator`, the legacy member that combines the entries of a condition map,
     // which the model declares as `AND OR`
     // (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#ConditionalOperator")`),

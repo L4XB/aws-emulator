@@ -2,16 +2,22 @@
 
 //! @op CreateBulkImportJob
 //!
-//! Implemented: the handler below checks the CSV column list the request states
-//! describes a usable row, resolves the destination the request names — the
-//! session dataset of a workspace, or the time series outside one — records the
-//! job, and answers with the lifecycle the create owes it. `jobName` is "the
-//! unique name that helps identify the job request", so a create claiming a name
-//! a stored job already holds is refused with the modelled
+//! Implemented: the handler below checks the formats and the CSV column list the
+//! request states describe usable data, resolves the destination the request
+//! names — the session dataset of a workspace, or the time series outside one —
+//! records the job, and answers with the lifecycle the create owes it. `jobName`
+//! is "the unique name that helps identify the job request", so a create claiming
+//! a name a stored job already holds is refused with the modelled
 //! `ResourceAlreadyExistsException` naming that job. A job whose destination is a
 //! session dataset also records that dataset's data segments: one per file whose
 //! alias names a stream this store holds, covering the data it holds for that
 //! stream from the instant the file states.
+//!
+//! What the import leaves behind in Amazon S3 is settled here too
+//! ([`crate::state::write_error_report`],
+//! [`crate::state::delete_imported_files`]): the rows it could not process are
+//! saved under the `errorReportLocation` the request named, and a job created
+//! with `deleteFilesAfterImport` removes the files it read.
 //!
 //! An import into a WORKSPACE also ingests the video its `mp4` files carry onto
 //! that workspace's capture sources ([`crate::state::read_capture_files`]), which
@@ -242,6 +248,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
 
+        // A `FileFormat` is "the file format of the data in S3", and its members —
+        // `csv`, `parquet`, `mp4` and `annotation` — are the formats that data is
+        // in, which are ALTERNATIVES: one body of data is in one of them, so a
+        // format states exactly one, and a format stating several (or none) names
+        // no one format for the data at all. Refused before anything is written,
+        // so a request whose configuration is ambiguous starts no job and the
+        // files it named are left exactly as they stood.
+        for format in stated_formats(&input) {
+            if stated_members(format) != 1 {
+                return Err(invalid_request(ONE_JOB_FORMAT.to_string()));
+            }
+        }
+
         // The CSV file format a request states must describe a USABLE ROW: the
         // column list is "the column names specified in the .csv file", and a
         // bulk import reads each row as one sample of one stream, so the list has
@@ -455,17 +474,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             job_format,
         )
         .await;
+        // The rows this import could not process, in the order it read them: both
+        // steps below reject rows, and the job's error report lists them as one
+        // run of rows (`crate::state::RejectedRow`).
+        let mut rejected = Vec::new();
         if !read.is_empty() {
             // The rows are PARSED away from the store, so the state lock is taken
             // only for the writes they make; a row whose fields describe no sample
             // at all failed before any stream was looked up.
-            let (rows, malformed) = crate::state::import_rows(&read);
+            let (rows, unparsed) = crate::state::import_rows(&read);
+            rejected = unparsed;
             let mut store = state.lock();
-            let mut landed = store.ingest_import_rows(&rows, now);
-            landed.failed += malformed;
+            let landed = store.ingest_import_rows(&rows, now);
+            let stored = landed.stored;
+            rejected.extend(landed.rejected);
+            rejected.sort_by_key(|row| row.at);
             if let Some(job) = store.bulk_import_jobs.get_mut(&job_id) {
-                job.imported_rows = landed.stored;
-                job.failed_rows = landed.failed;
+                job.imported_rows = stored;
+                job.failed_rows = rejected.len();
             }
         }
 
@@ -492,6 +518,37 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // The rows this import could NOT process are what its error report
+        // holds: `errorReportLocation` is "the Amazon S3 destination where errors
+        // associated with the job creation request are saved", so the job saves
+        // those rows there as it settles, each named by the text the source held
+        // and the fixed reason it was not processed
+        // (`crate::state::write_error_report`). A job that rejected no row saves
+        // nothing.
+        crate::state::write_error_report(
+            ctx,
+            &crate::state::request_region(ctx.parts()),
+            &input.error_report_location,
+            &input.job_name,
+            &job_id,
+            &rejected,
+        )
+        .await;
+
+        // And what `deleteFilesAfterImport` does, once every file this import
+        // reads has been read: "if set to true, your data files is deleted from
+        // S3, after ingestion into IoT SiteWise storage". A job that did not state
+        // it removes nothing, so a job's sources outlive every import but its own
+        // (`crate::state::delete_imported_files`).
+        if input.delete_files_after_import == Some(true) {
+            crate::state::delete_imported_files(
+                ctx,
+                &crate::state::request_region(ctx.parts()),
+                &input.files,
+            )
+            .await;
+        }
+
         Ok(output)
     }
 }
@@ -511,6 +568,12 @@ const CSV_MUST_DESCRIBE_A_ROW: &str =
     "Provided CSV file format contains must contain an identifier, data type, timestamp, \
      and value";
 
+/// The sentence a request stating other than ONE file format is refused with.
+///
+/// The service's own fixed wording: it carries no variable part — the
+/// configuration it is about is the one the request sent.
+const ONE_JOB_FORMAT: &str = "Job configuration must contain one job format.";
+
 /// Every CSV file format this request states: the one the JOB states for every
 /// file that states none of its own, and the one each FILE states for itself.
 ///
@@ -519,13 +582,30 @@ const CSV_MUST_DESCRIBE_A_ROW: &str =
 /// no usable row ([`crate::state::csv_describes_a_row`], the one reading of what
 /// a column list has to name, shared with the import that reads those rows).
 fn csv_formats(input: &CreateBulkImportJobInput) -> impl Iterator<Item = &Csv> {
-    let job = input
+    stated_formats(input).filter_map(|format| format.csv.as_ref())
+}
+
+/// Every `FileFormat` this request states: the one the JOB states for every file
+/// that states none of its own ("contains the configuration information of a job,
+/// such as the file format used to save data in Amazon S3"), and the one each
+/// FILE states for itself.
+fn stated_formats(input: &CreateBulkImportJobInput) -> impl Iterator<Item = &FileFormat> {
+    input
         .job_configuration
         .as_ref()
-        .and_then(|configuration| configuration.file_format.as_ref());
-    job.into_iter()
+        .and_then(|configuration| configuration.file_format.as_ref())
+        .into_iter()
         .chain(input.files.iter().filter_map(|file| file.file_format.as_ref()))
-        .filter_map(|format| format.csv.as_ref())
+}
+
+/// How many of its alternative members a `FileFormat` states. Source:
+/// `smithy_query(query="shape", shape="FileFormat")` — csv, parquet, mp4,
+/// annotation.
+fn stated_members(format: &FileFormat) -> usize {
+    usize::from(format.csv.is_some())
+        + usize::from(format.parquet.is_some())
+        + usize::from(format.mp4.is_some())
+        + usize::from(format.annotation.is_some())
 }
 
 /// HTTP 400 `InvalidRequestException` carrying `message`.

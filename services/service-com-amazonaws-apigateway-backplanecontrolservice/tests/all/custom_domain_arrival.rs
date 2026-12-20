@@ -51,14 +51,20 @@ use crate::rest_api_lifecycle::{string_member, Gateway};
 const REGION: &str = "us-east-1";
 
 /// The stage every api of this suite is deployed to.
-const STAGE: &str = "prod";
+///
+/// `pub(crate)` with [`RESOURCE`], [`STAGE_BODY`], [`deployed_api`], [`fronted_by`],
+/// [`exchange`], [`plain_get`] and [`body_of`], so the sibling suite that pins the BYTES a
+/// refusal on a published address carries
+/// (`crate::custom_domain_refusal_body_terminator`) stands an api and a record up, and reads
+/// an answer off the wire, through these same helpers rather than a second copy of them.
+pub(crate) const STAGE: &str = "prod";
 
 /// The resource path the deployed method answers under.
-const RESOURCE: &str = "pets";
+pub(crate) const RESOURCE: &str = "pets";
 
 /// The body the deployed `MOCK` method answers with, so a `200` is the STAGE's own answer
 /// rather than anything this suite sent.
-const STAGE_BODY: &str = r#"{"at":"pets"}"#;
+pub(crate) const STAGE_BODY: &str = r#"{"at":"pets"}"#;
 
 /// The signing name an invoke of a deployed stage is signed under: the `execute-api` service
 /// AWS publishes the invoke endpoint and the `execute-api:Invoke` action under, which is not
@@ -99,7 +105,11 @@ const MISSING_TOKEN: &str = "Missing Authentication Token";
 /// verify a self-signed certificate dials, which is what lets these rows be about the
 /// ADDRESSING and the credential rather than about a handshake (the handshake itself is the
 /// `regional_custom_domain_front_door` suite's subject).
-async fn exchange(case: &str, published: &str, request: &http::Request<Bytes>) -> String {
+pub(crate) async fn exchange(
+    case: &str,
+    published: &str,
+    request: &http::Request<Bytes>,
+) -> String {
     let mut stream = dial(case, published).await;
     stream
         .write_all(&rendered(request))
@@ -143,12 +153,12 @@ fn status_line(answer: &str) -> &str {
 }
 
 /// The body of a raw HTTP answer: everything after the blank line that ends its headers.
-fn body_of(answer: &str) -> &str {
+pub(crate) fn body_of(answer: &str) -> &str {
     answer.split_once("\r\n\r\n").map_or("", |(_, body)| body)
 }
 
 /// One unsigned `GET` of `path`, addressed to `host`.
-fn plain_get(host: &str, path: &str) -> http::Request<Bytes> {
+pub(crate) fn plain_get(host: &str, path: &str) -> http::Request<Bytes> {
     http::Request::builder()
         .method("GET")
         .uri(format!("https://{host}{path}"))
@@ -217,7 +227,7 @@ async fn regional_api(gateway: &Gateway, name: &str, disabled: bool) -> (String,
 }
 
 /// One api with `GET /pets` behind a `MOCK` integration, deployed to [`STAGE`].
-async fn deployed_api(gateway: &Gateway, name: &str, disabled: bool) -> String {
+pub(crate) async fn deployed_api(gateway: &Gateway, name: &str, disabled: bool) -> String {
     let (api, root) = regional_api(gateway, name, disabled).await;
     mock_resource(
         gateway,
@@ -235,7 +245,7 @@ async fn deployed_api(gateway: &Gateway, name: &str, disabled: bool) -> String {
 
 /// A REGIONAL custom domain name in front of `api`, with one mapping per base path, and the
 /// address it published.
-async fn fronted_by(
+pub(crate) async fn fronted_by(
     gateway: &Gateway,
     domain_name: &str,
     api: &str,

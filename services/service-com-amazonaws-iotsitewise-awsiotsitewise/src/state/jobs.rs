@@ -55,16 +55,17 @@ pub struct BulkImportJobRecord {
     /// [`MAX_FILES_PER_BULK_IMPORT_JOB`].
     pub files: Vec<File>,
     /// "The Amazon S3 destination where errors associated with the job creation
-    /// request are saved". This service writes nothing to it.
+    /// request are saved", where the rows the job could not process are saved
+    /// ([`write_error_report`]).
     pub error_report_location: ErrorReportLocation,
     /// "Contains the configuration information of a job, such as the file format
     /// used to save data in Amazon S3" — reported only when the create named it.
     pub job_configuration: Option<JobConfiguration>,
     /// The modelled `adaptiveIngestion`, as the create stated it.
     pub adaptive_ingestion: Option<bool>,
-    /// The modelled `deleteFilesAfterImport`, as the create stated it. This
-    /// service deletes nothing: an import READS the files it takes video from and
-    /// removes none of them.
+    /// The modelled `deleteFilesAfterImport`, as the create stated it: with it,
+    /// the import removes every file it named from Amazon S3 once those files
+    /// have been read ([`delete_imported_files`]), and without it removes none.
     pub delete_files_after_import: Option<bool>,
     /// "The ID of the session dataset to ingest data into", for a job that
     /// ingests into one; `None` for a job ingesting into time series outside a
@@ -79,8 +80,9 @@ pub struct BulkImportJobRecord {
     /// How many ROWS of the job's `csv` files landed as a sample of a stream this
     /// account holds ([`ImportedRows::stored`]).
     pub imported_rows: usize,
-    /// How many of them could not ([`ImportedRows::failed`]), which is what takes
-    /// the finished job to `COMPLETED_WITH_FAILURES` rather than `COMPLETED`.
+    /// How many of them could not ([`ImportedRows::rejected`]), which is what
+    /// takes the finished job to `COMPLETED_WITH_FAILURES` rather than
+    /// `COMPLETED`.
     pub failed_rows: usize,
 }
 

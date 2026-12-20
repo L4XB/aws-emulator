@@ -104,6 +104,9 @@
 //!   GatewayTimeoutException
 //! * `InternalServerErrorException` (HTTP 500) — Placeholder documentation for
 //!   InternalServerErrorException
+//! * `NotFoundException` (HTTP 404) — widened in through `extra_errors` (see below), since
+//!   this operation's own `errors` list omits it: the `ClusterId` the create is addressed
+//!   to resolves to no cluster of this account.
 //! * `TooManyRequestsException` (HTTP 429) — Placeholder documentation for
 //!   TooManyRequestsException
 //! * `UnprocessableEntityException` (HTTP 422) — Placeholder documentation for
@@ -118,12 +121,21 @@ use super::types::*;
 // `CreateNodeError` enum is never produced.
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-medialive-medialive.json");
 
-// The operation's MODELED errors. `#[operation_error]` accepts only variants the
-// model declares for this operation, so the scaffold's `NotImplemented` cannot live
-// here — hence the `CreateNodeError` alias below. An operation that models no errors
-// generates an UNINHABITED enum here, which is correct and expected: there is nothing
-// to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.medialive#CreateNode")]
+// The operation's MODELED errors, plus the service's own `NotFoundException`
+// widened in through `extra_errors`: a `ClusterId` that resolves to no cluster of
+// the account is that CLUSTER not being there, which the recorded service
+// answers as it answers every other read of an id it cannot resolve — 404
+// `NotFoundException` naming the cluster by its ARN — and this operation's own
+// `errors` list omitting the shape does not make the request malformed instead.
+// The shape is this SERVICE's (`DescribeNode`, `DescribeCluster` and
+// `ListClusterAlerts` all list it), so it widens in rather than being invented.
+// `#[operation_error]` otherwise accepts only variants the model declares for
+// this operation, so the scaffold's `NotImplemented` cannot live here — hence the
+// `CreateNodeError` alias below.
+#[smithy_macros::operation_error(
+    "com.amazonaws.medialive#CreateNode",
+    extra_errors = ["NotFoundException"]
+)]
 #[derive(Debug)]
 pub enum CreateNodeErrorModeled {
     BadGatewayException(BadGatewayException),
@@ -131,6 +143,7 @@ pub enum CreateNodeErrorModeled {
     ForbiddenException(ForbiddenException),
     GatewayTimeoutException(GatewayTimeoutException),
     InternalServerErrorException(InternalServerErrorException),
+    NotFoundException(NotFoundException),
     TooManyRequestsException(TooManyRequestsException),
     UnprocessableEntityException(UnprocessableEntityException),
 }
@@ -249,13 +262,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
 /// One [`crate::state::NodeRefusal`] as this operation's own modelled error.
 ///
-/// `CreateNode` models NO `NotFoundException` (`smithy_query(query="operation",
-/// operation="CreateNode")`), so a `ClusterId` naming no stored cluster is
-/// answered with the modelled client error for a request that cannot be
-/// satisfied, carrying the same wording every reader of this service uses for a
-/// resource that is not there — which is what `CreateMultiplexProgram` does with
-/// a `MultiplexId` nothing holds. A request that carries more interface mappings
-/// than the emulator stores is a bad request too (the request itself is out of
+/// A `ClusterId` naming no cluster this account holds is that CLUSTER not being
+/// there, so it is refused the way every read of an unresolvable MediaLive
+/// Anywhere id is: `NotFoundException` (404) carrying the same sentence — the
+/// type word, the ARN composed from the signed region and the path label, then
+/// `not found` — that `DescribeCluster` and the node readers carry for the same
+/// fact. The shape is widened in above because this operation's own `errors`
+/// list omits it; which error class a missing resource earns is a property of the
+/// RESOURCE, not of the list. A request that carries more interface mappings
+/// than the emulator stores is a bad request (the request itself is out of
 /// bounds), while a full store is the throttle every other create in this
 /// service answers with once it can hold no more.
 ///
@@ -274,7 +289,7 @@ fn refusal(
 ) -> CreateNodeError {
     match refusal {
         crate::state::NodeRefusal::ClusterNotFound => {
-            CreateNodeErrorModeled::BadRequestException(BadRequestException {
+            CreateNodeErrorModeled::NotFoundException(NotFoundException {
                 message: Some(crate::state::cluster_not_found_message(region, cluster_id)),
             })
             .into()

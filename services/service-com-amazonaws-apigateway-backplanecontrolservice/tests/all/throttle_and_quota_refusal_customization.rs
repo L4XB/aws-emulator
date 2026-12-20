@@ -457,14 +457,15 @@ async fn a_customized_gateway_response_reshapes_the_refusal_its_type_is_answered
         );
 
         // The body: the customization's own template rendered with the type's name and the
-        // quoted default message of its class, else the type's own default body.
+        // quoted default message of its class — served as the template wrote it — else the
+        // type's own default body under the one LF the endpoint terminates it with.
         let expected_body = if row.renders_template {
             format!(
                 "{{\"refusal\":\"{literal}\",\"type\":\"{}\",\"detail\":\"{default_message}\"}}",
                 row.response_type
             )
         } else {
-            format!("{{\"message\":\"{default_message}\"}}")
+            format!("{{\"message\":\"{default_message}\"}}\n")
         };
         assert_eq!(
             refused.body, expected_body,
@@ -594,9 +595,9 @@ async fn an_uncustomized_type_keeps_its_default_answer_beside_the_customized_one
     // header.
     let unmapped = invoke(&gateway, &api, "GET", &format!("/{STAGE}/nowhere"), &[]).await;
     let (status, message) = MISSING_AUTHENTICATION_TOKEN;
-    // The default body of this response type: the rendered document and nothing after it,
-    // like a customized template's rendering above.
-    let default_body = format!("{{\"message\":\"{message}\"}}");
+    // The default body of this response type: the rendered document terminated by its one LF,
+    // unlike a customized template's rendering above.
+    let default_body = format!("{{\"message\":\"{message}\"}}\n");
     assert_eq!(
         (unmapped.status, unmapped.body.as_str()),
         (status, default_body.as_str()),
@@ -849,9 +850,9 @@ async fn the_two_metering_refusals_are_distinguished_on_one_customizing_api() {
         // NOT customize, so it keeps its own default answer and carries neither header.
         let unmapped = invoke(&gateway, &api, "GET", &format!("/{STAGE}/nowhere"), &[]).await;
         let (missing_status, missing_message) = MISSING_AUTHENTICATION_TOKEN;
-        // The default body of this response type: the rendered document and nothing after it,
-        // as the sibling case above pins.
-        let default_body = format!("{{\"message\":\"{missing_message}\"}}");
+        // The default body of this response type: the rendered document terminated by its one
+        // LF, as the sibling case above pins.
+        let default_body = format!("{{\"message\":\"{missing_message}\"}}\n");
         assert_eq!(
             (
                 unmapped.status,

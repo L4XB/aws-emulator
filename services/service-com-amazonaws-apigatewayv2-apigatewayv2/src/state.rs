@@ -298,6 +298,9 @@ pub const MAX_APIS: usize = 600;
 /// `StringWithLengthBetween1And128`, whose own documentation is "A string with a length
 /// between [1-128]" (`smithy_query(query="shape",
 /// shape="StringWithLengthBetween1And128")`).
+///
+/// DOCUMENTATION, not a constraint: see [`validate_member_length`] for what of a window
+/// stated in prose this service holds a value to.
 pub const API_NAME_LEN: (usize, usize) = (1, 128);
 
 /// The length window an api's `Description` falls in: `StringWithLengthBetween0And1024`,
@@ -311,24 +314,31 @@ pub const API_VERSION_LEN: (usize, usize) = (1, 64);
 /// The length window an `IntegrationUri` falls in: `UriWithLengthBetween1And2048`, "a
 /// string representation of a URI with a length between [1-2048]"
 /// (`smithy_query(query="shape", shape="UriWithLengthBetween1And2048")`). The shape carries
-/// no `@length` trait, so the window is a handler's to enforce — and it is also the bound
-/// the data plane resolves a stage variable into that URI under
-/// (`crate::service::data_plane`), so the stored template and the upstream it resolves to
-/// are held to one length.
+/// no `@length` trait, so the window is documentation ([`validate_member_length`]) — what it
+/// IS enforced as is the bound the data plane resolves a stage variable into that URI under
+/// (`crate::service::data_plane`), where an unbounded substitution would otherwise build an
+/// upstream address of any size.
 pub const INTEGRATION_URI_LEN: (usize, usize) = (1, 2048);
 
-/// Refuse a string member whose length falls outside the window the shape it targets
-/// documents.
+/// Refuse a string member that carries FEWER characters than the window the shape it
+/// targets documents admits.
 ///
-/// None of this model's `StringWithLengthBetween…` shapes carries an `@length` trait, so
-/// the boundary validator does not enforce the window its name and documentation state
-/// and the operation that writes the member does — otherwise a value no AWS API Gateway
-/// would store is stored here and reported back by every later reader. This is the one
-/// implementation of that check, so no two operations can state the same bound
-/// differently.
+/// The windows of this model's `StringWithLengthBetween…` and `UriWithLengthBetween…`
+/// shapes are stated in those shapes' DOCUMENTATION only: none of them carries a `@length`
+/// trait (`smithy_query(query="shape", shape="StringWithLengthBetween1And128")`, and the
+/// same for each of the others), unlike the shapes this model does constrain, which state
+/// their bounds as traits the request walk enforces. A window stated in prose is not a
+/// constraint the service refuses a longer value against: API Gateway answers such a create
+/// 201 and reports the value back character for character, so no handler here may refuse one
+/// for being longer than the sentence documents. What a window's LOWER bound states is that
+/// the member needs a value at all, which is a requirement of the member rather than of its
+/// length — so that is all this holds a value to.
+///
+/// This is the one implementation of that check, so no two operations can hold the same
+/// member to different rules.
 ///
 /// `Ok(())`, or the message for the operation's `BadRequestException`: it names the
-/// member, the window and the length the request carried.
+/// member, the window the shape documents and the length the request carried.
 pub fn validate_member_length(
     member: &str,
     value: &str,
@@ -337,7 +347,7 @@ pub fn validate_member_length(
     // Characters, not bytes: the window the shape documents is a string length, so a
     // multi-byte character counts once.
     let length = value.chars().count();
-    if length < min || length > max {
+    if length < min {
         return Err(format!(
             "Invalid value for {member}: must have length between {min} and {max}, got {length}."
         ));
@@ -382,13 +392,14 @@ pub const MAX_MODELS_PER_API: usize = 300;
 /// the modelled error the operation refuses with.
 pub const MAX_DOMAIN_NAMES: usize = 120;
 
-/// The longest custom domain name this service accepts.
+/// The upper bound of the window a custom domain name's own shape documents.
 ///
 /// `DomainName$DomainName` targets `StringWithLengthBetween1And512`, whose own
 /// documentation is "A string with a length between [1-512]"
 /// (`smithy_query(query="shape", shape="StringWithLengthBetween1And512")`). The shape
-/// carries no `@length` trait, so the bound is a handler's to enforce rather than the
-/// boundary validator's.
+/// carries no `@length` trait, so the window is DOCUMENTATION rather than a constraint the
+/// service refuses a longer name against ([`validate_member_length`]); it is the window the
+/// refusal of a create carrying NO name states.
 pub const DOMAIN_NAME_MAX_LENGTH: usize = 512;
 
 /// The service signing name this emulator's ARNs are built under — the `apigateway`
@@ -956,12 +967,30 @@ pub const DEFAULT_PASSTHROUGH_BEHAVIOR: &str = "WHEN_NO_MATCH";
 /// when its create named none, or `None` for an api whose protocol does not support the
 /// member at all.
 ///
-/// `Integration$PassthroughBehavior` is "Supported only for WebSocket APIs" — the same
-/// clause [`validate_protocol_restricted_members`] refuses the member under for an api of
-/// the other protocol — so only a WebSocket api's integration carries one, and it carries
-/// [`DEFAULT_PASSTHROUGH_BEHAVIOR`] until a request names another.
+/// `Integration$PassthroughBehavior` is "Supported only for WebSocket APIs", so only a
+/// WebSocket api's integration carries one, and it carries [`DEFAULT_PASSTHROUGH_BEHAVIOR`]
+/// until a request names another.
 pub fn default_passthrough_behavior(protocol_type: &str) -> Option<&'static str> {
     (protocol_type == WEBSOCKET_PROTOCOL_TYPE).then_some(DEFAULT_PASSTHROUGH_BEHAVIOR)
+}
+
+/// The `PassthroughBehavior` an integration of an api of this `ProtocolType` CARRIES once a
+/// request has configured `requested`.
+///
+/// "Supported only for WebSocket APIs" (`Integration$PassthroughBehavior`) says which apis
+/// the setting has behaviour for, and API Gateway answers a create that configures it on an
+/// api of another protocol `201` rather than refusing it — the behaviour simply applies to
+/// nothing there, and no reader of such an integration reports the member. So a value a
+/// request names is kept only where the protocol gives it behaviour, and an api of another
+/// protocol carries none whatever the request asked for.
+///
+/// Both writers of an integration read it, so a create and a patch cannot store the member
+/// for different apis.
+pub fn passthrough_behavior_for(protocol_type: &str, requested: Option<String>) -> Option<String> {
+    if protocol_type != WEBSOCKET_PROTOCOL_TYPE {
+        return None;
+    }
+    requested.or_else(|| default_passthrough_behavior(protocol_type).map(str::to_string))
 }
 
 /// The HTTP method Lambda's own function-invoking action is reached with, and so the
@@ -2270,7 +2299,10 @@ pub use route_response_parameters::{
 /// The CORS configuration an api carries — the wildcard entry, the protocol gate, the
 /// grammar of an allowed origin and of an allowed method — lives in [`cors`], re-exported
 /// in full so a handler reaches each name as `crate::state::…`.
-pub use cors::{validate_cors_configuration, validate_cors_protocol, CORS_WILDCARD};
+pub use cors::{
+    canonical_cors_configuration, validate_cors_configuration, validate_cors_protocol,
+    CORS_WILDCARD,
+};
 
 // Selection expressions — the `$`-variable expressions several members of this service
 // carry, and what each member's protocol lets one select — live in
@@ -2288,11 +2320,10 @@ pub use integration_subtype::{
 /// `Ok(())`, or why this `IntegrationUri` does not name what an integration of this
 /// `IntegrationType` invokes — the message for the operation's `BadRequestException`.
 ///
-/// Two rules. The LENGTH window the member's own shape documents
-/// ([`INTEGRATION_URI_LEN`]) holds for every integration type, because the value is a URI
-/// of that member whatever the backend is — and because the data plane resolves a stage
-/// variable INTO this value under the same bound, so a template admitted here cannot grow
-/// an upstream past what the member may hold.
+/// Two rules. The member has to carry a value at all, which is what of the window its own
+/// shape documents ([`INTEGRATION_URI_LEN`]) is a rule rather than documentation
+/// ([`validate_member_length`]); it holds for every integration type, because the value is a
+/// URI of that member whatever the backend is.
 ///
 /// Then: a type that integrates "with an AWS service action"
 /// ([`AWS_RESOURCE_INTEGRATION_TYPES`]) names the resource that action runs on, so its
@@ -3829,13 +3860,14 @@ pub fn validate_ec2_resource_ids(
     Ok(())
 }
 
-/// The longest `Name` a VPC link accepts.
+/// The upper bound of the window a VPC link `Name` documents.
 ///
 /// `CreateVpcLink$Name` and `UpdateVpcLink$Name` both target
 /// `StringWithLengthBetween1And128`, whose own documentation is "A string with a length
 /// between [1-128]" (`smithy_query(query="shape",
-/// shape="StringWithLengthBetween1And128")`). The shape carries no `@length` trait, so
-/// the bound is a handler's to enforce rather than the boundary validator's.
+/// shape="StringWithLengthBetween1And128")`). The shape carries no `@length` trait, so the
+/// window is DOCUMENTATION rather than a constraint a longer name is refused against
+/// ([`validate_member_length`]).
 pub const MAX_VPC_LINK_NAME_LEN: usize = API_NAME_LEN.1;
 
 /// Resolve the network a `CreateVpcLink` names — its subnets and the security groups its
@@ -3878,14 +3910,12 @@ pub use ec2_subnets::MAX_SECURITY_GROUP_IDS_RESOLVED;
 /// part to substitute.
 pub const VPC_LINK_NAME_NULL_OR_EMPTY_MESSAGE: &str = "Vpc link name should not be null or empty.";
 
-/// Refuse a VPC link `Name` the request supplies as empty, or one outside the documented
-/// bound of the shape it targets: at least one character and at most
-/// [`MAX_VPC_LINK_NAME_LEN`].
+/// Refuse a VPC link `Name` the request supplies as empty, the one thing of the window its
+/// shape documents that is a rule and not documentation ([`validate_member_length`]).
 ///
 /// `Ok(())` or the message for the operation's `BadRequestException`: a name carrying
 /// nothing takes [`VPC_LINK_NAME_NULL_OR_EMPTY_MESSAGE`], the sentence for that refusal
-/// class, while a name that is present but too long takes the member/length-window
-/// sentence this service words its own constraint rejections with.
+/// class.
 pub fn validate_vpc_link_name(name: &str) -> Result<(), String> {
     if name.is_empty() {
         return Err(VPC_LINK_NAME_NULL_OR_EMPTY_MESSAGE.to_string());

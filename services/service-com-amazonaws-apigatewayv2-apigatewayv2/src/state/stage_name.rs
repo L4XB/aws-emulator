@@ -10,8 +10,10 @@
 //! What the model declares about the member is its LENGTH alone: `CreateStage$StageName`
 //! targets `StringWithLengthBetween1And128`, "A string with a length between [1-128]"
 //! (`smithy_query(query="shape", shape="StringWithLengthBetween1And128")`), which carries
-//! no `@length` and no `@pattern` trait — so the request walk enforces neither and
-//! [`validate_stage_name`] does. Beside that window the service accepts the plain
+//! no `@length` and no `@pattern` trait — so the window is documentation rather than a
+//! constraint a longer name is refused against ([`super::validate_member_length`]), and
+//! what [`validate_stage_name`] holds a name to is that it carries a value at all. Beside
+//! that the service accepts the plain
 //! name form the API reference states ("Stage names can only contain alphanumeric
 //! characters, hyphens, and underscores", `CreateStage$StageName`) and the RESERVED name
 //! of the stage that serves an api's root, which is the one name carrying the `$` sigil:
@@ -29,9 +31,10 @@ use super::{validate_member_length, API_NAME_LEN};
 /// (`Stage$ApiGatewayManaged`), the one name that is not a plain stage name.
 pub const DEFAULT_STAGE_NAME: &str = "$default";
 
-/// The longest `StageName` the service accepts: the upper bound of
-/// `StringWithLengthBetween1And128`, the shape `CreateStage$StageName` targets — the
-/// same window an api's `Name` falls in ([`API_NAME_LEN`]).
+/// The upper bound of the window the shape `CreateStage$StageName` targets documents:
+/// `StringWithLengthBetween1And128` — the same window an api's `Name` falls in
+/// ([`API_NAME_LEN`]). DOCUMENTATION, not a constraint a longer name is refused against
+/// (see the module docs).
 pub const MAX_STAGE_NAME_LEN: usize = API_NAME_LEN.1;
 
 /// The sentence API Gateway refuses a `CreateStage` naming a stage its api already
@@ -63,10 +66,10 @@ pub fn is_default_stage_name(stage_name: &str) -> bool {
 /// Refuse a `StageName` the service does not accept.
 ///
 /// Three rules, in the order a caller can act on them: a name that is not there at all
-/// is refused with [`STAGE_NAME_NON_EMPTY_MESSAGE`]; a name outside the window the
-/// shape documents is refused by its length; and a name that is neither a plain name
-/// (alphanumerics, hyphens and underscores) nor the reserved name of the stage serving
-/// an api's root ([`is_default_stage_name`]) is refused by its characters. See the
+/// is refused with [`STAGE_NAME_NON_EMPTY_MESSAGE`]; a name carrying no value where the
+/// member's window documents one is refused by its length; and a name that is neither a
+/// plain name (alphanumerics, hyphens and underscores) nor the reserved name of the stage
+/// serving an api's root ([`is_default_stage_name`]) is refused by its characters. See the
 /// module docs for where each rule comes from.
 ///
 /// `Ok(())` or the message for the operation's `BadRequestException`.

@@ -45,7 +45,7 @@ const TAG_KEY_LENGTH: (i64, i64) = (1, 128);
 const TAG_VALUE_LENGTH: (i64, i64) = (0, 256);
 
 /// The `@length` of a `TagMap` and of a `TagKeyList`: "At most 50 tags."
-const TAG_COUNT_LENGTH: i64 = 50;
+pub(super) const TAG_COUNT_LENGTH: i64 = 50;
 
 /// Both bounds of `length`, as a clause states them: the maximum first, each as the sentence
 /// the framework states for that bound, so a nested requirement reads exactly like one a

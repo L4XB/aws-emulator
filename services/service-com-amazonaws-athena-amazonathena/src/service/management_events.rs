@@ -32,7 +32,7 @@
 //! The one thing WHERE the refusal was decided changes is the parameters: a call this
 //! service's permission check stopped was never dispatched, so its record states that a
 //! principal asked for an action it may not perform and nothing the refused request held
-//! ([`AuditedService::stopped_at_authorization`]). Every other refusal — an idempotency
+//! ([`AuditedService::stopped_before_dispatch`]). Every other refusal — an idempotency
 //! conflict, a submission with nowhere to write its results, a resource that is not there —
 //! was answered by a dispatched call, so its record carries what that call was dispatched
 //! with.
@@ -222,7 +222,7 @@ impl<Eng: Send + Sync + 'static> AuditedService for AthenaAudit<Eng> {
         )
     }
 
-    fn stopped_at_authorization(
+    fn stopped_before_dispatch(
         &self,
         operation: &str,
         shape_name: &str,

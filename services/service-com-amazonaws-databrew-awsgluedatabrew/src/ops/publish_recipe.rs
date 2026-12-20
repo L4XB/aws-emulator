@@ -175,7 +175,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         // Every publish appends another version, so it is a growth site a caller
         // drives: past the ceiling the publish is refused rather than appended.
-        if recipe.published.len() >= crate::state::MAX_PUBLISHED_RECIPE_VERSIONS {
+        if recipe.published_versions_at_capacity() {
             return Err(PublishRecipeErrorModeled::ServiceQuotaExceededException(
                 ServiceQuotaExceededException {
                     message: Some(format!(

@@ -602,12 +602,14 @@ fn read_selectors(
 /// refused as the form it was written in, the way every other trail operation refuses
 /// it.
 ///
-/// Which events the trail logs is NOT checked here. The documented prerequisites ("the
-/// trail must log write management events", "must log read or write data events")
-/// describe what Insights needs in order to measure anything, and the model's
-/// `InvalidInsightSelectorsException` makes a prerequisite a refusal only for the event
-/// data store form; refusing a trail against a rule the model does not state there
-/// would reject calls the service accepts.
+/// Which events the trail logs is checked for the DATA category only: "For Data events
+/// Insights: To log CloudTrail Insights on the API call rate or API error rate, the trail
+/// must log read or write data events", which is the prerequisite the recorded refusal of
+/// this operation states ([`crate::state::data_event_insights`]). The MANAGEMENT
+/// prerequisites ("the trail must log write management events", "must log read or write
+/// management events") are not refused here: a trail carrying no selectors at all logs all
+/// management events by default, so the rule is about which Insights a trail can measure
+/// rather than which statement it accepts.
 ///
 /// WHERE the trail delivers is checked, and before this writes anything: the caller
 /// resolves the destination bucket and the trail's encryption key
@@ -619,6 +621,26 @@ fn configure_trail(
     selectors: Vec<InsightSelector>,
 ) -> Result<PutInsightSelectorsOutput, PutInsightSelectorsError> {
     let record = locate_trail(store, identifier, region)?;
+
+    // "For Data events Insights: To log CloudTrail Insights on the API call rate or API
+    // error rate, the trail must log read or write data events" — a prerequisite of
+    // ENABLING Insights on that category, so a statement about management events alone,
+    // and the empty statement that turns Insights off, are not held to it. Which events
+    // the trail logs is read through the one reading both this operation and
+    // `PutEventSelectors` share ([`crate::state::data_event_insights`]), and the refusal
+    // comes before anything is written, so a trail that cannot carry data Insights keeps
+    // the statement it had.
+    use crate::state::data_event_insights as data_insights;
+    if data_insights::covers_data_events(&selectors)
+        && !data_insights::logs_data_events(record.event_selectors.as_ref())
+    {
+        return Err(PutInsightSelectorsErrorModeled::InvalidParameterException(
+            InvalidParameterException {
+                message: Some(data_insights::DATA_INSIGHTS_WITHOUT_DATA_EVENTS_MESSAGE.to_string()),
+            },
+        )
+        .into());
+    }
 
     // The statement REPLACES whatever was configured before: "If EventCategories is
     // provided, the given event categories will overwrite the existing ones."
@@ -682,7 +704,7 @@ fn locate_trail<'store>(
             )
             .into())
         }
-        crate::state::TrailForMutation::Absent { name } => {
+        crate::state::TrailForMutation::Absent { name, .. } => {
             // The model says 404 for a not-found trail; CloudTrail answers 400
             // (`crate::state::TRAIL_NOT_FOUND_STATUS`). This operation's recorded
             // refusal names the trail by its NAME — the name the identifier addressed,

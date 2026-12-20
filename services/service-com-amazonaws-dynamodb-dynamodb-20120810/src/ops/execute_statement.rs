@@ -890,18 +890,35 @@ fn select_items(
         units,
         fetched_units,
     );
-    // The read is ADMITTED against the read capacity the table is provisioned for, the
+    // WHICH ceiling this read is admitted from follows the same line of `ConsumedCapacity`:
+    // a statement served from a GLOBAL secondary index spends that index's own provisioned
+    // read capacity, exactly as the `Query` or `Scan` of the same index does, and a statement
+    // over the table (or over a local index, which has no capacity of its own) spends the
+    // table's ([`crate::state::Table::admit_read_from`]). Taken as an owned name here, while
+    // the index is still borrowed from the table.
+    let billed_index: Option<String> = select
+        .index
+        .as_deref()
+        .and_then(|index| table.secondary_index(index))
+        .filter(|index| index.global)
+        .map(|index| index.name.to_string());
+    // The read is ADMITTED against the read capacity in force for what it read, the
     // same as the item API's reads: a statement past that capacity is refused rather
     // than served.
     if let Err(throttle) = store
         .active_table_mut(region, name, now)
         .map_err(lift)?
-        .admit_read(units + fetched_units, now)
+        .admit_read_from(billed_index.as_deref(), units + fetched_units, now)
     {
         return Err(
             ExecuteStatementErrorModeled::ProvisionedThroughputExceededException(
                 crate::state::read_throughput_exceeded(
-                    &crate::state::table_arn(region, name),
+                    &crate::state::read_throttled_resource(
+                        region,
+                        name,
+                        billed_index.as_deref(),
+                        throttle,
+                    ),
                     throttle,
                 ),
             )

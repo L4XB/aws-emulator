@@ -3,19 +3,21 @@
 //! The BYTES a deployed REST stage sends for a request the WAFv2 web ACL in front of it did
 //! not let through.
 //!
-//! THE RULE UNDER TEST: a refusal the edge serves carries the rendered document and nothing
-//! after it — no line terminator is appended, and none the configured text itself states is
-//! stripped — and the `Content-Length` the answer announces is that document's own byte
-//! length. The document is a modelled value in both renderings a blocked request has: the
+//! THE RULE UNDER TEST: a refusal the edge serves carries the rendered document under the
+//! ending its rendering states — the body API Gateway rendered ITSELF from the response type's
+//! own default template is terminated by exactly one LF, while configured text is served as
+//! written, with no terminator appended to it and none it states stripped — and the
+//! `Content-Length` the answer announces is that body's own byte length. The document is a
+//! modelled value in both renderings a blocked request has: the
 //! `WAF_FILTERED` gateway response's `responseTemplates` entry, "response templates of the
 //! GatewayResponse as a string-to-string map of key-value pairs"
 //! (`smithy_query(query="shape",shape="GatewayResponse")`) — which for an uncustomized type is
 //! API Gateway's own default template — and, where the blocking action configures its own
 //! custom response, the web ACL's `CustomResponseBody$Content`, "the payload of the custom
 //! response" (`smithy_query(query="shape",shape="CustomResponseBody")`, pattern
-//! `^[\s\S]*$`). Neither member carries a terminator, so neither may gain or lose one on the
-//! way to the client: a client that byte-compares the refusal, hashes it or reads its declared
-//! length sees exactly what the configuration holds.
+//! `^[\s\S]*$`). What a developer CONFIGURED may neither gain nor lose a byte on the way to the
+//! client: a client that byte-compares the refusal, hashes it or reads its declared length sees
+//! exactly what the configuration holds.
 //!
 //! The rows differ along what the rule generalises over: WHICH rendering produced the body
 //! (the response type's own default template, a developer's customization of it, and the
@@ -53,9 +55,10 @@ const WAF_FILTERED: &str = "WAF_FILTERED";
 /// The status that type answers under, and the body API Gateway's own default template for it
 /// renders: the refusal the edge serves a blocked request when neither the api nor the
 /// blocking action customizes anything — one compact JSON object, fixed text whole, with
-/// nothing taken from the request.
+/// nothing taken from the request, terminated by the one LF the endpoint ends a body it
+/// rendered itself with.
 const DEFAULT_STATUS: u16 = 403;
-const DEFAULT_BODY: &str = r#"{"message":"Forbidden"}"#;
+const DEFAULT_BODY: &str = "{\"message\":\"Forbidden\"}\n";
 
 /// The media type a gateway response's template is stored under and the stage renders from.
 const JSON: &str = "application/json";
@@ -556,17 +559,18 @@ struct Rendered {
 }
 
 /// RULE: the body a stage serves for a request its web ACL BLOCKED is the rendered
-/// gateway-response document and nothing after it, under the length it announces — whether
-/// the document comes from the response type's own default template or from a developer's
-/// customization of it, whatever form that customization's text takes, and whatever the rule
-/// inspected to decide, criteria it carries itself or a set it references.
+/// gateway-response document under the ending its rendering states, and under the length it
+/// announces — terminated by one LF where the document comes from the response type's own
+/// default template, as written where it comes from a developer's customization of it, whatever
+/// form that customization's text takes, and whatever the rule inspected to decide, criteria it
+/// carries itself or a set it references.
 #[tokio::test]
-async fn a_blocked_requests_gateway_response_body_ends_at_the_rendered_document() {
+async fn a_blocked_requests_gateway_response_body_carries_the_ending_of_its_rendering() {
     // Rows differ along: the rendering (the type's own default template, then four
     // customizations), the FORM of the customized text (a compact object, a nested object,
     // text that is not JSON at all, and text whose own last byte is a line terminator — which
-    // is carried as written, so the serializer neither appends a terminator nor strips one),
-    // the status the refusal is answered under, and which component the rule inspected —
+    // is carried as written, so the serializer neither appends a terminator to it nor strips
+    // one), the status the refusal is answered under, and which component the rule inspected —
     // including the caller's own address, judged against a referenced `IPSet` rather than
     // criteria the rule carries itself — across two verbs.
     let rows = [

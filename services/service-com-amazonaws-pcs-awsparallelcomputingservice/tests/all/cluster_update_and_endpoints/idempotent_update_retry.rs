@@ -39,6 +39,26 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::cluster_lifecycle::{call, create_cluster, emulator, settled_cluster};
 
+/// `resource` without `members`.
+fn without_members(resource: &Value, members: &[&str]) -> Value {
+    let mut stripped = resource.clone();
+    if let Some(object) = stripped.as_object_mut() {
+        for member in members {
+            object.remove(*member);
+        }
+    }
+    stripped
+}
+
+/// The stored cluster `read` holds, as an UPDATE reports one: the answer to a cluster update
+/// — an accepted one and the replay a retry is owed alike — carries the cluster without the
+/// two instants its lifecycle is reported at, which the readers report
+/// (`tests/all/cluster_update_and_endpoints/update_cluster_projection.rs`). So a comparison
+/// between the two answers is made on the members both of them report.
+fn as_an_update_reports_it(read: &Value) -> Value {
+    without_members(read, &["createdAt", "modifiedAt"])
+}
+
 /// The release every cluster here is created on, and the one an update moves it to: "You
 /// can only update to a newer version" (`UpdateSchedulerRequest$version`), so the second
 /// label orders strictly after the first.
@@ -198,7 +218,8 @@ async fn a_retry_with_the_same_client_token_replays_the_update() {
                  {status} with {replayed}"
             );
             assert_eq!(
-                replayed["cluster"], settled,
+                replayed["cluster"],
+                as_an_update_reports_it(&settled),
                 "case {case}, retry {attempt}: expected the stored cluster, settled and \
                  not moved again, got {replayed}"
             );
@@ -294,7 +315,8 @@ async fn a_retry_whose_body_differs_still_replays_the_first_call() {
             "case {case}: the first update must be served, got {status} with {first}"
         );
         // The result that call left behind, settled: every member of it, `modifiedAt`
-        // included, is what the retry owes and what the store must still hold afterwards.
+        // included, is what the store must still hold afterwards, and the members an update's
+        // answer reports are what the retry owes ([`as_an_update_reports_it`]).
         let left_by_the_first_call = left_by_the_update(&router, case, &id).await;
 
         let (status, replayed) = call(
@@ -308,7 +330,8 @@ async fn a_retry_whose_body_differs_still_replays_the_first_call() {
             "case {case}: expected the first call's result, got {status} with {replayed}"
         );
         assert_eq!(
-            replayed["cluster"], left_by_the_first_call,
+            replayed["cluster"],
+            as_an_update_reports_it(&left_by_the_first_call),
             "case {case}: expected the cluster the first call left, got {replayed}"
         );
 
@@ -373,7 +396,8 @@ async fn a_retry_replays_whichever_form_addresses_the_same_cluster() {
             "case {case}: expected the first call's result, got {status} with {replayed}"
         );
         assert_eq!(
-            replayed["cluster"], left_by_the_first_call,
+            replayed["cluster"],
+            as_an_update_reports_it(&left_by_the_first_call),
             "case {case}: expected the cluster the first call left, got {replayed}"
         );
         let read_back = left_by_the_update(&router, case, &id).await;

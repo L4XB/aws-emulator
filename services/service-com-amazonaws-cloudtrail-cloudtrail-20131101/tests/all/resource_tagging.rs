@@ -1644,3 +1644,90 @@ async fn a_resource_that_applies_to_all_regions_is_tagged_from_its_home_region()
     );
 }
 
+/// RULE: `AddTags` "adds one or more tags to a trail, event data store, dashboard, or
+/// channel", so a request whose `TagsList` names NO tag adds nothing and is refused with
+/// `InvalidTagParameterException` and the fixed sentence for that class, leaving the
+/// resource's tags exactly as they were. The member's own `@length(min: 0)` admits the
+/// empty list, so the refusal is the service's rule and not the boundary's.
+///
+/// `RemoveTags` is held to no such rule: it is `@idempotent` and removes the keys it
+/// names, so naming none removes nothing and is served.
+///
+/// The rows span what the rule generalises over: the KIND of resource the ARN names
+/// (trail, dashboard), an ARN naming no resource at all — the empty list is refused before
+/// any resource is looked up — and the Region the call is made from.
+#[tokio::test]
+async fn an_add_tags_that_names_no_tag_is_refused_and_changes_nothing() {
+    let emulator = Emulator::new();
+    let trail = emulator
+        .trail_with_tags("empty-list-trail", HOME_REGION, &[tag("team", "security")])
+        .await;
+    let dashboard = emulator
+        .dashboard_with_tags("empty_list_dashboard", HOME_REGION, &[tag("team", "ops")])
+        .await;
+    let absent = arn(HOME_REGION, "trail", "no.such.trail");
+
+    // The sentence CloudTrail words this class with: entirely fixed, naming neither the
+    // resource nor the member.
+    let expected = "Please provide at least one tag.";
+    let held = tags(&[("team", Some("security"))]);
+
+    // (case, the ARN the request names, the Region it is called from)
+    let rows: Vec<(&str, &String, &str)> = vec![
+        ("a trail in its home Region", &trail, HOME_REGION),
+        ("a trail from another Region", &trail, OTHER_REGION),
+        ("a dashboard in its home Region", &dashboard, HOME_REGION),
+        ("an ARN naming no trail", &absent, HOME_REGION),
+    ];
+
+    for (case, resource_id, region) in rows {
+        emulator
+            .add_tags_in(region, resource_id, &json!([]))
+            .await
+            .expect_error_message(case, 400, "InvalidTagParameterException", expected);
+    }
+
+    // Nothing moved: both resources still carry exactly the tags their creates set.
+    let trail_tags = emulator.tags_of("the trail after the refusals", &trail).await;
+    assert_eq!(
+        trail_tags, held,
+        "case the trail after the refusals: expected the tags the create set, got \
+         {trail_tags:?}"
+    );
+    let dashboard_tags = emulator
+        .tags_of("the dashboard after the refusals", &dashboard)
+        .await;
+    assert_eq!(
+        dashboard_tags,
+        tags(&[("team", Some("ops"))]),
+        "case the dashboard after the refusals: expected the tags the create set, got \
+         {dashboard_tags:?}"
+    );
+
+    // The other half of the rule: removing no tag is a served no-op, and the tag set is
+    // still there afterwards.
+    emulator
+        .remove_tags(&trail, &[])
+        .await
+        .expect_ok("RemoveTags naming no tag");
+    let after_remove = emulator.tags_of("the trail after RemoveTags", &trail).await;
+    assert_eq!(
+        after_remove, held,
+        "case the trail after RemoveTags: removing no tag removes nothing, got \
+         {after_remove:?}"
+    );
+
+    // And one tag, on the same resources, is served — so the refusal is the empty list
+    // and not "this request carries tags".
+    emulator
+        .add_tags(&trail, &tags(&[("owner", Some("audit"))]))
+        .await
+        .expect_ok("AddTags naming one tag");
+    let after_add = emulator.tags_of("the trail after AddTags", &trail).await;
+    assert_eq!(
+        after_add,
+        tags(&[("team", Some("security")), ("owner", Some("audit"))]),
+        "case the trail after AddTags: expected the merged tag set, got {after_add:?}"
+    );
+}
+

@@ -347,26 +347,21 @@ async fn an_anywhere_refusal_names_its_resource_by_arn() {
             body: None,
             expected: not_found(unknown_cluster.clone()),
         },
-        Row {
-            case: "ListNodes with an id the service never minted".to_string(),
-            method: "GET",
-            uri: format!("/prod/clusters/{UNMINTED_ID}/nodes"),
-            body: None,
-            expected: bad_request(unknown_cluster.clone()),
-        },
-        Row {
-            case: "ListChannelPlacementGroups with an id the service never minted".to_string(),
-            method: "GET",
-            uri: format!("/prod/clusters/{UNMINTED_ID}/channelplacementgroups"),
-            body: None,
-            expected: bad_request(unknown_cluster.clone()),
-        },
+        // `ListNodes` and `ListChannelPlacementGroups` are deliberately NOT in
+        // this table: neither models a `NotFoundException`
+        // (`smithy_query(query="operation", operation="ListNodes")`), so a
+        // cluster id that resolves to nothing resolves to an empty collection
+        // rather than to a refusal — asserted below.
         Row {
             case: "CreateNode in a cluster the service never minted".to_string(),
             method: "POST",
             uri: format!("/prod/clusters/{UNMINTED_ID}/nodes"),
             body: Some(json!({ "name": "node-of-no-cluster" })),
-            expected: bad_request(unknown_cluster.clone()),
+            // The CLUSTER is what resolves to nothing, so the create earns the
+            // same not-found refusal every read of an unresolvable Anywhere id
+            // earns; the shape is widened into this operation's error channel
+            // because its own `errors` list omits it.
+            expected: not_found(unknown_cluster.clone()),
         },
         Row {
             case: "CreateNodeRegistrationScript for a cluster the service never minted".to_string(),

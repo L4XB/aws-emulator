@@ -5,26 +5,28 @@
 //!
 //! "A map that defines the stage variables for a Stage. Variable names can have
 //! alphanumeric and underscore characters, and the values must match
-//! `[A-Za-z0-9-._~:/?#&=,]+`" (`Stage$StageVariables`), bounded in length by the service's own
-//! value bound (`crate::state::MAX_STAGE_VARIABLE_VALUE_LEN`, which `stage_limits` tables).
+//! `[A-Za-z0-9-._~:/?#&=,]+`" (`Stage$StageVariables`), over a map whose value targets
+//! `StringWithLengthBetween0And2048`. The rule the recorded service holds a request to is the
+//! CHARACTER one stated for the NAME, the value being the opaque string its shape makes it —
+//! the shape carries neither a `@pattern` nor a `@length` trait, so the character set is no
+//! constraint a write is refused against; what bounds a value is the service's own published
+//! length quota (`crate::state::MAX_STAGE_VARIABLE_VALUE_LEN`, which `stage_limits` tables).
 //! So the rules under test are:
 //!
-//! * a value drawn from that documented character set is ACCEPTED by `CreateStage` and
-//!   `UpdateStage` and round-trips through `GetStage`; a value carrying a character outside
-//!   it, or no character at all, is refused 400 `BadRequestException` and stores nothing;
-//! * a variable NAME outside the alphanumeric-and-underscore set is refused the same way;
+//! * a value is ACCEPTED by `CreateStage` and `UpdateStage` and round-trips through
+//!   `GetStage` character for character, whichever characters it carries, up to that quota;
+//! * a variable NAME outside the alphanumeric-and-underscore set is refused 400
+//!   `BadRequestException` and stores nothing;
 //! * the documented use of a stage variable is interpolation into an `HTTP_PROXY`
 //!   integration's URI host, so the host-and-path of the invoke URL this service announces
 //!   for an api it just created (`Api$ApiEndpoint`, "the stage name is typically appended to
-//!   this URI to form a complete path to a deployed API stage") has to be an acceptable
-//!   value — the announced URL and the accepted character set cannot disagree, whichever of
-//!   them is wrong.
+//!   this URI to form a complete path to a deployed API stage") is one such value.
 //!
-//! The rows span what the rules generalise over: the length of the value (one character,
-//! the published bound, one past it), which of the set's punctuation it carries, where the
-//! offending character sits, the form of the name, and — for the announced invoke URL — a
-//! `$default` stage, a named stage, and an api in another Region, since the host carries
-//! both the api id this service minted and the Region the request was signed for.
+//! The rows span what the rules generalise over: the length of the value (one character and
+//! the quota's bound), which punctuation it carries, where a character outside the documented
+//! set sits, the form of the name, and — for the announced invoke URL — a `$default` stage, a
+//! named stage, and an api in another Region, since the host carries both the api id this
+//! service minted and the Region the request was signed for.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_apigatewayv2_apigatewayv2::state::MAX_STAGE_VARIABLE_VALUE_LEN;
@@ -110,9 +112,10 @@ async fn read_stage(
 }
 
 #[tokio::test]
-async fn a_stage_variable_value_inside_the_documented_character_set_is_stored_and_read_back() {
+async fn a_stage_variable_value_is_stored_and_read_back_whatever_it_carries() {
     let emulator = emulator();
     let (api_id, api_endpoint) = create_api(&emulator, "eu-west-1", "accepting-api").await;
+    let host = announced_host_and_path(&api_endpoint, DEFAULT_STAGE);
 
     // (case, the variable name, the value it carries)
     let rows: Vec<(String, String, String)> = vec![
@@ -159,18 +162,62 @@ async fn a_stage_variable_value_inside_the_documented_character_set_is_stored_an
             "backend_2".to_string(),
             announced_host_and_path(&api_endpoint, "prod"),
         ),
+        // The characters the sentence about values does not list, which the value's shape
+        // states no pattern for: each is stored and reported back as it came.
+        (
+            "a value carrying a space".to_string(),
+            VARIABLE.to_string(),
+            format!("{host} /items"),
+        ),
+        (
+            "a value carrying the sigil of the stage that serves an api's root".to_string(),
+            VARIABLE.to_string(),
+            format!("{host}/{DEFAULT_STAGE}"),
+        ),
+        (
+            "a percent-encoded value".to_string(),
+            VARIABLE.to_string(),
+            format!("{host}/a%20b"),
+        ),
+        (
+            "a value carrying a bracket".to_string(),
+            VARIABLE.to_string(),
+            format!("{host}/[items]"),
+        ),
+        (
+            "a value carrying a character outside ASCII".to_string(),
+            VARIABLE.to_string(),
+            "backend.héllo✓".to_string(),
+        ),
+        (
+            "an empty value".to_string(),
+            VARIABLE.to_string(),
+            String::new(),
+        ),
+        (
+            "a value at the published quota carrying a character the set leaves out"
+                .to_string(),
+            VARIABLE.to_string(),
+            format!("a b{}", "c".repeat(MAX_STAGE_VARIABLE_VALUE_LEN - 4)),
+        ),
     ];
 
+    // AWS's published quota is 10 stages per api, so the rows are spread over as many apis as
+    // they need: every row creates a stage of its own.
+    let (second_api_id, _) = create_api(&emulator, "eu-west-1", "accepting-api-2").await;
+    let api_ids = [api_id, second_api_id];
+
     for (index, (case, name, value)) in rows.into_iter().enumerate() {
+        let api_id = &api_ids[index / 8];
         let stage_name = format!("accepted{index}");
-        let (status, body) = create_stage(&emulator, &api_id, &stage_name, &name, &value).await;
+        let (status, body) = create_stage(&emulator, api_id, &stage_name, &name, &value).await;
         assert_eq!(
             status, 201,
             "case {case:?}: expected 201 from CreateStage, got {status} with {body:?}"
         );
 
         // The round trip: the stored stage reports the value the request named.
-        let (status, read_back) = read_stage(&emulator, &api_id, &stage_name).await;
+        let (status, read_back) = read_stage(&emulator, api_id, &stage_name).await;
         assert_eq!(
             status, 200,
             "case {case:?}: expected 200 from GetStage, got {status} with {read_back:?}"
@@ -238,20 +285,25 @@ async fn an_update_resolves_a_stage_variable_by_the_same_rules_as_a_create() {
 
     // (case, the value the update names, accepted?) — one value from the documented set and
     // the forms outside it, so the two writers of a stage cannot drift apart.
-    let announced = announced_host_and_path(&api_endpoint, "prod");
+    let mut last_stored = host.clone();
     let rows: Vec<(&str, String, bool)> = vec![
         (
             "the host and path announced for another stage",
-            announced.clone(),
+            announced_host_and_path(&api_endpoint, "prod"),
             true,
         ),
         (
-            "a character the set does not admit",
+            "a character the documented set does not list",
             format!("{host}/{DEFAULT_STAGE}"),
-            false,
+            true,
         ),
         (
-            "a value one character past the published bound",
+            "a value carrying a space",
+            format!("{host} /items"),
+            true,
+        ),
+        (
+            "a value one character past the published quota",
             "v".repeat(MAX_STAGE_VARIABLE_VALUE_LEN + 1),
             false,
         ),
@@ -289,53 +341,25 @@ async fn an_update_resolves_a_stage_variable_by_the_same_rules_as_a_create() {
             "case {case:?}: expected 200 from GetStage, got {status} with {read_back:?}"
         );
         let stored = read_back.get("stageVariables").cloned().unwrap_or(Value::Null);
-        let expected = if accepted { &value } else { &announced };
+        if accepted {
+            last_stored = value.clone();
+        }
         assert_eq!(
             stored.get(VARIABLE),
-            Some(&json!(expected)),
-            "case {case:?}: expected the stored value {expected:?}, got {stored:?}"
+            Some(&json!(last_stored)),
+            "case {case:?}: expected the stored value {last_stored:?}, got {stored:?}"
         );
     }
 }
 
 #[tokio::test]
-async fn a_stage_variable_outside_the_documented_sets_is_refused_and_stores_nothing() {
+async fn a_stage_variable_name_outside_the_documented_set_is_refused_and_stores_nothing() {
     let emulator = emulator();
     let (api_id, api_endpoint) = create_api(&emulator, "eu-west-1", "refusing-api").await;
     let host = announced_host_and_path(&api_endpoint, DEFAULT_STAGE);
 
     // (case, the variable name, its value)
     let rows: Vec<(String, String, String)> = vec![
-        (
-            "a value carrying a character the set does not admit".to_string(),
-            VARIABLE.to_string(),
-            format!("{host}/{DEFAULT_STAGE}"),
-        ),
-        (
-            "a value carrying a space".to_string(),
-            VARIABLE.to_string(),
-            format!("{host} /items"),
-        ),
-        (
-            "a percent-encoded value, which the published set does not admit".to_string(),
-            VARIABLE.to_string(),
-            format!("{host}/a%20b"),
-        ),
-        (
-            "a value carrying a bracket".to_string(),
-            VARIABLE.to_string(),
-            format!("{host}/[items]"),
-        ),
-        (
-            "an empty value, which the pattern's + admits nothing of".to_string(),
-            VARIABLE.to_string(),
-            String::new(),
-        ),
-        (
-            format!("a value one character past the {MAX_STAGE_VARIABLE_VALUE_LEN} bound"),
-            VARIABLE.to_string(),
-            "v".repeat(MAX_STAGE_VARIABLE_VALUE_LEN + 1),
-        ),
         (
             "a name carrying a hyphen, which the name set does not admit".to_string(),
             "backend-url".to_string(),
@@ -344,6 +368,11 @@ async fn a_stage_variable_outside_the_documented_sets_is_refused_and_stores_noth
         (
             "a name carrying a dot".to_string(),
             "backend.url".to_string(),
+            host.clone(),
+        ),
+        (
+            "a name carrying a space".to_string(),
+            "backend url".to_string(),
             host.clone(),
         ),
         (

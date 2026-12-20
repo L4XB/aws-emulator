@@ -93,8 +93,11 @@ fn assert_presigned_for_this_run(case: &str, url: &str, job_name: &str, run_id: 
     );
     let location = addressed_location(url);
     assert!(
-        location.ends_with("/logs/system") && location.contains(&format!("/jobs/{REGION}/")),
-        "case {case}: the address must name this Region's job run's system log, got {url}"
+        location.contains(&format!("/{REGION}/logs/system/"))
+            && location.contains("/system/jobs/")
+            && location.contains("/jobRun/"),
+        "case {case}: the address must name this Region's job run's system log under its system \
+         segment, got {url}"
     );
     let fields = query_fields(case, url);
     for field in SIGNATURE_FIELDS {

@@ -127,6 +127,29 @@ pub fn index_leading_hash_key_message(
     )
 }
 
+/// AWS's text for a RESTORE whose index override names an index the source it restores from
+/// never carried.
+///
+/// "The indexes provided should match existing secondary indexes. You can choose to exclude
+/// some or all of the indexes at the time of restore"
+/// (`RestoreTableFromBackup$GlobalSecondaryIndexOverride`, and
+/// `RestoreTableToPointInTime$GlobalSecondaryIndexOverride` word for word): the override
+/// SELECTS from what the source had, so an entry naming anything else asks for an index to be
+/// created by the restore, which a restore does not do. The sentence states exactly that, with
+/// the index name read off the request and the rest fixed text — one sentence for both restore
+/// surfaces, because the rule and the member are the same whichever source the restore reads.
+pub fn index_override_absent_from_source_message(index_name: &str) -> String {
+    format!(
+        "Invalid Request: Index {index_name} does not match a secondary index that existed in \
+         the source table and cannot be created during the restore operation"
+    )
+}
+
+/// Refuse such an override entry.
+pub fn index_override_absent_from_source(index_name: &str) -> RequestError {
+    RequestError::Validation(index_override_absent_from_source_message(index_name))
+}
+
 /// Every action member of one index-update structure, as `<Shape>.<Member>`, in the order
 /// the model declares them — which is the order the sentences below name them in.
 fn action_paths(shape: &str, actions: &[&str]) -> String {

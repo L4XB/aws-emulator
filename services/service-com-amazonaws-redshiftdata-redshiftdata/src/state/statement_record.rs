@@ -55,6 +55,11 @@ pub struct Statement {
     pub status: StatementStatus,
     /// The status this statement's execution reported, once it has reported.
     pub(super) terminal_status: StatementStatus,
+    /// The state this statement's run had reached when the caller STOPPED it,
+    /// which is what decides the terminal state the status change published for
+    /// a stopped BATCH reports ([`Statement::event_state`]). SUBMITTED for a
+    /// statement no cancellation reached.
+    pub(super) cancelled_from: StatementStatus,
     /// When that reported transition fell due on the monotonic clock: the
     /// instant the execution finished. `None` while the execution is still
     /// queued or running, which is what SUBMITTED means.
@@ -98,9 +103,10 @@ pub struct Statement {
     /// The IAM principal that submitted the statement
     /// ([`statement_events::submitting_principal`]).
     pub principal: String,
-    /// The ARN of the warehouse the statement ran on, when this service could
-    /// name it: a provisioned cluster's documented ARN, or the ARN the
-    /// serverless control plane minted for a workgroup.
+    /// The ARN of the Redshift CLUSTER the statement ran on, when this service
+    /// could name it ([`super::warehouse::TargetFacts::cluster_arn`]): a
+    /// provisioned cluster's documented ARN, or the ARN of the cluster a
+    /// serverless workgroup's compute runs as.
     pub resource_arn: Option<String>,
     /// `ResultFormat` as the request SPELLED it: one of the modelled tokens,
     /// defaulted to JSON as the model documents. Read through
@@ -208,6 +214,43 @@ impl Statement {
             StatementStatus::Failed | StatementStatus::Aborted => self.error.clone(),
             _ => None,
         }
+    }
+
+    /// The terminal state the status change published for this statement
+    /// reports: the status it stopped at, except for a statement the caller
+    /// STOPPED after its run had begun, which reports FAILED.
+    ///
+    /// A cancellation that reaches a running query kills it mid-run, and the
+    /// warehouse records the query it killed as one that failed; ABORTED names
+    /// the statement that was stopped before its run started and so never ran at
+    /// all. The API's own report of the statement is unaffected: `Status` is the
+    /// status the record holds, which a caller cancelling a statement reads as
+    /// ABORTED either way.
+    /// The terminal state the status change published for this submission
+    /// reports: the status it stopped at, except for a BATCH the caller stopped
+    /// while its run was under way, which reports FAILED.
+    ///
+    /// A batch is a transaction of several statements and reports what those
+    /// statements did, never an outcome of its own ([`super::batch_outcome`]: it
+    /// FAILED if any of them failed). A cancellation that reaches a batch whose
+    /// run has begun kills the query the warehouse was running for it, and a
+    /// killed query is a query that failed — so such a batch has a failed
+    /// statement and reports FAILED, while a batch stopped before its run began
+    /// has no statement that ran and reports ABORTED. A single statement is the
+    /// query itself, and a query the caller stopped is ABORTED — "the query run
+    /// was stopped by the user".
+    ///
+    /// The API's own report of the submission is untouched either way: `Status`
+    /// is the status the record holds, which a caller that cancelled a
+    /// submission reads as ABORTED.
+    pub fn event_state(&self) -> &'static str {
+        if self.status == StatementStatus::Aborted
+            && self.is_batch
+            && self.cancelled_from == StatementStatus::Started
+        {
+            return StatementStatus::Failed.as_str();
+        }
+        self.status.as_str()
     }
 
     /// `Duration` — nanoseconds the statement ran. Zero until it stops running.
@@ -410,6 +453,10 @@ impl Statement {
         if let Some(interrupt) = self.interrupt.take() {
             interrupt.now();
         }
+        // WHERE in its run this cancellation stopped the submission, read before
+        // the status is overwritten: it is what decides the terminal state a
+        // stopped batch announces ([`Self::event_state`]).
+        self.cancelled_from = self.status;
         self.status = StatementStatus::Aborted;
         self.terminal_status = StatementStatus::Aborted;
         // The query was stopped at the caller's request, which is what the

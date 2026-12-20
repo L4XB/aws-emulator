@@ -1316,6 +1316,11 @@ pub use ai_workload_config::*;
 pub mod inference_experiment;
 pub use inference_experiment::*;
 
+/// The inference-router slice (the Regional routers that send each inference request to one
+/// of the destinations of a routing target): see `state/inference_router.rs`.
+pub mod inference_router;
+pub use inference_router::*;
+
 /// The model-monitor slice (the configurations a model monitor runs on a schedule): see
 /// `state/model_monitor.rs`.
 pub mod model_monitor;
@@ -3124,6 +3129,11 @@ pub struct ComAmazonawsSagemakerSagemakerState {
     pub training_sessions: BTreeMap<String, TrainingSession>,
     /// Keyed by `InferenceComponentName`.
     pub inference_components: BTreeMap<String, InferenceComponent>,
+    /// Inference routers, keyed by `(Region, InferenceRouterName)` — the name is documented
+    /// unique "within your account in the current Amazon Web Services Region" and the ARN
+    /// carries the Region beside it, so a reader signing for another Region does not find one.
+    /// See [`InferenceRouter`], whose slice lives in [`inference_router`].
+    pub inference_routers: BTreeMap<(String, String), InferenceRouter>,
     /// Keyed by `EndpointConfigName`.
     pub endpoint_configs: BTreeMap<String, EndpointConfig>,
     /// Keyed by `EndpointName`.

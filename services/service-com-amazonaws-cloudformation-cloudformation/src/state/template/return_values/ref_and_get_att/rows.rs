@@ -3833,6 +3833,14 @@ pub(crate) fn return_values(
         crate::state::provisioner::arc_region_switch_plans::ARC_REGION_SWITCH_PLAN => {
             arc_region_switch::plan_return_values(name, attributes)
         }
+        // AWS CodeConnections' own control plane: the CONNECTION an
+        // `AWS::CodeConnections::Connection` declares and the HOST an `AWS::CodeConnections::Host`
+        // declares, whose identity is in each case the ARN that service minted — carried beside
+        // the rest of their own naming ([`codeconnections`]) rather than inline here.
+        crate::state::provisioner::codeconnections_resources::CODECONNECTIONS_CONNECTION
+        | crate::state::provisioner::codeconnections_resources::CODECONNECTIONS_HOST => {
+            codeconnections::codeconnections_return_values(resource_type, region, name, attributes)
+        }
         // AWS Auto Scaling's own control plane: the SCALING PLAN an
         // `AWS::AutoScalingPlans::ScalingPlan` declares ([`autoscaling_plans`]).
         crate::state::provisioner::autoscaling_plans::AUTOSCALING_PLANS_SCALING_PLAN => {

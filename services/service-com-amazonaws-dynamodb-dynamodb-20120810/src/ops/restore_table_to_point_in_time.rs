@@ -1007,10 +1007,7 @@ fn restored_indexes(
             .iter()
             .find(|index| index.name == name)
         else {
-            return Err(crate::state::RequestError::Validation(format!(
-                "Invalid GlobalSecondaryIndexOverride: the source table carries no global \
-                 secondary index named {name}"
-            )));
+            return Err(crate::state::index_override_absent_from_source(&name));
         };
         // An on-demand table's index carries no provisioned throughput at all, so a pair
         // the source table's index carries is not carried into an on-demand restore; one
@@ -1054,6 +1051,9 @@ fn restored_indexes(
             // Restored WITH the table, so it reports no `Backfilling`, exactly as an
             // index created with a table does ([`crate::state::IndexBackfill`]).
             backfill: crate::state::IndexBackfill::WithTable,
+            // Restored WITH the table, so its credit is what has accrued since the restore,
+            // exactly as an index created with a table has.
+            read_budget: crate::state::CapacityBudget::accrued_since(now),
         });
     }
     Ok(indexes)

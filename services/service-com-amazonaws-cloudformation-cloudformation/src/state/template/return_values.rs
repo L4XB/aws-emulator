@@ -1275,6 +1275,16 @@ pub fn identity_is_service_assigned(resource_type: &str) -> bool {
         // force is the one that service answered.
         || resource_type
             == crate::state::provisioner::arc_region_switch_plans::ARC_REGION_SWITCH_PLAN
+        // The two AWS CODECONNECTIONS types are two more: `CreateConnection` takes the
+        // connection's `ConnectionName` and `CreateHost` the host's `Name`, neither taking an
+        // identifier, and each answers the ARN that service minted — whose resource field
+        // carries an id of its own (`connection/[\w\-]+`, `host/.+`). That ARN is what either
+        // type's `Ref` returns and the handle every later call of that service on the resource
+        // takes, and no name CloudFormation decides is such an ARN, so the identity in force is
+        // the one that service answered.
+        || resource_type
+            == crate::state::provisioner::codeconnections_resources::CODECONNECTIONS_CONNECTION
+        || resource_type == crate::state::provisioner::codeconnections_resources::CODECONNECTIONS_HOST
         // The four Amazon Personalize types this emulator provisions are four more: each type's
         // `Ref` returns the resource's ARN, every call of that service on one takes that ARN as
         // its one required member (`DescribeDatasetGroup$datasetGroupArn`,

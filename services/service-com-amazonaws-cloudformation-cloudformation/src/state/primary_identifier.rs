@@ -499,6 +499,17 @@ pub(crate) fn identifying_return_value(resource_type: &str) -> Option<&'static s
         crate::state::provisioner::arc_region_switch_plans::ARC_REGION_SWITCH_PLAN => {
             crate::state::provisioner::arc_region_switch_plans::PLAN_ARN_ATTRIBUTE
         }
+        // An AWS CodeConnections connection and host, each identified by the ARN that service
+        // minted for it ("Ref returns the connection ARN" / "the host ARN") — the
+        // `ConnectionArn` and `HostArn` every later call of that service on the resource takes.
+        // The name each declaration states is only what the resource is called: the ARN carries
+        // an id only that service can mint.
+        crate::state::provisioner::codeconnections_resources::CODECONNECTIONS_CONNECTION => {
+            crate::state::provisioner::codeconnections_resources::CONNECTION_ARN_ATTRIBUTE
+        }
+        crate::state::provisioner::codeconnections_resources::CODECONNECTIONS_HOST => {
+            crate::state::provisioner::codeconnections_resources::HOST_ARN_ATTRIBUTE
+        }
         // An AWS Auto Scaling scaling plan, identified by the plan's ARN ("Ref returns the
         // scaling plan ARN") — built around the name the plan was created under, which is the
         // `ScalingPlanName` every call of that service on a plan takes. The type publishes no

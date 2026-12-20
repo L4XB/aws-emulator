@@ -131,8 +131,9 @@ fn advanced_selector_with_values(fields: usize, values: usize) -> Value {
 }
 
 /// A trail nothing has configured reports the documented default selector, whichever
-/// way its identifier addresses it and whichever Region the read is made from — reading
-/// selectors does not depend on the caller's Region.
+/// way its identifier addresses it — and from the Regions the trail is part of: its home
+/// Region always, and every Region for a multi-Region trail, whose shadow copy is
+/// addressable by its ARN there.
 #[tokio::test]
 async fn a_trail_nothing_configured_reports_the_default_event_selector() {
     let emulator = Emulator::new();
@@ -156,43 +157,54 @@ async fn a_trail_nothing_configured_reports_the_default_event_selector() {
     .await;
 
     // (case, TrailName as the request writes it, the Region the read is made from,
-    //  the trail ARN the reply must report)
-    let rows: Vec<(&str, String, &str, &String)> = vec![
+    //  the trail ARN the reply must report — `None` where the identifier addresses no
+    //  trail that Region's CloudTrail holds)
+    let rows: Vec<(&str, String, &str, Option<&String>)> = vec![
         (
             "a bare name in the trail's own Region",
             "single-region".to_string(),
             HOME_REGION,
-            &single,
+            Some(&single),
         ),
         (
             "the trail ARN in the trail's own Region",
             single.clone(),
             HOME_REGION,
-            &single,
+            Some(&single),
         ),
         (
-            "the trail ARN from another Region",
+            // A single-Region trail is no part of another Region's CloudTrail, so its
+            // own ARN names nothing from there.
+            "a single-Region trail's ARN from another Region",
             single.clone(),
             OTHER_REGION,
-            &single,
+            None,
         ),
         (
             "a multi-Region trail by bare name",
             "multi.region".to_string(),
             HOME_REGION,
-            &multi,
+            Some(&multi),
+        ),
+        (
+            // A multi-Region trail has a shadow copy in every other Region, which its
+            // ARN addresses there.
+            "a multi-Region trail's ARN from another Region",
+            multi.clone(),
+            OTHER_REGION,
+            Some(&multi),
         ),
         (
             "a trail homed in another Region, by bare name there",
             "west-trail".to_string(),
             "us-west-2",
-            &elsewhere,
+            Some(&elsewhere),
         ),
         (
             "a trail homed in another Region, by ARN from here",
             elsewhere.clone(),
             HOME_REGION,
-            &elsewhere,
+            None,
         ),
     ];
 
@@ -200,6 +212,10 @@ async fn a_trail_nothing_configured_reports_the_default_event_selector() {
         let reply = emulator
             .call_in("GetEventSelectors", region, &json!({"TrailName": trail_name}))
             .await;
+        let Some(expected_arn) = expected_arn else {
+            reply.expect_error(case, 400, "TrailNotFoundException");
+            continue;
+        };
         let body = reply.expect_ok(case).clone();
         assert_eq!(
             body["TrailARN"],
@@ -734,6 +750,163 @@ async fn a_selector_set_outside_the_documented_rules_is_refused() {
     }
 }
 
+/// `selectors` basic event selectors carrying `values` `DataResources.Values` entries in
+/// total, one `DataResource` per selector, spread as evenly as the counts allow.
+///
+/// Every value is written as a partial ARN of the resource type its `DataResource` names,
+/// which is the form `DataResource$Values` documents ("an array of Amazon Resource Name
+/// (ARN) strings or partial ARN strings for the specified resource type").
+fn selectors_carrying_values(selectors: usize, values: usize) -> Value {
+    let per_selector = values.div_ceil(selectors.max(1));
+    let mut left = values;
+    let rows: Vec<Value> = (0..selectors)
+        .map(|index| {
+            let take = per_selector.min(left);
+            left -= take;
+            let values: Vec<String> = (0..take)
+                .map(|value| format!("arn:aws:s3:::bucket-{index}-{value}/"))
+                .collect();
+            json!({
+                "ReadWriteType": "All",
+                "IncludeManagementEvents": true,
+                "DataResources": [{ "Type": "AWS::S3::Object", "Values": values }],
+            })
+        })
+        .collect();
+    Value::Array(rows)
+}
+
+/// The TOTAL number of `DataResources.Values` a request's basic selectors carry is bounded
+/// by the documented data-resource quota — "a trail is limited to 250 data resources …
+/// distributed across event selectors, but the overall total cannot exceed 250" — so the
+/// bound holds over the request as a whole however the values are spread, and a request
+/// past it is refused with the sentence naming that member and its bounds, leaving the
+/// trail's selectors as they were.
+///
+/// The rows run along what the rule generalises over: how many selectors the values are
+/// spread over, and where the total sits — well inside the bound, AT the published bound,
+/// and one past it.
+#[tokio::test]
+async fn the_total_data_resource_values_a_request_carries_is_bounded() {
+    let emulator = Emulator::new();
+    create_trail(
+        &emulator,
+        HOME_REGION,
+        &json!({"Name": "value-bound", "S3BucketName": "bucket-a"}),
+    )
+    .await;
+    // The configuration every refusal below must leave exactly as it is.
+    let configured = json!([{
+        "ReadWriteType": "WriteOnly",
+        "IncludeManagementEvents": true,
+        "DataResources": [],
+        "ExcludeManagementEventSources": [],
+    }]);
+    emulator
+        .call(
+            "PutEventSelectors",
+            &json!({
+                "TrailName": "value-bound",
+                "EventSelectors": [{"ReadWriteType": "WriteOnly"}],
+            }),
+        )
+        .await
+        .expect_ok("the configuration the refusals must not disturb");
+
+    // The sentence CloudTrail words this class with: fixed text naming the member and the
+    // bounds it states.
+    let expected = format!(
+        "Specify a valid number of DataResources.Values (0 to \
+         {DATA_RESOURCES_PER_TRAIL_LIMIT}) for all your selectors"
+    );
+
+    // (case, how many selectors carry the values, how many values in total)
+    let rows: Vec<(String, usize, usize)> = vec![
+        ("one value".to_string(), 1, 1),
+        (
+            format!("{DATA_RESOURCES_PER_TRAIL_LIMIT} values in one selector, the documented maximum"),
+            1,
+            DATA_RESOURCES_PER_TRAIL_LIMIT,
+        ),
+        (
+            format!("{DATA_RESOURCES_PER_TRAIL_LIMIT} values over two selectors"),
+            2,
+            DATA_RESOURCES_PER_TRAIL_LIMIT,
+        ),
+        (
+            format!("{} values in one selector", DATA_RESOURCES_PER_TRAIL_LIMIT + 1),
+            1,
+            DATA_RESOURCES_PER_TRAIL_LIMIT + 1,
+        ),
+        (
+            format!(
+                "{} values over two selectors",
+                DATA_RESOURCES_PER_TRAIL_LIMIT + 1
+            ),
+            2,
+            DATA_RESOURCES_PER_TRAIL_LIMIT + 1,
+        ),
+        (
+            format!(
+                "{} values over {EVENT_SELECTORS_PER_TRAIL_LIMIT} selectors",
+                2 * DATA_RESOURCES_PER_TRAIL_LIMIT
+            ),
+            EVENT_SELECTORS_PER_TRAIL_LIMIT,
+            2 * DATA_RESOURCES_PER_TRAIL_LIMIT,
+        ),
+    ];
+
+    for (case, selectors, values) in rows {
+        let request = json!({
+            "TrailName": "value-bound",
+            "EventSelectors": selectors_carrying_values(selectors, values),
+        });
+        let reply = emulator.call("PutEventSelectors", &request).await;
+        if values > DATA_RESOURCES_PER_TRAIL_LIMIT {
+            reply.expect_error(&case, 400, "InvalidEventSelectorsException");
+            assert_eq!(
+                reply.message(),
+                expected,
+                "case {case}: expected {expected:?}, got {:?}",
+                reply.body
+            );
+            let got = emulator
+                .call("GetEventSelectors", &json!({"TrailName": "value-bound"}))
+                .await;
+            assert_eq!(
+                selectors_of(got.expect_ok(&case)),
+                (configured.clone(), Value::Null),
+                "case {case}: a refused request changed the configured selectors, got {got:?}"
+            );
+        } else {
+            let body = reply.expect_ok(&case).clone();
+            let stored: usize = body["EventSelectors"]
+                .as_array()
+                .unwrap_or_else(|| panic!("case {case}: expected the stored selectors, got {body:?}"))
+                .iter()
+                .flat_map(|selector| selector["DataResources"].as_array().cloned().unwrap_or_default())
+                .map(|resource| resource["Values"].as_array().map_or(0, Vec::len))
+                .sum();
+            assert_eq!(
+                stored, values,
+                "case {case}: expected the {values} values it was given to be stored, \
+                 got {body:?}"
+            );
+            // Put the trail back to the configuration the refusals are measured against.
+            emulator
+                .call(
+                    "PutEventSelectors",
+                    &json!({
+                        "TrailName": "value-bound",
+                        "EventSelectors": [{"ReadWriteType": "WriteOnly"}],
+                    }),
+                )
+                .await
+                .expect_ok(&format!("{case}: restoring the configuration"));
+        }
+    }
+}
+
 /// A request's selector kinds settle WHICH side of the exclusivity rule it broke, and
 /// each side carries CloudTrail's own fixed sentence for it: a request naming NEITHER
 /// kind is told it must select events with one of the two members and still cannot use
@@ -1157,11 +1330,12 @@ async fn configuring_one_trail_leaves_every_other_trail_alone() {
         expected.insert(trail, configured);
 
         // Every trail — the one just configured and the ones the row never named —
-        // reports its own configuration, read by ARN so no name resolution is in play.
-        for (name, _) in trails {
+        // reports its own configuration, read by ARN from the Region that trail is
+        // homed in, since a single-Region trail is addressable only from there.
+        for (name, home) in trails {
             let (_, other_arn) = &homes[name];
             let got = emulator
-                .call("GetEventSelectors", &json!({"TrailName": other_arn}))
+                .call_in("GetEventSelectors", home, &json!({"TrailName": other_arn}))
                 .await;
             let got = got
                 .expect_ok(&format!("GetEventSelectors {name}: {case}"))

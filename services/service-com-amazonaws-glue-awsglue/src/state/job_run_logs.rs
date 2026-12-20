@@ -39,14 +39,14 @@ use super::*;
 // where the session's log renders its own ([`super::session_logs`]).
 use super::session_logs::{log_line, LOG_LEVEL_ERROR, LOG_LEVEL_INFO};
 
-/// The first path segment, on this emulator, the addresses of ONE job's own documents are
-/// served under.
+/// The path segment, under the kind of log it is, that the addresses of ONE job's own
+/// documents are served under.
 pub const JOB_RUN_LOGS_PATH_PREFIX: &str = "jobs";
 
-/// The path segment the RUNS of one job are addressed under, below the Region and the name
-/// that address that job: a run is addressed by the (job name, run id) PAIR, so both halves of
-/// that pair are part of the address of its log.
-pub const JOB_RUNS_PATH_SEGMENT: &str = "runs";
+/// The path segment the RUNS of one job are addressed under, below the name that addresses
+/// that job: a run is addressed by the (job name, run id) PAIR, so both halves of that pair
+/// are part of the address of its log.
+pub const JOB_RUNS_PATH_SEGMENT: &str = "jobRun";
 
 /// How long an address this service hands out for a job run's system logs stays valid.
 ///
@@ -60,14 +60,22 @@ pub const JOB_RUN_LOGS_URL_VALIDITY: Duration = SESSION_LOGS_URL_VALIDITY;
 /// `region` is served at. Decoded, as the signer takes it, and read back by the route that
 /// serves it ([`job_run_in_system_logs_path`]).
 ///
+/// Below the kind of log it is ([`SYSTEM_LOG_PATH_SEGMENT`]) the path NAMES the run it is the
+/// log of, as the location of a job run's system log is laid out: the job the run belongs to
+/// under [`JOB_RUN_LOGS_PATH_PREFIX`], then the run itself under [`JOB_RUNS_PATH_SEGMENT`] —
+/// `jobs/<job name>/jobRun/<run id>`. A client that holds a run's id can therefore build the
+/// location of its log, and one that downloaded an object can read back which run it is the
+/// log of.
+///
 /// The Region is part of the path because it is part of a job run's address: a job exists only
 /// in the Region it was created in, so two Regions may each hold a run under one pair and each
-/// of those has a log of its own.
+/// of those has a log of its own. It stands ABOVE the kind of log, so what the kind holds is
+/// the run's own address and nothing else.
 #[must_use]
 pub fn job_run_system_logs_path(region: &str, job_name: &str, run_id: &str) -> String {
     format!(
-        "/{JOB_RUN_LOGS_PATH_PREFIX}/{region}/{job_name}/{JOB_RUNS_PATH_SEGMENT}/{run_id}/\
-         {LOGS_PATH_SEGMENT}/{SYSTEM_LOG_PATH_SEGMENT}"
+        "/{region}/{LOGS_PATH_SEGMENT}/{SYSTEM_LOG_PATH_SEGMENT}/{JOB_RUN_LOGS_PATH_PREFIX}/\
+         {job_name}/{JOB_RUNS_PATH_SEGMENT}/{run_id}"
     )
 }
 
@@ -80,13 +88,13 @@ pub fn job_run_system_logs_path(region: &str, job_name: &str, run_id: &str) -> S
 ///
 /// A `NameString` admits the whole printable range (`^[\u{0020}-\u{D7FF}…]*$`), so a job's name
 /// may itself carry the path separator, and the signer escapes a path without escaping that
-/// separator: the name is therefore read as EVERY segment between the Region and the runs
+/// separator: the name is therefore read as EVERY segment between the jobs marker and the run
 /// marker, rejoined, rather than as exactly one. The markers around it are fixed and a run id is
 /// minted by this service ([`new_job_run_id`]), so the address of a run whose job name holds
 /// separators still resolves to that run and to nothing else.
 #[must_use]
 pub fn job_run_in_system_logs_path(segments: &[String]) -> Option<(String, String, String)> {
-    let [prefix, region, name_segments @ .., runs, run_id, logs, kind] = segments else {
+    let [region, logs, kind, prefix, name_segments @ .., runs, run_id] = segments else {
         return None;
     };
     if prefix != JOB_RUN_LOGS_PATH_PREFIX
@@ -272,5 +280,111 @@ impl JobRunEntry {
             requested.push(format!("executionClass={execution_class}"));
         }
         requested
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The segments of `path`, and the ones standing UNDER the kind of log it is.
+    fn segments_under_system(path: &str) -> (Vec<String>, Vec<String>) {
+        let segments: Vec<String> = path
+            .trim_start_matches('/')
+            .split('/')
+            .map(str::to_string)
+            .collect();
+        let at = segments
+            .iter()
+            .position(|segment| segment == SYSTEM_LOG_PATH_SEGMENT)
+            .unwrap_or_else(|| panic!("the path names the kind of log it is, got {path:?}"));
+        let under = segments[at + 1..].to_vec();
+        (segments, under)
+    }
+
+    /// The address of a job run's system log NAMES the run it is the log of under the kind of
+    /// log it is — `jobs/<job name>/jobRun/<run id>` — and the route that serves it reads back
+    /// exactly the Region, job and run the signer wrote.
+    ///
+    /// The rows differ along what the rule generalises over: what the job's name is made of,
+    /// including the separator the path itself is built out of.
+    #[test]
+    fn the_address_of_a_run_log_names_the_run_under_the_system_segment() {
+        let cases: &[(&str, &str, &str, &str)] = &[
+            ("a plain job name", "us-east-1", "nightly-etl", "jr_01"),
+            ("another Region", "eu-west-2", "nightly-etl", "jr_02"),
+            (
+                "a name carrying the path separator",
+                "us-east-1",
+                "team/nightly",
+                "jr_03",
+            ),
+            ("a name carrying a space", "us-east-1", "nightly etl", "jr_04"),
+        ];
+        for (case, region, job_name, run_id) in cases {
+            let path = job_run_system_logs_path(region, job_name, run_id);
+            let (segments, under) = segments_under_system(&path);
+            assert_eq!(
+                under.first().map(String::as_str),
+                Some(JOB_RUN_LOGS_PATH_PREFIX),
+                "case {case:?}: the log's own path opens with the jobs marker, got {path:?}"
+            );
+            assert_eq!(
+                under.get(under.len() - 2).map(String::as_str),
+                Some(JOB_RUNS_PATH_SEGMENT),
+                "case {case:?}: the run marker stands before the run id, got {path:?}"
+            );
+            assert_eq!(
+                under.last().map(String::as_str),
+                Some(*run_id),
+                "case {case:?}: the address names the run it is the log of, got {path:?}"
+            );
+            assert_eq!(
+                under[1..under.len() - 2].join("/"),
+                *job_name,
+                "case {case:?}: the address names the job the run belongs to, got {path:?}"
+            );
+            assert_eq!(
+                job_run_in_system_logs_path(&segments),
+                Some((
+                    (*region).to_string(),
+                    (*job_name).to_string(),
+                    (*run_id).to_string()
+                )),
+                "case {case:?}: the route reads back the run the signer wrote, got {path:?}"
+            );
+        }
+    }
+
+    /// A path that is no job-run system log of this service resolves to no run at all.
+    #[test]
+    fn a_path_that_is_no_run_log_resolves_to_no_run() {
+        let cases: &[(&str, Vec<&str>)] = &[
+            ("no segments at all", vec![]),
+            (
+                "the session log's own path",
+                vec!["us-east-1", "logs", "system", "sessions", "s-1"],
+            ),
+            (
+                "a run log missing its run id",
+                vec!["us-east-1", "logs", "system", "jobs", "nightly", "jobRun"],
+            ),
+            (
+                "a kind of log this service serves none of",
+                vec!["us-east-1", "logs", "driver", "jobs", "nightly", "jobRun", "jr_1"],
+            ),
+            (
+                "a run log with no Region",
+                vec!["", "logs", "system", "jobs", "nightly", "jobRun", "jr_1"],
+            ),
+        ];
+        for (case, segments) in cases {
+            let owned: Vec<String> = segments.iter().map(|part| (*part).to_string()).collect();
+            let resolved = job_run_in_system_logs_path(&owned);
+            assert!(
+                resolved.is_none(),
+                "case {case:?}: expected no run, got {resolved:?}"
+            );
+        }
     }
 }

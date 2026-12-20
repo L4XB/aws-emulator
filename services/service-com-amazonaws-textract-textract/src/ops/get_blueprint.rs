@@ -203,29 +203,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A version the request PINS is reported as it was cut: a version is immutable, so
         // its schema and its encryption configuration are the blueprint's as of that cut
-        // and a later update does not move them. With no version named, AWS documents that
-        // "the latest version is returned" — the highest-numbered cut — and a blueprint
-        // that has never been versioned has only its own live state, which is the latest
-        // there is and carries no version number.
-        let selected = match input.blueprint_version.as_deref() {
-            Some(wanted) => Some(blueprint.version(wanted).ok_or_else(|| {
-                GetBlueprintErrorModeled::ResourceNotFoundException(
-                    intelligence::blueprint_version_not_found(),
+        // and a later update does not move them. What such a request addresses is the
+        // blueprint AT that version, so a version the blueprint never had names no blueprint
+        // to report and the read is refused as the blueprint not being found — where a
+        // DELETE, which addresses the version itself, is refused as the version not being
+        // found. With no version named, AWS documents that "the latest version is returned"
+        // — the blueprint's own LIVE state, which is what `UpdateBlueprint` replaces and what
+        // a later cut would snapshot, reported at the number of the latest cut taken from it
+        // (absent while it has never been versioned).
+        let (schema, encryption, version, last_modified) = match input.blueprint_version.as_deref() {
+            Some(wanted) => {
+                let pinned = blueprint.version(wanted).ok_or_else(|| {
+                    GetBlueprintErrorModeled::ResourceNotFoundException(
+                        intelligence::blueprint_not_found(),
+                    )
+                })?;
+                (
+                    pinned.schema.clone(),
+                    pinned.encryption.clone(),
+                    Some(pinned.wire_version()),
+                    pinned.created_at,
                 )
-            })?),
-            None => blueprint.latest_version(),
-        };
-        let (schema, encryption, version, last_modified) = match selected {
-            Some(version) => (
-                version.schema.clone(),
-                version.encryption.clone(),
-                Some(version.wire_version()),
-                version.created_at,
-            ),
+            }
             None => (
                 blueprint.schema.clone(),
                 blueprint.encryption.clone(),
-                None,
+                blueprint
+                    .latest_version()
+                    .map(intelligence::BlueprintVersionRecord::wire_version),
                 blueprint.last_modified_at,
             ),
         };

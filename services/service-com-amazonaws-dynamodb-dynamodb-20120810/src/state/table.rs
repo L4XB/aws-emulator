@@ -28,7 +28,7 @@ const VECTOR_PARAMETER_TYPE: &str = "32-bit floating point number";
 /// value is refused with, because an update states what to CHANGE rather than the whole
 /// item (see [`Table::check_index_key_values_of_update`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum IndexKeyWrite {
+pub enum IndexKeyWrite {
     Item,
     Update,
 }
@@ -938,7 +938,8 @@ impl Table {
     /// alone, which is why the transactional write reports it as the refusal of the
     /// element that carries the item.
     pub fn check_index_key_types(&self, item: &Item) -> Result<(), RequestError> {
-        for (index_name, attribute, value) in self.index_key_values(item) {
+        for (index_name, element, value) in self.index_key_values(item) {
+            let attribute = element.attribute_name.as_str();
             let actual = attribute_value_type(value);
             if let Some(declared) = self.declared_type(attribute) {
                 if declared != actual {
@@ -960,13 +961,16 @@ impl Table {
     /// * the SIZE: the documented key-value limits are stated for a key attribute
     ///   "for a table or index", and an item that carries an index's key attributes
     ///   is projected into that index, so an oversize index key is refused on the
-    ///   same write the table's own key is checked on.
+    ///   same write the table's own key is checked on — in the sentence an INDEX key
+    ///   earns, which names the attribute, its size and the index that bounds it
+    ///   ([`index_key_size_exceeded`]).
     ///
-    /// Both speak about the value the request carried rather than about the table's
-    /// schema, so the transactional write answers them as the request-level refusals
-    /// they are.
+    /// This wording answers both alike, which is what the single-item writers state; a
+    /// surface whose answer depends on WHICH side decided the refusal reads it classified
+    /// ([`Self::check_index_key_values_classified`]).
     pub fn check_index_key_values(&self, item: &Item) -> Result<(), RequestError> {
         self.index_key_values_held_to(item, IndexKeyWrite::Item)
+            .map_err(Into::into)
     }
 
     /// The same rules for the item an UPDATE leaves behind.
@@ -978,6 +982,23 @@ impl Table {
     /// emptiness and the documented key-value size limits.
     pub fn check_index_key_values_of_update(&self, item: &Item) -> Result<(), RequestError> {
         self.index_key_values_held_to(item, IndexKeyWrite::Update)
+            .map_err(Into::into)
+    }
+
+    /// The same rules, keeping WHICH side decided each of them ([`KeyRefusal`]), for the
+    /// transactional write whose answer depends on that.
+    ///
+    /// An empty value is a fact of the VALUE the request carried — no key attribute value may
+    /// be empty, whichever schema would hold it — so it refuses the CALL; a value past the size
+    /// limit is the INDEX's key schema not admitting it, decided against the table like the
+    /// TYPE rule beside it ([`Self::check_index_key_types`]), so it is the failure of the
+    /// action that carried the item and cancels the transaction with that action named.
+    pub fn check_index_key_values_classified(
+        &self,
+        item: &Item,
+        wrote: IndexKeyWrite,
+    ) -> Result<(), KeyRefusal> {
+        self.index_key_values_held_to(item, wrote)
     }
 
     /// The one walk both of the above are, over every secondary-index key attribute the
@@ -986,15 +1007,34 @@ impl Table {
         &self,
         item: &Item,
         wrote: IndexKeyWrite,
-    ) -> Result<(), RequestError> {
-        for (index_name, attribute, value) in self.index_key_values(item) {
+    ) -> Result<(), KeyRefusal> {
+        for (index_name, element, value) in self.index_key_values(item) {
+            let attribute = element.attribute_name.as_str();
             if let Some(kind) = empty_key_value_kind(value) {
-                return Err(match wrote {
+                return Err(KeyRefusal::Request(match wrote {
                     IndexKeyWrite::Item => empty_index_key_attribute(attribute, kind, index_name),
                     IndexKeyWrite::Update => empty_updated_index_key(kind),
-                });
+                }));
             }
-            self.check_key_limits(attribute, value)?;
+            // The limit is the one for the role THIS index's key schema gives the attribute,
+            // and the refusal is the one an INDEX key earns: it names the attribute, the size
+            // the value is, the limit and the index, because a table carries several index key
+            // schemas and nothing else in the message would say which of them bounds the value
+            // ([`index_key_size_exceeded`]).
+            let role = if element.key_type == "HASH" {
+                KeyRole::Partition
+            } else {
+                KeyRole::Sort
+            };
+            let size = attribute_value_size(value);
+            if size > role.max_bytes() {
+                return Err(KeyRefusal::Schema(index_key_size_exceeded(
+                    attribute,
+                    size,
+                    role.max_bytes(),
+                    index_name,
+                )));
+            }
         }
         Ok(())
     }
@@ -1010,7 +1050,7 @@ impl Table {
     fn index_key_values<'a>(
         &'a self,
         item: &'a Item,
-    ) -> impl Iterator<Item = (&'a str, &'a str, &'a AttributeValue)> + 'a {
+    ) -> impl Iterator<Item = (&'a str, &'a KeySchemaElement, &'a AttributeValue)> + 'a {
         self.global_secondary_indexes
             .iter()
             .map(|index| (index.name.as_str(), &index.key_schema))
@@ -1026,7 +1066,7 @@ impl Table {
                         return None;
                     }
                     item.get(attribute)
-                        .map(|value| (index_name, attribute, value))
+                        .map(|value| (index_name, element, value))
                 })
             })
     }
@@ -1998,17 +2038,29 @@ impl Table {
     /// GLOBAL secondary index the units were billed to, and is `None` for a read of the table
     /// itself or of a LOCAL secondary index.
     ///
-    /// The capacity comes out of the same place either way — an index of a table in this store
-    /// has no budget of its own — but WHICH series the units are counted into follows the line
-    /// of `ConsumedCapacity` that itemised them
-    /// ([`crate::state::consumed_capacity_metrics`]): a global index's units are the index's,
-    /// while a local index draws on the table's throughput and is counted with it.
+    /// WHICH series the units are counted into follows the line of `ConsumedCapacity` that
+    /// itemised them ([`crate::state::consumed_capacity_metrics`]): a global index's units are
+    /// the index's, while a local index draws on the table's throughput and is counted with it.
+    ///
+    /// And so does the CEILING the read is admitted from. A global secondary index carries
+    /// provisioned capacity of its own — a request states it in that index's
+    /// `ProvisionedThroughput`, separately from the table's — so a read served from one is
+    /// bounded by the index's own read capacity and spends the index's own credit, which is
+    /// what makes an under-provisioned index throttle a read of it while the table it belongs
+    /// to has capacity to spare ([`Self::index_read_ceiling`]). A read of the table itself, of
+    /// a LOCAL index (which has no capacity of its own) and of a global index of an ON-DEMAND
+    /// table (which is provisioned for nothing to exceed) is held to the table's ceiling.
     pub fn admit_read_from(
         &mut self,
         global_index: Option<&str>,
         units: f64,
         now: SystemTime,
     ) -> Result<(), ReadThrottle> {
+        if let Some(index) = global_index {
+            if let Some(rate) = self.index_read_ceiling(index) {
+                return self.admit_index_read(index, rate, units, now);
+            }
+        }
         let Some((rate, throttle)) = self.read_ceiling() else {
             // No ceiling in force at all, and the read still consumed the units the
             // response reports, so they are counted either way.
@@ -2031,6 +2083,48 @@ impl Table {
                 .read_turned_down(global_index, now);
             Err(throttle)
         }
+    }
+
+    /// The read units per second the global secondary index `name` is PROVISIONED for, or
+    /// `None` where that index bounds nothing of its own: a name this table declares no global
+    /// index for, and an index of an ON-DEMAND table, whose capacity mode is the table's and
+    /// which is therefore provisioned for no capacity to exceed.
+    fn index_read_ceiling(&self, name: &str) -> Option<i64> {
+        if self.billing_mode.as_str() != "PROVISIONED" {
+            return None;
+        }
+        self.global_secondary_indexes
+            .iter()
+            .find(|index| index.name == name)
+            .and_then(|index| index.provisioned_throughput.as_ref())
+            .map(|throughput| throughput.read_capacity_units)
+            .filter(|units| *units > 0)
+    }
+
+    /// Take `units` out of the credit the global secondary index `name` has accrued at its own
+    /// rate, by the same rule the table's budget is spent from.
+    fn admit_index_read(
+        &mut self,
+        name: &str,
+        rate: i64,
+        units: f64,
+        now: SystemTime,
+    ) -> Result<(), ReadThrottle> {
+        let admitted = self
+            .global_secondary_indexes
+            .iter_mut()
+            .find(|index| index.name == name)
+            .is_some_and(|index| {
+                index
+                    .read_budget
+                    .take_if_any(rate, BURST_CAPACITY_WINDOW, units, now)
+            });
+        if admitted {
+            self.charge_read(Some(name), units, now);
+            return Ok(());
+        }
+        self.pending_throttle_events.read_turned_down(Some(name), now);
+        Err(ReadThrottle::IndexProvisioned)
     }
 
     /// Count the units a served read consumed into the series that read billed them to.

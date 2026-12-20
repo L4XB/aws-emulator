@@ -1220,6 +1220,79 @@ pub const ICEBERG_TABLE_REQUIRES_LOCATION: &str =
     "An Iceberg table requires a location, in TableInput.StorageDescriptor.Location \
          or in IcebergInput.CreateIcebergTableInput.Location.";
 
+/// An open-table-format write whose Iceberg METADATA FILE the object store could not take
+/// at the location under the table's own location it belongs at: a location naming no
+/// bucket, a bucket the object store holds none of, or a write that store refused.
+///
+/// An Iceberg table IS its metadata file — a reader resolves the table's schema and
+/// snapshots out of the object the catalog points at — so a write that cannot put that
+/// object registers no table and commits no update.
+///
+/// RECORDED wording for the sentence, which is the object store's own for a bucket it holds
+/// none of: this service states that sentence and the bucket it asked the store about, and
+/// nothing else — no status and no request id, because the store ANSWERED the question this
+/// service asked it (which buckets it holds) rather than refusing the write. `detail` is the
+/// bucket the location named.
+pub fn iceberg_metadata_not_written(metadata_location: &str, detail: &str) -> String {
+    if detail.is_empty() {
+        format!("The Iceberg table metadata could not be written to {metadata_location}.")
+    } else {
+        format!(
+            "The Iceberg table metadata could not be written to {metadata_location}: \
+             {detail}"
+        )
+    }
+}
+
+/// The object store's own sentence for a bucket it holds none of, naming the bucket this
+/// service asked it about — what [`iceberg_metadata_not_written`] states as the reason a write
+/// could not be made.
+pub fn no_such_bucket(bucket: &str) -> String {
+    format!("{NO_SUCH_BUCKET} ({bucket})")
+}
+
+/// The object store's own sentence for a bucket it holds none of
+/// ([`no_such_bucket`]), as that store's `NoSuchBucket` states it.
+const NO_SUCH_BUCKET: &str = "The specified bucket does not exist";
+
+/// An open-table-format update of a table whose CURRENT Iceberg metadata file could not be
+/// read: an update commits the document the table really stands in, so a table whose metadata
+/// file the object store no longer holds cannot be committed over and the update writes
+/// nothing.
+///
+/// NOT recorded: what is pinned is the behaviour — 400 with the operation's modelled
+/// `InvalidInputException` — and the sentence names the location the table points at, read off
+/// the stored table's own parameter. `detail` carries what the object store answered.
+pub fn iceberg_metadata_not_read(metadata_location: &str, detail: &str) -> String {
+    if detail.is_empty() {
+        format!("The Iceberg table metadata at {metadata_location} could not be read.")
+    } else {
+        format!("The Iceberg table metadata at {metadata_location} could not be read: {detail}")
+    }
+}
+
+/// An `UpdateTable` whose `UpdateOpenTableFormatInput` names no format-specific update at
+/// all. That member is "a wrapper for format-specific update operations"
+/// (`UpdateOpenTableFormatInput`) and carries exactly one format
+/// (`UpdateOpenTableFormatInput$UpdateIcebergInput`), so a value carrying none asks for an
+/// update in no format.
+///
+/// NOT recorded for this branch, so it is worded by the SAME rule as the recorded create-path
+/// one it sits beside ([`OPEN_TABLE_FORMAT_REQUIRES_ICEBERG`]): the call names the nested
+/// input it was handed none of.
+pub const UPDATE_OPEN_TABLE_FORMAT_REQUIRES_ICEBERG: &str =
+    "UpdateIcebergInput cannot be equal to null";
+
+/// An `UpdateTable` whose open-table-format input states no update at all. An update COMMITS
+/// the state its updates define (`UpdateIcebergTableInput$Updates`, `@required`), so a list
+/// stating none asks for a commit that changes nothing.
+///
+/// NOT recorded: what is pinned is the behaviour — 400 with the operation's modelled
+/// `InvalidInputException` — worded by the rule the create path's own list refusals are
+/// ([`OPEN_TABLE_FORMAT_REQUIRES_ICEBERG`]): the call names the member it was handed nothing
+/// in.
+pub const ICEBERG_UPDATES_REQUIRED: &str = "Updates cannot be empty";
+
 /// A `CreateTable` that carries no input defining the table it asks for: no `TableInput`,
 /// and no `CreateIcebergTableInput` under its `OpenTableFormatInput` to define one.
 ///
@@ -3091,14 +3164,14 @@ pub fn ml_transform_not_ready_to_evaluate(transform_id: &str) -> String {
 /// labels travel in an object, so a value naming no bucket names nowhere to read them from
 /// or write them to.
 ///
-/// NOT recorded: what is pinned is the behaviour — 400 with the operation's modelled
-/// `InvalidInputException`, no task run started — and the message states the member the
-/// request filled in and the value it filled it with, as this service's other
-/// input-validation refusals do. WHERE the object store could not serve an otherwise
-/// well-formed path is a condition on the RUN, reported as the status that run comes to rest
-/// in rather than as a refusal of the start.
-pub fn invalid_label_file_path(member: &str, path: &str) -> String {
-    format!("{member} {path} is not a valid Amazon S3 path of the form s3://bucket/key")
+/// RECORDED template: the fixed text is the SDK's own reading of such a value — a URI it
+/// could not take a host out of — and the variable part is the path the request filled the
+/// member in with, stated at the end. The member the value arrived in is not named, because
+/// what answers is the reading of the URI rather than a validation of that member. WHERE the
+/// object store could not serve an otherwise well-formed path is a condition on the RUN,
+/// reported as the status that run comes to rest in rather than as a refusal of the start.
+pub fn invalid_label_file_path(path: &str) -> String {
+    format!("Invalid S3 URI: no hostname: {path}")
 }
 
 /// `CancelMLTaskRun` against a task run whose task the service is no longer working

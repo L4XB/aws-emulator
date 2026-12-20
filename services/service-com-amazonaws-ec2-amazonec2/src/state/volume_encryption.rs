@@ -70,6 +70,7 @@ pub fn volume_data_key_encryption_context(
     )])
 }
 
+
 /// What the service that owns the key SAID when it refused to produce a volume's data key.
 ///
 /// Kept whole — the code and the message, as that service worded them — because the two

@@ -15,7 +15,8 @@
 //! (which pins the rule across the kinds of resource this service tombstones):
 //! what these rows add is the node side of it — that the node the retry minted
 //! is one the caller may really USE while the tombstone it replaced is not, that
-//! both of them are reported by the cluster's own listing, that the token then
+//! the cluster's own listing reports the node it holds and not the deregistered
+//! one, that the token then
 //! replays the NEW node, that one token survives several
 //! deregister-then-retry rounds, and that the window closing for one cluster
 //! leaves another cluster's identical token alone.
@@ -31,9 +32,9 @@ use serde_json::{json, Value};
 use service_com_amazonaws_medialive_medialive::state::{already_deleted_message, node_state};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::channel_lifecycle::wait_for_the_clock;
 use crate::node_lifecycle::{
-    cluster, create_node, created, delete_node, described, node_id, node_uri, ROLES,
+    cluster, create_node, created, delete_node, described, described_once_in, node_id, node_uri,
+    ROLES,
 };
 use crate::node_listing::{list, summaries};
 use crate::wire::{call, error_code, error_message, medialive};
@@ -188,14 +189,20 @@ async fn a_node_token_stops_replaying_once_the_deregistration_has_settled() {
             );
 
             // The delete is accepted and the clock settles it into the terminal
-            // state the record then keeps.
+            // state the record then keeps — polled for, never waited out.
             let (status, deleting) = delete_node(&router, &cluster_id, &live_id).await;
             assert_eq!(
                 status, 202,
                 "case {case:?}: DeleteNode({live_id}): expected 202, got {status}: {deleting}"
             );
-            wait_for_the_clock();
-            let tombstone = described(&router, &case, &cluster_id, &live_id).await;
+            let tombstone = described_once_in(
+                &router,
+                &case,
+                &cluster_id,
+                &live_id,
+                node_state::DEREGISTERED,
+            )
+            .await;
             assert_eq!(
                 tombstone["state"],
                 json!(node_state::DEREGISTERED),
@@ -203,6 +210,9 @@ async fn a_node_token_stops_replaying_once_the_deregistration_has_settled() {
                 node_state::DEREGISTERED,
                 tombstone["state"]
             );
+            // A node the cluster no longer holds is no longer one of its nodes:
+            // the listing drops it, while the record stays readable above.
+            held.retain(|id| id != &live_id);
 
             // The window is over: the same create carrying the same token mints
             // a node of its own, out of its own request.
@@ -239,7 +249,9 @@ async fn a_node_token_stops_replaying_once_the_deregistration_has_settled() {
             );
 
             // The retry really STORED it, and left the tombstone exactly as the
-            // settled delete had: the cluster now holds both.
+            // settled delete had: the cluster holds the new node, and the
+            // deregistered one stays readable through the id it was deleted by
+            // without being one of the cluster's nodes any more.
             assert_eq!(
                 described(&router, &case, &cluster_id, &retried_id).await,
                 retried,
@@ -255,7 +267,7 @@ async fn a_node_token_stops_replaying_once_the_deregistration_has_settled() {
             assert_eq!(
                 held_ids(&router, &case, &cluster_id).await,
                 held,
-                "case {case:?}: expected the cluster to hold the tombstone and the new node"
+                "case {case:?}: expected the cluster to hold the node the retry minted"
             );
 
             // The node the retry answered with is one the caller may CHANGE,

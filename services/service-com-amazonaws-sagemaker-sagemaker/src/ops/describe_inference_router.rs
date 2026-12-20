@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeInferenceRouter
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeInferenceRouter`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeInferenceRouter::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -118,6 +109,16 @@ impl From<DescribeInferenceRouterErrorModeled> for DescribeInferenceRouterError 
     }
 }
 
+/// The operation's modelled refusal of an inference router this account does not hold in the
+/// Region signed for, named once so every arm that resolves the record answers the same error
+/// class with the same sentence (`crate::state::inference_router_not_found`).
+fn not_found(name: &str) -> DescribeInferenceRouterError {
+    DescribeInferenceRouterErrorModeled::ResourceNotFound(ResourceNotFound {
+        message: Some(crate::state::inference_router_not_found(name)),
+    })
+    .into()
+}
+
 /// The `DescribeInferenceRouter` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -154,18 +155,92 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeInferenceRouter` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeInferenceRouterErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeInferenceRouter"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
+
+        let region = crate::state::request_region(ctx);
+        let key = (region.clone(), input.inference_router_name.clone());
+        let now = ::std::time::SystemTime::now();
+
+        let mut store = state.lock();
+        // WHETHER EACH DESTINATION CAN BE SENT REQUESTS, resolved against the store on every
+        // read rather than replayed from the create: `RoutingStatus` is the service's reading
+        // of a destination ("To see the status of each destination, call
+        // DescribeInferenceRouter and see the RoutingStatus of each destination"), so a
+        // destination that stops serving stops being reported as routable. The destinations are
+        // read off the router FIRST, because resolving each one reads the endpoints behind it
+        // and so takes the store mutably; a Region holding no router under that name answers
+        // the operation's modelled `ResourceNotFound` here.
+        let Some(destinations) = store.inference_routers.get(&key).map(|router| {
+            router
+                .routing_targets
+                .iter()
+                .flat_map(|target| target.destinations.iter())
+                .map(|destination| destination.resource_arn.clone())
+                .collect::<Vec<String>>()
+        }) else {
+            return Err(not_found(&input.inference_router_name));
+        };
+        let mut routing_statuses: ::std::collections::BTreeMap<String, &'static str> =
+            ::std::collections::BTreeMap::new();
+        let mut settled_endpoints: Vec<String> = Vec::new();
+        for destination_arn in destinations {
+            let (check, settled) = store.destination_check(now, &region, &destination_arn);
+            settled_endpoints.extend(settled);
+            routing_statuses.insert(destination_arn, check.routing_status());
+        }
+
+        let Some(router) = store.inference_routers.get_mut(&key) else {
+            return Err(not_found(&input.inference_router_name));
+        };
+
+        // The only write this reporting call makes to the ROUTER: the `Creating` ->
+        // `InService` transition the clock already owed. It was due at the stored instant
+        // whether or not anybody described the router, so a waiter terminates and no caller's
+        // read changes the outcome.
+        let settled = router.settle_status(now);
+
+        let output = DescribeInferenceRouterOutput {
+            inference_router_name: router.name.clone(),
+            inference_router_arn: router.arn.clone(),
+            routing_targets: router
+                .routing_targets
+                .iter()
+                .map(|target| RoutingTarget {
+                    name: target.name.clone(),
+                    destinations: target
+                        .destinations
+                        .iter()
+                        .map(|destination| Destination {
+                            resource_arn: destination.resource_arn.clone(),
+                            routing_status: routing_statuses
+                                .get(&destination.resource_arn)
+                                .map(|status| (*status).to_string()),
+                        })
+                        .collect(),
+                    async_inference_config: target.async_inference_config.clone(),
+                    routing_preference: target.routing_preference.clone(),
+                })
+                .collect(),
+            status: router.status.clone(),
+            // Why the router's latest change "couldn't be applied" (`InferenceRouterStatus`
+            // `Failed`); nothing has failed for a router that was stood up, so the member
+            // stays absent.
+            status_reason: router.status_reason.clone(),
+            creation_time: crate::state::timestamp(router.creation_time),
+            last_modified_time: crate::state::timestamp(router.last_modified_time),
+        };
+        let arn = router.arn.clone();
+        drop(store);
+
+        for endpoint_arn in &settled_endpoints {
+            crate::state::record_state_change(Self::NAME, endpoint_arn, ctx);
+        }
+        if settled {
+            // The transition is a state change, so it leaves the same record a create does
+            // rather than happening unobservably on a read path.
+            crate::state::record_state_change(Self::NAME, &arn, ctx);
+        }
+        Ok(output)
     }
 }

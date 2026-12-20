@@ -9,6 +9,10 @@
 //! `ACTIVE` again from the next request on. `GetCluster` reads back exactly what this
 //! wrote.
 //!
+//! The cluster this answer reports carries no creation or modification instant: those are
+//! reported by the cluster reads, and the member set of this answer is chosen where this
+//! service renders every success body ([`crate::service::cluster_update_projection`]).
+//!
 //! The operation is `@idempotent` and its `clientToken` is an `@idempotencyToken`, so a
 //! retry presenting the token an accepted update used answers that call's result from the
 //! stored record and has no further effect — it does not apply the change a second time
@@ -482,6 +486,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         crate::state::cluster_secrets::release(&*self.engine, ctx, &cluster_arn, &unused_secrets)
             .await;
 
+        // Answered from the STORED record, so the update and a later read cannot differ about
+        // any member both of them report. WHICH members this answer reports is the wire's
+        // (`crate::service::cluster_update_projection`): a cluster reported by an update
+        // carries no creation or modification instant, and a `@required` member of the one
+        // generated shape cannot be left out here.
         Ok(UpdateClusterOutput {
             cluster: Some(cluster),
         })

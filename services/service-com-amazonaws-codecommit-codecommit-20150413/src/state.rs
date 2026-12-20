@@ -38,6 +38,9 @@ pub mod conflict_report;
 /// Which KMS key a repository is encrypted under: the selector forms this service
 /// accepts, and the resolution of one to the key it names.
 mod encryption_key;
+/// Whether a repository's KMS key may be USED: whether it can encrypt a repository at all,
+/// and whether the authorities in force over it admit the caller that asked.
+mod encryption_key_use;
 /// The one place this service publishes an event onto the account's default event bus.
 pub mod event_bus;
 /// What a refusal of one FILE a write carries says: an entry that states its content
@@ -78,6 +81,7 @@ pub use approval_rule_content::*;
 pub use comment_groups::*;
 pub use commit_refusals::*;
 pub use encryption_key::*;
+pub use encryption_key_use::*;
 pub use file_refusals::*;
 pub use length_limits::*;
 pub use triggers::*;
@@ -92,7 +96,8 @@ use ::service_com_amazonaws_sts_awssecuritytokenservicev20110615::state as sts_s
 use crate::ops::types::{
     Approval, ApprovalRule, ApprovalRuleEventMetadata, ApprovalRuleOverriddenEventMetadata,
     ApprovalRuleTemplate, ApprovalStateChangedEventMetadata, Comment,
-    EncryptionKeyDisabledException, Location, MergeMetadata,
+    EncryptionKeyAccessDeniedException, EncryptionKeyDisabledException,
+    EncryptionKeyInvalidUsageException, EncryptionKeyNotFoundException, Location, MergeMetadata,
     OriginApprovalRuleTemplate, PullRequest, PullRequestCreatedEventMetadata, PullRequestEvent,
     PullRequestMergedStateChangedEventMetadata, PullRequestSourceReferenceUpdatedEventMetadata,
     PullRequestStatusChangedEventMetadata, PullRequestTarget, ReactionValueFormats,

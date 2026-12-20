@@ -201,6 +201,8 @@ pub fn snapshot_in_use<E>(snapshot_id: &str, image_id: &str) -> crate::scaffolde
 /// the module docs.
 #[derive(Debug, Clone)]
 pub struct SnapshotRecord {
+    /// Destination of the creating request, independent of the source disk's lifetime.
+    pub(crate) region: String,
     /// The snapshot as the model shapes it, with the age-derived members left for
     /// [`SnapshotRecord::view_at`] to fill.
     pub view: SnapshotView,
@@ -231,8 +233,14 @@ pub struct SnapshotRecord {
 impl SnapshotRecord {
     /// A snapshot this store has just started: `pending`, reaching `completed` at
     /// `completed_at`.
-    pub fn started(view: SnapshotView, completed_at: Instant, completion_time: SystemTime) -> Self {
+    pub fn started(
+        region: &str,
+        view: SnapshotView,
+        completed_at: Instant,
+        completion_time: SystemTime,
+    ) -> Self {
         Self {
+            region: region.to_owned(),
             view,
             completed_at,
             completion_time,
@@ -390,8 +398,18 @@ impl ComAmazonawsEc2Amazonec2State {
     ///
     /// The caller-chosen bytes the record retains are charged against the store's budget
     /// here, so no path can store them uncharged.
-    pub fn insert_snapshot(&mut self, view: SnapshotView, started_at: SystemTime) -> String {
-        self.insert_snapshot_completing_at(view, started_at, Instant::now() + TRANSITION_DELAY)
+    pub fn insert_snapshot(
+        &mut self,
+        region: &str,
+        view: SnapshotView,
+        started_at: SystemTime,
+    ) -> String {
+        self.insert_snapshot_completing_at(
+            region,
+            view,
+            started_at,
+            Instant::now() + TRANSITION_DELAY,
+        )
     }
 
     /// [`Self::insert_snapshot`] for a snapshot whose work CANNOT be done: it is stored and
@@ -403,11 +421,12 @@ impl ComAmazonawsEc2Amazonec2State {
     /// ([`SnapshotRecord::view_at`]).
     pub fn insert_snapshot_failing(
         &mut self,
+        region: &str,
         view: SnapshotView,
         started_at: SystemTime,
         cause: String,
     ) -> String {
-        let snapshot_id = self.insert_snapshot(view, started_at);
+        let snapshot_id = self.insert_snapshot(region, view, started_at);
         if let Some(record) = self.snapshots.get_mut(&snapshot_id) {
             record.failure = Some(cause);
         }
@@ -425,6 +444,7 @@ impl ComAmazonawsEc2Amazonec2State {
     /// reported `completed` never carries one in the future.
     pub fn insert_snapshot_completing_at(
         &mut self,
+        region: &str,
         mut view: SnapshotView,
         started_at: SystemTime,
         completed_at: Instant,
@@ -464,7 +484,7 @@ impl ComAmazonawsEc2Amazonec2State {
         let completion_time = started_at.checked_add(still_to_run).unwrap_or(started_at);
         self.snapshots.insert(
             snapshot_id.clone(),
-            SnapshotRecord::started(view, completed_at, completion_time),
+            SnapshotRecord::started(region, view, completed_at, completion_time),
         );
         snapshot_id
     }

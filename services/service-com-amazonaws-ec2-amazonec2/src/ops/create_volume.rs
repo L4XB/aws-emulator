@@ -567,10 +567,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let source_snapshot = match input.snapshot_id.as_deref() {
             None => None,
             Some(snapshot_id) => {
-                let held_here = store
-                    .snapshots
-                    .get(snapshot_id)
-                    .map(|record| (record.view.volume_size, record.view.encrypted));
+                let held_here = match store.snapshots.get(snapshot_id) {
+                    Some(record) if record.region != region => {
+                        return Err(volume_source_snapshot_unresolvable(snapshot_id));
+                    }
+                    record => record.map(|r| (r.view.volume_size, r.view.encrypted)),
+                };
                 let resolved = match held_here {
                     Some(facts) => Some(facts),
                     None => crate::state::direct_api_snapshot(

@@ -697,6 +697,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut snapshots_minted = 0usize;
         for (index, device) in mapped.iter().enumerate() {
             let snapshot_id = store.insert_snapshot(
+                &region,
                 state::SnapshotView {
                     // The words AWS writes on a snapshot an image create makes, naming the
                     // instance it was taken of and the image it backs.

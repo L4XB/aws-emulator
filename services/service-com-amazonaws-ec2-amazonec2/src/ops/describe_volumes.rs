@@ -169,10 +169,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             VOLUME_IDS_PARAMETER,
         };
 
-        // `ctx` carries request metadata only; this operation reads none of it. The store
-        // is reached through the engine held on `self`.
-        let _ = ctx;
-
         let requested_ids = input.volume_ids.clone().unwrap_or_default();
         if requested_ids.len() > MAX_RESOURCE_IDS {
             return Err(Scaffolded::invalid_parameter_value(format!(
@@ -257,6 +253,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )?),
         };
 
+        let region = crate::state::request_region(ctx.parts());
         let state = require_service_state(&*self.engine)?;
         let store = state.lock();
         // The clock's own reading, taken once: a volume whose withdrawal has fallen due is
@@ -293,7 +290,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // here is a well-formed id nothing was created for.
         if let Some(unknown) = requested_ids
             .iter()
-            .find(|volume_id| store.volume_is_withdrawn(volume_id.as_str(), now))
+            .find(|volume_id| {
+                store.volumes.get(volume_id.as_str()).is_none_or(|record| {
+                    !record.belongs_to(&region) || record.is_withdrawn_at(now)
+                })
+            })
         {
             return Err(invalid_volume_id_not_found(unknown));
         }
@@ -328,7 +329,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
             // A volume the clock has withdrawn is gone, so no describe reports it — the same
             // reading the id narrowing above makes.
-            if record.is_withdrawn_at(now) {
+            if !record.belongs_to(&region) || record.is_withdrawn_at(now) {
                 continue;
             }
             // The id narrowing is read off the stored record, so a volume the request did

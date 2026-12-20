@@ -315,6 +315,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // corpus records no refusal of that case to word one from.
         let mut sources: Vec<SourceVolume> = Vec::new();
         for (volume_id, record) in &store.volumes {
+            if !record.belongs_to(&region) {
+                continue;
+            }
             // The devices THIS instance holds this volume at: none means the volume is not
             // one of the instance's, and more than one means a Multi-Attach volume the
             // instance holds twice, which is still one volume and so still one snapshot.
@@ -434,6 +437,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut minted: Vec<(String, String)> = Vec::with_capacity(sources.len());
         for (source, tags) in sources.iter().zip(tag_sets) {
             let snapshot_id = store.insert_snapshot(
+                &region,
                 SnapshotView {
                     // "A description propagated to every snapshot specified by the instance"
                     // (`CreateSnapshotsRequest$Description`).

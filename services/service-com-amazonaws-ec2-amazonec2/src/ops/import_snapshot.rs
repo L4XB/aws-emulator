@@ -395,7 +395,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })?;
         // The window the conversion takes: the snapshot the disk becomes, and the completion
         // that snapshot being ready earns the task, are the clock's to apply.
-        store.start_import_snapshot_conversion(&import_task_id, now);
+        store.start_import_snapshot_conversion(&import_task_id, &region, now);
         if let Some(token) = input.client_token.clone() {
             // The token is caller-chosen text this store retains beside the task, so its
             // bytes are charged here — the task's own are charged by the writer above.

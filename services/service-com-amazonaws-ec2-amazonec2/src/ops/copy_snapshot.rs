@@ -26,11 +26,8 @@
 //!    [`crate::state::unresolvable_snapshot_id`] holds;
 //! 2. "The ID of the Region that contains the snapshot to be copied"
 //!    (`CopySnapshotRequest$SourceRegion`) has to name a Region of the account's partition,
-//!    so a value that names no Region is refused rather than copied from. It is VALIDATED
-//!    ONLY: a stored snapshot carries no Region member of its own
-//!    ([`crate::state::SnapshotRecord`]), so the source is resolved out of the account's one
-//!    snapshot store and `SourceRegion` takes no part in resolving it — this emulator holds
-//!    no per-Region snapshot store to read another Region's snapshots from;
+//!    and the EC2 snapshot must be held in that Region. The destination is the Region
+//!    that received the copy request. The source and destination may coincide.
 //! 3. the copy is a snapshot in its own right: a fresh id and start time, the SOURCE's size
 //!    ("Creates an exact copy of an Amazon EBS snapshot"), the encryption state the source,
 //!    the request and the destination Region's encryption-by-default setting add up to, the
@@ -439,21 +436,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let state = require_service_state(&*self.engine)?;
         let mut store = state.lock();
 
-        // The copy's source is a snapshot of this account, which is keyed by snapshot id
-        // alone: a stored snapshot carries no Region member, so nothing about resolving one
-        // depends on a Region (see rule 2 in this module's docs). This service's own store
-        // answers first, and the direct-API side read above answers for an id it holds
-        // nothing under.
+        // An EC2 id in another Region cannot resolve in the requested source Region.
+        // Only consult the separate direct-API projection for ids EC2 does not own.
         //
         // An id that resolves to NO snapshot is not a refusal: the copy's subject lives in
         // another Region, which this call does not reach before it answers, so the copy is
         // minted all the same and what the clock owes it is the `error` state rather than
         // `completed` (below).
-        let source = store
-            .snapshots
-            .get(&input.source_snapshot_id)
-            .map(|record| record.view.clone())
-            .or(direct_api_source);
+        let source = match store.snapshots.get(&input.source_snapshot_id) {
+            Some(record) if record.region == source_region => Some(record.view.clone()),
+            Some(_) => None,
+            None => direct_api_source,
+        };
 
         // A source that resolved to nothing is accepted only when its id is one this ACCOUNT
         // could have held: the identifiers the account has been issued are the ones its mint
@@ -609,8 +603,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // surfaces afterwards", which is what makes a copy's failure asynchronous. The cause
         // is the crate's one sentence for a snapshot the account holds none of.
         let snapshot_id = match source {
-            Some(_) => store.insert_snapshot(copied, started_at),
+            Some(_) => store.insert_snapshot(&region, copied, started_at),
             None => store.insert_snapshot_failing(
+                &region,
                 copied,
                 started_at,
                 COPY_SOURCE_SNAPSHOT_NOT_FOUND_MESSAGE.to_string(),

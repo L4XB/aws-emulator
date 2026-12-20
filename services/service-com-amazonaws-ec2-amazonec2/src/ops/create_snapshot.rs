@@ -273,6 +273,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // an id this account holds no volume for, and a caller that deleted the volume is
         // told the volume is gone rather than that its id cannot be read.
         let volume = require_source_volume(&store, &input.volume_id)?;
+        if !volume.belongs_to(&region) {
+            return Err(crate::state::invalid_volume_id_not_found(&input.volume_id));
+        }
         let volume_id = input.volume_id.clone();
         // Read off the SOURCE VOLUME: "size of the volume from which this snapshot was
         // created" (`Snapshot$VolumeSize`), "snapshots that are taken from encrypted volumes
@@ -314,6 +317,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let started_at = ::std::time::SystemTime::now();
         let snapshot_id = store.insert_snapshot(
+            &region,
             SnapshotView {
                 description: input.description.clone(),
                 tags: Some(requested_tags),

@@ -834,6 +834,8 @@ pub const IMPORT_SNAPSHOT_TASK_STATUS_MESSAGE_PENDING: &str = "pending";
 /// clock and never reported, so a wall-clock adjustment cannot move a task back to `active`.
 #[derive(Debug, Clone)]
 pub struct ImportSnapshotConversion {
+    /// The importing Region, even when a read from another Region advances the clock.
+    pub region: String,
     /// When the import started, which its progress percentage is measured from.
     pub started_at: Instant,
     /// The instant from which the snapshot this import makes is due to exist. Before it,
@@ -866,10 +868,16 @@ impl ComAmazonawsEc2Amazonec2State {
     /// without an import running behind it — one written directly in a terminal state has
     /// nothing left for the clock to do — and only the operation that starts an import knows
     /// that it did.
-    pub fn start_import_snapshot_conversion(&mut self, import_task_id: &str, now: Instant) {
+    pub fn start_import_snapshot_conversion(
+        &mut self,
+        import_task_id: &str,
+        region: &str,
+        now: Instant,
+    ) {
         self.import_snapshot_conversions.insert(
             import_task_id.to_string(),
             ImportSnapshotConversion {
+                region: region.to_owned(),
                 started_at: now,
                 snapshot_due_at: now + TRANSITION_DELAY,
                 completed_at: None,
@@ -954,15 +962,15 @@ impl ComAmazonawsEc2Amazonec2State {
     /// finished. A cancel that got in first takes the task out of `active`, and its
     /// conversion then produces nothing at all.
     pub fn complete_due_import_snapshot_conversions(&mut self, now: Instant) {
-        let converting: Vec<String> = self
+        let converting: Vec<_> = self
             .import_snapshot_conversions
             .iter()
             .filter(|(_, conversion)| {
                 conversion.completed_at.is_none() && now >= conversion.snapshot_due_at
             })
-            .map(|(import_task_id, _)| import_task_id.clone())
+            .map(|(id, conversion)| (id.clone(), conversion.region.clone()))
             .collect();
-        for import_task_id in converting {
+        for (import_task_id, region) in converting {
             if self.import_task_state(&import_task_id).as_deref() != Some(IMPORT_TASK_STATE_ACTIVE)
             {
                 // The task is gone or no longer importing — a cancel reached it first — so
@@ -1024,8 +1032,12 @@ impl ComAmazonawsEc2Amazonec2State {
                 .get(&import_task_id)
                 .map_or(now, |conversion| conversion.snapshot_due_at);
             let snapshot_completed_at = snapshot_due_at + TRANSITION_DELAY;
-            let snapshot_id =
-                self.insert_snapshot_completing_at(view, SystemTime::now(), snapshot_completed_at);
+            let snapshot_id = self.insert_snapshot_completing_at(
+                &region,
+                view,
+                SystemTime::now(),
+                snapshot_completed_at,
+            );
             if let Some(detail) = self
                 .import_snapshot_tasks
                 .get_mut(&import_task_id)

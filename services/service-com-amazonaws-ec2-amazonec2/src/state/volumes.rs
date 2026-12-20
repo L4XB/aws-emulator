@@ -723,6 +723,14 @@ pub struct VolumeRecord {
 }
 
 impl VolumeRecord {
+    /// A disk is visible only in its Availability Zone's parent Region.
+    pub(crate) fn belongs_to(&self, region: &str) -> bool {
+        self.view
+            .availability_zone
+            .as_deref()
+            .is_some_and(|zone| region_of_zone_name(zone) == region)
+    }
+
     /// A volume this store has just created: attached to nothing, with its I/O enabled,
     /// reaching `available` at `available_at`.
     pub fn created(view: VolumeView, available_at: Instant) -> Self {

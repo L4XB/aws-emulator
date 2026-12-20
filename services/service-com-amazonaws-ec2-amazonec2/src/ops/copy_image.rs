@@ -707,6 +707,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // the volume the source was taken of.
             let arbitrary_volume_id = store.next_id(VOLUME_ID_PREFIX);
             let snapshot_id = store.insert_snapshot(
+                &region,
                 SnapshotView {
                     // "A description for the EBS snapshot" is the caller's own words, and
                     // `CopyImage` models a description for the AMI only, so the snapshots it

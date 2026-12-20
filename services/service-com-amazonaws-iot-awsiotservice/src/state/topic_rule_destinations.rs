@@ -213,6 +213,7 @@ pub struct RegisteredTopicRuleDestination {
     /// The destination's ARN ([`topic_rule_destination_arn`]) — its identity, and its key
     /// in the store.
     pub arn: String,
+    pub(crate) vpc: Option<super::vpc_destinations::Placement>,
     /// `HttpUrlDestinationConfiguration$confirmationUrl`, "The URL IoT uses to confirm
     /// ownership of or access to the topic rule destination URL", reported back as
     /// `HttpUrlDestinationProperties$confirmationUrl`.
@@ -253,6 +254,7 @@ impl RegisteredTopicRuleDestination {
     ) -> Self {
         Self {
             arn,
+            vpc: None,
             confirmation_url,
             confirmation_token,
             status: DESTINATION_IN_PROGRESS.to_string(),
@@ -277,7 +279,7 @@ impl RegisteredTopicRuleDestination {
     /// Whether traffic to this destination is allowed: the one question the `http` action's
     /// delivery path asks.
     pub fn allows_traffic(&self) -> bool {
-        self.status == DESTINATION_ENABLED
+        self.vpc.is_none() && self.status == DESTINATION_ENABLED
     }
 
     /// Record that the outstanding confirmation token came back at `now`.
@@ -342,9 +344,7 @@ impl RegisteredTopicRuleDestination {
 
     /// This destination as the modelled `TopicRuleDestination` a reader hands back.
     ///
-    /// `vpcProperties` and `influxDBProperties` are the other destination kinds' and are
-    /// left out rather than reported empty; the HTTP kind reports the URL its confirmation
-    /// challenge was sent to.
+    /// Emit only the properties of the configured destination kind.
     pub fn view(&self) -> TopicRuleDestination {
         TopicRuleDestination {
             arn: Some(self.arn.clone()),
@@ -352,10 +352,10 @@ impl RegisteredTopicRuleDestination {
             created_at: Some(super::to_date_time(self.created_at)),
             last_updated_at: Some(super::to_date_time(self.last_updated_at)),
             status_reason: self.status_reason.clone(),
-            http_url_properties: Some(HttpUrlDestinationProperties {
+            http_url_properties: self.vpc.is_none().then(|| HttpUrlDestinationProperties {
                 confirmation_url: Some(self.confirmation_url.clone()),
             }),
-            vpc_properties: None,
+            vpc_properties: self.vpc.as_ref().map(|p| p.properties()),
             influx_db_properties: None,
         }
     }
@@ -365,9 +365,7 @@ impl RegisteredTopicRuleDestination {
     ///
     /// Every member is read off the SAME record [`Self::view`] reports, so a listing and a
     /// `GetTopicRuleDestination` of one destination cannot disagree about its status, its
-    /// reason, its instants or the URL it confirms. `vpcDestinationSummary` and
-    /// `influxDBSummary` are the other destination kinds' and are left out rather than
-    /// reported empty.
+    /// reason, its instants, its HTTP URL or its VPC configuration.
     pub fn summary(&self) -> TopicRuleDestinationSummary {
         TopicRuleDestinationSummary {
             arn: Some(self.arn.clone()),
@@ -375,10 +373,10 @@ impl RegisteredTopicRuleDestination {
             created_at: Some(super::to_date_time(self.created_at)),
             last_updated_at: Some(super::to_date_time(self.last_updated_at)),
             status_reason: self.status_reason.clone(),
-            http_url_summary: Some(HttpUrlDestinationSummary {
+            http_url_summary: self.vpc.is_none().then(|| HttpUrlDestinationSummary {
                 confirmation_url: Some(self.confirmation_url.clone()),
             }),
-            vpc_destination_summary: None,
+            vpc_destination_summary: self.vpc.as_ref().map(|p| p.summary()),
             influx_db_summary: None,
         }
     }
@@ -414,7 +412,7 @@ pub fn destination_of_token<'a>(
 ) -> Option<&'a mut RegisteredTopicRuleDestination> {
     destinations
         .values_mut()
-        .find(|destination| destination.confirmation_token == token)
+        .find(|destination| destination.vpc.is_none() && destination.confirmation_token == token)
 }
 
 /// The opening of a substitution template, which AWS IoT renders from the message. A value
@@ -923,7 +921,10 @@ fn outstanding_challenge<Eng: Send + Sync + 'static>(
     let state = super::service_state(&**engine)?;
     let store = state.lock();
     let destination = store.topic_rule_destinations.get(arn)?;
-    Some(ConfirmationChallenge::new(destination, endpoint))
+    destination
+        .vpc
+        .is_none()
+        .then(|| ConfirmationChallenge::new(destination, endpoint))
 }
 
 /// POST one dispatched challenge, and report an endpoint that did not take it.

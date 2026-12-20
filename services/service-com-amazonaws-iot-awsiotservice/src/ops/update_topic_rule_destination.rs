@@ -98,7 +98,8 @@ pub enum UpdateTopicRuleDestinationErrorModeled {
 /// This operation's error channel, as the generated `impl Operation` names it
 /// (`crate::ops::update_topic_rule_destination::UpdateTopicRuleDestinationError`). Wrapping the modeled enum is what
 /// lets a scaffolded operation answer 501 for one whose model declares no errors at all.
-pub type UpdateTopicRuleDestinationError = crate::scaffolded::Scaffolded<UpdateTopicRuleDestinationErrorModeled>;
+pub type UpdateTopicRuleDestinationError =
+    crate::scaffolded::Scaffolded<UpdateTopicRuleDestinationErrorModeled>;
 
 /// Lets `?` and `.into()` lift a modeled failure into the error channel, so an
 /// implemented handler writes `Err(SomeModeledError.into())` rather than naming the
@@ -167,8 +168,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     type Error = UpdateTopicRuleDestinationError;
 
     const NAME: &'static str = "UpdateTopicRuleDestination";
-    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::UPDATE_TOPIC_RULE_DESTINATION_INPUT_SCHEMA;
-    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::UPDATE_TOPIC_RULE_DESTINATION_OUTPUT_SCHEMA;
+    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
+        super::types::UPDATE_TOPIC_RULE_DESTINATION_INPUT_SCHEMA;
+    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
+        super::types::UPDATE_TOPIC_RULE_DESTINATION_OUTPUT_SCHEMA;
     const SUCCESS_STATUS: u16 = 200u16;
 
     async fn handle(
@@ -190,6 +193,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(invalid_request(message));
         }
 
+        if crate::state::vpc_destinations::change(
+            &*self.engine,
+            ctx,
+            &input.arn,
+            Some(&input.status),
+        )
+        .await
+        .map_err(invalid_request)?
+        {
+            audit(ctx, &input.arn, &input.status, "vpc-status-changed");
+            return Ok(UpdateTopicRuleDestinationOutput {});
+        }
+
         // The write happens under the guard; the challenge a requested `IN_PROGRESS` owes is
         // sent with the guard released.
         let challenge_owed = {
@@ -205,11 +221,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .ok_or_else(|| {
                     UpdateTopicRuleDestinationErrorModeled::UnauthorizedException(
                         UnauthorizedException {
-                            message: Some(
-                                crate::state::unreadable_topic_rule_destination_message(
-                                    &input.arn,
-                                ),
-                            ),
+                            message: Some(crate::state::unreadable_topic_rule_destination_message(
+                                &input.arn,
+                            )),
                         },
                     )
                 })?;
@@ -231,7 +245,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // completed cannot be moved to either — enabling an unconfirmed endpoint is
                 // exactly what the confirmation exists to prevent — so it is refused,
                 // naming the status it holds and the one that was asked for.
-                status @ (crate::state::DESTINATION_ENABLED | crate::state::DESTINATION_DISABLED) => {
+                status @ (crate::state::DESTINATION_ENABLED
+                | crate::state::DESTINATION_DISABLED) => {
                     if !destination.is_confirmed() {
                         return Err(invalid_request(
                             crate::state::invalid_status_transition_message(&current, status),

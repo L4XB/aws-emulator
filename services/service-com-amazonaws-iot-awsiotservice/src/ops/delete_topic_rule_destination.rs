@@ -89,7 +89,8 @@ pub enum DeleteTopicRuleDestinationErrorModeled {
 /// This operation's error channel, as the generated `impl Operation` names it
 /// (`crate::ops::delete_topic_rule_destination::DeleteTopicRuleDestinationError`). Wrapping the modeled enum is what
 /// lets a scaffolded operation answer 501 for one whose model declares no errors at all.
-pub type DeleteTopicRuleDestinationError = crate::scaffolded::Scaffolded<DeleteTopicRuleDestinationErrorModeled>;
+pub type DeleteTopicRuleDestinationError =
+    crate::scaffolded::Scaffolded<DeleteTopicRuleDestinationErrorModeled>;
 
 /// Lets `?` and `.into()` lift a modeled failure into the error channel, so an
 /// implemented handler writes `Err(SomeModeledError.into())` rather than naming the
@@ -151,8 +152,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     type Error = DeleteTopicRuleDestinationError;
 
     const NAME: &'static str = "DeleteTopicRuleDestination";
-    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::DELETE_TOPIC_RULE_DESTINATION_INPUT_SCHEMA;
-    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::DELETE_TOPIC_RULE_DESTINATION_OUTPUT_SCHEMA;
+    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
+        super::types::DELETE_TOPIC_RULE_DESTINATION_INPUT_SCHEMA;
+    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
+        super::types::DELETE_TOPIC_RULE_DESTINATION_OUTPUT_SCHEMA;
     const SUCCESS_STATUS: u16 = 200u16;
 
     async fn handle(
@@ -182,6 +185,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        if crate::state::vpc_destinations::change(&*self.engine, ctx, &input.arn, None)
+            .await
+            .map_err(|message| {
+                DeleteTopicRuleDestinationErrorModeled::InvalidRequestException(
+                    InvalidRequestException {
+                        message: Some(message),
+                    },
+                )
+            })?
+        {
+            audit(ctx, &input.arn, "vpc-deleted");
+            return Ok(DeleteTopicRuleDestinationOutput {});
+        }
+
         {
             let mut store = state.lock();
             crate::state::settle_destinations(&mut store.topic_rule_destinations, now);
@@ -196,11 +213,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(
                     DeleteTopicRuleDestinationErrorModeled::UnauthorizedException(
                         UnauthorizedException {
-                            message: Some(
-                                crate::state::unreadable_topic_rule_destination_message(
-                                    &input.arn,
-                                ),
-                            ),
+                            message: Some(crate::state::unreadable_topic_rule_destination_message(
+                                &input.arn,
+                            )),
                         },
                     )
                     .into(),

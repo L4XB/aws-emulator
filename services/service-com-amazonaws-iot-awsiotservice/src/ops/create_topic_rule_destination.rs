@@ -94,7 +94,8 @@ pub enum CreateTopicRuleDestinationErrorModeled {
 /// This operation's error channel, as the generated `impl Operation` names it
 /// (`crate::ops::create_topic_rule_destination::CreateTopicRuleDestinationError`). Wrapping the modeled enum is what
 /// lets a scaffolded operation answer 501 for one whose model declares no errors at all.
-pub type CreateTopicRuleDestinationError = crate::scaffolded::Scaffolded<CreateTopicRuleDestinationErrorModeled>;
+pub type CreateTopicRuleDestinationError =
+    crate::scaffolded::Scaffolded<CreateTopicRuleDestinationErrorModeled>;
 
 /// Lets `?` and `.into()` lift a modeled failure into the error channel, so an
 /// implemented handler writes `Err(SomeModeledError.into())` rather than naming the
@@ -161,8 +162,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     type Error = CreateTopicRuleDestinationError;
 
     const NAME: &'static str = "CreateTopicRuleDestination";
-    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::CREATE_TOPIC_RULE_DESTINATION_INPUT_SCHEMA;
-    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::CREATE_TOPIC_RULE_DESTINATION_OUTPUT_SCHEMA;
+    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
+        super::types::CREATE_TOPIC_RULE_DESTINATION_INPUT_SCHEMA;
+    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
+        super::types::CREATE_TOPIC_RULE_DESTINATION_OUTPUT_SCHEMA;
     const SUCCESS_STATUS: u16 = 200u16;
 
     async fn handle(
@@ -176,13 +179,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
-        // `TopicRuleDestinationConfiguration` is a structure of one member per destination
-        // KIND, of which a create names the one it is creating. Only the HTTP URL kind is
-        // served here: a VPC or InfluxDB destination has its own semantics (an elastic
-        // network interface in a caller's VPC, a time-series database endpoint) and its own
-        // issue, so one is refused with the modelled `InvalidRequestException` rather than
-        // recorded as a destination nothing stands behind.
+        // A VPC destination is enabled by allocating interfaces, without an HTTP challenge.
         let configuration = &input.destination_configuration;
+        let kinds = [
+            configuration.vpc_configuration.is_some(),
+            configuration.http_url_configuration.is_some(),
+            configuration.influx_db_configuration.is_some(),
+        ];
+        if kinds.into_iter().filter(|set| *set).count() > 1 {
+            return Err(invalid_request(
+                "Specify only one destination kind".to_owned(),
+            ));
+        }
+        if let Some(config) = &configuration.vpc_configuration {
+            let created = crate::state::vpc_destinations::create(&*self.engine, ctx, config)
+                .await
+                .map_err(invalid_request)?;
+            audit(ctx, "", "vpc-created");
+            return Ok(CreateTopicRuleDestinationOutput {
+                topic_rule_destination: Some(created),
+            });
+        }
         let Some(http_url) = configuration.http_url_configuration.as_ref() else {
             return Err(invalid_request(unsupported_destination_kind(configuration)));
         };
@@ -309,9 +326,7 @@ fn invalid_request(message: String) -> CreateTopicRuleDestinationError {
 /// `TopicRuleDestinationConfiguration` declares every kind as an optional member, so a
 /// create that sets none satisfies the model and is a request with nothing to create.
 fn unsupported_destination_kind(configuration: &TopicRuleDestinationConfiguration) -> String {
-    let named = if configuration.vpc_configuration.is_some() {
-        Some("vpcConfiguration")
-    } else if configuration.influx_db_configuration.is_some() {
+    let named = if configuration.influx_db_configuration.is_some() {
         Some("influxDBConfiguration")
     } else {
         None
@@ -319,10 +334,10 @@ fn unsupported_destination_kind(configuration: &TopicRuleDestinationConfiguratio
     match named {
         Some(kind) => format!(
             "destinationConfiguration.{kind} is not a topic rule destination kind this \
-             emulator creates; use httpUrlConfiguration"
+             emulator creates; use httpUrlConfiguration or vpcConfiguration"
         ),
         None => "destinationConfiguration names no destination to create; set \
-                 httpUrlConfiguration"
+                 httpUrlConfiguration or vpcConfiguration"
             .to_string(),
     }
 }

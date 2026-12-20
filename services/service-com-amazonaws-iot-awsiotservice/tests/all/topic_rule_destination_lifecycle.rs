@@ -1419,7 +1419,7 @@ async fn a_request_no_destination_can_serve_is_refused_with_a_modelled_error() {
     for (case, configuration) in [
         ("no destination kind at all", json!({})),
         (
-            "a VPC destination",
+            "a VPC destination without a provisioned role",
             json!({
                 "vpcConfiguration": {
                     "subnetIds": ["subnet-0123456789abcdef0"],

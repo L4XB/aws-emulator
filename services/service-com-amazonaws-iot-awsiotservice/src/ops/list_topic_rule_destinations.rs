@@ -98,7 +98,8 @@ pub enum ListTopicRuleDestinationsErrorModeled {
 /// This operation's error channel, as the generated `impl Operation` names it
 /// (`crate::ops::list_topic_rule_destinations::ListTopicRuleDestinationsError`). Wrapping the modeled enum is what
 /// lets a scaffolded operation answer 501 for one whose model declares no errors at all.
-pub type ListTopicRuleDestinationsError = crate::scaffolded::Scaffolded<ListTopicRuleDestinationsErrorModeled>;
+pub type ListTopicRuleDestinationsError =
+    crate::scaffolded::Scaffolded<ListTopicRuleDestinationsErrorModeled>;
 
 /// Lets `?` and `.into()` lift a modeled failure into the error channel, so an
 /// implemented handler writes `Err(SomeModeledError.into())` rather than naming the
@@ -137,8 +138,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     type Error = ListTopicRuleDestinationsError;
 
     const NAME: &'static str = "ListTopicRuleDestinations";
-    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::LIST_TOPIC_RULE_DESTINATIONS_INPUT_SCHEMA;
-    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::LIST_TOPIC_RULE_DESTINATIONS_OUTPUT_SCHEMA;
+    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
+        super::types::LIST_TOPIC_RULE_DESTINATIONS_INPUT_SCHEMA;
+    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
+        super::types::LIST_TOPIC_RULE_DESTINATIONS_OUTPUT_SCHEMA;
     const SUCCESS_STATUS: u16 = 200u16;
 
     async fn handle(
@@ -186,7 +189,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ARN, so iteration is already the listing's total order and "the destinations whose
         // ARN sorts after the last one emitted" is a well-defined resume point even if that
         // destination has since been deleted.
-        let rows: Vec<String> = store.topic_rule_destinations.keys().cloned().collect();
+        let region = crate::state::request_region(ctx.parts());
+        let rows: Vec<String> = store
+            .topic_rule_destinations
+            .values()
+            .filter(|item| crate::state::vpc_destinations::visible(item, &region))
+            .map(|item| item.arn.clone())
+            .collect();
 
         // One page of that order, resumed after the position the caller's own token names
         // (`crate::state::page_of`) — the same paging every other listing of this service

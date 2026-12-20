@@ -87,7 +87,8 @@ pub enum GetTopicRuleDestinationErrorModeled {
 /// This operation's error channel, as the generated `impl Operation` names it
 /// (`crate::ops::get_topic_rule_destination::GetTopicRuleDestinationError`). Wrapping the modeled enum is what
 /// lets a scaffolded operation answer 501 for one whose model declares no errors at all.
-pub type GetTopicRuleDestinationError = crate::scaffolded::Scaffolded<GetTopicRuleDestinationErrorModeled>;
+pub type GetTopicRuleDestinationError =
+    crate::scaffolded::Scaffolded<GetTopicRuleDestinationErrorModeled>;
 
 /// Lets `?` and `.into()` lift a modeled failure into the error channel, so an
 /// implemented handler writes `Err(SomeModeledError.into())` rather than naming the
@@ -126,8 +127,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     type Error = GetTopicRuleDestinationError;
 
     const NAME: &'static str = "GetTopicRuleDestination";
-    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::GET_TOPIC_RULE_DESTINATION_INPUT_SCHEMA;
-    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::GET_TOPIC_RULE_DESTINATION_OUTPUT_SCHEMA;
+    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
+        super::types::GET_TOPIC_RULE_DESTINATION_INPUT_SCHEMA;
+    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
+        super::types::GET_TOPIC_RULE_DESTINATION_OUTPUT_SCHEMA;
     const SUCCESS_STATUS: u16 = 200u16;
 
     async fn handle(
@@ -149,12 +152,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // destination that is not readable: a caller that sent a bad ARN has to fix the
         // request, not retry it.
         if let Some(message) = crate::state::unaddressable_arn(&input.arn) {
-            return Err(GetTopicRuleDestinationErrorModeled::InvalidRequestException(
-                InvalidRequestException {
-                    message: Some(message),
-                },
-            )
-            .into());
+            return Err(
+                GetTopicRuleDestinationErrorModeled::InvalidRequestException(
+                    InvalidRequestException {
+                        message: Some(message),
+                    },
+                )
+                .into(),
+            );
         }
 
         let mut store = state.lock();
@@ -171,13 +176,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // no destination under is refused as the modelled `UnauthorizedException` (HTTP 401,
         // "You are not authorized to perform this operation"), which denies access without
         // disclosing whether anything exists under it.
-        let destination = store.topic_rule_destinations.get(&input.arn).ok_or_else(|| {
-            GetTopicRuleDestinationErrorModeled::UnauthorizedException(UnauthorizedException {
-                message: Some(crate::state::unreadable_topic_rule_destination_message(
-                    &input.arn,
-                )),
+        let destination = store
+            .topic_rule_destinations
+            .get(&input.arn)
+            .filter(|item| {
+                crate::state::vpc_destinations::visible(
+                    item,
+                    &crate::state::request_region(ctx.parts()),
+                )
             })
-        })?;
+            .ok_or_else(|| {
+                GetTopicRuleDestinationErrorModeled::UnauthorizedException(UnauthorizedException {
+                    message: Some(crate::state::unreadable_topic_rule_destination_message(
+                        &input.arn,
+                    )),
+                })
+            })?;
 
         Ok(GetTopicRuleDestinationOutput {
             topic_rule_destination: Some(destination.view()),

@@ -3308,6 +3308,7 @@ pub use rules_engine::{dispatch_published_message, SERVICE_PRINCIPAL};
 // whose `http` action it is the gate for. Its names are re-exported here so a handler
 // reaches them as `crate::state::<name>`.
 pub mod topic_rule_destinations;
+pub(crate) mod vpc_destinations;
 pub use topic_rule_destinations::{
     http_action_is_allowed, invalid_confirmation_url_message, invalid_status_transition_message,
     settle_destinations, start_confirmation_challenge, topic_rule_destination_arn,

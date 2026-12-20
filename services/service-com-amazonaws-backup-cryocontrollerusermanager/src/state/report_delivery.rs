@@ -4,6 +4,8 @@
 //! of an on-demand run, then deliver through the mounted S3 service. Never
 //! retain a service-state lock across an SDK call.
 
+mod compliance;
+
 use super::{ComAmazonawsBackupCryocontrollerusermanagerState as State, ReportJobRecord};
 use serde_json::{json, Value};
 use std::time::{Duration, SystemTime};
@@ -84,7 +86,33 @@ struct Upload {
     bytes: Vec<u8>,
 }
 
-fn compile(store: &State, job: &ReportJobRecord, region: &str) -> Option<Vec<Upload>> {
+enum Prepared {
+    Jobs(Vec<Upload>),
+    Compliance(Box<compliance::Snapshot>),
+}
+
+pub(super) fn supports_delivery(template: &str) -> bool {
+    matches!(
+        template,
+        "BACKUP_JOB_REPORT"
+            | "RESTORE_JOB_REPORT"
+            | "CONTROL_COMPLIANCE_REPORT"
+            | "RESOURCE_COMPLIANCE_REPORT"
+    )
+}
+
+async fn render(
+    prepared: Option<Prepared>,
+    callback: &smithy_server_runtime::EmbeddedEmulator,
+    region: &str,
+) -> Option<Vec<Upload>> {
+    match prepared? {
+        Prepared::Jobs(objects) => Some(objects),
+        Prepared::Compliance(snapshot) => snapshot.render(callback, region).await,
+    }
+}
+
+fn compile(store: &State, job: &ReportJobRecord, region: &str) -> Option<Prepared> {
     let setting = &store
         .report_plans
         .get(&job.report_plan_name)?
@@ -99,6 +127,14 @@ fn compile(store: &State, job: &ReportJobRecord, region: &str) -> Option<Vec<Upl
             .is_some_and(|v| !v.is_empty())
     {
         return None;
+    }
+    if matches!(
+        job.report_template.as_str(),
+        "CONTROL_COMPLIANCE_REPORT" | "RESOURCE_COMPLIANCE_REPORT"
+    ) {
+        let snapshot =
+            compliance::Snapshot::take(store, job, region, setting.framework_arns.as_deref()?)?;
+        return Some(Prepared::Compliance(Box::new(snapshot)));
     }
     let end = job.creation_time;
     let (columns, rows): (_, Vec<Value>) = match job.report_template.as_str() {
@@ -121,11 +157,15 @@ fn compile(store: &State, job: &ReportJobRecord, region: &str) -> Option<Vec<Upl
             })).collect()),
         _ => return None,
     };
+    uploads(job, columns, &rows).map(Prepared::Jobs)
+}
+
+fn uploads(job: &ReportJobRecord, columns: &[&str], rows: &[Value]) -> Option<Vec<Upload>> {
     job.destination_keys()
         .into_iter()
         .zip(&job.formats)
         .map(|(key, format)| {
-            let (media, bytes) = encode_rows(format, columns, &rows)?;
+            let (media, bytes) = encode_rows(format, columns, rows)?;
             Some(Upload { key, media, bytes })
         })
         .collect()
@@ -165,6 +205,7 @@ pub(crate) fn schedule(
     callback: &smithy_server_runtime::EmbeddedEmulator,
     id: &str,
 ) {
+    store.settle_frameworks(store.report_jobs[id].creation_time);
     let job = &store.report_jobs[id];
     if !job.awaiting_delivery {
         return;
@@ -187,6 +228,7 @@ pub(crate) fn schedule(
     let callback = callback.clone();
     let state = ::engine::ServiceState::clone(state);
     runtime.spawn(async move {
+        let objects = render(objects, &callback, &region).await;
         ::tokio::time::sleep(due.duration_since(SystemTime::now()).unwrap_or_default()).await;
         let success = match objects {
             Some(data) => deliver(&callback, &region, &bucket, data).await,
@@ -219,10 +261,7 @@ fn finish(store: &mut State, id: &str, arn: &str, success: bool, now: SystemTime
 fn slot(plan: &super::ReportPlanRecord, now: SystemTime) -> Option<SystemTime> {
     let timing = &plan.report_timing;
     if timing.report_frequency_hours != Some(24)
-        || !matches!(
-            plan.report_setting.report_template.as_str(),
-            "BACKUP_JOB_REPORT" | "RESTORE_JOB_REPORT"
-        )
+        || !supports_delivery(&plan.report_setting.report_template)
     {
         return None;
     }
@@ -267,6 +306,7 @@ pub async fn advance_report_clock(
             let Some(id) = store.start_report_job(&name, None, cutoff) else {
                 continue;
             };
+            store.settle_frameworks(cutoff);
             let job = &store.report_jobs[&id];
             let arn = job.report_plan_arn.clone();
             let region = arn.split(':').nth(3).unwrap_or_default().to_owned();
@@ -275,7 +315,7 @@ pub async fn advance_report_clock(
             (id, arn, region, bucket, objects)
         };
         let (id, arn, region, bucket, objects) = work;
-        let success = match objects {
+        let success = match render(objects, callback, &region).await {
             Some(data) => deliver(callback, &region, &bucket, data).await,
             None => false,
         };

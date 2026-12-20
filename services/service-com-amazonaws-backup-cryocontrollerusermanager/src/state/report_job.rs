@@ -321,10 +321,7 @@ impl ComAmazonawsBackupCryocontrollerusermanagerState {
             id: id.clone(),
             report_plan_name: plan_name.to_string(),
             report_plan_arn,
-            awaiting_delivery: matches!(
-                report_template.as_str(),
-                "BACKUP_JOB_REPORT" | "RESTORE_JOB_REPORT"
-            ),
+            awaiting_delivery: super::report_delivery::supports_delivery(&report_template),
             report_template,
             s3_bucket_name: channel.s3_bucket_name,
             s3_key_prefix: channel.s3_key_prefix,

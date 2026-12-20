@@ -828,6 +828,21 @@ pub(crate) fn admitted_subscriptions<'a>(
     let mut recipients: Vec<state::SubscriptionRecord> = Vec::new();
     let mut withheld = state::topic_metrics::WithheldNotifications::default();
     for subscription in offered {
+        // A bounded FIFO replay pauses this subscriber at the end of its
+        // window. Check the publication time, independently of when the
+        // replay status settles. A replacement policy without an end resumes
+        // live delivery. Replay reads the archive separately, so a pause
+        // neither removes history nor counts as a filter-policy rejection.
+        // https://docs.aws.amazon.com/sns/latest/dg/message-archiving-and-replay-subscriber.html
+        if subscription
+            .attributes
+            .get(state::REPLAY_POLICY_ATTRIBUTE)
+            .and_then(|policy| state::replay_window(policy))
+            .and_then(|(_, end)| end)
+            .is_some_and(|end| published.published_at > end)
+        {
+            continue;
+        }
         match state::filter_policy::filtering(subscription, published, matching) {
             state::filter_policy::Filtering::Admits => recipients.push(subscription.clone()),
             state::filter_policy::Filtering::Withholds(reason) => withheld.withheld(reason),

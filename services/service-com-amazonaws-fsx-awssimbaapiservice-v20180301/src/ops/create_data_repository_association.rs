@@ -347,6 +347,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let association_id = store.mint_data_repository_association_id();
         let record = DataRepositoryAssociationRecord {
+            imported: Default::default(),
             resource_arn: data_repository_association_arn(&region, &association_id),
             association_id: association_id.clone(),
             file_system_id: input.file_system_id.clone(),

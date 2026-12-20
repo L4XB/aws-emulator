@@ -21,12 +21,11 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use bytes::Bytes;
 use serde_json::json;
 use service_com_amazonaws_elasticbeanstalk_awselasticbeanstalkservice as eb;
 use smithy_server_runtime::MultiServiceRouter;
 
-use super::query_wire::{elements, form_encode, opt_element};
+use super::query_wire::{elements, opt_element};
 
 /// The Region the stack deploys in.
 const REGION: &str = "us-west-2";
@@ -64,16 +63,9 @@ fn build_router() -> MultiServiceRouter {
     router
 }
 
-/// A SigV4 `Authorization` header whose credential scope names `service` in [`REGION`],
-/// which is what routes the request; the signature is never checked here.
-fn authorization(service: &str) -> String {
-    format!(
-        "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20260101/{REGION}/{service}/aws4_request, \
-         SignedHeaders=host, Signature=0000000000000000000000000000000000000000000000000000000000000000"
-    )
-}
-
-/// Call one awsQuery operation of `service`, returning its status and body.
+/// Call one awsQuery operation of `service` in [`REGION`], returning its status and body —
+/// over the ONE awsQuery wire this crate writes (`query_wire::query`, which scopes the
+/// credential and encodes the form body).
 async fn query(
     router: &MultiServiceRouter,
     service: &str,
@@ -81,24 +73,7 @@ async fn query(
     action: &str,
     members: &[(&str, &str)],
 ) -> (u16, String) {
-    let mut body = format!("Action={action}&Version={version}");
-    for (key, value) in members {
-        body.push('&');
-        body.push_str(&form_encode(key));
-        body.push('=');
-        body.push_str(&form_encode(value));
-    }
-    let request = http::Request::builder()
-        .method("POST")
-        .uri("/")
-        .header("host", format!("{service}.{REGION}.amazonaws.com"))
-        .header("content-type", "application/x-www-form-urlencoded")
-        .header("authorization", authorization(service))
-        .body(Bytes::from(body))
-        .expect("a well-formed request");
-    let response = router.dispatch(request).await;
-    let status = response.status().as_u16();
-    (status, String::from_utf8_lossy(response.body()).to_string())
+    crate::query_wire::query(router, service, REGION, version, action, members).await
 }
 
 /// The option settings a deployment of this shape declares: `(Namespace, OptionName, Value)`.

@@ -1100,9 +1100,10 @@ async fn a_job_whose_action_was_abandoned_is_not_handed_out() {
     );
 }
 
-/// RULE: handing a job to a worker is what mints the temporary credentials that worker
-/// reads and writes the pipeline's artifacts with — for a job that carries artifacts at
-/// all — and every later read of the job reports the credentials that dispatch published.
+/// RULE: a job CodePipeline hands to a worker carries the temporary credentials that
+/// worker reads and writes the pipeline's artifacts with — for a job that carries
+/// artifacts at all — and every later read of the job reports the session it was served
+/// with rather than a fresh one.
 ///
 /// The rows differ along what the rule generalises over: whether the job's action carries
 /// artifacts (both lists, one of them, neither), which is what decides whether the worker
@@ -1181,7 +1182,8 @@ async fn a_dispatched_job_carries_the_artifact_credentials_its_worker_needs() {
                 "case {case:?}: expected a non-empty {member}, got {credentials}"
             );
         }
-        // The credential is this dispatch's own: no two jobs are handed the same one.
+        // The credential is this execution's own: no two executions are served the same
+        // session.
         let access_key_id = credentials["accessKeyId"]
             .as_str()
             .unwrap_or_default()
@@ -1191,20 +1193,20 @@ async fn a_dispatched_job_carries_the_artifact_credentials_its_worker_needs() {
             "case {case:?}: expected a credential of its own, got {access_key_id:?} again"
         );
 
-        // Read back: the job the store holds reports the credentials THIS dispatch
-        // published, not a fresh set per read.
+        // Read back: the job the store holds reports the session it was served with, not a
+        // fresh set per read.
         for attempt in 0..2 {
             let details = emulator.ok("GetJobDetails", &json!({"jobId": id})).await;
             assert_eq!(
                 details["jobDetails"]["data"]["artifactCredentials"], credentials,
-                "case {case:?}: read {attempt} must report the dispatched credentials, \
+                "case {case:?}: read {attempt} must report the served credentials, \
                  got {details}"
             );
         }
 
-        // A job's credentials are minted ONCE: once its claim lapses and the job is
-        // dispatched again, the worker is handed the same credentials and the store holds
-        // no second one for it.
+        // The session is minted ONCE: once the job's claim lapses and the job is handed out
+        // again, the worker is served the same credentials and the store holds no second
+        // one for it.
         tokio::time::sleep(JOB_POLL_LEASE + Duration::from_millis(100)).await;
         let again = emulator.poll_until_job(&action_type).await;
         assert_eq!(
@@ -1238,13 +1240,28 @@ async fn a_dispatched_job_carries_the_artifact_credentials_its_worker_needs() {
             again.is_empty(),
             "case {case:?}: a credential is released once, got {again:?}"
         );
+        // A read of the job after that release serves it a session again, which is what
+        // "a long-running job can call GetJobDetails again to obtain new credentials"
+        // (`GetJobDetails`' own documentation) states: a fresh one, of its own, and one the
+        // store counts.
         let details = emulator.ok("GetJobDetails", &json!({"jobId": id})).await;
-        assert!(
-            details["jobDetails"]["data"]
-                .get("artifactCredentials")
-                .is_none(),
-            "case {case:?}: a job whose credentials were released carries none, got \
-             {details}"
+        let served = details["jobDetails"]["data"]["artifactCredentials"].clone();
+        for member in SESSION_MEMBERS {
+            assert!(
+                served[member].as_str().is_some_and(|value| !value.is_empty()),
+                "case {case:?}: a job whose session was released is served a fresh one, \
+                 expected a non-empty {member}, got {details}"
+            );
+        }
+        assert_ne!(
+            served["accessKeyId"], credentials["accessKeyId"],
+            "case {case:?}: the session served after a release is a new one, got {details}"
+        );
+        let held = emulator.store().lock().artifact_credential_count();
+        assert_eq!(
+            held, 1,
+            "case {case:?}: expected the freshly served session to be the one held, got \
+             {held}"
         );
     }
 }

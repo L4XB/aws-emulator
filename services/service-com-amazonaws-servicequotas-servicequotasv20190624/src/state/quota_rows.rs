@@ -1535,9 +1535,12 @@ const FIREHOSE_USAGE_SERVICE: &str = "Kinesis Firehose";
 ///
 /// It states three further bindings this catalog had bound to per-API rates, and each is
 /// published below under the code it names: the ADMINS one organization may have in Firewall
-/// Manager (`L-74591874`, at the limit and with the adjustability it states), the WEB ACL
-/// CAPACITY UNITS one AWS WAF policy may use (`L-1E778CA5`, at the capacity and with the
-/// adjustability it states — both are published as HARD limits) and the SENTENCE published
+/// Manager (`L-74591874`, at the limit, with the adjustability and with the sentence it
+/// states, which words the plane by the admin accounts an organization may ONBOARD and
+/// closes with no stop), the WEB ACL CAPACITY UNITS one AWS WAF policy may use (`L-1E778CA5`,
+/// at the capacity, with the adjustability and with the sentence it states, which states the
+/// capacity as the COMBINED usage of every rule group the policy uses and who fixes it — both
+/// rows are published as HARD limits) and the SENTENCE published
 /// under `L-3DCEAE01`, which names the lists without the `custom` the quota's own name carries
 /// and leaves two spaces where that word stood. The `GetPolicy` and
 /// `AssociateThirdPartyFirewall` rates the first two displaced name no code that listing
@@ -1590,19 +1593,20 @@ pub(super) fn fms_quotas() -> Vec<QuotaRow> {
                  policy, limited by Web Application Firewall WebACL limits.",
             ),
         // The WEB ACL CAPACITY UNITS one AWS WAF policy may use, under the code the recorded
-        // listing binds that plane to, at the capacity and with the adjustability it states
-        // for it — a capacity plane published as a HARD limit, rather than the
-        // `AssociateThirdPartyFirewall` rate this catalog had served under the code, so it
-        // carries neither a window nor an API's call count. Its sentence is the one this
-        // service publishes EVERY per-policy count with (see `L-72AC804F` below), with this
-        // plane and this policy type named in it. The displaced rate names no code the listing
-        // states, so it is left to the default-quota-set gap.
+        // listing binds that plane to, at the capacity, with the adjustability and with the
+        // sentence it states for it — a capacity plane published as a HARD limit, rather than
+        // the `AssociateThirdPartyFirewall` rate this catalog had served under the code, so it
+        // carries neither a window nor an API's call count. That sentence states the capacity
+        // as the COMBINED usage of all the rule groups the policy uses and names who fixes a
+        // rule group's usage, rather than this service's per-policy count form. The displaced
+        // rate names no code the listing states, so it is left to the default-quota-set gap.
         quota("Web ACL capacity units (WCU) used in an AWS WAF policy", 5000.0)
             .code("L-1E778CA5")
             .fixed()
             .describe(
-                "The maximum number of web ACL capacity units (WCUs) that you can use in a \
-                 Firewall Manager AWS WAF policy.",
+                "The maximum combined number of web ACL capacity units (WCU) for all of the \
+                 rule groups used in a Firewall Manager AWS WAF policy. The WCU usage for a \
+                 rule group is fixed by the rule group owner at creation time.",
             ),
         // The Amazon VPC instances one COMMON SECURITY GROUP policy may have in scope,
         // which the recorded listing publishes under this code: a counted plane rather
@@ -1747,20 +1751,19 @@ pub(super) fn fms_quotas() -> Vec<QuotaRow> {
                  Firewall Manager AWS WAF Classic policy.",
             ),
         // The ADMINS one organization may have in Firewall Manager, under the code the
-        // recorded listing binds that plane to, at the limit and with the adjustability it
-        // states for it — a count of the administrators of an organization published as a
-        // HARD limit, rather than the `GetPolicy` rate this catalog had served under the
-        // code, so it carries neither a window nor an API's call count. Its sentence is the
-        // one this service words its ORGANIZATION-wide planes with (see `L-0B28E140` above),
-        // with this plane named in it, and is replaced the moment the row's own can be
-        // sourced. The displaced rate names no code the listing states, so it is left to the
-        // default-quota-set gap.
+        // recorded listing binds that plane to, at the limit, with the adjustability and
+        // with the sentence it states for it — a count of the administrators of an
+        // organization published as a HARD limit, rather than the `GetPolicy` rate this
+        // catalog had served under the code, so it carries neither a window nor an API's
+        // call count. That sentence words the plane by the admin accounts an organization
+        // may ONBOARD and is published with NO closing stop. The displaced rate names no
+        // code the listing states, so it is left to the default-quota-set gap.
         quota("Admins per organization in Firewall Manager", 10.0)
             .code("L-74591874")
             .fixed()
             .describe(
-                "The maximum number of Firewall Manager administrators for an organization \
-                 in AWS Organizations.",
+                "The maximum number of admin accounts that you can onboard under a single \
+                 organization in Firewall Manager",
             ),
         // The inbound/outbound RULES one Network ACL policy may use, under the code the
         // recorded listing binds that plane to, at the limit and with the sentence it
@@ -2007,6 +2010,12 @@ pub(super) fn fms_quotas() -> Vec<QuotaRow> {
 /// total-capacity stand-in, the OpenZFS per-volume backup and snapshot planes and the
 /// `CreateFileSystem` rate those four displaced name no code that listing states, so all four
 /// are left to the default-quota-set gap.
+///
+/// It states one further binding this catalog had bound to another of this service's planes:
+/// the DISK IOPS of the OpenZFS family (`L-E24B4DE4`, under the name and at the IOPS it
+/// states), which is published below under that code. The file-cache total-capacity plane
+/// that binding displaced names no code the listing states, so it is left to the
+/// default-quota-set gap.
 pub(super) fn fsx_quotas() -> Vec<QuotaRow> {
     vec![
         // The THROUGHPUT capacity of the Lustre Persistent Intelligent-Tiering deployment,
@@ -2288,9 +2297,21 @@ pub(super) fn fsx_quotas() -> Vec<QuotaRow> {
                 "The maximum number of user-initiated backups for all Amazon FSx for OpenZFS \
                  file systems that you can have in this account.",
             ),
-        quota("File cache total storage capacity", 24_576.0)
+        // The DISK IOPS of the OpenZFS family, under the code the recorded listing binds
+        // that plane to and at the IOPS it states for it: a measured plane of the OpenZFS
+        // file systems an account may have, rather than the file-cache total-capacity plane
+        // this catalog had served under the code. That capacity plane names no code the
+        // listing states, so it is left to the default-quota-set gap rather than published
+        // under another quota's code. The listing states no sentence for the row, so it
+        // carries the one this service words its per-family IOPS planes with (see the ONTAP
+        // row `L-57578687` and the Windows row `L-901C77F5`), with this family and this
+        // measure named in it, and the row is replaced the moment its own can be sourced.
+        quota("OpenZFS disk IOPS", 400_000.0)
             .code("L-E24B4DE4")
-            .describe("The maximum total storage capacity of file caches."),
+            .describe(
+                "The total amount of disk IOPS allowed for all Amazon FSx for OpenZFS file \
+                 systems in this account.",
+            ),
         quota("ONTAP SSD storage capacity", 1_048_576.0)
             .code("L-E2C89679")
             .describe(
@@ -3031,11 +3052,17 @@ pub(super) fn glue_quotas() -> Vec<QuotaRow> {
         quota("Max tables per account", 1_000_000.0)
             .code("L-94D025B7")
             .describe("The maximum number of tables in your account."),
-        // The in-flight completion requests of an account, whose published sentence the
-        // service carries WITHOUT a closing period.
+        // The in-flight completion requests of an account, with the sentence the recorded
+        // listing states under this code: a plane the service words by the CONCURRENT
+        // generative AI completion requests an account may have in the Region, and which
+        // names what those requests are used for, rather than by the row's own name.
         quota("Maximum number of in-flight completion requests allowed per account", 10.0)
             .code("L-958728D1")
-            .describe("The maximum number of in-flight completion requests allowed per account"),
+            .describe(
+                "The maximum number of concurrent generative AI completion requests allowed \
+                 per account in the current Region. These requests are used for code \
+                 generation and Spark troubleshooting in AWS Glue.",
+            ),
         // The queued job runs of an account's ORCHESTRATION plane, under the code the
         // recorded listing binds it to, with the name, value and sentence it carries for
         // it. The `CreateTable` call rate this catalog had served under the code names no

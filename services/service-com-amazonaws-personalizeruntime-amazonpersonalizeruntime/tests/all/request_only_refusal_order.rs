@@ -148,10 +148,13 @@ fn unresolvable(arn: &str) -> String {
 /// (`no_inference_target_refusal.rs` owns the sentence itself).
 const NO_INFERENCE_TARGET: &str = "campaignArn or recommenderArn required.";
 
-/// `GetActionRecommendations`'s refusal for a request that names no campaign at all:
-/// the same operation's reading of its one ARN member, reporting the value the request
-/// gave (`refusal_wording.rs` owns the sentence itself).
-const NO_CAMPAIGN_NAMED: &str = "The given campaign ARN is invalid: null";
+/// `GetActionRecommendations`'s refusal for a request that names no campaign at all: the
+/// member whose presence that handler requires, named by the one absent-member clause this
+/// service states for that class, with no value — the same dialect
+/// [`absent_promotion_member`] states (`absent_member_constraint_clause.rs` owns the rule).
+fn no_campaign_named() -> String {
+    absent_member_clause("campaignArn")
+}
 
 /// The refusal for `numResults` past the maximum that applies to the request: the member
 /// path and the bound it broke, and no byte of the value the caller sent — the one
@@ -374,7 +377,7 @@ fn table(route: &str) -> (Value, Vec<Resource>, Vec<RequestOnly>) {
                 Resource {
                     case: "a request naming no campaign at all",
                     members: json!({}),
-                    refusal: NO_CAMPAIGN_NAMED.to_string(),
+                    refusal: no_campaign_named(),
                 },
             ],
             vec![
@@ -953,7 +956,7 @@ fn num_results_maximum(route: &str) -> usize {
 fn campaign_states(route: &str) -> [(&'static str, Value, String); 3] {
     let (served, no_campaign) = match route {
         RECOMMENDATIONS => (CAMPAIGN_USER, NO_INFERENCE_TARGET.to_string()),
-        ACTION_RECOMMENDATIONS => (CAMPAIGN_ACTIONS, NO_CAMPAIGN_NAMED.to_string()),
+        ACTION_RECOMMENDATIONS => (CAMPAIGN_ACTIONS, no_campaign_named()),
         other => panic!("case {other}: no campaign states for this route"),
     };
     [

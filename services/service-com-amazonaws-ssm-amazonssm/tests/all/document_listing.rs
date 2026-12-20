@@ -282,11 +282,16 @@ fn created_rows() -> Vec<Created<'static>> {
 }
 
 /// `CreateDocument` for one row, signed for `region`, asserting it succeeded.
+///
+/// A body in a 2.x schema has to state the document's TYPE — the documented default is the
+/// legacy generation's — so a row that names none is created as the type its content is
+/// written for.
 async fn create_in(router: &MultiServiceRouter, region: &str, row: &Created<'_>) {
-    let mut body = json!({ "Name": row.name, "Content": row.content });
-    if let Some(document_type) = row.document_type {
-        body["DocumentType"] = json!(document_type);
-    }
+    let mut body = json!({
+        "Name": row.name,
+        "Content": row.content,
+        "DocumentType": row.document_type.unwrap_or("Command"),
+    });
     if let Some(format) = row.format {
         body["DocumentFormat"] = json!(format);
     }
@@ -722,6 +727,7 @@ async fn a_document_is_reported_at_its_default_version() {
         &json!({
             "Name": name,
             "Content": COMMAND_LINUX_JSON,
+            "DocumentType": "Command",
             "DisplayName": "first display name",
         }),
     )

@@ -806,7 +806,8 @@ async fn a_destination_that_already_holds_objects_is_refused() {
     .await;
 
     // (case, the execution, the reason the refusal must carry — which names the destination
-    // the statement wrote, separator and all)
+    // the statement wrote, separator and all, and for a statement that STAGES its output the
+    // clean-up instruction naming that staging prefix)
     let refusals: Vec<(&str, &String, String)> = vec![
         (
             "unload into an occupied prefix",
@@ -821,7 +822,9 @@ async fn a_destination_that_already_holds_objects_is_refused() {
             &table_occupied,
             format!(
                 "HIVE_PATH_ALREADY_EXISTS: Target directory for table \
-                 '{DATABASE}.over_occupied' already exists: s3://{BUCKET}/occupied/"
+                 '{DATABASE}.over_occupied' already exists: s3://{BUCKET}/occupied/. You may \
+                 need to manually clean the data at location '{RESULTS}tables/{table_occupied}' \
+                 before retrying. Athena will not delete data in your account."
             ),
         ),
     ];

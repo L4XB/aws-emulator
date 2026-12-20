@@ -92,11 +92,28 @@ pub use channels::*;
 mod channel_commit;
 pub use channel_commit::*;
 
+/// The DATA FILE a streamed write is encoded into: the columns of the table it
+/// is written against and the Apache Parquet object that carries its rows.
+mod data_files;
+pub use data_files::*;
+
 /// The objects standing in a table's warehouse storage: what a write under the
 /// table's `warehouseLocation` leaves there, and what a later read of that
 /// address is answered with.
 mod warehouse_objects;
 pub use warehouse_objects::*;
+
+/// Where the objects a COMMIT of this service writes stand, and what they are
+/// stored as: the keys of a table's data files and of the Iceberg manifests
+/// that reach them.
+mod warehouse_files;
+pub use warehouse_files::*;
+
+/// The two Avro objects one commit of a table's channel writes: the manifest of
+/// the data objects it adds and the manifest list of every manifest the table
+/// then consists of.
+mod commit_objects;
+pub use commit_objects::*;
 
 /// The Amazon S3 Storage Lens for Tables configurations of this account: the
 /// record a put persists and the ARN this service mints for one.
@@ -1305,6 +1322,13 @@ pub struct Table {
     /// the put), so every read answers the same text.
     pub policy: Option<String>,
     pub tags: BTreeMap<String, String>,
+    /// The manifests this table's current snapshot reaches, oldest commit first
+    /// — the entries of its manifest list, so each commit's list names every
+    /// manifest the table consists of and no earlier data file is lost
+    /// ([`channel_commit`]). Empty for a table no commit of this service has put
+    /// data in; the objects themselves stand in `warehouse_objects` beside the
+    /// files a client wrote.
+    pub manifests: Vec<::service_common::iceberg_manifest::ManifestFileEntry>,
 }
 
 /// What last modified a table: when the change happened and which account made

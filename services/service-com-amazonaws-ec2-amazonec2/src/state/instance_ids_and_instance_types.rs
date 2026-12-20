@@ -997,9 +997,11 @@ pub fn require_looked_up_instance_record<'store, E>(
 /// The reading of the operations whose recorded refusals carry that one code for an id that
 /// resolves to nothing, whatever its form: `CreateReplaceRootVolumeTask`
 /// (`ec2-instance-dependent-ops-error-paths#task#4`, a 17-hexadecimal-digit id of the issued
-/// shape) and the two Mac modification task creates ([`require_mac_instance`], whose own
+/// shape), the two Mac modification task creates ([`require_mac_instance`], whose own
 /// recorded refusals carry it for the all-zero placeholder AND for an unallocated id of the
-/// issued form). Such an operation tells only "this id names no instance I can act on" from
+/// issued form), and `GetInstanceTpmEkPub`, recorded answering it for a well-formed id the
+/// account never held an instance under as well as for a value in no id form at all. Such an
+/// operation tells only "this id names no instance I can act on" from
 /// "this instance cannot do what you asked" — the second being a refusal about the instance
 /// itself ([`instance_type_is_ineligible`], reached only for an id that DID resolve) — which
 /// is the distinction a caller branches on there.

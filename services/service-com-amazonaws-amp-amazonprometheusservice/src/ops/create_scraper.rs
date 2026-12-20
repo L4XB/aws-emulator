@@ -260,6 +260,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // The cluster the scraper would collect from is Amazon EKS's resource, not this
+        // service's, so the ARN the request names is resolved against the service that owns
+        // it and a value it holds no cluster of is refused with the modelled
+        // `ValidationException` (400) — the sentence Amazon EKS answered about that
+        // cluster, carried through as this service's Amazon EKS hop reports it
+        // (`crate::state::eks_clusters`). The same judgement on the request's own `source`
+        // the subnet gate above is, so it runs beside it, before anything is looked up in
+        // this service's store, nothing is persisted either way, and silence refuses
+        // nothing.
+        if let Some(reason) =
+            crate::state::eks_clusters::source_cluster_refusal(ctx, &input.source).await
+        {
+            return Err(CreateScraperErrorModeled::ValidationException(
+                crate::state::request_validation_failed(&reason),
+            )
+            .into());
+        }
+
         let mut guard = state.lock();
         guard.materialize_due(now);
 

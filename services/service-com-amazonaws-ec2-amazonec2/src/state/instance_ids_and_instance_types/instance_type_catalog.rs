@@ -35,6 +35,7 @@ use sixth_generation_intel_compute_rows::SIXTH_GENERATION_INTEL_ENA_QUEUE_CEILIN
 
 mod amd_epyc_rows;
 mod block_storage_optimized_graviton_compute_rows;
+mod block_storage_optimized_graviton_general_purpose_rows;
 mod block_storage_optimized_graviton_memory_rows;
 mod burstable_rows;
 mod burstable_xen_rows;
@@ -4708,7 +4709,9 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
 /// built for the network on the same Ice Lake host as its general purpose sibling, and the fifth
 /// generation Intel memory optimized family whose volumes are carried on EBS hardware of its own,
 /// and the eighth generation AMD general purpose family built for frequency and for the network,
-/// and the seventh generation AWS Graviton general purpose family with no local store.
+/// and the seventh generation AWS Graviton general purpose family with no local store, and the
+/// block storage optimized general purpose family on the AWS Graviton4 host its compute optimized
+/// sibling is carved out of.
 /// A row is reached by its instance
 /// type alone, so which table it is written in is nothing but where the figures of one group
 /// of families are kept together.
@@ -4775,6 +4778,7 @@ static PUBLISHED_ROW_TABLES: &[&[PublishedInstanceTypeFacts]] = &[
     fifth_generation_intel_block_storage_rows::FIFTH_GENERATION_INTEL_BLOCK_STORAGE_INSTANCE_TYPE_FACTS,
     eighth_generation_amd_frequency_optimized_rows::EIGHTH_GENERATION_AMD_FREQUENCY_OPTIMIZED_INSTANCE_TYPE_FACTS,
     seventh_generation_graviton_general_purpose_rows::SEVENTH_GENERATION_GRAVITON_GENERAL_PURPOSE_INSTANCE_TYPE_FACTS,
+    block_storage_optimized_graviton_general_purpose_rows::BLOCK_STORAGE_OPTIMIZED_GRAVITON_GENERAL_PURPOSE_INSTANCE_TYPE_FACTS,
 ];
 
 /// The published facts of `instance_type`, or `None` where the catalog holds no row for it

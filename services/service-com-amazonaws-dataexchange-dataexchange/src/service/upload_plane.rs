@@ -134,10 +134,10 @@ impl<Eng: Send + Sync + 'static> UploadPlane<Eng> {
         // (`crate::state::...::record_upload`); this is the gate that keeps a request
         // presenting nothing from reaching it.
         if presented.is_empty() {
-            return upload_error(404, "NotFound", NO_SUCH_UPLOAD_MESSAGE);
+            return plane_error(404, "NotFound", NO_SUCH_UPLOAD_MESSAGE);
         }
         let Some(state) = crate::state::service_state(&*self.engine) else {
-            return upload_error(
+            return plane_error(
                 500,
                 "InternalServerException",
                 "the dataexchange store is unavailable",
@@ -148,10 +148,10 @@ impl<Eng: Send + Sync + 'static> UploadPlane<Eng> {
             // is one this plane cannot judge. Treating it as empty would store no bytes
             // under a `200`, or refuse it for a digest it never computed over the
             // caller's content.
-            return upload_error(400, "InvalidRequest", UNREADABLE_BODY_MESSAGE);
+            return plane_error(400, "InvalidRequest", UNREADABLE_BODY_MESSAGE);
         };
         if body.len() > crate::state::MAX_UPLOAD_BYTES {
-            return upload_error(413, "RequestEntityTooLarge", TOO_LARGE_MESSAGE);
+            return plane_error(413, "RequestEntityTooLarge", TOO_LARGE_MESSAGE);
         }
         let digest = crate::state::content_md5(body);
         if let Some(declared) = req.headers().get(CONTENT_MD5_HEADER) {
@@ -163,10 +163,10 @@ impl<Eng: Send + Sync + 'static> UploadPlane<Eng> {
             match ::aws_smithy_types::base64::decode(declared.trim()) {
                 Ok(decoded) if decoded.len() == MD5_DIGEST_BYTES => {
                     if ::aws_smithy_types::base64::encode(&decoded) != digest {
-                        return upload_error(400, "BadDigest", BAD_DIGEST_MESSAGE);
+                        return plane_error(400, "BadDigest", BAD_DIGEST_MESSAGE);
                     }
                 }
-                _ => return upload_error(400, "InvalidDigest", INVALID_DIGEST_MESSAGE),
+                _ => return plane_error(400, "InvalidDigest", INVALID_DIGEST_MESSAGE),
             }
         }
 
@@ -174,16 +174,16 @@ impl<Eng: Send + Sync + 'static> UploadPlane<Eng> {
         match store.record_upload(target, presented, &digest, body.to_vec(), crate::state::now()) {
             crate::state::UploadOutcome::Stored => stored_response(body),
             crate::state::UploadOutcome::NoSuchUpload => {
-                upload_error(404, "NotFound", NO_SUCH_UPLOAD_MESSAGE)
+                plane_error(404, "NotFound", NO_SUCH_UPLOAD_MESSAGE)
             }
             crate::state::UploadOutcome::Expired => {
-                upload_error(403, "AccessDenied", EXPIRED_MESSAGE)
+                plane_error(403, "AccessDenied", EXPIRED_MESSAGE)
             }
             crate::state::UploadOutcome::DigestMismatch => {
-                upload_error(400, "BadDigest", BAD_DIGEST_MESSAGE)
+                plane_error(400, "BadDigest", BAD_DIGEST_MESSAGE)
             }
             crate::state::UploadOutcome::StoreFull => {
-                upload_error(507, "InsufficientStorage", STORE_FULL_MESSAGE)
+                plane_error(507, "InsufficientStorage", STORE_FULL_MESSAGE)
             }
         }
     }
@@ -193,7 +193,7 @@ impl<Eng: Send + Sync + 'static> UploadPlane<Eng> {
 /// requires a `405` to state which methods the target does support, so the refusal
 /// names it in the `Allow` header as well as in its message.
 fn method_not_allowed() -> RtResponse {
-    let mut response = upload_error(405, "MethodNotAllowed", "An upload URL is served by PUT");
+    let mut response = plane_error(405, "MethodNotAllowed", "An upload URL is served by PUT");
     response.headers_mut().insert("allow", UPLOAD_METHOD);
     response
 }
@@ -209,13 +209,14 @@ fn stored_response(content: &[u8]) -> RtResponse {
     response
 }
 
-/// One upload-plane error response: the status, the code in `x-amzn-errortype`, and a
+/// One presigned-plane error response: the status, the code in `x-amzn-errortype`, and a
 /// JSON body carrying the reason.
 ///
-/// The upload plane is plain HTTPS rather than a modelled operation, so it answers in
+/// A presigned plane is plain HTTPS rather than a modelled operation, so it answers in
 /// its own small envelope instead of this service's restJson1 one. The message is built
-/// from constants, never from the request.
-fn upload_error(status_code: u16, code: &str, message: &str) -> RtResponse {
+/// from constants, never from the request. Shared with the plane that serves the
+/// downloads an export publishes ([`super::export_plane`]), so the two answer alike.
+pub(super) fn plane_error(status_code: u16, code: &str, message: &str) -> RtResponse {
     let body = ::serde_json::json!({ "message": message, "code": code }).to_string();
     let mut response = RtResponse::new(status(status_code), SdkBody::from(body));
     response
@@ -227,10 +228,10 @@ fn upload_error(status_code: u16, code: &str, message: &str) -> RtResponse {
     response
 }
 
-/// A status this plane answers with. Every call site passes a constant of this module,
-/// so the conversion cannot fail.
-fn status(code: u16) -> StatusCode {
-    StatusCode::try_from(code).expect("the upload plane's statuses are valid constants")
+/// A status one of these planes answers with. Every call site passes a constant of its
+/// own module, so the conversion cannot fail.
+pub(super) fn status(code: u16) -> StatusCode {
+    StatusCode::try_from(code).expect("the presigned planes' statuses are valid constants")
 }
 
 #[cfg(test)]

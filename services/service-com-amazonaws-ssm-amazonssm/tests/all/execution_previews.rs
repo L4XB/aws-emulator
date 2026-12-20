@@ -364,9 +364,9 @@ async fn a_preview_counts_each_step_by_the_impact_its_action_would_have() {
             impact: execution_previews::IMPACT_UNDETERMINED,
         },
         ImpactRow {
-            case: "an action no reference publishes",
-            action: "aws:somethingNobodyPublishes",
-            inputs: json!({}),
+            case: "an action that hands the work to a state machine",
+            action: "aws:executeStateMachine",
+            inputs: json!({"stateMachineArn": "a-state-machine"}),
             impact: execution_previews::IMPACT_UNDETERMINED,
         },
     ];

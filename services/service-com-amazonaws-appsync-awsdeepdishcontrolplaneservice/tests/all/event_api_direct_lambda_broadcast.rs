@@ -58,28 +58,28 @@ const FUNCTION: &str = "appsync-on-publish";
 
 /// The runtime it is created on, its handler entry point, and the module the package holds that
 /// entry point in.
-const RUNTIME: &str = "python3.12";
-const HANDLER: &str = "index.handler";
+pub(crate) const RUNTIME: &str = "python3.12";
+pub(crate) const HANDLER: &str = "index.handler";
 const HANDLER_MODULE: &str = "index.py";
 
 /// How long one invocation is given, as the function's own `Timeout`: well past what a run needs
 /// on any host, because what is under test is what the handler returned and not how fast an
 /// interpreter got through it.
-const FUNCTION_TIMEOUT: u64 = 60;
+pub(crate) const FUNCTION_TIMEOUT: u64 = 60;
 
 /// A role ARN of the shape `DataSource$serviceRoleArn` carries, and the one the function RUNS
 /// as. Neither is held by an IAM this emulator mounts, which withholds nothing: what a row
 /// pins is the handler's answer and its delivery, never an authorization decision.
-const ROLE_ARN: &str = "arn:aws:iam::000000000000:role/service-role/appsync-datasource";
+pub(crate) const ROLE_ARN: &str = "arn:aws:iam::000000000000:role/service-role/appsync-datasource";
 
 /// How long this suite waits for the created function to become invocable, and how often it
 /// looks. Generous: nothing here is asserted about how fast the host reaches that state.
-const ACTIVE_WAIT: Duration = Duration::from_secs(120);
-const LOOK_AGAIN: Duration = Duration::from_millis(50);
+pub(crate) const ACTIVE_WAIT: Duration = Duration::from_secs(120);
+pub(crate) const LOOK_AGAIN: Duration = Duration::from_millis(50);
 
 /// The `State` a function reports once it can be invoked (`FunctionConfiguration$State`:
 /// "Active" once "the function is ready to be invoked").
-const FUNCTION_ACTIVE: &str = "Active";
+pub(crate) const FUNCTION_ACTIVE: &str = "Active";
 
 /// The sentence the function states when it vetoes a whole publish, and the class AppSync
 /// reports a veto under (the service's own
@@ -90,7 +90,7 @@ const HANDLER_VETO_ERROR_TYPE: &str = "CustomErrorException";
 /// AppSync and AWS Lambda over ONE engine, with CloudWatch beside them for the `AWS/AppSync`
 /// series the publish path writes: the invocation AppSync makes for a `DIRECT` integration
 /// reaches Lambda's own handler, which runs the function.
-fn emulator_with_lambda() -> MultiServiceRouter {
+pub(crate) fn emulator_with_lambda() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     // What a case pins is what the endpoints ANSWER for the material a call presents, never
@@ -154,9 +154,9 @@ fn rewritten(nonce: &str, channel: &str, namespace: &str) -> Value {
     })
 }
 
-/// A .zip deployment package holding [`handler_source`] as the handler's module, base64-encoded
-/// the way `FunctionCode$ZipFile` carries one.
-fn package(source: &str) -> String {
+/// A .zip deployment package holding a handler's module, base64-encoded the way
+/// `FunctionCode$ZipFile` carries one.
+pub(crate) fn package(source: &str) -> String {
     let mut buffer = std::io::Cursor::new(Vec::new());
     {
         let mut writer = zip::ZipWriter::new(&mut buffer);
@@ -174,7 +174,10 @@ fn package(source: &str) -> String {
 
 /// One AWS Lambda call over the wire that service speaks (`restJson1`), as its status and
 /// parsed body.
-async fn lambda_call(
+///
+/// Shared with the suite that drives an Event API's own Lambda AUTHORIZER
+/// ([`crate::event_api_lambda_authorizer`]), so one client of that service serves both.
+pub(crate) async fn lambda_call(
     router: &MultiServiceRouter,
     method: &str,
     path: &str,
@@ -208,23 +211,27 @@ async fn lambda_call(
     (status, parsed)
 }
 
-/// Create the function the namespaces are integrated with and answer the ARN Lambda reports for
-/// it, once that service reports it ready to be invoked.
+/// Create the function `name` from `source` and answer the ARN Lambda reports for it, once that
+/// service reports it ready to be invoked.
 ///
 /// The provisioning window is owed by the clock, so this LOOKS at the function's own `State`
 /// until Lambda reports it rather than sleeping a span on that service's behalf.
-async fn create_function(router: &MultiServiceRouter) -> String {
+pub(crate) async fn create_function(
+    router: &MultiServiceRouter,
+    name: &str,
+    source: &str,
+) -> String {
     let (status, created) = lambda_call(
         router,
         "POST",
         "/2015-03-31/functions",
         Some(json!({
-            "FunctionName": FUNCTION,
+            "FunctionName": name,
             "Role": ROLE_ARN,
             "Runtime": RUNTIME,
             "Handler": HANDLER,
             "Timeout": FUNCTION_TIMEOUT,
-            "Code": {"ZipFile": package(&handler_source())},
+            "Code": {"ZipFile": package(source)},
         })),
     )
     .await;
@@ -242,7 +249,7 @@ async fn create_function(router: &MultiServiceRouter) -> String {
         let (_, configuration) = lambda_call(
             router,
             "GET",
-            &format!("/2015-03-31/functions/{FUNCTION}/configuration"),
+            &format!("/2015-03-31/functions/{name}/configuration"),
             None,
         )
         .await;
@@ -252,7 +259,7 @@ async fn create_function(router: &MultiServiceRouter) -> String {
         last = configuration;
         tokio::time::sleep(LOOK_AGAIN).await;
     }
-    panic!("setup: Lambda never reported {FUNCTION} {FUNCTION_ACTIVE}, last read {last}");
+    panic!("setup: Lambda never reported {name} {FUNCTION_ACTIVE}, last read {last}");
 }
 
 /// Create the `AWS_LAMBDA` data source every namespace's integration names.
@@ -402,7 +409,7 @@ fn rows() -> Vec<Row> {
 #[tokio::test]
 async fn a_direct_lambda_on_publish_integration_broadcasts_what_the_function_answered() {
     let router = emulator_with_lambda();
-    let function_arn = create_function(&router).await;
+    let function_arn = create_function(&router, FUNCTION, &handler_source()).await;
     let api = create_event_api(&router, "Events_direct_lambda").await;
     create_lambda_data_source(&router, &api.api_id, &function_arn).await;
 

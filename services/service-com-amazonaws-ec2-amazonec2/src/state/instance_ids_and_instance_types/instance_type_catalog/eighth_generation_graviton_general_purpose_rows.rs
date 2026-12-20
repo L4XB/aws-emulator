@@ -1,16 +1,26 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The published rows of the eighth generation AWS Graviton GENERAL PURPOSE families that carry
-//! hardware of their own — the variant with local NVMe devices and the network optimized one —
-//! read through [`super::published_instance_type_facts`] like every other row of the catalog.
+//! The published rows of the eighth generation AWS Graviton GENERAL PURPOSE families — the plain
+//! one, the variant with local NVMe devices and the network optimized one — read through
+//! [`super::published_instance_type_facts`] like every other row of the catalog.
 //!
-//! Both families are carved out of the 192-vCPU AWS Graviton4 host the compute and memory
+//! All three are carved out of the 192-vCPU AWS Graviton4 host the compute and memory
 //! optimized families of the same generation sit on
 //! ([`super::PUBLISHED_INSTANCE_TYPE_FACTS`]'s `c8g`, `c8gd` and `r8g` rows), so the hardware a
 //! size holds is that host's published share rather than anything the `m` of the name or the
 //! size multiplier yields: two families of one size on one host publish the same EBS figures,
 //! the same network column and the same volume limit, and a family's own capability letter is
 //! what changes them.
+//!
+//! What the PLAIN family publishes is that host's figures with no capability letter changing
+//! them: the Graviton4 general purpose EBS ladder, the host's published network column, the
+//! volumes it holds attached on EBS hardware of its own (32 up to the `12xlarge`, then 48, 64 and
+//! 128, while a bare metal size shares its host's one pool of 39 or 79), the bandwidth weightings
+//! a launch may ask for, the fixed number of ENA queues of its adapter, no copying of a session's
+//! packets under its guest and no interface attachment from a secondary network. Carrying no
+//! local data of its own, it IS offered reboot migration and — on its two bare metal sizes, which
+//! drive the host's network card with no hypervisor between them and it — CloudWatch action based
+//! recovery, the Elastic Fabric Adapter and ENA Express.
 //!
 //! What the variant with local NVMe devices publishes that no function of the size gives: the
 //! devices themselves — one device of the share of the host's storage the size holds up to the
@@ -56,9 +66,170 @@
 
 use super::*;
 
-/// The published hardware facts of the eighth generation AWS Graviton general purpose families
-/// that carry hardware of their own, one row per instance type.
+/// The published hardware facts of the eighth generation AWS Graviton general purpose families,
+/// one row per instance type.
 pub(super) static EIGHTH_GENERATION_GRAVITON_GENERAL_PURPOSE_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
+    // M8g — general purpose on AWS Graviton4 with no local instance store, at a sustained 2.8 GHz
+    // on the sizes whose cores sit on ONE of the host's processor sockets and 2.7 on the two that
+    // carry both.
+    PublishedInstanceTypeFacts::of("m8g.medium")
+        .ebs(315, 2_500, GRAVITON4_BURST_MBPS, GRAVITON4_BURST_IOPS)
+        .dedicated_ebs_attachments(32)
+        .network("Up to 12.5 Gigabit")
+        // The share of the host's network this size SUSTAINS under that ceiling, which the
+        // `Up to` of its published column does not name.
+        .network_bandwidth(0.52, GRAVITON4_NARROW_BURST_GBPS)
+        .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
+        .interfaces(2)
+        .ipv4_per_interface(4)
+        .processor("AWS", GRAVITON4_SUSTAINED_GHZ)
+        .ena_srd(false)
+        .secondary_network(false)
+        .ipv4_per_secondary_interface(0)
+        .flexible_ena_queues(false)
+        .traffic_mirroring(false),
+    PublishedInstanceTypeFacts::of("m8g.large")
+        .ebs(630, 3_600, GRAVITON4_BURST_MBPS, GRAVITON4_BURST_IOPS)
+        .dedicated_ebs_attachments(32)
+        .network("Up to 12.5 Gigabit")
+        .network_bandwidth(0.937, GRAVITON4_NARROW_BURST_GBPS)
+        .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
+        .processor("AWS", GRAVITON4_SUSTAINED_GHZ)
+        .ena_srd(false)
+        .nitro_enclaves(true)
+        .secondary_network(false)
+        .ipv4_per_secondary_interface(0)
+        .flexible_ena_queues(false)
+        .traffic_mirroring(false),
+    PublishedInstanceTypeFacts::of("m8g.xlarge")
+        .ebs(1_250, 6_000, GRAVITON4_BURST_MBPS, GRAVITON4_BURST_IOPS)
+        .dedicated_ebs_attachments(32)
+        .network("Up to 12.5 Gigabit")
+        .network_bandwidth(1.875, GRAVITON4_NARROW_BURST_GBPS)
+        .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
+        .processor("AWS", GRAVITON4_SUSTAINED_GHZ)
+        .ena_srd(false)
+        .secondary_network(false)
+        .ipv4_per_secondary_interface(0)
+        .flexible_ena_queues(false)
+        .traffic_mirroring(false),
+    PublishedInstanceTypeFacts::of("m8g.2xlarge")
+        .ebs(2_500, 12_000, GRAVITON4_BURST_MBPS, GRAVITON4_BURST_IOPS)
+        .dedicated_ebs_attachments(32)
+        .network("Up to 15 Gigabit")
+        .network_bandwidth(3.75, GRAVITON4_WIDE_BURST_GBPS)
+        .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
+        .processor("AWS", GRAVITON4_SUSTAINED_GHZ)
+        .ena_srd(false)
+        .secondary_network(false)
+        .ipv4_per_secondary_interface(0)
+        .flexible_ena_queues(false)
+        .traffic_mirroring(false),
+    PublishedInstanceTypeFacts::of("m8g.4xlarge")
+        .ebs(5_000, 20_000, GRAVITON4_BURST_MBPS, GRAVITON4_BURST_IOPS)
+        .dedicated_ebs_attachments(32)
+        .network("Up to 15 Gigabit")
+        .network_bandwidth(7.5, GRAVITON4_WIDE_BURST_GBPS)
+        .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
+        .processor("AWS", GRAVITON4_SUSTAINED_GHZ)
+        .ena_srd(false)
+        .secondary_network(false)
+        .ipv4_per_secondary_interface(0)
+        .flexible_ena_queues(false)
+        .traffic_mirroring(false),
+    // The first size whose share of the host's EBS allocation IS the ceiling the narrower sizes
+    // burst to, and the first offered ENA Express.
+    PublishedInstanceTypeFacts::of("m8g.8xlarge")
+        .ebs(10_000, 40_000, 10_000, 40_000)
+        .dedicated_ebs_attachments(32)
+        .network("15 Gigabit")
+        .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
+        .processor("AWS", GRAVITON4_SUSTAINED_GHZ)
+        .secondary_network(false)
+        .ipv4_per_secondary_interface(0)
+        .flexible_ena_queues(false)
+        .traffic_mirroring(false),
+    PublishedInstanceTypeFacts::of("m8g.12xlarge")
+        .ebs(15_000, 60_000, 15_000, 60_000)
+        .dedicated_ebs_attachments(32)
+        .network("22.5 Gigabit")
+        .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
+        .processor("AWS", GRAVITON4_SUSTAINED_GHZ)
+        .secondary_network(false)
+        .ipv4_per_secondary_interface(0)
+        .flexible_ena_queues(false)
+        .traffic_mirroring(false),
+    PublishedInstanceTypeFacts::of("m8g.16xlarge")
+        .ebs(20_000, 80_000, 20_000, 80_000)
+        .dedicated_ebs_attachments(48)
+        .network("30 Gigabit")
+        .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
+        .processor("AWS", GRAVITON4_SUSTAINED_GHZ)
+        .secondary_network(false)
+        .ipv4_per_secondary_interface(0)
+        .flexible_ena_queues(false)
+        .traffic_mirroring(false),
+    PublishedInstanceTypeFacts::of("m8g.24xlarge")
+        .ebs(30_000, 120_000, 30_000, 120_000)
+        .dedicated_ebs_attachments(64)
+        .network("40 Gigabit")
+        .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
+        .efa(1)
+        .processor("AWS", GRAVITON4_SUSTAINED_GHZ)
+        .secondary_network(false)
+        .ipv4_per_secondary_interface(0)
+        .flexible_ena_queues(false)
+        .traffic_mirroring(false),
+    // The whole host: its cores sit on BOTH processor sockets, which run at the lower sustained
+    // frequency that part publishes, and are taken one per socket.
+    PublishedInstanceTypeFacts::of("m8g.48xlarge")
+        .cores_in_steps_of(TWO_SOCKET_CORE_STEP)
+        .cores_from(TWO_SOCKET_MINIMUM_CORES)
+        .ebs(40_000, 240_000, 40_000, 240_000)
+        .dedicated_ebs_attachments(128)
+        .network("50 Gigabit")
+        .ena_queues(WIDEST_VIRTUALIZED_ENA_QUEUES)
+        .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
+        .efa(1)
+        .processor("AWS", GRAVITON4_TWO_SOCKET_SUSTAINED_GHZ)
+        .secondary_network(false)
+        .ipv4_per_secondary_interface(0)
+        .flexible_ena_queues(false)
+        .traffic_mirroring(false),
+    // The bare metal sizes: their guests drive the host's network card with no hypervisor between
+    // them and it, so each interface is given the queues that card's adapter holds, and their EBS
+    // volumes come out of the one pool their host shares between every device. With no local data
+    // to carry over, both are offered CloudWatch action based recovery and reboot migration.
+    PublishedInstanceTypeFacts::of("m8g.metal-24xl")
+        .ebs(30_000, 120_000, 30_000, 120_000)
+        .dedicated_ebs_attachments(39)
+        .network("40 Gigabit")
+        .ena_queues(GRAVITON4_FULL_ENA_QUEUES)
+        .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
+        .efa(1)
+        .processor("AWS", GRAVITON4_SUSTAINED_GHZ)
+        .ena_srd(true)
+        .auto_recovery(true)
+        .host_features(true, true)
+        .secondary_network(false)
+        .ipv4_per_secondary_interface(0)
+        .flexible_ena_queues(false)
+        .traffic_mirroring(false),
+    PublishedInstanceTypeFacts::of("m8g.metal-48xl")
+        .ebs(40_000, 240_000, 40_000, 240_000)
+        .dedicated_ebs_attachments(79)
+        .network("50 Gigabit")
+        .ena_queues(GRAVITON4_FULL_ENA_QUEUES)
+        .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
+        .efa(1)
+        .processor("AWS", GRAVITON4_TWO_SOCKET_SUSTAINED_GHZ)
+        .ena_srd(true)
+        .auto_recovery(true)
+        .host_features(true, true)
+        .secondary_network(false)
+        .ipv4_per_secondary_interface(0)
+        .flexible_ena_queues(false)
+        .traffic_mirroring(false),
     // M8gd — general purpose on AWS Graviton4, carrying the local NVMe devices its `d` names.
     PublishedInstanceTypeFacts::of("m8gd.medium")
         .ebs(315, 2_500, GRAVITON4_BURST_MBPS, GRAVITON4_BURST_IOPS)

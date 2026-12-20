@@ -1352,6 +1352,21 @@ pub struct StoredGroup {
     pub availability_zone_ids: Option<Vec<String>>,
     pub load_balancer_names: Option<Vec<String>>,
     pub target_group_arns: Option<Vec<String>>,
+    /// The attachments the group's own CREATE made, by the identifier each was named under —
+    /// a Classic Load Balancer's name, a target group's ARN, a traffic source's identifier.
+    ///
+    /// An attachment made that way does not wait on an Elastic Load Balancing health check
+    /// before it is reported in service ("note that the target group enters this state
+    /// immediately if you attach it in the `CreateAutoScalingGroup` API call",
+    /// `smithy_query(query="doc",shape="LoadBalancerTargetGroupState",member="State")`), which
+    /// is the one question this set answers
+    /// ([`elbv2_targets::attached_in_the_create_call`]). Every other attachment comes from an
+    /// `Attach*` call and is absent from it.
+    ///
+    /// An identifier leaves the set when the attachment it names is DETACHED: the create's
+    /// attachment has ended, so a later `Attach*` of the same load balancer or target group
+    /// is an attachment of that call rather than of the create.
+    pub attached_at_create: BTreeSet<String>,
     pub health_check_type: String,
     pub health_check_grace_period: Option<i32>,
     pub placement_group: Option<String>,

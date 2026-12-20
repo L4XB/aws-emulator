@@ -8,7 +8,9 @@
 //! the URL `CreateJob` announced carries its work out: it puts that content into the
 //! revision its details name as an asset and completes. An import from Amazon S3 reads
 //! each source object out of this emulator's own object storage and puts one asset per
-//! object, named by that object's key, into the revision its details name. A job that
+//! object, named by that object's key, into the revision its details name. An export of
+//! one asset to a signed URL publishes that asset's content at a URL this service then
+//! serves (`crate::service`), which the completed job's own details announce. A job that
 //! publishes an Amazon
 //! S3 data access is decided from what this emulator's own object storage answers about
 //! the bucket it would share — the grant that bucket's policy carries for AWS Data
@@ -180,7 +182,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .upload
                 .as_ref()
                 .is_some_and(|upload| upload.content.is_some());
-            planned_work(&store, &job_type, &details, staged, &region)
+            planned_work(&store, &job_type, &details, staged, &region, &input.job_id)
         };
 
         // Where that work ends, decided from the source it actually reads.
@@ -201,6 +203,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             state: outcome.state.to_string(),
             errors: outcome.errors,
             imports: outcome.imports,
+            published_download: outcome.published_download,
         });
 
         Ok(StartJobOutput {})
@@ -301,6 +304,10 @@ enum Work {
     /// Write the content of assets this store holds out as objects of the bucket the
     /// details name, so it turns on that bucket TAKING the write.
     S3Export(Box<S3Export>),
+    /// Publish the content of one asset this store holds at an address its caller can
+    /// fetch it from, carrying the job whose URL that is: the content is this service's
+    /// own, so the work turns on nothing outside it.
+    SignedUrlExport(String),
     /// Read content from a source this emulator holds nothing of, named as the job's
     /// own `Type` names it ([`CONTENT_SOURCE_FOR_TYPE`]).
     UnreadableSource(&'static str),
@@ -371,6 +378,9 @@ struct Outcome {
     errors: Vec<JobError>,
     /// The assets the execution adds to the revision, for work that produces any.
     imports: Vec<crate::state::PendingImport>,
+    /// The address the execution publishes the content it exported at, for an export to
+    /// a signed URL; `None` for work that publishes none.
+    published_download: Option<crate::state::PublishedDownload>,
 }
 
 impl Outcome {
@@ -381,6 +391,16 @@ impl Outcome {
             state: crate::state::JOB_STATE_COMPLETED,
             errors: Vec::new(),
             imports,
+            published_download: None,
+        }
+    }
+
+    /// The outcome of an export that was carried out: the terminal state of work that
+    /// is over, publishing the address the exported copy is served at.
+    fn published(download: crate::state::PublishedDownload) -> Self {
+        Self {
+            published_download: Some(download),
+            ..Self::carried_out(Vec::new())
         }
     }
 
@@ -391,19 +411,22 @@ impl Outcome {
             state: crate::state::JOB_STATE_ERROR,
             errors: vec![error],
             imports: Vec::new(),
+            published_download: None,
         }
     }
 }
 
 /// What the stored job asks of its execution, as the job's own `Type` and `Details`
 /// describe it: `staged` says whether a client has uploaded the content the job
-/// announced a URL for, and `store` is read for the asset content an export writes out.
+/// announced a URL for, `store` is read for the asset content an export writes out, and
+/// `job_id` is the job whose URL an export to a signed URL publishes its copy at.
 fn planned_work(
     store: &crate::state::ComAmazonawsDataexchangeDataexchangeState,
     job_type: &str,
     details: &ResponseDetails,
     staged: bool,
     region: &str,
+    job_id: &str,
 ) -> Work {
     if let Some(import) = staged_import(details, staged, region) {
         return Work::StagedImport(Box::new(import));
@@ -430,7 +453,36 @@ fn planned_work(
     if let Some(detail) = details.export_revisions_to_s3.as_ref() {
         return exported_revisions(store, detail, region);
     }
+    if let Some(detail) = details.export_asset_to_signed_url.as_ref() {
+        return exported_asset_url(store, detail, job_id);
+    }
     Work::UnreadableSource(source_for(job_type))
+}
+
+/// The work of an export to a SIGNED URL: publish the content of the one asset the
+/// details name at an address its caller can fetch it from.
+///
+/// The content is this service's own — it is what the asset holds — so the only
+/// prerequisite is that the asset is there to export: the asset is addressed within the
+/// revision of the data set the details name, so details naming a revision or an asset
+/// this store does not hold are the job error of a resource that is not there, exactly
+/// as they are for an export of named assets to Amazon S3.
+fn exported_asset_url(
+    store: &crate::state::ComAmazonawsDataexchangeDataexchangeState,
+    detail: &ExportAssetToSignedUrlResponseDetails,
+    job_id: &str,
+) -> Work {
+    let revision = match exported_revision(store, &detail.data_set_id, &detail.revision_id) {
+        Ok(revision) => revision,
+        Err(error) => return Work::Stopped(error),
+    };
+    if revision.asset(&detail.asset_id).is_none() {
+        return Work::Stopped(Box::new(crate::state::job_resource_not_found(
+            &detail.asset_id,
+            crate::state::JOB_ERROR_RESOURCE_TYPE_ASSET,
+        )));
+    }
+    Work::SignedUrlExport(job_id.to_string())
 }
 
 /// The objects an export of NAMED ASSETS writes: one per `AssetDestinations` entry,
@@ -644,9 +696,66 @@ async fn outcome_of(ctx: &smithy_server_runtime::OperationContext<'_>, work: Wor
         Work::S3DataAccess(access) => data_access_outcome(ctx, &access).await,
         Work::S3Import(import) => s3_import_outcome(ctx, &import).await,
         Work::S3Export(export) => s3_export_outcome(ctx, &export).await,
+        Work::SignedUrlExport(job_id) => signed_url_export_outcome(ctx, &job_id),
         Work::Stopped(error) => Outcome::stopped_by(*error),
     }
 }
+
+/// Where the execution of an export to a signed URL ends: the exported copy is content
+/// this store already holds, so the work is to PUBLISH an address that serves it.
+///
+/// AWS answers an Amazon S3 presigned URL in `SignedUrl`; this emulator has no object
+/// store, so the copy is served by this service itself (`crate::service`) and the URL is
+/// signed for the emulator's own base URL by the framework's signer, as the upload URLs
+/// `CreateJob` announces are. It leads back here, it verifies at the front door like any
+/// other request, and its window is the one announced beside it.
+fn signed_url_export_outcome(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    job_id: &str,
+) -> Outcome {
+    let path = crate::state::download_path(job_id);
+    let request = ::smithy_server_runtime::SignedUrlRequest::new(
+        ::http::Method::GET,
+        ctx.identity().signing_name(),
+        &path,
+    );
+    let validity =
+        ::std::time::Duration::from_secs(crate::state::SIGNED_URL_VALIDITY_SECONDS);
+    // A URL nothing could be held to is no address at all, so an export that could not
+    // be published reports that rather than completing with no URL: `SignedUrl` is the
+    // whole product of this job type.
+    let Ok(signed) = ctx.url_signer().sign(request, validity) else {
+        return Outcome::stopped_by(export_not_published());
+    };
+    let Some(authenticator) = crate::state::upload_authenticator(signed.as_str()) else {
+        return Outcome::stopped_by(export_not_published());
+    };
+    Outcome::published(crate::state::PublishedDownload {
+        url: signed.as_str().to_string(),
+        download: crate::state::JobDownload {
+            // The deadline is the URL's own: the instant the signature it carries stops
+            // verifying, not a window measured from this handler's clock reading.
+            expires_at: ::aws_smithy_types::DateTime::from(signed.expires_at()),
+            authenticator,
+        },
+    })
+}
+
+/// The job error of an export whose address could not be published: the `Code` of a
+/// failure of the service itself, and the sentence the model documents for this
+/// service's own `InternalServerException` (`smithy_query(query="shape",
+/// shape="InternalServerException")` — "An exception occurred with the service.").
+fn export_not_published() -> JobError {
+    JobError {
+        code: crate::state::JOB_ERROR_CODE_INTERNAL_SERVER.to_string(),
+        message: SERVICE_FAILURE_MESSAGE.to_string(),
+        ..JobError::default()
+    }
+}
+
+/// The sentence of a failure of the service itself, as the model documents this
+/// service's `InternalServerException`.
+const SERVICE_FAILURE_MESSAGE: &str = "An exception occurred with the service.";
 
 /// Where the execution of an export to Amazon S3 ends, decided from whether this
 /// emulator's own object storage TAKES each object the job writes.

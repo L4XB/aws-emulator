@@ -253,7 +253,7 @@ fn seed_puts(image: &str) -> Vec<Value> {
             "Type": "String",
             "Value": "big",
             "Tier": "Advanced",
-            "Policies": "[{\"Type\":\"Expiration\",\"Version\":\"1.0\"}]",
+            "Policies": "[{\"Type\":\"Expiration\",\"Version\":\"1.0\",\"Attributes\":{\"Timestamp\":\"2035-01-01T00:00:00.000Z\"}}]",
         }),
         json!({
             "Name": "/Describe/tagged",

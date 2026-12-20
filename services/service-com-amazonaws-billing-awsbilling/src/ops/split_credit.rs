@@ -337,10 +337,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             portion_micros.push(micros);
         }
 
-        // "The portions must add up to exactly the available balance."
-        if portion_micros.iter().sum::<i128>()
-            != crate::state::micros_of_minor_units(available_minor)
-        {
+        // "The portions must add up to exactly the available balance." Accumulated
+        // with a CHECKED addition over request-supplied amounts: a total too large
+        // for the scale to hold states no balance this credit has, so it earns the
+        // same refusal as any other total that is not the available one.
+        let portions_total = portion_micros
+            .iter()
+            .try_fold(0_i128, |total, micros| total.checked_add(*micros));
+        if portions_total != Some(crate::state::micros_of_minor_units(available_minor)) {
             return Err(field_validation_failed(
                 PORTIONS_FIELD,
                 PORTIONS_SUM_MESSAGE.to_string(),

@@ -270,14 +270,7 @@ pub(super) fn stage_segment(
     let stage_span = propagated.stage_span.as_deref()?;
     let started = ::service_common::xray_segments::epoch_seconds(served.started);
     let ended = ::service_common::xray_segments::epoch_seconds(served.ended);
-    let client_ip = super::source_address(
-        proxy
-            .multi_value_header
-            .iter()
-            .find(|(name, _)| name.eq_ignore_ascii_case(super::FORWARDED_FOR_HEADER))
-            .and_then(|(_, values)| values.first())
-            .map(String::as_str),
-    );
+    let client_ip = super::source_address();
     let mut http = json!({
         "request": {
             "method": proxy.http_method,

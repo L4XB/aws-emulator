@@ -765,7 +765,7 @@ async fn a_write_only_property_is_in_no_resource_model_this_service_reports() {
                 "Description": "desc-v1",
                 "AllowedPattern": "^[a-zA-Z0-9]+$",
                 "Tier": "Advanced",
-                "Policies": "[{\"Type\":\"Expiration\",\"Version\":\"1.0\"}]",
+                "Policies": "[{\"Type\":\"Expiration\",\"Version\":\"1.0\",\"Attributes\":{\"Timestamp\":\"2035-01-01T00:00:00.000Z\"}}]",
             }),
         ),
     ];

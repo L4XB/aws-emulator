@@ -6,15 +6,15 @@
 //!
 //! An environment publishes the identity its traffic goes to —
 //! `EnvironmentDescription$CNAME`, "the URL to the CNAME for this environment",
-//! and the `EndpointURL` beside it — and a client READS it and dials it. Each is
-//! the `host:port` of a socket of this emulator's own
-//! ([`crate::state::published_addresses`]): the one the NAME the environment
-//! carries is answered on, and the one the environment itself is. A request that
-//! arrives on such a socket is relayed under that address's plane PATH
-//! ([`crate::state::environment_plane_path`] for the name,
+//! and the `EndpointURL` beside it — and a client READS it and dials it. The
+//! `CNAME` is the `host:port` of the socket this emulator answers the NAME the
+//! environment carries on, and the `EndpointURL` the HOST of what answers the
+//! environment's own traffic ([`crate::state::published_addresses`]). A request
+//! that arrives on a socket of this plane is relayed under that address's plane
+//! PATH ([`crate::state::environment_plane_path`] for the name,
 //! [`crate::state::environment_own_plane_path`] for the environment), so WHICH
 //! environment answers is resolved per request. A client that states a published
-//! NAME as its host is served by the leading labels of that host
+//! NAME or HOST as its host is served by the leading labels of that host
 //! ([`crate::state::published_host`]) — the name a prefix forms in its Region, the
 //! host of a load balancer, or an instance's address — and a client holding only
 //! this emulator's own authority reaches the same environments by those plane
@@ -53,10 +53,8 @@ use aws_smithy_types::body::SdkBody;
 use smithy_server_runtime::{http, BoxFuture, ErasedOperation, OperationContext, Service};
 
 use crate::state::{
-    environment_at_instance_address, environment_at_load_balancer_address,
-    environment_at_own_address, environment_behind_load_balancer, environment_serving_cname_prefix,
-    environment_serving_published_cname, service_state, stream_instance_logs, Environment,
-    GuestRequest, GuestResponse, InstanceLogStreaming, PublishedHost,
+    environment_at_own_address, service_state, stream_instance_logs, Environment, GuestRequest,
+    GuestResponse, InstanceLogStreaming, PublishedHost,
 };
 /// What this plane answers for an address no environment serves — the prefix of
 /// an environment the store does not hold, or one the clock has terminated
@@ -219,25 +217,35 @@ fn environment_answering<'store>(
     addressed: &Addressed<'_>,
 ) -> Option<&'store Environment> {
     match addressed.addressing {
-        Addressing::Name {
-            region,
-            cname_prefix,
-        } => environment_serving_cname_prefix(store, region, cname_prefix),
         Addressing::OwnAddress {
             region,
             environment_id,
         } => environment_at_own_address(store, region, environment_id),
+        // Every other addressing is a published HOST, resolved by the one reading
+        // every path of this service asks ([`environment_at_published_host`]).
+        Addressing::Name {
+            region,
+            cname_prefix,
+        } => crate::state::environment_at_published_host(
+            store,
+            PublishedHost::Name {
+                region,
+                cname_prefix,
+            },
+        ),
         Addressing::LoadBalancer {
             region,
             load_balancer,
-        } => environment_behind_load_balancer(store, region, load_balancer),
-        // An address literal: the published NAME's address is asked first, because
-        // a swap moves the names and so moves which environment answers there,
-        // while a load balancer and an instance go on answering for the environment
-        // they belong to.
-        Addressing::Address { address } => environment_serving_published_cname(store, address)
-            .or_else(|| environment_at_load_balancer_address(store, address))
-            .or_else(|| environment_at_instance_address(store, address)),
+        } => crate::state::environment_at_published_host(
+            store,
+            PublishedHost::LoadBalancer {
+                region,
+                load_balancer,
+            },
+        ),
+        Addressing::Address { address } => {
+            crate::state::environment_at_published_host(store, PublishedHost::Address { address })
+        }
     }
 }
 

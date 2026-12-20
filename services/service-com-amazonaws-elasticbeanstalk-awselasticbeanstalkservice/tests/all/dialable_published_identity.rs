@@ -171,20 +171,22 @@ async fn published_address(
         .to_string()
 }
 
-/// The identity the process answering at `address` minted when it STARTED, read at
-/// the probe's `/boot`: a value a later request sees again only if it reached the
-/// same process, which is what says WHICH environment's application answered.
+/// The identity the process answering at the published value `address` minted when
+/// it STARTED, read at the probe's `/boot`: a value a later request sees again only
+/// if it reached the same process, which is what says WHICH environment's
+/// application answered.
 ///
 /// The published value is stated exactly as the API published it, on a connection
-/// to the socket that value NAMES — which is what a client holding nothing else
-/// does — with no credential, and looked at again until the APPLICATION has
-/// answered or [`ANSWER_DEADLINE`] has passed.
-async fn boot_at(emulator: &Emulator, case: &str, address: &str) -> String {
-    let _ = emulator;
+/// to the socket that value NAMES or — for a value carrying no port — to the socket
+/// this emulator serves the plane on, which is what a client holding nothing else
+/// does ([`Emulator::dialled_published`]), with no credential, and looked at again
+/// until the APPLICATION has answered or [`ANSWER_DEADLINE`] has passed.
+async fn boot_at(emulator: &Emulator, case: &str, member: Member, address: &str) -> String {
     let deadline = std::time::Instant::now() + ANSWER_DEADLINE;
     loop {
-        let (status, body) =
-            crate::dialled_published_address::dialled_answer(case, address, "/boot").await;
+        let (status, body) = emulator
+            .dialled_published(case, member.member(), address, "/boot")
+            .await;
         if !NOT_THE_APPLICATIONS.contains(&status) || std::time::Instant::now() >= deadline {
             assert_eq!(
                 status, 200,
@@ -228,11 +230,10 @@ async fn every_published_identity_is_dialled_as_published_and_answered() {
         let mut answered_by: Vec<(Member, String)> = Vec::new();
         for member in [Member::Cname, Member::Endpoint] {
             let address = published_address(&emulator, row.case, row.name, member).await;
-            // An address of this emulator's own, and nothing else: a client of
-            // this emulator resolves no name, so a value naming a host AWS serves
-            // could not be dialled at all.
+            // The form that member publishes, and nothing else: a client of
+            // this emulator reaches the environment by the value as published.
             assert_published_address(row.case, member.member(), &address);
-            let boot = boot_at(&emulator, row.case, &address).await;
+            let boot = boot_at(&emulator, row.case, member, &address).await;
             answered_by.push((member, boot));
             dialled.push(address);
         }
@@ -355,14 +356,14 @@ async fn a_swap_moves_each_name_and_keeps_both_prefixes_held() {
         blue, green,
         "case {case:?}: the two environments must publish different names"
     );
-    let blue_boot = boot_at(&emulator, case, &blue).await;
-    let green_boot = boot_at(&emulator, case, &green).await;
+    let blue_boot = boot_at(&emulator, case, Member::Cname, &blue).await;
+    let green_boot = boot_at(&emulator, case, Member::Cname, &green).await;
     assert_ne!(
         blue_boot, green_boot,
         "case {case:?}: the two environments must run two applications"
     );
     assert_eq!(
-        boot_at(&emulator, case, &blue_own).await,
+        boot_at(&emulator, case, Member::Endpoint, &blue_own).await,
         blue_boot,
         "case {case:?}: an environment's own address reaches its own application"
     );
@@ -397,13 +398,13 @@ async fn a_swap_moves_each_name_and_keeps_both_prefixes_held() {
     // green's application and the other way round, which is the whole point of
     // the operation.
     assert_eq!(
-        boot_at(&emulator, case, &blue).await,
+        boot_at(&emulator, case, Member::Cname, &blue).await,
         green_boot,
         "case {case:?}: after the swap the name blue published must be answered by green's \
          application"
     );
     assert_eq!(
-        boot_at(&emulator, case, &green).await,
+        boot_at(&emulator, case, Member::Cname, &green).await,
         blue_boot,
         "case {case:?}: after the swap the name green published must be answered by blue's \
          application"
@@ -416,7 +417,7 @@ async fn a_swap_moves_each_name_and_keeps_both_prefixes_held() {
         "case {case:?}: the swap must leave blue's own address where it was"
     );
     assert_eq!(
-        boot_at(&emulator, case, &blue_own).await,
+        boot_at(&emulator, case, Member::Endpoint, &blue_own).await,
         blue_boot,
         "case {case:?}: blue's own address still reaches blue's application"
     );

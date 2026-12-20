@@ -582,15 +582,22 @@ async fn classic_load_balancer_attachments_are_additive_and_held_once() {
             "case {:?}: expected the attachments {:?}, got {reported:?}",
             case.case, case.held
         );
-        // A group holding no instance has every instance of it registered with none, and no
-        // Elastic Load Balancing health check is outstanding for the attachment to wait on, so
-        // it is reported in service at once: "note that the load balancer enters this state
-        // immediately if you attach it in the CreateAutoScalingGroup API call"
+        // A group holding no instance has every instance of it registered with each load
+        // balancer (it has none), and `InService` is "at least one Auto Scaling instance passed
+        // an ELB health check", which no instance of such a group has — so the attachment
+        // stands in `Added`, except the one the create itself made: "note that the load
+        // balancer enters this state immediately if you attach it in the
+        // CreateAutoScalingGroup API call"
         // (`smithy_query(query="doc",shape="LoadBalancerState",member="State")`).
         for (name, state) in &reported {
+            let expected = if case.created_with.contains(&name.as_str()) {
+                IN_SERVICE
+            } else {
+                ADDED
+            };
             assert_eq!(
-                state, IN_SERVICE,
-                "case {:?}: expected {name:?} to be reported {IN_SERVICE:?} for a group holding \
+                state, expected,
+                "case {:?}: expected {name:?} to be reported {expected:?} for a group holding \
                  no instance, got {state:?}",
                 case.case
             );

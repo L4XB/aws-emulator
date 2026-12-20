@@ -22,7 +22,7 @@
 //! OpenSSL's. Each predefined policy enables the suites of the one before it minus the
 //! suites its own publication removed, which is how the chain below is written.
 
-use super::{PolicyAttributeEntry, SSL_NEGOTIATION_POLICY_TYPE};
+use super::{PolicyAttributeEntry, SAMPLE_POLICY_NAME_PREFIX, SSL_NEGOTIATION_POLICY_TYPE};
 
 /// The protocol attributes of the SSL negotiation policy type, in the order a description
 /// reports them: one per SSL/TLS protocol version a negotiation configuration can turn on.
@@ -148,6 +148,19 @@ impl SamplePolicy {
                 ),
             })
             .collect()
+    }
+
+    /// The PREDEFINED security policy whose configuration this sample publishes: the
+    /// sample's own name without the documented [`SAMPLE_POLICY_NAME_PREFIX`].
+    ///
+    /// Every entry of the catalog is one of the published SSL negotiation configurations,
+    /// carried under the sample prefix — so the configuration a listener negotiates with
+    /// under the policy's own published name is read off the same entry rather than written
+    /// a second time.
+    pub fn predefined_policy_name(&self) -> &'static str {
+        self.name
+            .strip_prefix(SAMPLE_POLICY_NAME_PREFIX)
+            .unwrap_or(self.name)
     }
 }
 
@@ -348,4 +361,13 @@ pub fn sample_policy(policy_name: &str) -> Option<&'static SamplePolicy> {
     SAMPLE_POLICIES
         .iter()
         .find(|sample| sample.name == policy_name)
+}
+
+/// The published SSL negotiation configuration of the PREDEFINED security policy
+/// `policy_name` — the policy as a listener names it, without the sample prefix — or `None`
+/// when this service predefines none under that name.
+pub fn predefined_security_policy(policy_name: &str) -> Option<&'static SamplePolicy> {
+    SAMPLE_POLICIES
+        .iter()
+        .find(|sample| sample.predefined_policy_name() == policy_name)
 }

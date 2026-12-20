@@ -8,11 +8,11 @@
 //!
 //! * the two keys that search TEXT — `description` ("Prefix match, not
 //!   case-sensitive") and `all` ("Breaks the filter value string into words and then
-//!   searches all attributes for matches. Not case-sensitive.") — select a secret
-//!   whose searched attribute carries the value as a prefix of the attribute or of
-//!   any WORD of it, whatever character separates those words, and `all` selects
-//!   only the secrets that carry EVERY word of one value, over any of the attributes
-//!   it searches;
+//!   searches all attributes for matches. Not case-sensitive.") — read the value as
+//!   words and have to find every one of them: `description` selects a secret whose
+//!   description carries each word as a prefix of the whole or of any WORD of it,
+//!   whatever character separates those words, and `all` selects one carrying each
+//!   word anywhere in any of the attributes it searches;
 //! * `name`, `tag-key` and `tag-value` are case-sensitive prefix matches, so a value
 //!   differing from the stored attribute only in case selects nothing — while the
 //!   same substitution leaves a `description` or `all` selection unchanged.

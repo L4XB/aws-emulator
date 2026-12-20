@@ -36,10 +36,11 @@
 //! ones and the three the deployed stage answers.
 //!
 //! Beside this suite,
-//! [`crate::apigateway_started_stack_authorizer_gates_a_later_added_method`] drives the same
+//! [`crate::apigateway_started_stack_authorizer_gates_a_later_added_method`] drove the same
 //! trajectory on the emulator a customer STARTS — over a real TLS connection, with that
 //! process's own request-signature verification on, and at every address that process
-//! publishes the stage at. What only THIS suite reaches is the assembled router with
+//! publishes the stage at — until it was retired to keep this crate's one test binary inside
+//! the link budget; what THIS suite reaches is the assembled router with
 //! authentication off, which is where a refusal that comes from the front door rather than
 //! from the api's own records would show up as a difference between the two.
 //!

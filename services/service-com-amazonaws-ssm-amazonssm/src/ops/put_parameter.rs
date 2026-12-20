@@ -474,7 +474,30 @@ fn policy_count(policies: Option<&str>) -> Result<usize, PolicyRejection> {
                 crate::state::unsupported_policy_type_message(policy_type),
             ));
         }
-        if let Some(attributes) = policy.get("Attributes") {
+        // "Version" states the generation of the policy document the attributes below are
+        // written in, and Parameter Store publishes one ([`crate::state::POLICY_VERSION`]):
+        // a policy stating any other generation is one this service could not read even if
+        // its attributes were in order, so the put is refused for the version
+        // ([`crate::state::UNSUPPORTED_POLICY_VERSION`]). A policy stating NO version is
+        // written in the one generation there is, which is the form the service's own
+        // examples carry, so it is read rather than refused.
+        if let Some(version) = policy.get("Version") {
+            if attribute_text(version) != crate::state::POLICY_VERSION {
+                return Err(PolicyRejection::Attribute(
+                    crate::state::UNSUPPORTED_POLICY_VERSION.to_string(),
+                ));
+            }
+        }
+        // A policy acts on what its OWN attributes state, so one that states no attribute map
+        // at all configures nothing: the put is refused for the member the policy is missing
+        // ([`crate::state::MISSING_POLICY_ATTRIBUTES`]) rather than stored as a policy with
+        // nothing to act on.
+        let Some(attributes) = policy.get("Attributes") else {
+            return Err(PolicyRejection::Attribute(
+                crate::state::MISSING_POLICY_ATTRIBUTES.to_string(),
+            ));
+        };
+        {
             let Some(attributes) = attributes.as_object() else {
                 return Err(PolicyRejection::Attribute(format!(
                     "the Attributes of the {policy_type} policy is not a policy attribute map"
@@ -501,6 +524,41 @@ fn policy_count(policies: Option<&str>) -> Result<usize, PolicyRejection> {
                         crate::state::invalid_unit_message(),
                     ));
                 }
+            }
+            // The LEAD of a notification about an expiration and the PERIOD of one about a
+            // parameter nothing has changed are both counts of the unit beside them, so each
+            // is a whole number above zero: a count of none, a fraction of a unit or a signed
+            // figure configures a notification that could never be raised, so the put is
+            // refused naming the attribute that carries it
+            // ([`crate::state::is_policy_period`]) rather than stored.
+            for attribute in [
+                crate::state::parameter_policies::POLICY_ATTRIBUTE_BEFORE,
+                crate::state::parameter_policies::POLICY_ATTRIBUTE_AFTER,
+            ] {
+                let Some(stated) = attributes.get(attribute) else {
+                    continue;
+                };
+                if !crate::state::is_policy_period(&attribute_text(stated)) {
+                    return Err(PolicyRejection::Attribute(
+                        crate::state::invalid_policy_period_message(attribute),
+                    ));
+                }
+            }
+        }
+        // A policy configures what its own attributes state, so one that states none of the
+        // attributes its type needs configures nothing that could ever act: the put is refused
+        // naming the type and the attribute it has to carry
+        // ([`crate::state::required_policy_attributes`]) rather than storing a policy with
+        // nothing to act on.
+        let attributes = attributes.as_object();
+        for attribute in crate::state::required_policy_attributes(policy_type) {
+            let stated = attributes
+                .and_then(|attributes| attributes.get(*attribute))
+                .map(attribute_text);
+            if stated.is_none_or(|stated| stated.is_empty()) {
+                return Err(PolicyRejection::Attribute(
+                    crate::state::missing_policy_attribute_message(policy_type, attribute),
+                ));
             }
         }
         // A type that may not repeat configures ONE thing about the parameter, so a second
@@ -1005,8 +1063,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into())
             }
         }
-        // "Standard parameters ... can't be configured to use parameter policies."
-        if has_policies && tier != crate::state::TIER_ADVANCED {
+        // "Standard parameters ... can't be configured to use parameter policies." Asking for
+        // a policy document AT ALL is configuring the parameter to use them — including the
+        // empty document, which is how a caller CLEARS the set ("all existing policies are
+        // preserved until you send new policies or an empty policy") — so a request that
+        // carries the member is held to the tier whatever the document states, as is one whose
+        // parameter carries policies already.
+        if (input.policies.is_some() || has_policies) && tier != crate::state::TIER_ADVANCED {
             return Err(crate::scaffolded::Scaffolded::validation(
                 crate::state::policies_require_advanced_message(),
             ));

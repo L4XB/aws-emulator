@@ -164,6 +164,7 @@ async fn document_with_versions(
         &json!({
             "Name": name,
             "Content": command_json("version 1"),
+            "DocumentType": "Command",
             "VersionName": version_name(1),
         }),
     )

@@ -829,7 +829,10 @@ async fn a_value_the_service_will_not_accept_keeps_the_clause_naming_it() {
     // set and the one stating the limit, asserted in
     // `refusal_sentences_for_required_inputs`, `refusal_classification_order` and
     // `crate::update_deployment_group_refusal_sentences` — so the rows below carry
-    // members whose errors do not.
+    // members whose errors do not. Neither is a member whose error DOES own a
+    // sentence for a value outside its value set, such as the compute platform an
+    // application runs on or the bundle a revision is archived as
+    // (`crate::enum_member_refusals`).
     let cases: Vec<(&str, Value, &str, &str)> = vec![
         (
             "ListDeployments",
@@ -844,10 +847,10 @@ async fn a_value_the_service_will_not_accept_keeps_the_clause_naming_it() {
             "instanceStatusFilter",
         ),
         (
-            "CreateApplication",
-            json!({"applicationName": "ok-name", "computePlatform": "Windows"}),
-            "InvalidComputePlatformException",
-            "computePlatform",
+            "ListDeploymentInstances",
+            json!({"deploymentId": "d-0", "instanceTypeFilter": ["Bogus"]}),
+            "InvalidInstanceTypeException",
+            "instanceTypeFilter",
         ),
     ];
 

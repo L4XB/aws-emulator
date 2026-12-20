@@ -315,12 +315,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// request sorts by, then the `slotId`.
 ///
 /// `LastUpdatedDateTime` is rendered as zero-padded nanoseconds since the epoch, so
-/// comparing the keys as text orders them the way comparing the instants does.
+/// comparing the keys as text orders them the way comparing the instants does; a slot that
+/// has not been updated is ordered by the instant its definition was last changed, which
+/// is when it was created ([`crate::state::Slot::last_changed`]), so the order stays total
+/// over every slot of the intent.
 fn sort_key(slot: &crate::state::Slot, attribute: &str) -> (String, String) {
     let key = match attribute {
         "LastUpdatedDateTime" => {
             let since_epoch = slot
-                .last_updated_date_time
+                .last_changed()
                 .duration_since(::std::time::SystemTime::UNIX_EPOCH)
                 .unwrap_or_default();
             format!("{:030}", since_epoch.as_nanos())

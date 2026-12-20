@@ -33,19 +33,22 @@ const REGION: &str = "us-east-1";
 const ACCEPTED_AGO: Duration = Duration::from_secs(600);
 
 /// One row of the table below.
-struct Row {
-    case: &'static str,
+///
+/// `pub(crate)`, with [`migrated_table`], so the suite that streams rows into such
+/// a table seeds its table through the same one constructor.
+pub(crate) struct Row {
+    pub(crate) case: &'static str,
     /// The table bucket the table stands in, and the table's coordinates in it.
-    bucket: &'static str,
-    namespace: &'static str,
-    table: &'static str,
+    pub(crate) bucket: &'static str,
+    pub(crate) namespace: &'static str,
+    pub(crate) table: &'static str,
     /// The columns the source table declared, as `(name, the type the catalog
     /// records)`.
-    columns: &'static [(&'static str, &'static str)],
+    pub(crate) columns: &'static [(&'static str, &'static str)],
     /// The records and the planned objects each migration of the table moved: one
     /// entry per migration, so a row with two of them is a table a sync has
     /// committed to as well.
-    commits: &'static [(u64, u64)],
+    pub(crate) commits: &'static [(u64, u64)],
 }
 
 fn rows() -> Vec<Row> {
@@ -82,7 +85,7 @@ fn rows() -> Vec<Row> {
 /// accepted far enough back that the clock has already run it to success and
 /// committed its data. Answer where the table's metadata document stands and the
 /// document the Iceberg catalog holds for it.
-fn migrated_table(
+pub(crate) fn migrated_table(
     engine: &Arc<engine::InMemoryEngine>,
     row: &Row,
 ) -> (String, ::serde_json::Value) {
@@ -186,7 +189,11 @@ fn migrated_table(
 }
 
 /// The bucket and the key the `s3://` location `location` names.
-fn bucket_and_key(location: &str) -> (String, String) {
+///
+/// `pub(crate)`, like the two readers below it: the suite that streams rows into
+/// such a table reads its objects through the same helpers rather than standing
+/// up a second reading of a warehouse location.
+pub(crate) fn bucket_and_key(location: &str) -> (String, String) {
     let under = location
         .strip_prefix("s3://")
         .unwrap_or_else(|| panic!("a table's metadata location is an S3 URI, got {location:?}"));
@@ -199,14 +206,19 @@ fn bucket_and_key(location: &str) -> (String, String) {
 /// Read the object `key` of `bucket` the way a client that followed a table's
 /// metadata pointer reads it: with the credential every request of this harness
 /// presents.
-async fn read_object(router: &MultiServiceRouter, method: &str, bucket: &str, key: &str) -> Answer {
+pub(crate) async fn read_object(
+    router: &MultiServiceRouter,
+    method: &str,
+    bucket: &str,
+    key: &str,
+) -> Answer {
     send_bytes(router, method, &format!("/{bucket}/{key}"), &[], &[]).await
 }
 
 /// The same read made by a caller presenting NO credential at all — the
 /// anonymous caller, which is what the empty `Authorization` header stands for
 /// ([`service_com_amazonaws_s3_amazons3::state::request_is_anonymous`]).
-async fn read_object_anonymously(
+pub(crate) async fn read_object_anonymously(
     router: &MultiServiceRouter,
     method: &str,
     bucket: &str,

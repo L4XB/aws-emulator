@@ -291,6 +291,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             serverless,
         } = input;
 
+        // A create that carries `Tags` TAGS the cluster it creates, which is its own
+        // action plus the tagging one — decided before anything of the request is
+        // validated. See [`crate::state::authorization::authorize_tag_on_create`].
+        crate::state::authorization::authorize_tag_on_create(
+            &*self.engine,
+            ctx,
+            &region,
+            crate::state::CLUSTER_RESOURCE_TYPE,
+            tags.as_ref(),
+        )?;
+
         // Which kind of cluster this creates, decided by the body the request
         // carries. The two bodies are alternatives: a request naming both
         // describes two different clusters and one naming neither describes none,

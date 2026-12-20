@@ -196,6 +196,13 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 # (`service_common::uuid_from_random_bytes`), so what counts as a well-formed UUID, with
 # its version and variant, is the crate's rule and not re-derived in a test.
 uuid = "1"
+# The services the Firehose event-destination setup suite mounts beside this one on a single
+# engine, as the assembled router mounts them: Amazon Data Firehose holds the delivery stream
+# a destination names (created through its own `CreateDeliveryStream`, so the destination
+# stores the ARN that service minted), and Pinpoint Email is one of the peers that share this
+# service's signing name, whose claim on a request the routing resolution has to tell apart.
+service-com-amazonaws-firehose-firehose-20150804 = { workspace = true }
+service-com-amazonaws-pinpointemail-amazonpinpointemailservice = { workspace = true }
 # `rcgen`: builds the real X.509 certificates and key pairs the certificate-association
 # suite brings into Certificate Manager, so what that service reads — and what the
 # association's preparation then asks it about — is a genuine certificate body rather than

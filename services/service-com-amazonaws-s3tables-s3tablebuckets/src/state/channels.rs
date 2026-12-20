@@ -44,6 +44,19 @@ pub const MAX_PUT_ROWS_PAYLOAD_BYTES: usize = 52_428_800;
 /// error" (`smithy_query(query="doc",shape="PutRows")`).
 pub const MAX_PUT_ROWS_ROWS: u64 = 500_000;
 
+/// The most VALUES one `PutRows` request holds at once: one per column of the
+/// table per row of the payload.
+///
+/// CHOSEN, not an AWS-published figure, and the bound on the PRODUCT the two
+/// published ones do not give: a row counts towards [`MAX_PUT_ROWS_ROWS`]
+/// whatever it carries, and the table's column count is the TABLE's, so the
+/// values one write holds while its rows are read against the table's columns
+/// ([`super::data_files`]) grow with rows times columns rather than with either.
+/// What matters is that the product is BOUNDED, and that the bound is far above
+/// the payload a caller would really write — 500,000 rows of four columns, or
+/// 20,000 rows of a hundred.
+pub const MAX_PUT_ROWS_VALUES: u64 = 2_000_000;
+
 /// How long after a write the rows a channel buffered are committed to the
 /// table.
 ///
@@ -82,6 +95,14 @@ pub fn payload_too_large_message() -> String {
 /// rows: the same class, worded with the published bound.
 pub fn too_many_rows_message() -> String {
     format!("The payload exceeds the maximum of {MAX_PUT_ROWS_ROWS} rows.")
+}
+
+/// How this service states a payload whose rows carry more than
+/// [`MAX_PUT_ROWS_VALUES`] values between them — the bound on rows times the
+/// table's columns — which is the same `BadRequestException` class, worded with
+/// that bound.
+pub fn too_many_values_message() -> String {
+    format!("The payload exceeds the maximum of {MAX_PUT_ROWS_VALUES} values.")
 }
 
 /// How this service states a payload carrying no row at all: "the payload of
@@ -259,6 +280,26 @@ impl ChannelErrorCode {
     }
 }
 
+/// One data OBJECT a write left in the channel: the rows of that write, already
+/// encoded in the format the table's data files are stored in and standing in
+/// the table's warehouse storage, waiting for the commit that makes them part of
+/// the table.
+///
+/// A write PERSISTS its rows — "the number of rows that the channel accepted" —
+/// and the commit is what makes them reachable from the table's current
+/// snapshot, so the object is written when the rows are accepted and the counts
+/// a manifest entry states about it are the object's own
+/// ([`super::channel_commit`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingDataFile {
+    /// Where the object stands, under the table's warehouse location.
+    pub location: String,
+    /// How many rows it holds.
+    pub records: u64,
+    /// How many bytes it holds.
+    pub size_bytes: u64,
+}
+
 /// A table's channel, as this emulator stores it.
 ///
 /// `buffered_rows` and `commits_at` are the buffer: the rows a write left in the
@@ -285,6 +326,11 @@ pub struct Channel {
     /// than dropping them, and it is what the unit tests of [`Channel::settled`]
     /// read to tell a commit from a buffer that was merely cleared.
     pub committed_rows: u64,
+    /// The data objects the buffered rows are already written into, which the
+    /// commit records in the table's next snapshot ([`PendingDataFile`]). Empty
+    /// for a channel that buffers nothing, and for one whose rows reached a
+    /// table carrying no Iceberg metadata to write them against.
+    pub pending_files: Vec<PendingDataFile>,
 }
 
 impl Channel {
@@ -297,7 +343,16 @@ impl Channel {
             buffered_rows: 0,
             commits_at: None,
             committed_rows: 0,
+            pending_files: Vec::new(),
         }
+    }
+
+    /// Whether the commit of this channel's buffer is DUE at `at`: its instant
+    /// has passed and nothing blocks the channel from committing (`failing`,
+    /// [`channel_failure`]).
+    #[must_use]
+    pub fn commit_is_due(&self, at: SystemTime, failing: bool) -> bool {
+        !failing && self.commits_at.is_some_and(|due| at >= due)
     }
 
     /// The channel with the commit the clock has already made due applied: a
@@ -313,13 +368,11 @@ impl Channel {
     /// would: the instant a commit was owed at does not move because somebody
     /// asked again.
     pub fn settled(&mut self, at: SystemTime, failing: bool) {
-        if failing {
-            return;
-        }
-        if self.commits_at.is_some_and(|due| at >= due) {
+        if self.commit_is_due(at, failing) {
             self.committed_rows = self.committed_rows.saturating_add(self.buffered_rows);
             self.buffered_rows = 0;
             self.commits_at = None;
+            self.pending_files.clear();
         }
     }
 
@@ -336,6 +389,15 @@ impl Channel {
         // `checked_add`, so a clock far enough in the future that the span does
         // not fit cannot panic a write: such a batch is due at once.
         self.commits_at = Some(at.checked_add(CHANNEL_COMMIT_DELAY).unwrap_or(at));
+    }
+
+    /// Record that the rows of a write reached the channel at `at` as the data
+    /// object `file`: they are buffered, as [`Self::record_write`] buffers any
+    /// write's rows, and the object they stand in is what the commit records in
+    /// the table's next snapshot.
+    pub fn record_data_file(&mut self, file: PendingDataFile, at: SystemTime) {
+        self.record_write(file.records, at);
+        self.pending_files.push(file);
     }
 }
 

@@ -165,14 +165,19 @@ impl Generated {
     }
 }
 
-/// The address one viewer request came from — the ONE value this request's address has, read
-/// by the signed-URL source-address condition, by the web ACL's address rules and by the
-/// header an origin receives alike.
+/// The address one viewer request STATES it came from — the value the signed-URL
+/// source-address condition is evaluated against and the one the generated viewer-address
+/// header reports.
 ///
 /// The first address the forwarded-for header states, when it states one that parses as an
 /// address, and the loopback address the request really arrived from otherwise: a request this
 /// plane serves is dispatched in process, so no remote peer address exists to report and none
 /// is invented.
+///
+/// It is NOT the address a web ACL's rules are judged against: WAF judges the address the
+/// edge accepted the CONNECTION from, and a forwarded-for header is a claim the client wrote
+/// (`service_com_amazonaws_wafv2_awswaf_20190729::service::edge::InspectedRequest::of_parts`),
+/// which a web ACL reads only where a statement's forwarded-IP configuration asks it to.
 pub fn viewer_address(req: &RtRequest) -> &str {
     req.headers()
         .get(FORWARDED_FOR_HEADER)

@@ -154,7 +154,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // is the name that configuration is addressed by as an IAM resource of this service
         // (`system-table/<TableName>`), so the read is authorized against that ARN before the
         // store is read: a refused read reports nothing of the configuration, not even whether
-        // this account holds one. See `crate::state::authorization`.
+        // this account holds one. See `crate::state::authorization`. It is also the table type
+        // this answer is ABOUT, so a miss below names it.
         crate::state::authorization::authorize(
             &*self.engine,
             ctx,
@@ -182,7 +183,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // a resource the request addressed that this account does not hold, which is
             // the class `ResourceNotFoundException` reports.
             return Err(not_found(
-                crate::state::SYSTEM_TABLE_CONFIGURATION_NOT_FOUND,
+                crate::state::system_table_configuration_not_found(&input.table_name),
             ));
         };
         let reported = held.reported();

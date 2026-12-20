@@ -103,6 +103,14 @@ impl From<CreateCoreNetworkErrorModeled> for CreateCoreNetworkError {
     }
 }
 
+/// The message the second core network of one global network is refused with: the service's
+/// fixed sentence for the one-core-network-per-global-network rule. It interpolates nothing
+/// — neither the global network the request named, which the caller already holds, nor any
+/// number, because the rule is not a tunable quota — so one such refusal reads like every
+/// other.
+const GLOBAL_NETWORK_ALREADY_ASSOCIATED: &str =
+    "Global Network ID is already associated with another core network.";
+
 /// The `CreateCoreNetwork` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -244,23 +252,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             });
         }
 
-        // A global network holds a single core network, so a second create against the
-        // same parent is refused with the modelled quota error and stores nothing.
+        // "Each global network can have one core network": a global network that already
+        // holds one has no core network left to create, so a second create against the same
+        // parent is refused as a failure of the member that named that parent and stores
+        // nothing. This is a FIXED rule of the service rather than an adjustable quota, so
+        // the answer is the modelled `ValidationException` (HTTP 400) carrying the service's
+        // fixed sentence, not the `ServiceQuotaExceededException` (HTTP 402) a quota would.
         if store.core_network_count_of(&input.global_network_id)
             >= crate::state::MAX_CORE_NETWORKS_PER_GLOBAL_NETWORK
         {
-            return Err(CreateCoreNetworkErrorModeled::ServiceQuotaExceededException(
-                ServiceQuotaExceededException {
-                    message: format!(
-                        "global network {} already holds the maximum of {} core network(s)",
-                        input.global_network_id,
-                        crate::state::MAX_CORE_NETWORKS_PER_GLOBAL_NETWORK
-                    ),
-                    resource_id: Some(input.global_network_id.clone()),
-                    resource_type: Some(crate::state::CORE_NETWORK_KIND.to_string()),
-                    limit_code: crate::state::LIMIT_CORE_NETWORKS_PER_GLOBAL_NETWORK.to_string(),
-                    service_code: crate::state::SERVICE_CODE.to_string(),
-                },
+            return Err(CreateCoreNetworkErrorModeled::ValidationException(
+                crate::state::field_rejection(
+                    crate::state::FIELD_GLOBAL_NETWORK_ID,
+                    crate::state::REASON_FIELD_VALIDATION_FAILED,
+                    GLOBAL_NETWORK_ALREADY_ASSOCIATED.to_string(),
+                ),
             )
             .into());
         }
@@ -277,7 +283,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             created_at: now,
             policy_versions: ::std::collections::BTreeMap::new(),
             live_policy_version: None,
-            policy_version_counter: 0,
             updating_until: None,
             created_with_policy_document: policy.is_some(),
             client_token,

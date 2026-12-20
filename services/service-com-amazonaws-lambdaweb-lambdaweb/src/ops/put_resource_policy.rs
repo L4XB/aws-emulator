@@ -207,7 +207,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(key) = crate::state::addressed_function_key(&region, &input.resource_arn) else {
             return Err(PutResourcePolicyErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
-                    message: crate::state::function_not_found_message(&input.resource_arn),
+                    message: crate::state::function_not_found_message(&region, &input.resource_arn),
                     resource_id: None,
                     resource_type: None,
                 },
@@ -217,7 +217,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(function) = state.functions.get(&key) else {
             return Err(PutResourcePolicyErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
-                    message: crate::state::function_not_found_message(&input.resource_arn),
+                    message: crate::state::function_not_found_message(&region, &input.resource_arn),
                     resource_id: None,
                     resource_type: None,
                 },

@@ -182,15 +182,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let arn = crate::state::storage_lens_arn(&region, &input.storage_lens_id);
 
         let mut store = state.lock();
-        // The operation is `@idempotent`: what it asks for is that this account
-        // hold no configuration under that id in this Region, and that is the
-        // state it leaves whether or not one was there. So a delete of a
-        // configuration the store does not hold reports success rather than a
-        // refusal, exactly as this service's other idempotent deletes do.
-        let outcome = match store.storage_lens.remove(&arn) {
-            Some(_) => "deleted",
-            None => "unchanged",
-        };
+        // A delete of a configuration this account does not hold in this Region
+        // is REFUSED with the not-found class the operation models: the
+        // `@idempotent` trait makes the call safe to retry — it names one
+        // configuration and deleting it twice deletes nothing twice — and does
+        // not make a delete of a configuration that is not there a success. So a
+        // request sent to a Region that is not the configuration's home Region,
+        // where the id resolves to nothing, is answered about the configuration
+        // it could not find.
+        if store.storage_lens.remove(&arn).is_none() {
+            return Err(DeleteStorageLensConfigurationErrorModeled::NotFoundException(
+                NotFoundException {
+                    message: Some(
+                        crate::state::STORAGE_LENS_CONFIGURATION_NOT_FOUND_MESSAGE.to_string(),
+                    ),
+                },
+            )
+            .into());
+        }
         // The lock covers the state change only; everything below is owned.
         drop(store);
 
@@ -201,7 +210,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             operation = Self::NAME,
             caller = ?crate::state::request_caller(ctx.parts()),
             storage_lens_arn = ?arn,
-            outcome,
+            outcome = "deleted",
             "storage lens configuration deleted",
         );
 

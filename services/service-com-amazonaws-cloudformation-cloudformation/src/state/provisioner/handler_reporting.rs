@@ -298,6 +298,28 @@ impl Provisioner {
         {
             return super::provisioning::HANDLER_ERROR_INTERNAL_FAILURE;
         }
+        // The `AWS::RDS::EventSubscription` provider maps the exceptions the calls it makes on
+        // the subscription it MANAGES answer — the missing subscription its own read and its own
+        // delete are given — and NOT the one Amazon RDS answers only for a value the CREATE
+        // names: a category `DescribeEventCategories` publishes none of for the declared source
+        // type is refused under a code of its own, and the plugin this provider is written
+        // against falls back to its own INTERNAL-FAILURE class for an exception it has no mapping
+        // for rather than to the class that code falls in. Recorded behaviour, read from the
+        // reason of the failed subscription of a stack declaring such a category (in the
+        // behavioral corpus `simparity-behavioral-aws-v1`, check `cloudformation__rds__sns.\
+        // deploy-rds-event-subscription-undefined-category-rejected-and-rolled-back`, whose
+        // reason closes `HandlerErrorCode: InternalFailure`), and decided — as everywhere here —
+        // by the CODE that service answered rather than by its message, so every refusal it
+        // answers under that code is reported this way whichever category and source type earned
+        // it. Its refusals carrying another code keep the class their own codes fall in, the
+        // topic the declaration names that Amazon SNS does not hold among them, and the
+        // `AWS::DocDB::EventSubscription` whose declaration travels to the same arm is not named
+        // here: this mapping is this type's provider's own.
+        if matches!(self, Self::RdsEventSubscription)
+            && code == rds_event_subscriptions::SUBSCRIPTION_CATEGORY_NOT_FOUND
+        {
+            return super::provisioning::HANDLER_ERROR_INTERNAL_FAILURE;
+        }
         // The `AWS::SQS::QueuePolicy` / `AWS::SQS::QueueInlinePolicy` provider maps the MODELLED
         // errors of the `SetQueueAttributes` call it makes and nothing else: a value Amazon SQS's
         // request-validation layer refused carries that layer's own class

@@ -52,6 +52,11 @@ const ANY_SENTINEL: &str = "ANY";
 /// curve the refused certificate carries.
 const UNSUPPORTED_KEY: &str = "ACM does not support this key type.";
 
+/// The refusal ACM answers for the `PrivateKey` the request carried when that key IS a
+/// private key, of a family ACM reports no certificate's key under: the key the member
+/// carried is read on its own body, before the certificate's key material is.
+const PRIVATE_KEY_WRONG_TYPE: &str = "Passed PEM was not a private key of a valid type.";
+
 /// `rsaEncryption`, the algorithm identifier an RSA public key is carried under (RFC
 /// 8017 appendix C).
 const RSA_ENCRYPTION: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.1.1");
@@ -251,8 +256,9 @@ async fn refused(router: &MultiServiceRouter, case: &str, body: &Value, message:
 /// RULE: a public key of an algorithm, a size or a curve outside the `KeyAlgorithm`
 /// values the model declares is material ACM can report no certificate under, so the
 /// import is refused as supplied input that failed the service's constraints — HTTP 400
-/// `ValidationException` under ACM's sentence for an unsupported key type — and nothing
-/// is stored.
+/// `ValidationException`, under the sentence for the member the offending material
+/// arrived at: the private key when that key's own family is one ACM holds none of, and
+/// the certificate's key type otherwise — and nothing is stored.
 #[tokio::test]
 async fn a_key_outside_the_declared_algorithms_is_refused_as_supplied_input() {
     // An Ed25519 key, so that a whole family outside the declared ones is covered, and
@@ -265,11 +271,19 @@ async fn a_key_outside_the_declared_algorithms_is_refused_as_supplied_input() {
     });
     let valid = generate(&Blueprint::default());
 
+    // An Ed25519 certificate comes with an Ed25519 PRIVATE key, which is read first and
+    // refused as a key of a type ACM holds none of; the rows below pair a certificate
+    // whose RSA key is of an undeclared SIZE with a readable RSA private key, so each is
+    // refused on the certificate's own key material.
+    refused(
+        &router(),
+        "an Ed25519 key, a family no KeyAlgorithm names",
+        &import_body(&ed25519),
+        PRIVATE_KEY_WRONG_TYPE,
+    )
+    .await;
+
     let refusals: &[(&str, Value)] = &[
-        (
-            "an Ed25519 key, a family no KeyAlgorithm names",
-            import_body(&ed25519),
-        ),
         (
             "an RSA key below the smallest declared size",
             json!({

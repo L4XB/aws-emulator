@@ -12,8 +12,9 @@
 //! a
 //! `ValidationException` (400) that stores nothing; an unknown domain or repository is a
 //! `ResourceNotFoundException` (404); a package whose origin configuration blocks
-//! publishing is a `ValidationException` (400) too — the request is invalid for that
-//! package, not unauthorized for the caller.
+//! publishing, or whose associated package GROUP blocks it through the effective `PUBLISH`
+//! restriction it or one of its ancestors carries, is a `ValidationException` (400) too —
+//! the request is invalid for that package, not unauthorized for the caller.
 //!
 //! ## Shape of an operation
 //!
@@ -353,6 +354,37 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PublishPackageVer
                 "domain",
             ));
         };
+        // The package GROUP associated with this package decides whether the domain accepts
+        // new versions of it at all, through the effective `PUBLISH` restriction its own mode
+        // or an ancestor's sets. Decided once the addressed repository is known to exist, so
+        // an unresolvable resource still dominates, and before the repository is taken
+        // mutably out of the same record; refused as a VALIDATION failure for the same reason
+        // the package's own origin control is — the request is invalid for this package
+        // whatever credential made it — so nothing is stored.
+        if !domain.repositories.contains_key(&input.repository) {
+            return Err(not_found(
+                crate::state::repository_not_found_message(
+                    &input.domain,
+                    input.domain_owner.as_deref(),
+                    &input.repository,
+                ),
+                &input.repository,
+                "repository",
+            ));
+        }
+        if domain.package_group_blocks_publish(&crate::state::package_path(
+            &input.format,
+            input.namespace.as_deref(),
+            &input.package,
+        )) {
+            return Err(PublishPackageVersionErrorModeled::ValidationException(
+                ValidationException {
+                    message: crate::state::PUBLISH_BLOCKED_BY_PACKAGE_GROUP_MESSAGE.to_string(),
+                    reason: Some(VALIDATION_REASON_FIELD_FAILED.to_string()),
+                },
+            )
+            .into());
+        }
         let Some(repository) = domain.repositories.get_mut(&input.repository) else {
             return Err(not_found(
                 crate::state::repository_not_found_message(
@@ -502,9 +534,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PublishPackageVer
                     // is already part of the version.
                     Some(_) => {
                         return Err(conflict(
-                            format!(
-                                "Asset {} already exists in {} version {} with different content.",
-                                input.asset_name, input.package, input.package_version
+                            asset_already_exists_message(
+                                &input.format,
+                                &input.asset_name,
+                                &version_identity,
                             ),
                             &input.asset_name,
                             "asset",
@@ -635,6 +668,18 @@ const VALIDATION_REASON_FIELD_FAILED: &str = crate::state::VALIDATION_REASON_FIE
 /// sentence names neither the package nor the repository.
 const PUBLISH_BLOCKED_BY_ORIGIN_MESSAGE: &str =
     "This package is configured to block new versions from being published.";
+
+/// The `ConflictException` message for a publish of an asset NAME an unfinished version
+/// already holds, carrying other bytes.
+///
+/// The asset is named in quotes, and the version holding it is named by its FORMAT and the
+/// whole `<namespace>/<package>/<version>` coordinate it is addressed by
+/// ([`crate::state::package_version_resource_id`]) — a bare package name identifies no
+/// version, and a publisher that retries uploads branches on exactly this sentence to decide
+/// whether to re-publish under another asset name.
+fn asset_already_exists_message(format: &str, asset: &str, coordinate: &str) -> String {
+    format!("Asset '{asset}' already exists for {format} package '{coordinate}'")
+}
 
 /// The `ConflictException` message for a publish into a package version the repository
 /// already holds in a status that is not `Unfinished`.

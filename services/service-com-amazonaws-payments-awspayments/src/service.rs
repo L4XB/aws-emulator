@@ -39,11 +39,24 @@
 //! table, and the default error renderers — lives in the generated `ServiceDefinition`
 //! and is reached, not edited, through the one `definition` method below. You
 //! do not write it; editing the entry would let this file drift from the model.
+//!
+//! What this file adds through `override_operation` is this service's FRONT GATE
+//! ([`gate`]), which takes the two decisions AWS takes before an operation runs: whether
+//! the caller's IAM policies allow the actions it asks for ([`authorization`]), and then
+//! whether the request's own members satisfy the model ([`validation`]) — stated as the
+//! modelled `ValidationException`, whose `reason` and `fieldList` the framework's own
+//! refusal wording cannot carry.
 
 use smithy_server_runtime::{
     http, ErasedOperation, Refusal, Refused, Service,
 };
 use std::sync::Arc;
+
+pub mod authorization;
+pub mod gate;
+pub mod validation;
+
+use gate::Gated;
 
 /// The `com-amazonaws-payments-awspayments` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
@@ -52,6 +65,12 @@ use std::sync::Arc;
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
+    /// Each modelled operation behind this service's own front gate
+    /// ([`gate::Gated`]: IAM's decision, then the modelled refusal of the request's own
+    /// members). Built once here and never per request: each entry carries the operation's
+    /// NAME, two readings of a request and a handle on the one shared engine, so it is a name
+    /// for that operation rather than a second instance of it.
+    gates: Vec<Gated<Eng>>,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -67,9 +86,32 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     pub fn new(engine: Arc<Eng>) -> Self {
         crate::state::install_service_state(&*engine);
         Self {
+            gates: gates(&engine),
             entry: crate::ServiceDefinition::new(engine),
         }
     }
+}
+
+/// Every operation of this service behind the front gate, keyed by its routing key.
+///
+/// `GetPaymentInstrument` is the one operation whose documentation scopes its permission to a
+/// resource ("you can scope this permission to the instrument's ARN"), so it is judged against
+/// the instrument the request names; every other operation addresses no resource of its own.
+fn gates<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> Vec<Gated<Eng>> {
+    type Balance<Eng> = crate::ops::get_account_balance::GetAccountBalance<Eng>;
+    type Records<Eng> = crate::ops::list_financial_records::ListFinancialRecords<Eng>;
+    type Record<Eng> = crate::ops::get_financial_record::GetFinancialRecord<Eng>;
+    type Batch<Eng> = crate::ops::batch_get_financial_record::BatchGetFinancialRecord<Eng>;
+    type Instrument<Eng> = crate::ops::get_payment_instrument::GetPaymentInstrument<Eng>;
+    type Instruments<Eng> = crate::ops::list_payment_instruments::ListPaymentInstruments<Eng>;
+    vec![
+        Gated::gating::<Balance<Eng>>(Arc::clone(engine)),
+        Gated::gating::<Records<Eng>>(Arc::clone(engine)),
+        Gated::gating::<Record<Eng>>(Arc::clone(engine)),
+        Gated::gating::<Batch<Eng>>(Arc::clone(engine)),
+        Gated::addressing::<Instrument<Eng>>(Arc::clone(engine), gate::addressed_instrument),
+        Gated::gating::<Instruments<Eng>>(Arc::clone(engine)),
+    ]
 }
 
 impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
@@ -94,12 +136,19 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
-        // Return `Some(op)` to serve a request the model's routing key cannot name
-        // correctly; `None` (the default) lets the generated routing table resolve
-        // it. `req` is the whole request, so a decision that depends on the body —
-        // the `Action` form field on a query protocol, say — is reachable here.
-        let _ = req;
-        None
+        // NOT a re-route: the key is the one the generated table's own protocol resolves,
+        // and the operation it names is the one served — wrapped in [`gate::Gated`] so IAM's
+        // decision about the action is taken BEFORE the request's input is read, as AWS takes
+        // it, and so a request whose members break a modelled constraint is refused with this
+        // service's own `ValidationException` (its `reason` and `fieldList` included) rather
+        // than with the framework's bare code and message. A request the key cannot be read
+        // from, or one naming a key this service does not bind, resolves to `None` exactly as
+        // before, so the generated table and the router's routing-error path are untouched.
+        let key = self.entry.protocol().routing_key(req).ok()?;
+        self.gates
+            .iter()
+            .find(|gated| gated.operation() == key)
+            .map(|gated| gated as &dyn ErasedOperation)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {

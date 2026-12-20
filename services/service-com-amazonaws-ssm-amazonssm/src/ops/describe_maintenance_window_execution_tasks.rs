@@ -181,12 +181,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         let filters = input.filters.as_deref().unwrap_or_default();
-        for filter in filters {
+        for (key, _) in crate::state::maintenance_windows::stated_filters(filters) {
             // A key outside the documented set names no property of a task execution, so the
             // filter cannot be served at all: the key is validated — and the request refused,
             // naming it — before anything is asked about the run. This operation models no
-            // filter error, so it is a 400 `ValidationException`.
-            let key = filter.key.as_deref().unwrap_or_default();
+            // filter error, so it is a 400 `ValidationException`. A filter that states NO key
+            // narrows nothing and is no such key
+            // ([`crate::state::maintenance_windows::stated_filter`]).
             if !is_execution_status_filter_key(key) {
                 return Err(crate::scaffolded::Scaffolded::validation(format!(
                     "Filter key '{key}' isn't one of the keys this operation narrows \
@@ -236,12 +237,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .maintenance_window_execution_tasks_of(&region, &input.window_execution_id)
             .into_iter()
             .filter(|task| {
-                filters.iter().all(|filter| {
-                    task.matches_filter(
-                        filter.key.as_deref().unwrap_or_default(),
-                        filter.values.as_deref().unwrap_or_default(),
-                    )
-                })
+                crate::state::maintenance_windows::stated_filters(filters)
+                    .all(|(key, values)| task.matches_filter(key, values))
             })
             .collect();
         let start = match resume_from.as_deref() {

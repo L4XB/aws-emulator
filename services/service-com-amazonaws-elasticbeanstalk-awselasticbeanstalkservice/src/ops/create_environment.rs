@@ -327,10 +327,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // (`crate::state::environment_capacity`). It calls other services, so it
         // happens with this service's store given back.
         self.provision_capacity(ctx, &launched.environment_id).await;
-        // The socket THIS environment's own address is answered on, opened now
-        // that the launch has minted the id it serves: what the environment
-        // publishes as its `EndpointURL` is the `host:port` it is reached at, so
-        // the address is answerable from the moment this call returns
+        // The socket THIS environment's own traffic is answered on, opened now
+        // that the launch has minted the id it serves: a client holding only this
+        // emulator's authority reaches the environment there, and so does one that
+        // resolved the host it publishes as its `EndpointURL`
         // ([`crate::state::open_environment_address`]).
         crate::state::open_environment_address(
             &*self.engine,

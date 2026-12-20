@@ -147,10 +147,12 @@ async fn a_register_applies_the_member_that_asks_for_something() {
 }
 
 /// A deregister applies the member that ASKS for something, whichever members the request
-/// names — and the keys it reports are the ones it took out.
+/// names — and is left holding what that member did not take out. A key the Region has not
+/// registered is refused rather than applied, which
+/// `instance_event_notification_attributes` covers.
 #[tokio::test]
 async fn a_deregister_applies_the_member_that_asks_for_something() {
-    let cases: [DeregisterRow; 6] = [
+    let cases: [DeregisterRow; 5] = [
         (
             "the one key that was registered",
             keys(&["Name"]),
@@ -162,12 +164,6 @@ async fn a_deregister_applies_the_member_that_asks_for_something() {
             keys(&["Name", "Stage", "Tier"]),
             keys(&["Stage"]),
             sorted(&["Name", "Tier"]),
-        ),
-        (
-            "a key nothing registered",
-            keys(&["Name"]),
-            keys(&["Absent"]),
-            sorted(&["Name"]),
         ),
         (
             "every tag key, asked for with the flag's documented value",

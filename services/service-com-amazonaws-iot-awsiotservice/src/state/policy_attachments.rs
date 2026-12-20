@@ -630,6 +630,23 @@ pub fn decode_page_marker(marker: &str, scope: &str) -> Option<String> {
     (marker_scope == scope).then(|| resume_after.to_string())
 }
 
+/// The sentence a paginated listing of this service refuses a `marker` it did not issue
+/// with: the family's own fixed text, whose only variable part is the operation the
+/// request addressed, named as this service names it on the wire — the operation name
+/// with a lower-case initial, the form AWS IoT uses in this message.
+///
+/// The refusal itself is the modelled `InvalidRequestException` ("The request is not
+/// valid", HTTP 400): a marker is caller-supplied, and one that names no position of the
+/// listing being read is a bad request rather than an empty page.
+pub fn invalid_page_marker_message(operation: &str) -> String {
+    let mut wire_name = operation.to_string();
+    if let Some(initial) = wire_name.get(..1) {
+        let lowered = initial.to_lowercase();
+        wire_name.replace_range(..1, &lowered);
+    }
+    format!("Invalid/Malformed marker passed for {wire_name}")
+}
+
 /// One page of `rows` — the rows that come after `resume_after` in the listing's order,
 /// at most `page_size` of them — and the marker that resumes after it, which is present
 /// only when the listing is truncated.

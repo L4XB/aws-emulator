@@ -31,8 +31,8 @@
 //! thresholds ask for (the fewest either admits, the most, and neither member named at all).
 //!
 //! The SPACING each row's checks come at is the crate's own reading of that cadence
-//! (`state::health_check_interval`, which holds a configured cadence inside the member's range
-//! and inside the span this emulator keeps a verdict observable in) and the instant the first
+//! (`state::health_check_interval`, which holds a configured cadence inside the member's own
+//! documented range) and the instant the first
 //! check is owed at is `state::first_check_due_at`, so no row restates arithmetic the handler
 //! owns. What each row measures is the SCHEDULE the handlers stored for the registration they
 //! made, read back out of the one store the handlers write, beside what a client reads over the
@@ -85,6 +85,13 @@ struct Row {
     /// an answer past the next check's own instant, so a cadence shorter than the group's
     /// documented default timeout names its own.
     timeout: Option<&'static str>,
+    /// Whether this row WAITS for the finding its checks make. A cadence puts the first check
+    /// one of its own spans into the checking, so the longest the member admits is further out
+    /// than any one test may wait: such a row is asserted on the SCHEDULE the handlers stored
+    /// for it, and that checks really run at a stored schedule is asserted by the rows whose
+    /// cadence fits inside this suite's deadline and, for every cadence, on stored instants by
+    /// this crate's own `state::target_health` tests.
+    awaits_the_verdict: bool,
 }
 
 /// The rows: every cadence end the member admits, crossed with the runs the thresholds ask for.
@@ -96,6 +103,7 @@ const ROWS: [Row; 4] = [
         interval: "5",
         thresholds: Some(("2", "2")),
         timeout: Some("2"),
+        awaits_the_verdict: true,
     },
     Row {
         case: "a ten-second cadence, taking the documented default thresholds",
@@ -103,6 +111,7 @@ const ROWS: [Row; 4] = [
         interval: "10",
         thresholds: None,
         timeout: None,
+        awaits_the_verdict: true,
     },
     Row {
         case: "a cadence inside the range, at the most consecutive checks the thresholds admit",
@@ -110,6 +119,7 @@ const ROWS: [Row; 4] = [
         interval: "30",
         thresholds: Some(("10", "10")),
         timeout: None,
+        awaits_the_verdict: true,
     },
     Row {
         case: "the longest cadence the member admits",
@@ -117,6 +127,7 @@ const ROWS: [Row; 4] = [
         interval: "300",
         thresholds: Some(("2", "2")),
         timeout: None,
+        awaits_the_verdict: false,
     },
 ];
 
@@ -308,9 +319,13 @@ async fn the_first_check_of_a_registration_comes_one_spacing_into_its_checking()
         groups.push((row, group));
     }
 
-    // The checks DO run on that schedule: every row reaches the finding its own checks make,
-    // having been reported `initial` on the way there and nothing else.
+    // The checks DO run on that schedule: every row whose cadence puts its first check inside
+    // this suite's deadline reaches the finding its own checks make, having been reported
+    // `initial` on the way there and nothing else.
     for (row, group) in &groups {
+        if !row.awaits_the_verdict {
+            continue;
+        }
         let seen = reaching(&router, row.case, group, HEALTHY).await;
         assert!(
             seen.iter()

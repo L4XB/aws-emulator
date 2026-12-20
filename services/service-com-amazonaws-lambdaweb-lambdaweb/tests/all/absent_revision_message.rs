@@ -363,12 +363,13 @@ async fn the_absent_revision_sentence_does_not_drift_between_the_paths() {
     }
 }
 
-/// RULE: the FUNCTION-absent sentence is the one that echoes the identifier the request
-/// addressed the function by, verbatim — a function the store does not hold has no
-/// stored name to report. The revision sentence resolving its function therefore does
-/// not generalise to it, which is the asymmetry this row pins.
+/// RULE: the FUNCTION-absent sentence names the function by its ARN, whichever form the
+/// request addressed it in — a function the store does not hold has no stored name to
+/// report, so the sentence states the ARN the identifier denotes. The revision sentence,
+/// which resolves its function and names the stored name, therefore does not generalise
+/// to it: that asymmetry is what this row pins.
 #[tokio::test]
-async fn an_absent_function_is_still_reported_by_the_identifier_the_request_used() {
+async fn an_absent_function_is_still_reported_by_its_arn() {
     let emulator = Emulator::new();
     let absent = "no-such-function";
     for function_id in [absent.to_string(), expected_arn(REGION, absent)] {
@@ -380,7 +381,7 @@ async fn an_absent_function_is_still_reported_by_the_identifier_the_request_used
             "case {function_id}: expected 404, got {} with {:?}",
             refused.status, refused.body
         );
-        let expected = absent_function_message(&function_id);
+        let expected = absent_function_message(REGION, &function_id);
         assert_eq!(
             refused.string("message"),
             Some(expected.clone()),

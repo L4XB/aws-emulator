@@ -28,7 +28,10 @@
 //! names, for the condition keys DynamoDB defines over an item's attributes: a key tested
 //! against a value it cannot hold, or on an action whose request never carries it, binds
 //! nothing, and an attribute restriction that does not bound what the call hands back
-//! still hands back the whole item. What these checks deliberately do NOT cover, so that
+//! still hands back the whole item. [`condition_types`] reads each condition value against
+//! the data type its OPERATOR requires — a date, a number or a boolean — since a value that
+//! type cannot read is compared to nothing, so the clause binds nothing its author meant.
+//! What these checks deliberately do NOT cover, so that
 //! silence here is not read as a pass:
 //!
 //! * the catalogs of NAMES. No check validates an action, a condition operator or a
@@ -143,6 +146,11 @@ use super::types::*;
 /// directory — hence the path here, which keeps the checks in `validate_policy/`.
 #[path = "validate_policy/dynamodb_conditions.rs"]
 mod dynamodb_conditions;
+
+/// The checks over the data type a condition operator requires of its values, declared with
+/// an explicit path for the same reason as [`dynamodb_conditions`].
+#[path = "validate_policy/condition_types.rs"]
+mod condition_types;
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -1509,7 +1517,11 @@ impl Linter<'_> {
                     vec![doc.location(operator_path.clone(), operator.range())],
                 );
             }
-            if !matches!(&operator.value, JsonValue::Object(_)) {
+            if let JsonValue::Object(keys) = &operator.value {
+                // The operator's own data type decides what its values may be; see
+                // [`condition_types`].
+                self.lint_condition_value_types(operator_name, keys, &operator_path);
+            } else {
                 self.flag(
                     FINDING_TYPE_ERROR,
                     DATA_TYPE_MISMATCH,

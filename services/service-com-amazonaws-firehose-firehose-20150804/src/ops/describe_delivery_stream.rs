@@ -501,6 +501,30 @@ fn logging(options: &Option<CloudWatchLoggingOptions>) -> Option<CloudWatchLoggi
     Some(reported)
 }
 
+/// The record format conversion an extended Amazon S3 destination description reports: the
+/// configuration it was created with, carrying the `Enabled` state Firehose acts on.
+///
+/// "Defaults to `true`. Set it to `false` if you want to disable format conversion while
+/// preserving the configuration details" (`DataFormatConversionConfiguration$Enabled`), so a
+/// configuration that left the member out IS converting — and the description reports that
+/// state explicitly, the same way this path materialises a destination's other effective
+/// values, so a client reading the configuration back can tell whether conversion is on
+/// instead of having to read an absent member as a default it has to know. The state
+/// reported is the one the delivery path acts on
+/// ([`crate::state::destination_defaults::conversion_enabled`]). A destination that
+/// configured no conversion at all has none to report and keeps the member unset.
+fn data_format_conversion(
+    config: Option<&DataFormatConversionConfiguration>,
+) -> Option<DataFormatConversionConfiguration> {
+    let config = config?;
+    Some(DataFormatConversionConfiguration {
+        enabled: Some(crate::state::destination_defaults::conversion_enabled(
+            config,
+        )),
+        ..config.clone()
+    })
+}
+
 /// The dynamic partitioning an extended Amazon S3 destination description reports: the
 /// configuration it was created with, carrying the retry window Firehose applies.
 ///
@@ -592,9 +616,9 @@ fn destination_description(destination: &crate::state::Destination) -> Destinati
                     .s3_backup_configuration
                     .as_ref()
                     .map(s3_description),
-                data_format_conversion_configuration: config
-                    .data_format_conversion_configuration
-                    .clone(),
+                data_format_conversion_configuration: data_format_conversion(
+                    config.data_format_conversion_configuration.as_ref(),
+                ),
                 dynamic_partitioning_configuration: dynamic_partitioning(
                     config.dynamic_partitioning_configuration.as_ref(),
                 ),

@@ -196,6 +196,19 @@ pub fn read_table_file<Eng: Send + Sync + 'static>(
 ) -> Option<ReadTableFile> {
     let addressed = addressed_table(engine, bucket)?;
     let tables = tables_store::service_state(engine)?;
+    // What the CLOCK already owed the table's CHANNEL is materialised before the
+    // read: the rows a `PutRows` write buffered reached the table at the instant
+    // their commit fell due, whether or not anybody asked, and the manifests that
+    // commit wrote are among the files this read answers for. The table's own
+    // Region is the one its AWS KMS key is resolved in, since the ARN carries it,
+    // so the answer does not depend on which endpoint asked; the stores it needs
+    // are taken one at a time, so it is asked with none held.
+    tables_store::settle_due_channel_commit(
+        engine,
+        tables_store::arn_region(&addressed.table_arn).unwrap_or_default(),
+        &addressed.table_arn,
+        SystemTime::now(),
+    );
     let file = {
         let store = tables.lock();
         let table = store.table_by_warehouse_location(&addressed.warehouse_location)?;

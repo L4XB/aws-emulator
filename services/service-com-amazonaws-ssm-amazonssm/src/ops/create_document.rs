@@ -271,6 +271,49 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )));
         }
 
+        // The two members decide the body TOGETHER: the format says how the content is read
+        // and the type says what the content read out of it has to declare, so a pairing that
+        // cannot hold is refused before anything parses the content and no document is minted
+        // for it ([`crate::state::document_format_rejection`]) — as the pairing's own fault:
+        // the request's members for one that cannot hold together, the content for one whose
+        // body could never be the document the type names.
+        match crate::state::document_format_rejection(&document_type, &document_format) {
+            None => {}
+            Some(crate::state::FormatRejection::Format(why)) => {
+                return Err(crate::scaffolded::Scaffolded::validation(why))
+            }
+            Some(crate::state::FormatRejection::Content(why)) => {
+                return Err(CreateDocumentErrorModeled::InvalidDocumentContent(
+                    InvalidDocumentContent { message: Some(why) },
+                )
+                .into())
+            }
+        }
+
+        // A document TYPE is what decides how the body is read, and the documented default is
+        // the legacy generation's: a body in a later schema is written in a schema several
+        // types share, so a create that declares such a body and states no `DocumentType`
+        // names no document Systems Manager could register
+        // ([`crate::state::document_type_required_for_schema`]). The refusal is the schema
+        // one, because it is the SCHEMA the body declares that makes the member mandatory —
+        // and it is decided before the content is held to any TYPE's schema versions, since
+        // the request named no type to hold it to.
+        if input.document_type.is_none() {
+            if let Some(declared) =
+                crate::state::declared_schema_version(&input.content, &document_format)
+                    .filter(|declared| {
+                        crate::state::document_type_required_for_schema(declared)
+                    })
+            {
+                return Err(CreateDocumentErrorModeled::InvalidDocumentSchemaVersion(
+                    InvalidDocumentSchemaVersion {
+                        message: Some(crate::state::document_type_required_message(&declared)),
+                    },
+                )
+                .into());
+            }
+        }
+
         let parsed = crate::state::parse_supplied_document_content(
             &input.content,
             &document_format,
@@ -350,6 +393,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if crate::state::requirement_names_a_version_name(input.requires.as_deref()) {
             return Err(crate::scaffolded::Scaffolded::validation(
                 crate::state::version_name_under_requires_unsupported(&document_type),
+            ));
+        }
+
+        // The one document type whose content is validated against ANOTHER document cannot be
+        // created without naming it: there would be nothing to validate the configuration
+        // against ([`crate::state::requires_a_required_document`]).
+        if crate::state::requires_a_required_document(&document_type)
+            && input.requires.as_deref().unwrap_or_default().is_empty()
+        {
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::state::requires_document_required_message(&document_type),
             ));
         }
 

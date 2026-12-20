@@ -8,13 +8,12 @@
 //!
 //! The rules under test:
 //!
-//! * a request whose RESULTANT tag set would leave one resource holding more user tags
-//!   than `TagrisTagsMap` admits is refused by the layer that OWNS the tag map, under its
-//!   own code and in its one fixed sentence naming that maximum — the same code and the
-//!   same words on the tagging endpoint's own write, on every operation of Batch's control
-//!   plane that carries the map beside the resource it creates, and whether the request
-//!   alone carries too many tags or the merge into the tags the resource already holds
-//!   takes it past the ceiling;
+//! * a request whose tag map would take one resource past what `TagrisTagsMap` admits is
+//!   refused by the LAYER it was made to, in that layer's own error and its own words — the
+//!   tagging endpoint's own code over the one sentence it words the RESULTANT set rule in, on
+//!   its write and on the merge into tags a resource already holds alike, and the
+//!   `ClientException` an operation of Batch's control plane declares over the count sentence
+//!   its own frontend words, inside that frontend's envelope;
 //! * a delete of a resource whose state still accepts work states the rule — the KIND of
 //!   resource that cannot be deleted while enabled, and the state to set it to first —
 //!   and carries nothing from the request;
@@ -56,6 +55,11 @@ const TAGGING_BAD_REQUEST: &str = "BadRequestException";
 pub(crate) const TAG_SET_LIMIT_DETAIL: &str =
     "The resultant tag set must not have more than 50 user tags.";
 
+/// The detail Batch's OWN frontend refuses a request carrying more than that many tags with:
+/// that layer counts the entries the REQUEST sent, so it states the count rule rather than the
+/// resultant set's. Written out as a client reads it, inside the frontend envelope.
+pub(crate) const TAG_COUNT_DETAIL: &str = "Number of tags exceeds 50.";
+
 /// `count` distinct tags, as the `tags` member of a request.
 fn many_tags(count: usize) -> Value {
     tags_body(
@@ -69,7 +73,8 @@ fn many_tags(count: usize) -> Value {
 /// branching on the failure reads ahead of the document.
 const ERROR_TYPE_HEADER: &str = "x-amzn-errortype";
 
-/// Assert `body` is the tagging layer's refusal of a resultant tag set past the ceiling.
+/// Assert `body` is the refusal of a tag map past the ceiling that the TAGGING endpoint
+/// answers: its own code, over the one sentence it words the RESULTANT set rule in.
 fn assert_tag_set_refusal(case: &str, status: u16, body: &Value) {
     assert_eq!(
         status, 400,
@@ -88,25 +93,25 @@ fn assert_tag_set_refusal(case: &str, status: u16, body: &Value) {
     );
 }
 
-/// [`assert_tag_set_refusal`] plus the error SHAPE the response reports in its header: a
-/// client that branches on the header, not on the document, has to read the same
-/// classification — the tag layer's, never the `ClientException` an operation of Batch's own
-/// plane declares.
+/// The refusal an operation of Batch's OWN plane answers an oversized tag map with — the
+/// `ClientException` its model declares, over the count sentence its own frontend words, inside
+/// that frontend's envelope — plus the error SHAPE the response reports in its header: a client
+/// that branches on the header, not on the document, has to read the same classification.
 fn assert_tag_set_refusal_reported(
     case: &str,
     status: u16,
     headers: &http::HeaderMap,
     body: &Value,
 ) {
-    assert_tag_set_refusal(case, status, body);
+    assert_enveloped_refusal(case, status, body, TAG_COUNT_DETAIL);
     let reported = headers
         .get(ERROR_TYPE_HEADER)
         .and_then(|value| value.to_str().ok())
         .unwrap_or("<none>");
     let shape = reported.rsplit(['#', '/']).next().unwrap_or(reported);
     assert_eq!(
-        shape, TAGGING_BAD_REQUEST,
-        "case {case:?}: expected {ERROR_TYPE_HEADER} to report {TAGGING_BAD_REQUEST}, got \
+        shape, CLIENT_EXCEPTION,
+        "case {case:?}: expected {ERROR_TYPE_HEADER} to report {CLIENT_EXCEPTION}, got \
          {reported:?}"
     );
 }
@@ -130,10 +135,12 @@ fn assert_enveloped_refusal(case: &str, status: u16, body: &Value, detail: &str)
     );
 }
 
-/// RULE: a request whose resultant tag set would exceed the maximum `TagrisTagsMap`
-/// declares is refused by the layer that owns the tag map, under that layer's own code and
-/// in its one fixed sentence naming that maximum — bare, with nothing of the request in it —
-/// whichever operation carried the map.
+/// RULE: a request whose tag map would take one resource past the maximum `TagrisTagsMap`
+/// declares is refused by the LAYER it was made to, in that layer's own error and its own
+/// words: the tagging endpoint under its own code, in the one fixed sentence it words the
+/// RESULTANT set rule in — bare, with nothing of the request in it — and an operation of
+/// Batch's own plane under the `ClientException` its model declares, stating the count rule its
+/// own frontend words inside that frontend's envelope.
 ///
 /// The rows differ along what the rule generalises over: WHICH operation carries the map —
 /// the tagging endpoint's own write and four operations of Batch's control plane — how far
@@ -144,13 +151,19 @@ async fn a_resultant_tag_set_past_the_ceiling_is_refused_with_the_one_tag_set_se
     let batch = Batch::new();
     let environment = compute_environment(&batch, "tag-ceiling-env").await;
 
-    // The sentence names the maximum the model declares, so the crate's bound and the
-    // literal asserted here cannot drift apart.
+    // Each sentence names the maximum the model declares, so the crate's bound and the
+    // literals asserted here cannot drift apart.
     assert_eq!(
         state::tag_set_limit_message(),
         TAG_SET_LIMIT_DETAIL,
-        "case the sentence the handlers emit: expected {TAG_SET_LIMIT_DETAIL:?}, got {:?}",
+        "case the sentence the tag layer emits: expected {TAG_SET_LIMIT_DETAIL:?}, got {:?}",
         state::tag_set_limit_message()
+    );
+    assert_eq!(
+        state::tag_count_message(),
+        TAG_COUNT_DETAIL,
+        "case the sentence Batch's own frontend emits: expected {TAG_COUNT_DETAIL:?}, got {:?}",
+        state::tag_count_message()
     );
 
     let over = limits::MAX_TAGS_PER_RESOURCE + 1;

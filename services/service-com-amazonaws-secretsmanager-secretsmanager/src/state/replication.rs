@@ -256,12 +256,15 @@ impl Secret {
     ) -> Secret {
         Secret {
             arn: replica_arn_of(&self.arn, region),
-            // The key the replica is encrypted with is the replica's own; a
-            // replica left on the Amazon Web Services managed key names no key,
-            // exactly as a secret created without one does.
-            kms_key_id: Some(kms_key_id)
-                .filter(|key| !names_default_kms_key(key))
-                .map(str::to_string),
+            // The key the replica is encrypted with is the replica's own: "the
+            // ARN, key ID, or alias of the KMS key to encrypt the secret. If you
+            // don't include this field, Secrets Manager uses
+            // `aws/secretsmanager`." (`ReplicaRegionType$KmsKeyId`, this
+            // service's Smithy model.) A replica names a key either way — the
+            // Region it was created in named one, or the managed key stood in for
+            // it — so it reports that key, in the form its replication status
+            // reports it ([`DEFAULT_KMS_KEY_ALIAS`] for the managed one).
+            kms_key_id: Some(kms_key_id.to_string()),
             last_accessed_date: held.and_then(|held| held.last_accessed_date),
             replica_of: Some(self.region.clone()),
             ..Secret::new(

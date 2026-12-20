@@ -15,11 +15,14 @@
 //! statement's execution with the values written out as its arguments, which is where a
 //! refusal about one of them reports its line and column from.
 //!
-//! What is judged here is one question, the one Athena's analysis is certain of: a bound value
-//! is a value expression, so a value that is a LOGICAL expression over a term of another type
-//! is ill-typed wherever it is placed ([`expression_types::logical_term`] — the same judgement
-//! the planned statement's own terms are held to). A value this cannot place is left alone: it
-//! binds as the value it is, and the engine answers over it.
+//! What is judged here is two questions. The first is HOW MANY values were bound: the
+//! statement that runs takes exactly as many values as it wrote placeholders, and a submission
+//! that binds another number is refused for that count before any value is read
+//! ([`parameter_count_failure`]). The second is the one Athena's analysis is certain of about
+//! one value: a bound value is a value expression, so a value that is a LOGICAL expression over
+//! a term of another type is ill-typed wherever it is placed ([`expression_types::logical_term`]
+//! — the same judgement the planned statement's own terms are held to). A value this cannot
+//! place is left alone: it binds as the value it is, and the engine answers over it.
 
 use ::sqlparser::ast::{Expr, Statement as SqlStatement};
 
@@ -38,15 +41,25 @@ const ARGUMENT_SEPARATOR: &str = ", ";
 /// when every one of them is a value its placeholder can take.
 ///
 /// `submitted` is the query string the request carried, `parsed` its parse, `execute` what an
-/// `EXECUTE` submission names (`None` for a submission that is not one) and `parameters` the
-/// values bound in order.
+/// `EXECUTE` submission names (`None` for a submission that is not one), `parameters` the
+/// values bound in order and `running` the statement those values bind INTO — the prepared
+/// statement an `EXECUTE` names, or the submitted statement itself — and `None` where no
+/// statement binds them at all: a submission that MANAGES a prepared statement rather than
+/// running one, and an `EXECUTE` whose statement this submission did not resolve.
 #[must_use]
 pub fn analysis_failure(
     submitted: &str,
     parsed: Option<&[SqlStatement]>,
     execute: Option<&Execution>,
     parameters: &[String],
+    running: Option<&str>,
 ) -> Option<Failure> {
+    // HOW MANY values are bound is judged before any one of them is read: the statement that
+    // runs takes exactly as many values as it wrote placeholders, and a submission binding
+    // another number is refused for that count rather than for whatever its first value is.
+    if let Some(failure) = parameter_count_failure(submitted, parameters, running) {
+        return Some(failure);
+    }
     // Arguments the submission WROTE are part of the statement it submitted, so they are
     // analysed in that parse and located by it — the parser recorded where the submission
     // wrote each one.
@@ -68,6 +81,46 @@ pub fn analysis_failure(
         None => placeholder_position(submitted, index, &found)?,
     };
     Some(refusal(&found, at))
+}
+
+/// The failure a submission binding a number of values that is not the number of placeholders
+/// `running` wrote carries, and `None` where the two counts agree or no statement binds them.
+///
+/// The counts are that statement's own placeholders and the values the submission bound, and
+/// the refusal is located where the SUBMITTED statement begins ([`statement_start`]): what the
+/// analysis refused is the statement as a whole, not one value's place in it. ONE rule over
+/// both ways a submission binds values — the `ExecutionParameters` of a parameterized
+/// statement and the `USING` arguments of an `EXECUTE` — because what each of them binds to is
+/// the placeholders of the statement that runs.
+fn parameter_count_failure(
+    submitted: &str,
+    parameters: &[String],
+    running: Option<&str>,
+) -> Option<Failure> {
+    let expected = placeholder_count(running?);
+    let found = parameters.len();
+    (expected != found)
+        .then(|| Failure::parameter_count_mismatch(statement_start(submitted), expected, found))
+}
+
+/// How many placeholders `statement` wrote: the positions a bound value binds at, counted off
+/// the same token reading every locator here is taken from
+/// ([`super::grammar::significant_tokens`]) rather than by scanning the text for a character.
+fn placeholder_count(statement: &str) -> usize {
+    use ::sqlparser::tokenizer::Token;
+
+    super::grammar::significant_tokens(statement)
+        .iter()
+        .filter(|token| matches!(token.token, Token::Placeholder(..)))
+        .count()
+}
+
+/// Where the submitted statement BEGINS: the place of its first significant token, and the
+/// start of the text for a submission that has none at all.
+fn statement_start(submitted: &str) -> Position {
+    super::grammar::significant_tokens(submitted)
+        .first()
+        .map_or(Position::START, super::grammar::position_of)
 }
 
 /// The FIRST bound value whose own expression Athena's analysis refuses, with its index.
@@ -159,7 +212,23 @@ mod tests {
     }
 
     /// The failure a submission's bound values carry, as a caller reads it.
+    ///
+    /// The statement the values bind INTO is the submitted one for a submission that carries
+    /// its own statement, and unstated for an `EXECUTE`, whose prepared statement is held in a
+    /// workgroup this unit knows nothing about — so the rows below are about the TYPING rule
+    /// alone, and the count rule has a test of its own
+    /// ([`a_count_that_is_not_the_placeholder_count_fails_the_analysis`]).
     fn failure(submitted: &str, parameters: &[&str]) -> Option<String> {
+        let running = execution(submitted).is_none().then_some(submitted);
+        failure_binding(submitted, parameters, running)
+    }
+
+    /// The failure a submission's bound values carry, for values binding into `running`.
+    fn failure_binding(
+        submitted: &str,
+        parameters: &[&str],
+        running: Option<&str>,
+    ) -> Option<String> {
         let parsed = parse_statements(submitted);
         let execute = execution(submitted);
         let parameters: Vec<String> = parameters.iter().map(|value| (*value).to_string()).collect();
@@ -168,8 +237,118 @@ mod tests {
             parsed.as_deref(),
             execute.as_ref(),
             &parameters,
+            running,
         )
         .map(|failure| failure.message)
+    }
+
+    /// One row of the count table: the case, the submitted text, the statement the values bind
+    /// into, the values bound, and the message the analysis reports for them.
+    type CountCase = (
+        &'static str,
+        &'static str,
+        Option<&'static str>,
+        Vec<&'static str>,
+        Option<&'static str>,
+    );
+
+    /// RULE: a submission binds exactly as many values as the statement it runs wrote
+    /// placeholders, and one binding another number fails the analysis — located where the
+    /// submitted statement begins, naming the count the statement expects and the count the
+    /// submission carried.
+    ///
+    /// The rows span what the rule generalises over: how the values arrive (as
+    /// `ExecutionParameters` of a parameterized statement, as the `USING` arguments of an
+    /// `EXECUTE` naming a prepared statement), which side the count is short on, how far the
+    /// counts are apart, where in the submitted text the statement begins, and the counts that
+    /// agree — including a statement with no placeholders and a submission with no values.
+    #[test]
+    fn a_count_that_is_not_the_placeholder_count_fails_the_analysis() {
+        // (case, the submitted text, the statement the values bind into, the values bound,
+        // the message the analysis reports)
+        let cases: Vec<CountCase> = vec![
+            (
+                "fewer values than the submitted statement's placeholders",
+                "SELECT ? AS a, ? AS b",
+                Some("SELECT ? AS a, ? AS b"),
+                vec!["1"],
+                Some(
+                    "INVALID_PARAMETER_USAGE: line 1:1: Incorrect number of parameters: \
+                     expected 2 but found 1",
+                ),
+            ),
+            (
+                "no values at all for a statement that wrote one placeholder",
+                "SELECT ? AS a",
+                Some("SELECT ? AS a"),
+                Vec::new(),
+                Some(
+                    "INVALID_PARAMETER_USAGE: line 1:1: Incorrect number of parameters: \
+                     expected 1 but found 0",
+                ),
+            ),
+            (
+                "more values than placeholders",
+                "SELECT ? AS a",
+                Some("SELECT ? AS a"),
+                vec!["1", "2", "3"],
+                Some(
+                    "INVALID_PARAMETER_USAGE: line 1:1: Incorrect number of parameters: \
+                     expected 1 but found 3",
+                ),
+            ),
+            (
+                "an EXECUTE whose prepared statement wrote more placeholders than the \
+                 submission bound values",
+                "EXECUTE stmt USING 1",
+                Some("SELECT ? AS a, ? AS b"),
+                vec!["1"],
+                Some(
+                    "INVALID_PARAMETER_USAGE: line 1:1: Incorrect number of parameters: \
+                     expected 2 but found 1",
+                ),
+            ),
+            (
+                "a submission whose statement begins on a later line",
+                "\n  SELECT ? AS a",
+                Some("\n  SELECT ? AS a"),
+                Vec::new(),
+                Some(
+                    "INVALID_PARAMETER_USAGE: line 2:3: Incorrect number of parameters: \
+                     expected 1 but found 0",
+                ),
+            ),
+            (
+                "as many values as placeholders",
+                "SELECT ? AS a, ? AS b",
+                Some("SELECT ? AS a, ? AS b"),
+                vec!["1", "2"],
+                None,
+            ),
+            (
+                "no placeholders and no values",
+                "SELECT 1",
+                Some("SELECT 1"),
+                Vec::new(),
+                None,
+            ),
+            (
+                "a submission no statement binds the values into",
+                "PREPARE stmt FROM SELECT ? AS a",
+                None,
+                Vec::new(),
+                None,
+            ),
+        ];
+
+        for (case, submitted, running, parameters, expected) in &cases {
+            let actual = failure_binding(submitted, parameters, *running);
+            assert_eq!(
+                actual.as_deref(),
+                *expected,
+                "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+        }
     }
 
     /// RULE: a bound value that is a logical expression over a term of another type fails the

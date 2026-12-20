@@ -161,7 +161,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // takes, and what this update changes is the account's one configuration — but it is
         // the name that configuration is addressed by as an IAM resource of this service
         // (`system-table/<TableName>`), so the call is authorized against that ARN before the
-        // store is touched. See `crate::state::authorization`.
+        // store is touched. See `crate::state::authorization`. It is also the table type this
+        // call is ABOUT, so a miss below names it.
         crate::state::authorization::authorize(
             &*self.engine,
             ctx,
@@ -194,7 +195,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // and `CreateSystemTableConfiguration` is what enables them. Nothing is written
             // for such a request.
             return Err(not_found(
-                crate::state::SYSTEM_TABLE_CONFIGURATION_NOT_FOUND,
+                crate::state::system_table_configuration_not_found(&input.table_name),
             ));
         };
         Ok(UpdateSystemTableConfigurationOutput {

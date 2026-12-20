@@ -169,47 +169,65 @@ impl Caller {
     /// resolved: the decision does not depend on whether that resource exists, so a
     /// refused call tells an unauthorized caller nothing about whether it does.
     ///
-    /// Generic over the operation's own modelled error enum because the refusal is
-    /// none of them: it leaves through the error channel's unmodelled variant, with
-    /// the code and status [`crate::state::authorization`] names.
+    /// The sentence it answers is IAM's own wording for whichever half decided
+    /// ([`not_authorized_by_explicit_deny`], [`Caller::no_grant_message`]).
+    pub fn refusal_message(&self, action: &str, resource: &str) -> Option<String> {
+        if let Some(refusal) = self.explicit_deny_message(action, resource) {
+            return Some(refusal);
+        }
+        (!self.grants(action, resource)).then(|| self.no_grant_message(action, resource))
+    }
+
+    /// That decision in an operation's own error channel.
+    ///
+    /// The decision itself answers a MESSAGE ([`Caller::refusal_message`]), which is why
+    /// only this step is generic in the operation's error type: a body generic in it is
+    /// compiled once per operation of every service that reaches it, and the binary that
+    /// links every service at once pays for each copy.
     pub fn refusal<E>(
         &self,
         action: &str,
         resource: &str,
     ) -> Option<crate::scaffolded::Scaffolded<E>> {
-        if let Some(refusal) = self.explicit_deny(action, resource) {
-            return Some(refusal);
-        }
-        (!self.grants(action, resource)).then(|| self.no_grant(action, resource))
+        self.refusal_message(action, resource)
+            .map(crate::state::authorization::access_denied)
     }
 
     /// Only the EXPLICIT-DENY half of that decision — the half that can be taken
     /// whatever else is in force, which is why it is the one an action a RESOURCE
     /// policy may still grant takes before the resource is resolved
     /// ([`crate::state::authorization::authorize_cluster_policy`] takes the rest).
+    pub fn explicit_deny_message(&self, action: &str, resource: &str) -> Option<String> {
+        self.denies(action, resource)
+            .then(|| not_authorized_by_explicit_deny(&self.principal(), action, resource))
+    }
+
+    /// That half in an operation's own error channel ([`Caller::refusal`] says why only
+    /// this step is generic in the error type).
     pub fn explicit_deny<E>(
         &self,
         action: &str,
         resource: &str,
     ) -> Option<crate::scaffolded::Scaffolded<E>> {
-        self.denies(action, resource).then(|| {
-            crate::state::authorization::access_denied(not_authorized_by_explicit_deny(
-                &self.principal(),
-                action,
-                resource,
-            ))
-        })
+        self.explicit_deny_message(action, resource)
+            .map(crate::state::authorization::access_denied)
     }
 
     /// The refusal of a request no readable document allows — IAM's default deny,
     /// whose sentence names the action nothing granted.
-    pub fn no_grant<E>(&self, action: &str, resource: &str) -> crate::scaffolded::Scaffolded<E> {
-        crate::state::authorization::access_denied(iam::not_authorized_by_identity_policy(
+    pub fn no_grant_message(&self, action: &str, resource: &str) -> String {
+        iam::not_authorized_by_identity_policy(
             &self.principal(),
             action,
             resource,
             &iam::no_identity_policy_allows(action),
-        ))
+        )
+    }
+
+    /// That refusal in an operation's own error channel ([`Caller::refusal`] says why only
+    /// this step is generic in the error type).
+    pub fn no_grant<E>(&self, action: &str, resource: &str) -> crate::scaffolded::Scaffolded<E> {
+        crate::state::authorization::access_denied(self.no_grant_message(action, resource))
     }
 
     /// What this caller's documents say about `action` on `resource`, through the

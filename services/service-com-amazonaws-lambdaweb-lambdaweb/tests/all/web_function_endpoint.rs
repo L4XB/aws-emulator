@@ -1687,7 +1687,7 @@ async fn one_refusal_sequence_decides_a_create_on_both_of_its_guards() {
             }),
             404,
             "ResourceNotFoundException",
-            "The function no-such-function does not exist.".to_string(),
+            absent_function_message(REGION, "no-such-function"),
         ),
         (
             "a-taken-name-outranks-the-weights-and-the-configuration",
@@ -2602,7 +2602,7 @@ async fn an_update_that_names_what_the_store_does_not_hold_is_refused_and_change
             patch: json!({ "description": "x" }),
             status: 404,
             error: "ResourceNotFoundException",
-            message: Some("The function no-such-function does not exist.".to_string()),
+            message: Some(absent_function_message(REGION, "no-such-function")),
         },
         RefusalCase {
             case: "an endpoint the function does not carry",
@@ -3279,7 +3279,7 @@ async fn a_listing_reports_only_the_endpoints_of_the_function_asked_for() {
         );
         assert_eq!(
             reply.string("message"),
-            Some(absent_function_message(&spelling)),
+            Some(absent_function_message(REGION, &spelling)),
             "case {spelling:?}: the one sentence an absent function is reported with, got {:?}",
             reply.body
         );

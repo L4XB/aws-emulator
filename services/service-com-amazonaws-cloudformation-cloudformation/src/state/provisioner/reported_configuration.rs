@@ -516,6 +516,17 @@ impl Provisioner {
                 ))
                 .await
             }
+            // The Amazon Neptune subscription is read back by the call its sibling of the same
+            // document is ([`rds_event_subscriptions`]), by the name it was created under.
+            Self::NeptuneEventSubscription => {
+                Box::pin(rds_event_subscriptions::read_subscription(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                    neptune_relational::NEPTUNE_SDK_SERVICE,
+                ))
+                .await
+            }
             // Amazon RDS's own read of the proxy, by the name it was created under.
             Self::RdsDbProxy => read_db_proxy(ctx, region, physical_resource_id).await,
             // Read back by the same proxy-and-group pair the delete addresses the

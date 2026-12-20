@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The published rows of the eighth generation Intel network optimized compute families, of the
-//! Ice Lake high-memory family with local NVMe devices and of the Ice Lake network optimized
-//! general purpose family — C8in, C8ine, X2idn and M6in — read through
+//! The published rows of the eighth generation Intel network optimized compute families and of
+//! the general purpose family on the same host as the second of them, of the Ice Lake high-memory
+//! family with local NVMe devices and of the Ice Lake network optimized general purpose family —
+//! C8in, C8ine, M8ine, X2idn and M6in — read through
 //! [`super::published_instance_type_facts`] like every other row of the catalog.
 //!
 //! Each carries the `n` capability letter, "network and EBS optimized" (the instance type naming
@@ -45,7 +46,7 @@ const EIGHTH_GENERATION_INTEL_ENA_QUEUE_CEILING: i32 = 64;
 const EIGHTH_GENERATION_INTEL_WHOLE_HOST_ENA_QUEUE_CEILING: i32 =
     WHOLE_HOST_ENA_QUEUES_PER_INTERFACE;
 
-/// The published hardware facts of the three families' instance types, one row per type.
+/// The published hardware facts of the five families' instance types, one row per type.
 pub(super) static NETWORK_OPTIMIZED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
     // C8in — compute optimized built for the network, on the 8th generation Intel hardware at
     // a sustained 3.9 GHz, with no local instance store. The family's host carries 600 Gigabit
@@ -702,6 +703,138 @@ pub(super) static NETWORK_OPTIMIZED_INSTANCE_TYPE_FACTS: &[PublishedInstanceType
         .secondary_network(false)
         .ipv4_per_secondary_interface(0),
     PublishedInstanceTypeFacts::of("c8ine.12xlarge")
+        .ebs(15_000, 60_000, 15_000, 60_000)
+        .dedicated_ebs_attachments(32)
+        .interfaces(12)
+        .ipv4_per_interface(50)
+        .network_bandwidth(75.0, 75.0)
+        .ena_queues(EIGHTH_GENERATION_INTEL_WHOLE_HOST_ENA_QUEUES)
+        // The queues its card holds are the ones its twelve published interfaces are given
+        // together, this size holding the whole host its guest drives the adapter of.
+        .ena_queue_limits(384, EIGHTH_GENERATION_INTEL_ENA_QUEUE_CEILING)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
+        .ena_srd(false)
+        .processor("Intel", XEON6_SUSTAINED_GHZ)
+        .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
+        .dedicated_hosts(false)
+        .hibernation(false)
+        .host_features(true, false)
+        .traffic_mirroring(false)
+        .secondary_network(false)
+        .ipv4_per_secondary_interface(0),
+    // M8ine — the GENERAL PURPOSE share of that same eighth generation Intel network optimized
+    // host, with the memory its `m` names rather than the memory of a compute size: one host, one
+    // published column at each width, so every figure of the C8ine rows above holds here and only
+    // the memory per vCPU differs. Its EBS rows are that host's — 650 Mbps and 3,600 IOPS on the
+    // narrowest size, then 1,250 Mbps and 6,000 IOPS per `xlarge` of width, a baseline the sizes
+    // below the `8xlarge` burst above up to 10,000 Mbps and 40,000 IOPS, and dedicated bandwidth
+    // from that size up to the 15,000 Mbps and 60,000 IOPS of the `12xlarge` that holds the host —
+    // and its volumes are attached to EBS hardware of the type's own, so every size reports the
+    // type's own 32 volumes of the `dedicated` kind. Its network shares are DEDICATED at every
+    // size, 6.25 Gigabit per `xlarge` of width up to the whole 75 Gigabit of the host, the
+    // narrowest size's share being a fraction of a Gigabit that the instance's column writes out
+    // in full while its card's column carries it to the hundredth. Its connection tracking holds
+    // an established TCP connection for the 350 s of this hardware generation; ENA Express is
+    // offered at NO size of the family; the packets of a session cannot be copied under its guest
+    // and it carries no local PTP hardware clock, while an instance IS migrated on a
+    // user-initiated reboot; it takes no interface attachment from a secondary network, so no
+    // private address at all is available on one; and the family is offered neither on a
+    // Dedicated Host nor with hibernation.
+    PublishedInstanceTypeFacts::of("m8ine.large")
+        .ebs(650, 3_600, 10_000, 40_000)
+        .dedicated_ebs_attachments(32)
+        .interfaces(4)
+        .ipv4_per_interface(20)
+        // The share this size sustains is a fraction of a Gigabit that the published column writes
+        // out in full, while the column published for its CARD carries that same figure to the
+        // hundredth the card's table prints.
+        .network("3.125 Gigabit")
+        .network_card("3.12 Gigabit")
+        .network_bandwidth(3.125, 3.125)
+        // One queue per vCPU of the size on each of its four published interfaces, which together
+        // are the queues its card holds.
+        .ena_queue_limits(8, 2)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
+        .ena_srd(false)
+        .processor("Intel", XEON6_SUSTAINED_GHZ)
+        .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
+        .dedicated_hosts(false)
+        .hibernation(false)
+        .host_features(true, false)
+        .traffic_mirroring(false)
+        .secondary_network(false)
+        .ipv4_per_secondary_interface(0),
+    PublishedInstanceTypeFacts::of("m8ine.xlarge")
+        .ebs(1_250, 6_000, 10_000, 40_000)
+        .dedicated_ebs_attachments(32)
+        .ipv4_per_interface(30)
+        .network_bandwidth(6.25, 6.25)
+        // Four interfaces of four queues each, one per vCPU of the size.
+        .ena_queue_limits(16, 4)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
+        .ena_srd(false)
+        .processor("Intel", XEON6_SUSTAINED_GHZ)
+        .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
+        .dedicated_hosts(false)
+        .hibernation(false)
+        .host_features(true, false)
+        .traffic_mirroring(false)
+        .secondary_network(false)
+        .ipv4_per_secondary_interface(0),
+    PublishedInstanceTypeFacts::of("m8ine.2xlarge")
+        .ebs(2_500, 12_000, 10_000, 40_000)
+        .dedicated_ebs_attachments(32)
+        .ipv4_per_interface(30)
+        .network_bandwidth(12.5, 12.5)
+        .ena_queue_limits(32, 8)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
+        .ena_srd(false)
+        .processor("Intel", XEON6_SUSTAINED_GHZ)
+        .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
+        .dedicated_hosts(false)
+        .hibernation(false)
+        .host_features(true, false)
+        .traffic_mirroring(false)
+        .secondary_network(false)
+        .ipv4_per_secondary_interface(0),
+    PublishedInstanceTypeFacts::of("m8ine.4xlarge")
+        .ebs(5_000, 20_000, 10_000, 40_000)
+        .dedicated_ebs_attachments(32)
+        .ipv4_per_interface(50)
+        .network_bandwidth(25.0, 25.0)
+        // One queue per vCPU again, the sixteen of this size, over its eight interfaces.
+        .ena_queues(EIGHTH_GENERATION_INTEL_ENA_QUEUES)
+        .ena_queue_limits(128, 16)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
+        .ena_srd(false)
+        .processor("Intel", XEON6_SUSTAINED_GHZ)
+        .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
+        .dedicated_hosts(false)
+        .hibernation(false)
+        .host_features(true, false)
+        .traffic_mirroring(false)
+        .secondary_network(false)
+        .ipv4_per_secondary_interface(0),
+    PublishedInstanceTypeFacts::of("m8ine.8xlarge")
+        .ebs(10_000, 40_000, 10_000, 40_000)
+        .dedicated_ebs_attachments(32)
+        .ipv4_per_interface(50)
+        .network_bandwidth(50.0, 50.0)
+        // The adapter's own full count, which this size's vCPUs reach, on each of its eight
+        // interfaces.
+        .ena_queues(EIGHTH_GENERATION_INTEL_WHOLE_HOST_ENA_QUEUES)
+        .ena_queue_limits(256, 32)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
+        .ena_srd(false)
+        .processor("Intel", XEON6_SUSTAINED_GHZ)
+        .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
+        .dedicated_hosts(false)
+        .hibernation(false)
+        .host_features(true, false)
+        .traffic_mirroring(false)
+        .secondary_network(false)
+        .ipv4_per_secondary_interface(0),
+    PublishedInstanceTypeFacts::of("m8ine.12xlarge")
         .ebs(15_000, 60_000, 15_000, 60_000)
         .dedicated_ebs_attachments(32)
         .interfaces(12)

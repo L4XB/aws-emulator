@@ -11,11 +11,13 @@
 //!
 //! WHAT THE CLOCK OWES ONE. The search "runs in the background" and "partners add
 //! results as they respond", so a search is returned in a non-terminal status and the
-//! CLOCK carries it along: each queried partner's answer is due one
-//! [`PARTNER_RESPONSE_SPAN`] after the one before it, and a read reports the answers
-//! that were due by the instant it was made. The dues are DERIVED from the instant the
-//! search started, so nothing is written on a read and two reads made at the same
-//! instant report the same search however many calls came in between.
+//! CLOCK carries it along: the queried partners are asked together and share one
+//! [`SEARCH_SETTLE_SPAN`] between them, so each one's answer is due one
+//! [`PARTNER_RESPONSE_SPAN`] after the one before it, the last of them as that settle
+//! span elapses, and a read reports the answers that were due by the instant it was
+//! made. The dues are DERIVED from the instant the search started, so nothing is
+//! written on a read and two reads made at the same instant report the same search
+//! however many calls came in between.
 //!
 //! WHERE THE ANSWERS COME FROM. Which Last Mile partners the service queries, and what
 //! each of them offers, is the SERVICE's to publish — the model binds no operation that
@@ -48,15 +50,30 @@ use crate::ops::types::{
 /// then reads as absent.
 pub const SEARCH_RETENTION: Duration = Duration::from_secs(24 * 60 * 60);
 
-/// How long ONE queried partner takes to answer a running search.
+/// How long a started search takes to reach its terminal status, with every queried
+/// partner's answer in.
 ///
-/// AWS publishes no duration for a partner's answer — only that the search "runs in
-/// the background" and that "partners add results as they respond" — so this is an
-/// emulator-chosen span. It is deliberately non-zero: a caller that reads straight
-/// back must still observe the search running, with the answers received so far and
-/// not the whole set. Each partner's due instant is DERIVED from the instant the
-/// search started; nothing ever sleeps on it.
-pub const PARTNER_RESPONSE_SPAN: Duration = Duration::from_secs(3);
+/// AWS publishes no duration for a search — only that it "runs in the background" and
+/// that "partners add results as they respond" — so this is an emulator-chosen span
+/// inside the core's 250–750 ms window, the same window this service's two connection
+/// spans are chosen inside ([`super::PROVISIONING_SPAN`], [`super::ACTIVATION_SPAN`]).
+/// It sits at the window's long end because the WHOLE progression is shared out across
+/// it: the partners are queried together, so they answer one after another inside this
+/// one span rather than taking a span each. The due instants are derived from the
+/// instant the search started; nothing ever sleeps on it.
+pub const SEARCH_SETTLE_SPAN: Duration = Duration::from_millis(750);
+
+/// How long ONE queried partner takes to answer a running search: an equal share of
+/// [`SEARCH_SETTLE_SPAN`], so the last of the [`LAST_MILE_PARTNERS`] answers as that
+/// span elapses however many partners the published catalog holds.
+///
+/// It is deliberately non-zero: a caller that reads straight back must still observe the
+/// search running, with the answers received so far and not the whole set. Each
+/// partner's due instant is DERIVED from the instant the search started; nothing ever
+/// sleeps on it.
+pub const PARTNER_RESPONSE_SPAN: Duration = Duration::from_nanos(
+    (SEARCH_SETTLE_SPAN.as_nanos() / LAST_MILE_PARTNERS.len() as u128) as u64,
+);
 
 /// The most searches an account holds at once.
 ///
@@ -995,6 +1012,94 @@ mod tests {
             search_results(&stored, started).is_empty(),
             "case \"the instant it started\": expected no answer yet, got {:?}",
             search_results(&stored, started)
+        );
+    }
+
+    /// The near end of the window this emulator fixes for a transition its own clock
+    /// owes, which is the window every chosen span in this crate names in its own doc
+    /// ([`SEARCH_SETTLE_SPAN`], [`crate::state::PROVISIONING_SPAN`],
+    /// [`crate::state::ACTIVATION_SPAN`]).
+    const CLOCK_OWED_MIN: Duration = Duration::from_millis(250);
+
+    /// The far end of that window.
+    const CLOCK_OWED_MAX: Duration = Duration::from_millis(750);
+
+    /// Every progression this crate's clock owes settles inside that window, the partner
+    /// availability search included: a search really does report its terminal status by
+    /// the instant its settle span falls due, and is still running just before.
+    ///
+    /// The rows are every span this crate CHOOSES and the progression each one carries a
+    /// resource through — a connection's transient provisioning state, a new connection's
+    /// two activation legs, and a search's one answer per queried partner — so a span
+    /// that stepped outside the window, on its own or multiplied by the legs it is
+    /// charged for, cannot pass unnoticed. Every instant here is supplied to the
+    /// functions under test, so nothing waits on the host.
+    #[test]
+    fn every_clock_owed_progression_settles_inside_the_projects_window() {
+        let partners = u32::try_from(LAST_MILE_PARTNERS.len()).expect("a small catalog");
+        let rows: [(&str, Duration, Duration); 3] = [
+            (
+                "a connection's transient provisioning state",
+                crate::state::PROVISIONING_SPAN,
+                crate::state::PROVISIONING_SPAN,
+            ),
+            (
+                "a new connection to its ready state",
+                crate::state::ACTIVATION_SPAN,
+                crate::state::ACTIVATION_SPAN * 2,
+            ),
+            (
+                "a partner availability search to its terminal status",
+                PARTNER_RESPONSE_SPAN,
+                PARTNER_RESPONSE_SPAN * partners,
+            ),
+        ];
+        for (case, leg, settle) in rows {
+            assert!(
+                !leg.is_zero(),
+                "case {case:?}: expected one leg of the progression to be non-zero, so the \
+                 transient state is observable"
+            );
+            assert!(
+                settle >= CLOCK_OWED_MIN && settle <= CLOCK_OWED_MAX,
+                "case {case:?}: expected the whole progression to settle inside \
+                 {CLOCK_OWED_MIN:?}..={CLOCK_OWED_MAX:?}, got {settle:?} ({leg:?} a leg)"
+            );
+        }
+        // The queried partners SHARE the search's settle span rather than taking one
+        // each: every answer is in by the time it elapses, and the shares fill it but
+        // for the rounding of one.
+        let settle = PARTNER_RESPONSE_SPAN * partners;
+        assert!(
+            settle <= SEARCH_SETTLE_SPAN && settle + PARTNER_RESPONSE_SPAN > SEARCH_SETTLE_SPAN,
+            "case \"the catalog's share of the settle\": expected {partners} answers to fill \
+             {SEARCH_SETTLE_SPAN:?}, got {settle:?}"
+        );
+        let started = Instant::now();
+        let stored = search(address("2121 Cooperative Way", "20147", "US"), None, started);
+        for (case, now, expected) in [
+            (
+                "just before the last answer falls due",
+                started + settle - Duration::from_millis(1),
+                SEARCH_RUNNING_STATUS,
+            ),
+            (
+                "at the instant it falls due",
+                started + settle,
+                SEARCH_COMPLETE_STATUS,
+            ),
+        ] {
+            let status = search_status(&stored, now);
+            assert_eq!(
+                status, expected,
+                "case {case:?}: expected the search to report {expected}, got {status}"
+            );
+        }
+        let answered = search_results(&stored, started + settle);
+        assert_eq!(
+            answered.len(),
+            LAST_MILE_PARTNERS.len(),
+            "case \"at the instant it falls due\": expected every queried partner's answer, got {answered:?}"
         );
     }
 

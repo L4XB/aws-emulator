@@ -222,6 +222,21 @@ pub fn quota_message(resource: &str, maximum: usize) -> String {
     format!("Too many {resource}: this emulator stores at most {maximum}")
 }
 
+/// The detail Batch's own frontend refuses a request whose `tags` map carries more entries than
+/// [`limits::MAX_TAGS_PER_RESOURCE`] with.
+///
+/// That frontend counts the entries THE REQUEST CARRIED — it is validating the map beside the
+/// resource the call describes, before any tag set exists to be resultant — so its sentence
+/// states the count rule over the maximum and names nothing else of the request. The tagging
+/// endpoint states the rule over the RESULTANT set instead ([`tag_set_limit_message`]), which is
+/// the set that layer owns; the two layers therefore word one ceiling in their own terms.
+///
+/// Recorded evidence: `CreateComputeEnvironment` carrying 51 tags answers `ClientException` with
+/// this detail inside the frontend envelope ([`client_exception_message`]).
+pub fn tag_count_message() -> String {
+    format!("Number of tags exceeds {}.", limits::MAX_TAGS_PER_RESOURCE)
+}
+
 /// The detail the tagging layer refuses a request whose RESULTANT tag set would leave one
 /// resource holding more than [`limits::MAX_TAGS_PER_RESOURCE`] user tags with.
 ///

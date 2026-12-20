@@ -1443,9 +1443,7 @@ pub fn aws_published(region: &str, type_kind: &str, type_name: &str) -> Option<S
     if let Some(published) = published_catalog_entry(type_kind, type_name) {
         return Some(published_catalog_record(region, published));
     }
-    if type_kind != registry_type::RESOURCE
-        || !aws_published_resource_types().any(|published| published == type_name)
-    {
+    if type_kind != registry_type::RESOURCE || !holds_aws_published_resource_type(type_name) {
         return None;
     }
     Some(aws_published_record(region, type_name))
@@ -1454,10 +1452,13 @@ pub fn aws_published(region: &str, type_kind: &str, type_name: &str) -> Option<S
 /// Every RESOURCE type the registry of an account and Region holds an
 /// Amazon-Web-Services-published record for.
 ///
-/// Three catalogues, because a public resource type is in this registry whether or not
-/// anything provisions one: the types this emulator provisions
-/// ([`crate::state::template::IMPLEMENTED_RESOURCE_TYPES`]), the types whose provider's
-/// HANDLER BLOCK the workspace records
+/// "The public extension registry is populated independently of the caller's account": a
+/// resource type Amazon Web Services publishes is in EVERY account and Region's registry
+/// without anybody registering it, whether or not this emulator provisions one and whether or
+/// not the type publishes a return value — so the set is the catalogue of the resource types
+/// Amazon Web Services publishes at all ([`crate::state::resource_types::AWS_RESOURCE_TYPES`],
+/// read from the "AWS resource and property types reference"), together with the types whose
+/// provider's HANDLER BLOCK the workspace records
 /// ([`::service_common::cfn_provisioning`]) — a record about a type is a record OF that type,
 /// and an API that gates its actions on that block reads it here — and the types no resource
 /// provider stands behind at all, which CloudFormation serves itself inside a stack and which
@@ -1465,42 +1466,61 @@ pub fn aws_published(region: &str, type_kind: &str, type_name: &str) -> Option<S
 /// ([`published_provisioning_type`]). A read of ONE type and a listing of all of them both
 /// resolve the set here, so they cannot disagree about which types this registry holds.
 ///
+/// What it LEAVES OUT is the types no resource provider could stand behind because they never
+/// reach a deployment at all: the types a template TRANSFORM expands away
+/// ([`is_transform_expanded`]). Those are rewritten into the concrete types they expand to
+/// before anything provisions a resource, so the registry of an account holds no record for
+/// one.
+///
 /// Each name appears ONCE, whichever catalogues carry it: a registry holds one record per
 /// type.
 pub fn aws_published_resource_types() -> impl Iterator<Item = &'static str> {
     let mut seen: ::std::collections::BTreeSet<&'static str> = ::std::collections::BTreeSet::new();
-    crate::state::template::IMPLEMENTED_RESOURCE_TYPES
+    crate::state::resource_types::AWS_RESOURCE_TYPES
         .iter()
         .copied()
-        .chain(provisioned_resource_types())
+        .chain(
+            crate::state::template::IMPLEMENTED_RESOURCE_TYPES
+                .iter()
+                .copied(),
+        )
         .chain(::service_common::cfn_provisioning::handler_catalogued_resource_types())
         .chain(
             ::service_common::cfn_provisioning::NON_PROVISIONABLE_RESOURCE_TYPES
                 .iter()
                 .copied(),
         )
+        .filter(|type_name| !is_transform_expanded(type_name))
         .filter(move |type_name| seen.insert(type_name))
 }
 
-/// Every resource type Amazon Web Services publishes that this emulator PROVISIONS: the ones
-/// a stack deployment really creates, changes and deletes in the service that owns them
-/// ([`crate::state::provisioning`]'s owner catalogue), taken from the catalogue of the types a
-/// template may declare ([`crate::state::resource_types::AWS_RESOURCE_TYPES`]).
+/// Whether this registry holds an Amazon-Web-Services-published record for the RESOURCE type
+/// `type_name` ([`aws_published_resource_types`]).
 ///
-/// A type this emulator provisions is a type a client may provision, and the schema of a type
-/// it may provision is what the registry is read for — tooling that resolves the type before
-/// issuing a call resolves it here — so the registry holds a record for it whether or not the
-/// type publishes an `Fn::GetAtt` attribute of its own
-/// ([`crate::state::template::IMPLEMENTED_RESOURCE_TYPES`], which is the catalogue of published
-/// RETURN VALUES and so carries only the subset that publishes one). A resource type whose
-/// access policy is a type of its own — one that publishes nothing to read back — is exactly
-/// the case the two catalogues differ on.
-fn provisioned_resource_types() -> impl Iterator<Item = &'static str> {
-    crate::state::resource_types::AWS_RESOURCE_TYPES
-        .iter()
-        .copied()
-        .filter(|type_name| crate::state::provisioning::owner_for(type_name).is_some())
+/// The one question "is this type in the public registry", asked by the read that resolves a
+/// record for it and by the schema that defines it
+/// ([`crate::state::resource_schema::resource_type_schema`]) — so a type this registry holds a
+/// record for is a type it holds a defining document for, and neither can claim the other is
+/// absent.
+pub fn holds_aws_published_resource_type(type_name: &str) -> bool {
+    aws_published_resource_types().any(|published| published == type_name)
 }
+
+/// Whether `type_name` is a resource type a template TRANSFORM expands away rather than one a
+/// resource provider stands behind: the `AWS::Serverless::*` types of the
+/// `AWS::Serverless-2016-10-31` transform, which [`crate::state::sam`] rewrites into the
+/// concrete types they expand to before any resource of them is provisioned.
+///
+/// Such a type is declarable in a template ([`crate::state::resource_types`] recognises it)
+/// and is still no extension of this registry: nothing registers or publishes it as one, and
+/// no handler package stands behind it.
+fn is_transform_expanded(type_name: &str) -> bool {
+    type_name.starts_with(SERVERLESS_TRANSFORM_NAMESPACE)
+}
+
+/// The type-name prefix of the resources the `AWS::Serverless-2016-10-31` transform expands
+/// ([`is_transform_expanded`]).
+const SERVERLESS_TRANSFORM_NAMESPACE: &str = "AWS::Serverless::";
 
 /// The provisioning behaviour the registry reports for the Amazon-Web-Services-published
 /// resource type `type_name`: "for resource types, the provisioning behavior of the
@@ -2087,6 +2107,21 @@ pub fn aws_published_source_url(type_name: &str) -> Option<String> {
 /// [`aws_published_source_url`] a URL something can be cloned from.
 pub const GIT_REPOSITORY_SUFFIX: &str = ".git";
 
+/// The source URL the registry REPORTS for the Amazon-Web-Services-published resource type
+/// `type_name`: the repository its resource provider is published in
+/// ([`aws_published_source_url`]) for a type a provider stands behind, and none for a type no
+/// provider stands behind, which has no repository holding its handler package.
+///
+/// The ONE decision, read by the record ([`aws_published_record`]) and by the schema that
+/// defines the type ([`crate::state::resource_schema`]), so the record's `SourceUrl` and its
+/// document's `sourceUrl` cannot disagree about where a type's provider lives.
+pub fn published_source_url(type_name: &str) -> Option<String> {
+    if published_provisioning_type(type_name) == provisioning_type::NON_PROVISIONABLE {
+        return None;
+    }
+    aws_published_source_url(type_name)
+}
+
 /// The version row a PUBLICATION writes on a public extension record: the model the
 /// published version of the private extension carries, addressed by the public version
 /// number it was published under.
@@ -2215,8 +2250,6 @@ impl Publication<'_> {
 /// The record [`aws_published`] and [`aws_published_by_arn`] both answer with.
 fn aws_published_record(region: &str, type_name: &str) -> StoredExtension {
     let arn = public_type_arn(region, registry_type::RESOURCE, type_name);
-    let provisionable =
-        published_provisioning_type(type_name) != provisioning_type::NON_PROVISIONABLE;
     let version = StoredTypeVersion {
         version_id: AWS_PUBLISHED_VERSION_ID.to_string(),
         // A public extension is addressed by the extension's own ARN — that is the ARN
@@ -2237,10 +2270,9 @@ fn aws_published_record(region: &str, type_name: &str) -> StoredExtension {
         type_tests_status_description: None,
         // "The URL of the source code for the extension": the repository the type's
         // resource provider is published in — which a type no resource provider stands
-        // behind has none of, so it names none rather than a repository holding nothing.
-        source_url: provisionable
-            .then(|| aws_published_source_url(type_name))
-            .flatten(),
+        // behind has none of, so it names none rather than a repository holding nothing
+        // ([`published_source_url`]).
+        source_url: published_source_url(type_name),
         documentation_url: None,
         public_version_number: None,
         execution_role_arn: None,

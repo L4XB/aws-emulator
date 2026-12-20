@@ -143,6 +143,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // address the load balancer answered on is the socket this closes, which severs
         // every connection in flight on it.
         guard.forget_endpoint(&region, &input.load_balancer_name);
+        // A load balancer that is gone presents no certificate, so the service that HOLDS
+        // the certificates its listeners named is told it has given every one of them up —
+        // each staying accounted for until the teardown falls due.
+        crate::state::record_certificate_consumers(
+            &*self.engine,
+            &guard,
+            &region,
+            &input.load_balancer_name,
+            ::std::time::SystemTime::now(),
+        );
 
         Ok(DeleteLoadBalancerOutput::default())
     }

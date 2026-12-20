@@ -895,24 +895,43 @@ pub fn elb_health_checks_enabled(group: &StoredGroup) -> bool {
         .any(|kind| kind.trim() == HEALTH_CHECK_TYPE_ELB)
 }
 
-/// Whether an attachment of a target group or load balancer to `group` is still WAITING on an
-/// Elastic Load Balancing health check before it can be reported in service.
+/// Whether the attachment `identifier` names — a Classic Load Balancer's name, a target
+/// group's ARN, a traffic source's identifier — was made in the group's own
+/// `CreateAutoScalingGroup` call.
+///
+/// "`InService` - at least one Auto Scaling instance passed an `ELB` health check. Note that
+/// the target group enters this state immediately if you attach it in the
+/// `CreateAutoScalingGroup` API call"
+/// (`smithy_query(query="doc",shape="LoadBalancerTargetGroupState",member="State")`, and the
+/// same two sentences on `LoadBalancerState$State`): that exception is what this answers for
+/// an attachment of a group with no instance for the service to check
+/// ([`awaits_an_elb_health_check`], [`crate::state::StoredGroup::attached_at_create`]).
+pub fn attached_in_the_create_call(group: &StoredGroup, identifier: &str) -> bool {
+    group.attached_at_create.contains(identifier)
+}
+
+/// Whether the attachment `identifier` names is still WAITING on an Elastic Load Balancing
+/// health check before it can be reported in service.
 ///
 /// "`InService` - at least one Auto Scaling instance passed an `ELB` health check. Note that
 /// the target group enters this state immediately if you attach it in the
 /// `CreateAutoScalingGroup` API call"
 /// (`smithy_query(query="doc",shape="LoadBalancerTargetGroupState",member="State")`, and the
 /// same two sentences on `LoadBalancerState$State`): the check an attachment waits on is a
-/// check of an INSTANCE of the group, under the group's own Elastic Load Balancing health
-/// checks — so an attachment has none to wait on when the group does not take its instances'
-/// health from that service, and none when the group holds no instance for it to check, which
-/// is where a group stands at the instant it is created with the attachment.
+/// check of an INSTANCE of the group, so a group that holds NO instance has had no
+/// registration of it pass one — the attachment waits, in `Added`, and enters service only
+/// through the one exception the member states, an attachment the group's own create made
+/// ([`attached_in_the_create_call`]). A group that does hold instances has none to wait on
+/// when it does not take their health from that service.
 ///
 /// THE ONE reading of that question, shared by the attachment states of a target group
 /// ([`attachment_states`]) and of a Classic Load Balancer
 /// ([`crate::state::elb_classic_instances::attachment_states`]).
-pub fn awaits_an_elb_health_check(group: &StoredGroup, owed: usize) -> bool {
-    elb_health_checks_enabled(group) && owed > 0
+pub fn awaits_an_elb_health_check(group: &StoredGroup, owed: usize, identifier: &str) -> bool {
+    if owed == 0 {
+        return !attached_in_the_create_call(group, identifier);
+    }
+    elb_health_checks_enabled(group)
 }
 
 /// The state each target group in `arns` is reported in for the group `group`, in the order
@@ -926,17 +945,17 @@ pub fn awaits_an_elb_health_check(group: &StoredGroup, owed: usize) -> bool {
 ///   some instance of the group is not registered there yet, which is also what an
 ///   attachment whose target group that service no longer holds, and one whose target group
 ///   takes a different kind of target altogether, is left in.
-/// * `Added` — every instance of the group is registered with the target group and the
-///   attachment is still waiting on the Elastic Load Balancing health check that would put
-///   it in service ([`awaits_an_elb_health_check`]): the group takes its instances' health
-///   from that service and none of those registrations has passed a check yet.
+/// * `Added` — "all Auto Scaling instances are registered with the target group": every
+///   instance of the group is registered there and the attachment is still waiting on the
+///   Elastic Load Balancing health check that would put it in service
+///   ([`awaits_an_elb_health_check`]) — the group takes its instances' health from that
+///   service and none of those registrations has passed a check yet, or the group holds no
+///   instance for it to check at all and the attachment was not made by the group's create.
 /// * `InService` — "at least one Auto Scaling instance passed an `ELB` health check": one of
 ///   those registrations is reported healthy by the service that checks it — or the
-///   attachment has no such check to wait on at all, which is what an attachment of a group
-///   that does not take its instances' health from that service, and one of a group that
-///   holds no instance, stand in ("note that the target group enters this state immediately
-///   if you attach it in the `CreateAutoScalingGroup` API call", which is a group holding no
-///   instance yet).
+///   attachment has no such check to wait on, which is where an attachment the group's own
+///   create made stands at once, the exception the member states
+///   ([`attached_in_the_create_call`]).
 ///
 /// A READ of the other service's store, exactly as [`unresolved_attachments`] reads it: it
 /// takes that store's lock for the read alone and locks nothing of this service inside it,
@@ -968,9 +987,6 @@ pub fn attachment_states<Eng: Send + Sync + 'static>(
     let Some(state) = elbv2::service_state(engine) else {
         return arns.iter().map(|_| unregistered).collect();
     };
-    // Whether a registered attachment of this group is still waiting on a health check of
-    // that service before it is in service ([`awaits_an_elb_health_check`]).
-    let awaiting_a_check = awaits_an_elb_health_check(group, owed.len());
     let store = state.lock();
     arns.iter()
         .map(|arn| {
@@ -1006,7 +1022,9 @@ pub fn attachment_states<Eng: Send + Sync + 'static>(
             if registered.len() < owed.len() {
                 return ATTACHMENT_ADDING;
             }
-            if passed_a_health_check || !awaiting_a_check {
+            // Whether this attachment is still waiting on a health check of that service
+            // before it is in service ([`awaits_an_elb_health_check`]).
+            if passed_a_health_check || !awaits_an_elb_health_check(group, owed.len(), arn) {
                 return ATTACHMENT_IN_SERVICE;
             }
             ATTACHMENT_ADDED

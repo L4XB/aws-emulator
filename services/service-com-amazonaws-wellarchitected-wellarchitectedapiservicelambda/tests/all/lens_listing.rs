@@ -169,6 +169,7 @@ fn framework_created_epoch_seconds() -> f64 {
     state::official_lens(state::FRAMEWORK_LENS_ALIAS)
         .expect("the framework lens is carried by the catalog")
         .created_at()
+        .expect("the framework lens's row states the instant AWS created it")
         .duration_since(SystemTime::UNIX_EPOCH)
         .expect("the shipped lens was created after the Unix epoch")
         .as_secs_f64()

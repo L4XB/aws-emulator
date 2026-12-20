@@ -2,13 +2,15 @@
 
 //! `GetAuthorizationToken`, driven end to end over the wire.
 //!
-//! The rule under test: every call MINTS one `docker login` credential for the one
-//! registry this emulator serves, reported as a single `authorizationData` entry whose
-//! `authorizationToken` is the base64 of `AWS:<freshly minted password>`, whose
+//! The rule under test: every call MINTS a `docker login` credential for the registry the
+//! caller reaches, reported as ONE `authorizationData` entry PER ENTRY of the request's
+//! `registryIds` — the member the answer "correspond[s] to" — and as exactly one entry for
+//! the default registry when the request names none. Each entry's
+//! `authorizationToken` is the base64 of `AWS:<freshly minted password>`, its
 //! `expiresAt` is the call's instant plus the documented 12-hour validity STATED IN THE
 //! UNIT the member documents — "the Unix time in seconds and milliseconds", so a whole
 //! number of milliseconds and nothing finer, whatever precision the host clock carries —
-//! and whose
+//! and its
 //! `proxyEndpoint` is the registry URL a `docker login` is pointed at, which this emulator
 //! answers the registry API on: `proxyEndpoint` is where `docker login` and every pull after
 //! it GO, and AWS's own `https://aws_account_id.dkr.ecr.region.amazonaws.com` resolves
@@ -16,16 +18,17 @@
 //! call at (`service/registry_v2.rs` is what serves a registry request there). Which
 //! registry the token speaks FOR is recorded with the issue — a pull presenting it reaches
 //! that Region's registry — rather than spelled into the URL.
-//! `registryIds` is `@deprecated` — "specifying a
-//! registry ID doesn't change the permissions scope of the authorization token" — so it
-//! selects nothing: a request carrying any accepted value for it is answered exactly like
-//! one carrying none.
+//! An entry's `registryIds` VALUE changes nothing about what is issued for it, because the
+//! member is `@deprecated` — "specifying a registry ID doesn't change the permissions scope
+//! of the authorization token" — so what the list decides is HOW MANY entries come back,
+//! not what any of them authorizes.
 //!
-//! The class the rule generalises over is therefore the `registryIds` value (absent, this
-//! registry's own id, another account's id, several ids, a repeated id, the modelled
-//! maximum of ten) crossed with the Region the call is signed for, plus the state of the
-//! registry the call is made against. Each row below is one member of that class, not a
-//! recorded request; the recorded case (no `registryIds` at all) is the first row.
+//! The class the rule generalises over is therefore the `registryIds` value — absent, and
+//! then every COUNT from one entry to the modelled maximum of ten, with the entries being
+//! this registry's own id, another account's id, a repeated id or ids of neither — crossed
+//! with the Region the call is signed for, plus the state of the registry the call is made
+//! against. Each row below is one member of that class, not a recorded request; the
+//! recorded case (no `registryIds` at all) is the first row.
 
 use std::collections::BTreeSet;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -94,9 +97,11 @@ fn unix_now() -> f64 {
         .as_secs_f64()
 }
 
-/// Calls `GetAuthorizationToken` with `request` against `region` and asserts everything
-/// the rule says about one issued token, bar uniqueness (which only a set of them shows).
-/// Answers the encoded token, so a caller can collect it.
+/// Calls `GetAuthorizationToken` with `request` against `region`, asserts the answer
+/// carries `expected` entries — one per registry id the request named, one for the default
+/// registry when it named none — and asserts everything the rule says about each of them,
+/// bar uniqueness (which only a set of them shows). Answers the encoded tokens in the order
+/// they were reported, so a caller can collect them.
 ///
 /// The decoded password is a secret, so nothing here ever prints it — only its length.
 async fn issue(
@@ -104,23 +109,43 @@ async fn issue(
     case: &str,
     region: &str,
     request: &Value,
-) -> String {
+    expected: usize,
+) -> Vec<String> {
     let before = unix_now();
     let body = ok_in_region(router, case, region, "GetAuthorizationToken", request).await;
     let after = unix_now();
 
-    // `GetAuthorizationTokenResponse$authorizationData` targets a LIST, and the one
-    // registry this emulator serves is the one thing an entry can describe.
+    // `GetAuthorizationTokenResponse$authorizationData` targets a LIST that "correspond[s]
+    // to the registryIds values in the request", so its length is the request's.
     let entries = body["authorizationData"].as_array().unwrap_or_else(|| {
         panic!("case {case:?}: expected authorizationData to be a list, got {body}")
     });
     assert_eq!(
         entries.len(),
-        1,
-        "case {case:?}: expected exactly one authorizationData entry, got {entries:?}"
+        expected,
+        "case {case:?}: expected {expected} authorizationData entries, got {}: {entries:?}",
+        entries.len()
     );
-    let data = &entries[0];
 
+    entries
+        .iter()
+        .enumerate()
+        .map(|(index, data)| {
+            assert_one_entry(&format!("{case} (entry {index})"), &body, data, before, after)
+        })
+        .collect()
+}
+
+/// Asserts everything the rule says about ONE reported `authorizationData` object, and
+/// answers the encoded token it carries. `before` and `after` bracket the call's own
+/// instant, in seconds since the Unix epoch.
+fn assert_one_entry(
+    case: &str,
+    body: &Value,
+    data: &Value,
+    before: f64,
+    after: f64,
+) -> String {
     let members: BTreeSet<&str> = data
         .as_object()
         .unwrap_or_else(|| panic!("case {case:?}: expected an AuthorizationData object, got {data}"))
@@ -196,57 +221,72 @@ async fn issue(
 }
 
 #[tokio::test]
-async fn every_call_mints_one_aws_user_token_for_this_registry() {
-    // (case, request body, Region the call is signed for). The rows differ along the
-    // `registryIds` value — the only member the operation models — and along the Region,
-    // whose endpoint host is what `proxyEndpoint` names.
-    let rows: [(&str, Value, &str); 7] = [
-        ("no registryIds", json!({}), REGION),
-        ("no registryIds, another Region", json!({}), "us-east-1"),
+async fn every_call_mints_one_aws_user_token_per_requested_registry() {
+    // (case, request body, Region the call is signed for, entries the answer must carry).
+    // The rows differ along the `registryIds` value — the only member the operation models
+    // — in its COUNT and in what its entries name, and along the Region, whose endpoint
+    // host is what `proxyEndpoint` names.
+    let rows: [(&str, Value, &str, usize); 7] = [
+        ("no registryIds", json!({}), REGION, 1),
+        ("no registryIds, another Region", json!({}), "us-east-1", 1),
         (
             "this registry's own id",
             json!({"registryIds": [REGISTRY_ID]}),
             REGION,
+            1,
         ),
         (
             "another account's id",
             json!({"registryIds": [OTHER_REGISTRY_ID]}),
             "ap-southeast-2",
+            1,
         ),
         (
             "two ids, this registry and another account",
             json!({"registryIds": [REGISTRY_ID, OTHER_REGISTRY_ID]}),
             "us-west-2",
+            2,
         ),
         (
             "the same id twice",
             json!({"registryIds": [OTHER_REGISTRY_ID, OTHER_REGISTRY_ID]}),
             REGION,
+            2,
         ),
         (
             "ten ids, the modelled maximum",
             json!({"registryIds": ten_registry_ids()}),
             "eu-central-1",
+            10,
         ),
     ];
 
     // Across the whole table: an issued credential is never repeated, not within one
-    // registry and not between two of them.
+    // answer, not within one registry and not between two of them.
     let mut seen: BTreeSet<String> = BTreeSet::new();
     let mut issued = 0usize;
 
-    for (case, request, region) in rows {
+    for (case, request, region, expected) in rows {
         // A fresh emulator per row, plus a second call on the same one: the registry's
         // state before the call is part of the class, and nothing an earlier call wrote
         // may change what a later one answers.
         let router = emulator();
         for round in 0..2 {
-            let token = issue(&router, &format!("{case} (call {round})"), region, &request).await;
-            assert!(
-                seen.insert(token),
-                "case {case:?}: call {round} repeated an already issued token"
-            );
-            issued += 1;
+            let tokens = issue(
+                &router,
+                &format!("{case} (call {round})"),
+                region,
+                &request,
+                expected,
+            )
+            .await;
+            for token in tokens {
+                assert!(
+                    seen.insert(token),
+                    "case {case:?}: call {round} repeated an already issued token"
+                );
+                issued += 1;
+            }
         }
     }
 
@@ -277,6 +317,7 @@ async fn the_registry_state_a_later_caller_sees_is_unchanged_by_issuing_a_token(
             &format!("issuing token {round}"),
             REGION,
             &json!({}),
+            1,
         )
         .await;
     }
@@ -341,8 +382,8 @@ async fn a_registry_ids_value_outside_its_modelled_constraints_is_refused() {
 async fn two_independent_registries_issue_different_tokens() {
     // The token is a credential this call mints, so two emulators that share nothing must
     // not hand out the same one.
-    let first = issue(&emulator(), "first registry", REGION, &json!({})).await;
-    let second = issue(&emulator(), "second registry", REGION, &json!({})).await;
+    let first = issue(&emulator(), "first registry", REGION, &json!({}), 1).await;
+    let second = issue(&emulator(), "second registry", REGION, &json!({}), 1).await;
     assert_ne!(
         first, second,
         "expected two registries to issue different tokens"
@@ -392,5 +433,63 @@ async fn the_proxy_endpoint_names_the_address_the_registry_api_is_served_at() {
             "case {region:?}: the registry API must answer at {endpoint:?}, got HTTP \
              {status} with {served:?}"
         );
+    }
+}
+
+/// The answer CORRESPONDS to the request's `registryIds`:
+/// `GetAuthorizationTokenResponse$authorizationData` is "A list of authorization token data
+/// objects that correspond to the registryIds values in the request", so a request naming N
+/// registry ids is answered with N objects and a request naming none with exactly one, for
+/// the default registry ("If you do not specify a registry, the default registry is
+/// assumed", `GetAuthorizationTokenRequest$registryIds`).
+///
+/// The rows span every count the member admits — its modelled `@length(min: 1, max: 10)`
+/// (`smithy_query(query="shape",shape="GetAuthorizationTokenRegistryIdList")`), each bound
+/// included, with the absent member beside them — and each is driven on a fresh emulator,
+/// so the count comes from the request rather than from anything an earlier call left
+/// behind. A count one past the maximum is refused rather than answered, which
+/// [`a_registry_ids_value_outside_its_modelled_constraints_is_refused`] pins.
+#[tokio::test]
+async fn one_authorization_data_object_is_reported_per_requested_registry_id() {
+    // (case, the request body, the entries the answer must carry).
+    let mut rows: Vec<(String, Value, usize)> = vec![(
+        "no registryIds, the default registry".to_string(),
+        json!({}),
+        1,
+    )];
+    let ids = ten_registry_ids();
+    for count in 1..=ids.len() {
+        rows.push((
+            format!("{count} registry id(s)"),
+            json!({"registryIds": ids[..count]}),
+            count,
+        ));
+    }
+
+    for (case, request, expected) in rows {
+        let router = emulator();
+        let tokens = issue(&router, &case, REGION, &request, expected).await;
+        assert_eq!(
+            tokens.len(),
+            expected,
+            "case {case:?}: expected {expected} tokens, got {}",
+            tokens.len()
+        );
+        // Every object reported is a credential this registry HONOURS, not a filler entry
+        // padding the list to the requested count: each one opens the registry API at the
+        // very URL it was reported beside.
+        for (index, token) in tokens.iter().enumerate() {
+            let authority = expected_proxy_endpoint();
+            let authority = authority
+                .strip_prefix("https://")
+                .unwrap_or(&authority)
+                .to_string();
+            let (status, served) = registry_get(&router, &authority, "/v2/", token, None).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: the credential reported at entry {index} must open the \
+                 registry API at {authority:?}, got HTTP {status} with {served:?}"
+            );
+        }
     }
 }

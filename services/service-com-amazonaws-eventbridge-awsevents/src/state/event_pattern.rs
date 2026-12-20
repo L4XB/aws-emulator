@@ -40,9 +40,34 @@ const FIRST_STRING_OPERATOR: &str = "prefix";
 /// ([`validate_negated_operator`]).
 const NEGATED_AFFIX: &str = "prefix/suffix";
 
-/// The operators that take a single string and may also appear nested
-/// inside `anything-but`.
-const STRING_OPERATORS: [&str; 4] = ["prefix", "suffix", IGNORE_CASE, "wildcard"];
+/// The match types `anything-but` NEGATES: the ones it takes nested under
+/// itself, each of which compares a leaf against a single string.
+///
+/// The affix pair and the case-folding match type are negated as the
+/// comparisons they are anywhere else, so the operand each of them takes is the
+/// one it takes on its own and a value of another type states that match type's
+/// own sentence. `wildcard` is negated only where the operand is the TEXT it
+/// compares with, or a list of such texts: an operand of any other kind is no
+/// form `anything-but` takes a wildcard comparison in at all, and is refused as
+/// a pattern it does not support, naming that match type
+/// ([`negated_wildcard_operand`]).
+const NEGATED_OPERATORS: [&str; 4] = ["prefix", "suffix", IGNORE_CASE, NEGATED_WILDCARD];
+
+/// The match type `anything-but` negates only in the forms
+/// [`negated_wildcard_operand`] admits.
+const NEGATED_WILDCARD: &str = "wildcard";
+
+/// Whether `argument` is an operand `anything-but` negates a `wildcard`
+/// comparison against: the text that comparison is made with, or a list of such
+/// texts, any one of which excludes the leaf.
+///
+/// What each text in it has to be is the `wildcard` match type's own question,
+/// asked where every operand of it is ([`validate_operator`]'s `wildcard` arm);
+/// this is only whether the operand is a form the nested comparison is written
+/// in at all.
+fn negated_wildcard_operand(argument: &Value) -> bool {
+    matches!(argument, Value::String(_) | Value::Array(_))
+}
 
 /// What `anything-but` negates, as the refusal of a value that is none of
 /// those forms states it.
@@ -55,6 +80,68 @@ const STRING_OPERATORS: [&str; 4] = ["prefix", "suffix", IGNORE_CASE, "wildcard"
 /// ([`validate_negated_operator`]).
 const ANYTHING_BUT_VALUE: &str =
     "Value of anything-but must be an array or single string/number value.";
+
+/// What a LIST of values `anything-but` is handed may hold, as the refusals of a
+/// list that holds anything else state it.
+///
+/// The list states the values ONE comparison excludes, and that comparison is of
+/// one kind: every value of it is a number, or every value of it is a string. So
+/// a member of any other kind is no value such a comparison is made with at all,
+/// and the reason names the KINDS OF TOKEN that are not one — the opening token
+/// of a nested object or list among them — rather than the match type's own
+/// pattern, which is the shape the list the case-folding match type is handed is
+/// refused in too ([`ANYTHING_BUT_IGNORE_CASE_LIST`], the same family for the
+/// list that admits strings alone).
+///
+/// A list MIXING the two kinds states two comparisons rather than one, and the
+/// EMPTY list is neither a list of numbers nor a list of strings, since it holds
+/// no value to be of either kind: both are refused with the sentence that states
+/// what the list as a whole may be.
+const ANYTHING_BUT_LIST_TOKEN: &str =
+    "Inside anything but list, start|null|boolean is not supported.";
+const ANYTHING_BUT_LIST_ONE_KIND: &str = "Inside anything but list, either all values are number \
+                                          or string, mixed type is not supported";
+
+/// Why the list of values `anything-but` is handed is not a list of ONE kind of
+/// value, or `Ok` when it is one.
+///
+/// The kind is established by the list's first value and every later one is held
+/// to it, so the member reported is the first that is of no such kind at all, or
+/// the first that disagrees with the kind established — the reader having
+/// entered that member, and the reader that handed the whole list over stating
+/// the same position again ([`Refusal::restated`]), exactly as a member of the
+/// list the case-folding match type is handed is reported
+/// ([`validate_negated_operator`]).
+///
+/// A list holding no value at all names no member to report: that verdict is
+/// about the LIST, stated where reading the whole of it left the one reader that
+/// could reach it, the closing bracket included.
+fn negated_list_violation(values: &[Value], at: &At<'_>) -> Result<(), Refusal> {
+    // Whether the values read so far are numbers; `None` until one of them says.
+    let mut numbers: Option<bool> = None;
+    for (index, value) in values.iter().enumerate() {
+        let member = at.index(index);
+        let of_this_kind = match value {
+            Value::Number(_) => true,
+            Value::String(_) => false,
+            _ => {
+                return Err(member
+                    .refuse(Read::Opening, ANYTHING_BUT_LIST_TOKEN)
+                    .restated())
+            }
+        };
+        if numbers.is_some_and(|established| established != of_this_kind) {
+            return Err(member
+                .refuse(Read::Opening, ANYTHING_BUT_LIST_ONE_KIND)
+                .restated());
+        }
+        numbers = Some(of_this_kind);
+    }
+    match numbers {
+        Some(_) => Ok(()),
+        None => Err(at.refuse(Read::Whole, ANYTHING_BUT_LIST_ONE_KIND)),
+    }
+}
 
 /// The refusal of a member that is no string, of the LIST the case-folding
 /// match type is handed under `anything-but`.
@@ -128,11 +215,36 @@ const A_STRING: &str = "a string";
 /// compares TEXT ([`A_STRING`]), for the affix pair `anything-but` negates
 /// ([`NEGATED_AFFIX`]) and for `exists`. The rest — what `cidr`,
 /// `anything-but` and `numeric` require — are this module's own reading of the
-/// same shape, worded for each match type's argument, and the two
-/// `anything-but` ones name the forms it takes because no single type names
-/// them.
+/// same shape, worded for each match type's argument; an `anything-but` operand
+/// that is no value it negates at all is not one of them, and states the forms
+/// the match type takes instead ([`ANYTHING_BUT_VALUE`]).
 fn argument_type_fault(operator: &str, must_be: &str) -> String {
     format!("{operator} match pattern must be {must_be}")
+}
+
+/// The reason a match type handed an OBJECT that names no match type is refused
+/// for: the match type it was written as, then that the reader found no
+/// expression name inside.
+///
+/// An object operand is a nested match EXPRESSION — the form the affix match
+/// types take beside a plain string, and one of the forms `anything-but` negates
+/// — so the reader enters it looking for the NAME of the match type it holds, and
+/// an object naming none states no expression at all. The reason is worded for
+/// the construct the reader was reading, which is the expression rather than the
+/// operand's type, and names the match type as a SENTENCE names it: each word of
+/// the name capitalised, the words of a hyphenated name included.
+fn expression_name_not_found(operator: &str) -> String {
+    let named: Vec<String> = operator
+        .split('-')
+        .map(|word| {
+            let mut letters = word.chars();
+            match letters.next() {
+                Some(first) => first.to_uppercase().chain(letters).collect(),
+                None => String::new(),
+            }
+        })
+        .collect();
+    format!("{} expression name not found", named.join("-"))
 }
 
 /// A `numeric` range whose bounds admit no number at all: the reason
@@ -749,7 +861,7 @@ fn leaf_cost(leaf: &Value) -> usize {
 /// every string it carries and every member it holds, AT EVERY LEVEL.
 ///
 /// Every level, because the walks this pays for descend: a nested
-/// `anything-but` argument (`{"anything-but": {"wildcard": ["*a*", "*b*"]}}`)
+/// `anything-but` argument (`{"anything-but": {"prefix": ["a-", "b-"]}}`)
 /// compares the leaf against every member of its inner list, so a charge that
 /// stopped at the outer object would pay one unit for all of it. A pattern is
 /// bounded by `EventPattern`'s modelled 4096 characters, so this walk is
@@ -992,6 +1104,13 @@ fn validate_operator(
         // case-folding match type, whose own argument is a string too.
         "prefix" | "suffix" => match argument {
             Value::String(_) => Ok(()),
+            // An object names a nested match EXPRESSION, so an object naming
+            // nothing names no expression ([`expression_name_not_found`]): the
+            // reader has read the whole of it — up to and past the closing
+            // token it found where a name belonged — before it can tell.
+            Value::Object(map) if map.is_empty() => {
+                Err(at.refuse(Read::Whole, expression_name_not_found(operator)))
+            }
             Value::Object(map) if map.len() == 1 => match map.get(IGNORE_CASE) {
                 Some(nested) => {
                     let folded = at.key(IGNORE_CASE);
@@ -1057,13 +1176,8 @@ fn validate_operator(
                 None => Ok(()),
             },
             Value::String(_) => Ok(()),
-            Value::Array(values) if !values.is_empty() => {
-                if !values
-                    .iter()
-                    .all(|value| value.is_string() || value.is_number())
-                {
-                    return bad("a list of strings or a list of numbers");
-                }
+            Value::Array(values) => {
+                negated_list_violation(values, at)?;
                 for (index, _) in values
                     .iter()
                     .enumerate()
@@ -1079,6 +1193,14 @@ fn validate_operator(
                 }
                 Ok(())
             }
+            // An object names a nested match EXPRESSION, and one naming nothing
+            // names no expression ([`expression_name_not_found`]): the reader
+            // has read the whole of it — the closing token it found where a name
+            // belonged included — before it can tell, exactly as it has for the
+            // affix match types' own object operand.
+            Value::Object(map) if map.is_empty() => {
+                Err(at.refuse(Read::Whole, expression_name_not_found(operator)))
+            }
             Value::Object(map) if map.len() == 1 => {
                 let (nested, nested_argument) = map
                     .iter()
@@ -1091,7 +1213,14 @@ fn validate_operator(
                 // the reader has entered that operator's argument by the
                 // time it can say so.
                 let nested_at = at.key(nested);
-                if !STRING_OPERATORS.contains(&nested.as_str()) {
+                // A name outside the set, and a `wildcard` written in a form
+                // `anything-but` does not negate one in, are both patterns it
+                // does not support: the reader has entered the operand by the
+                // time it can say so, which is as far as it got.
+                if !NEGATED_OPERATORS.contains(&nested.as_str())
+                    || (nested == NEGATED_WILDCARD
+                        && !negated_wildcard_operand(nested_argument))
+                {
                     return Err(nested_at.refuse(
                         Read::Opening,
                         format!("Unsupported {operator} pattern: {nested}"),
@@ -1114,7 +1243,18 @@ fn validate_operator(
                     }
                 }
             }
-            _ => bad("a value, a list of values, or one nested string operator"),
+            // An operand of any other kind is no value `anything-but` was ever
+            // given to negate, and the reason states the forms it takes rather
+            // than a type for the operand that was written
+            // ([`ANYTHING_BUT_VALUE`]). The reader has to take in the WHOLE of
+            // such an operand before it can say that none of those forms is what
+            // it was handed — up to and past the closing token of a list or an
+            // object, and a scalar being one token, the whole of that.
+            _ => Err(operand_refusal(
+                at.refuse(Read::Whole, ANYTHING_BUT_VALUE),
+                at,
+                handed,
+            )),
         },
         "numeric" => {
             let Some(terms) = argument.as_array() else {
@@ -1775,17 +1915,25 @@ fn same_value(leaf: &Value, term: &Value) -> bool {
     }
 }
 
-/// Apply `predicate` to every VALUE the event field `value` carries, and
+/// Apply `predicate` to every LEAF the event field `value` carries, and
 /// answer whether one of them held.
 ///
-/// A term is compared against the values a field carries rather than against
-/// the lists holding them: a field holding one value offers that value, and a
-/// field holding a list offers the values ITS OWN members carry — so a list
-/// nested inside a list contributes the values at the bottom of it and a list
-/// carrying no value at all offers nothing, which is why an empty list matches
-/// no term. This is what EventBridge's any-element matching over an
-/// array-valued field means, and it is the same reading the `exists` operator
-/// takes of such a field ([`leaf_exists`]).
+/// A term is compared against the leaves a field carries rather than against
+/// the documents holding them: a field holding one scalar offers that scalar,
+/// and a field holding a list offers the leaves ITS OWN members carry — so a
+/// list nested inside a list contributes the values at the bottom of it and a
+/// list carrying no value at all offers nothing, which is why an empty list
+/// matches no term. An OBJECT is such a document and not a leaf, so a field
+/// whose value is one offers nothing either and no term holds for it: this is
+/// what EventBridge's any-element matching over an array-valued field means,
+/// and it is the same reading the `exists` operator takes of such a field
+/// ([`leaf_exists`]).
+///
+/// A term that holds for a leaf of a type it cannot compare is what makes the
+/// distinction observable: a NEGATIVE term excludes only what its comparison
+/// matches, so it holds for every leaf that comparison does not match (a number,
+/// `null`, a boolean) — and a value that is no leaf at all is not one of them,
+/// since there is nothing there for a comparison to be about.
 ///
 /// The values are walked in the order the event writes them, on an EXPLICIT
 /// stack for the reason [`argument_cost`] gives: how deeply an event's field
@@ -1810,6 +1958,10 @@ fn any_leaf<F: FnMut(&mut Budget, &Value) -> bool>(
                 // the budget was spent on is.
                 pending.extend(members.iter().rev());
             }
+            // A sub-document carries no leaf of its own: the leaves inside it
+            // sit at their own field paths, which a term over THIS path does
+            // not name.
+            Value::Object(_) => {}
             leaf => {
                 if predicate(budget, leaf) {
                     return true;
@@ -2117,7 +2269,17 @@ fn network_address(address: IpAddr, bits: u8) -> IpAddr {
 }
 
 /// Whether `address` is inside the block `network/bits`.
+///
+/// The mask says WHICH leading bits of an address the block fixes, so the
+/// comparison is of those bits and of nothing else: a block that fixes none of
+/// them holds every address it is given, whatever family that address belongs
+/// to, because there is no bit of it the block disagrees with. A block that
+/// fixes at least one bit is a block of one family's address space, and an
+/// address of the other family carries no such bit to compare.
 fn in_cidr(address: IpAddr, network: IpAddr, bits: u8) -> bool {
+    if bits == 0 {
+        return true;
+    }
     let (left, right) = match (address, network) {
         (IpAddr::V4(address), IpAddr::V4(network)) => {
             (address.octets().to_vec(), network.octets().to_vec())

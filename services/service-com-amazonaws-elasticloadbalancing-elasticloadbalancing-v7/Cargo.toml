@@ -49,6 +49,11 @@ service-com-amazonaws-elasticloadbalancingv2-elasticloadbalancing-v10 = { path =
 # such an instance is the server its own guest runs, so the inventory a check reads is
 # EC2's own (`src/state/instance_checks.rs`).
 service-com-amazonaws-ec2-amazonec2 = { path = "../service-com-amazonaws-ec2-amazonec2" }
+# The Certificate Manager SDK, driven over the emulator's own in-process transport: a
+# listener's `SSLCertificateId` names a certificate of THAT service, and whether the account
+# holds it, in which Region, in which status and with which key algorithm is its to report
+# (`src/state/certificate_eligibility.rs`). No socket is opened and nothing leaves the host.
+aws-sdk-acm = { version = "1", default-features = false }
 # `query_error_envelope`: the `<RequestId>` element an awsQuery `<ErrorResponse>` carries
 # beside its `<Error>`, which no model declares and the framework's error renderers do not
 # write. Shared with the ELBv2 crate, which this front door serves on the endpoint the two
@@ -62,6 +67,11 @@ emulator-core-build-support = { workspace = true }
 # `RunInstances$UserData` is base64, and a suite whose backend must ANSWER a health check
 # launches it with the program that starts its server (`tests/all/wire.rs`).
 base64 = "0.22"
+# The service that HOLDS the certificates a listener presents, mounted beside this one on one
+# engine so a suite can drive the whole hand-off over both services' own wires
+# (`tests/all/acm_certificate_eligibility_and_in_use_by.rs`) — the arrangement this crate's
+# harness already uses for the Amazon EC2 facts a health check reads.
+service-com-amazonaws-acm-certificatemanager = { path = "../service-com-amazonaws-acm-certificatemanager" }
 # Declares one module per `tests/all/<name>.rs` from `tests/all/main.rs`, so a new suite is a
 # new file and nothing lists it.
 automod = { workspace = true }

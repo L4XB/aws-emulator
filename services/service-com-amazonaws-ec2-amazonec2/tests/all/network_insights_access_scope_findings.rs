@@ -286,19 +286,49 @@ async fn an_analysis_reports_the_paths_the_stored_network_carries() {
     }
 }
 
-/// RULE 3: an analysis id the account holds none under is refused rather than answered with an
-/// empty report, with this resource's own not-found code — the one wording every read of this
-/// surface answers. The rows are the forms such a value can take.
+/// RULE 3: an analysis id this read cannot resolve is refused rather than answered with an
+/// empty report, in the two ways EC2 tells such a value apart: a value outside the issued long
+/// id form is no analysis id at all, so the parameter's own value is refused, while a value
+/// inside that form the account holds no analysis under is this resource's not-found code.
+///
+/// The rows are the forms such a value can take: the issued form, the all-zero placeholder,
+/// another resource's id, a suffix of another length, an upper-case suffix, and free text.
 #[tokio::test]
 async fn an_unresolvable_analysis_id_is_refused() {
     let (router, _engine) = super::ec2_query::emulator();
     let prefix = ec2::state::NETWORK_INSIGHTS_ACCESS_SCOPE_ANALYSIS_ID_PREFIX;
-    let cases: [(&str, String); 3] = [
-        ("the long form", format!("{prefix}-0123456789abcdef0")),
-        ("another resource's id", "nis-0123456789abcdef0".to_string()),
-        ("free text", "not-an-analysis".to_string()),
+    let not_found = ec2::state::INVALID_NETWORK_INSIGHTS_ACCESS_SCOPE_ANALYSIS_ID_NOT_FOUND;
+    let not_valid = ec2::state::INVALID_PARAMETER_VALUE;
+    // (case, the id the request carries, the EC2 error code it is refused with)
+    let cases: [(&str, String, &str); 6] = [
+        (
+            "the issued long form, holding no analysis",
+            format!("{prefix}-0123456789abcdef0"),
+            not_found,
+        ),
+        (
+            "the all-zero placeholder, which the mint never produces",
+            format!("{prefix}-00000000000000000"),
+            not_valid,
+        ),
+        (
+            "another resource's id",
+            "nis-0123456789abcdef0".to_string(),
+            not_valid,
+        ),
+        (
+            "a suffix of another length",
+            format!("{prefix}-0123"),
+            not_valid,
+        ),
+        (
+            "an upper-case suffix",
+            format!("{prefix}-0123456789ABCDEF0"),
+            not_valid,
+        ),
+        ("free text", "not-an-analysis".to_string(), not_valid),
     ];
-    for (case, analysis_id) in cases {
+    for (case, analysis_id, expected_code) in cases {
         let (status, body) = call(
             &router,
             REGION,
@@ -312,14 +342,18 @@ async fn an_unresolvable_analysis_id_is_refused() {
         );
         assert_eq!(
             error_code(&body),
-            ec2::state::INVALID_NETWORK_INSIGHTS_ACCESS_SCOPE_ANALYSIS_ID_NOT_FOUND,
-            "case {case:?}: expected {}, got {body}",
-            ec2::state::INVALID_NETWORK_INSIGHTS_ACCESS_SCOPE_ANALYSIS_ID_NOT_FOUND
+            expected_code,
+            "case {case:?}: expected {expected_code}, got {body}"
         );
+        let expected_message = if expected_code == not_found {
+            format!("{analysis_id} does not exist")
+        } else {
+            format!("NetworkInsightsAccessScopeAnalysisId ({analysis_id}) is not valid")
+        };
         assert_eq!(
             super::ec2_query::error_message(&body),
-            format!("{analysis_id} does not exist"),
-            "case {case:?}: the refusal names the id the request carried, got {body}"
+            expected_message,
+            "case {case:?}: expected {expected_message:?}, got {body}"
         );
     }
 }

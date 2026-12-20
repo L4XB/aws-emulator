@@ -210,6 +210,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 certificate.deactivate(now);
             }
         }
+        // The identity has stopped signing with that certificate, so the service that
+        // HOLDS it stops reporting this identity as a user of it and stops refusing to
+        // delete it on this identity's account
+        // ([`crate::state::record_certificate_consumer`]).
+        let record = &*record;
+        crate::state::record_certificate_consumer(&*self.engine, &region, record, now);
         Ok(DisassociateEmailIdentityCertificateOutput {})
     }
 }

@@ -208,7 +208,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     ResourceNotFoundException {
                         // The one sentence every operation that resolves a function
                         // reports an absent one with.
-                        message: crate::state::function_not_found_message(&input.function_name),
+                        message: crate::state::function_not_found_message(
+                            &region,
+                            &input.function_name,
+                        ),
                         resource_id: None,
                         resource_type: None,
                     },

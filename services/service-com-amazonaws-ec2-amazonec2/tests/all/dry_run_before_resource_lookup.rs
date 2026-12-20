@@ -351,16 +351,17 @@ async fn an_unreadable_id_is_refused_even_under_a_dry_run() {
 async fn without_the_flag_an_absent_resource_is_the_refusal() {
     // (case, action, members, the code and message the refusal carries)
     let rows: Vec<RefusalRow> = vec![
-        // The Windows fast launch calls fold that resolution into their OWN request
-        // validation, so the refusal is the feature's own sentence naming the call and the id
-        // (`super::fast_launch_unresolvable_image` drives that rule over the whole family)
-        // rather than EC2's shared AMI-lookup refusal.
+        // The fast launch ENABLE folds that resolution into its OWN request validation, so the
+        // refusal is the feature's own sentence naming the call and the id
+        // (`super::fast_launch_unresolvable_image` drives that rule over the operations that
+        // take it) rather than EC2's shared AMI-lookup refusal, which is what the DISABLE
+        // answers for the same id.
         (
             "a fast launch disable naming an image the account cannot see",
             "DisableFastLaunch",
             vec![p("ImageId", ABSENT_IMAGE)],
-            "InvalidRequest",
-            format!("Can't disable EC2 Fast Launch. Image ID: {ABSENT_IMAGE} is not valid."),
+            "InvalidAMIID.NotFound",
+            format!("The image id '[{ABSENT_IMAGE}]' does not exist"),
         ),
         (
             "a fast launch enable naming an image the account cannot see",

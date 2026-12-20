@@ -162,6 +162,16 @@ impl From<StartCalculationExecutionErrorModeled> for StartCalculationExecutionEr
     }
 }
 
+/// The longest code block a submission may carry: the modelled `@length` maximum of
+/// `CodeBlock` (`smithy_query(query="shape",shape="CodeBlock")`, 0..68000), which is the
+/// longest `@length` maximum this model declares for any member.
+///
+/// `pub(crate)` because a refusal for breaking it quotes the code block back
+/// ([`crate::service::input_validation::LENGTHS_QUOTING_THE_REJECTED_VALUE`]), and what one
+/// clause of this service may quote is derived from this maximum
+/// ([`crate::service::quoted_values::LARGEST_QUOTED_VALUE_BYTES`]) rather than stated twice.
+pub(crate) const MAX_CODE_BLOCK_CHARS: usize = 68_000;
+
 /// The `StartCalculationExecution` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements

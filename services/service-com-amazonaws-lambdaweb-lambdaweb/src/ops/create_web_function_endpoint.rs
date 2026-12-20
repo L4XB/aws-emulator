@@ -237,7 +237,8 @@ fn conflict(message: String) -> CreateWebFunctionEndpointError {
 
 /// The stored web function `key` names, or the modelled 404 for a function this store
 /// does not hold in the Region the call was signed for. `identifier` is what the request
-/// named it by, which is what the refusal quotes back.
+/// named it by, which the refusal reports by its ARN
+/// ([`crate::state::function_not_found_message`]).
 fn require_function<'store>(
     state: &'store crate::state::ComAmazonawsLambdawebLambdawebState,
     key: &crate::state::FunctionKey,
@@ -246,7 +247,7 @@ fn require_function<'store>(
     state.functions.get(key).ok_or_else(|| {
         CreateWebFunctionEndpointErrorModeled::ResourceNotFoundException(
             ResourceNotFoundException {
-                message: crate::state::function_not_found_message(identifier),
+                message: crate::state::function_not_found_message(&key.region, identifier),
                 resource_id: None,
                 resource_type: None,
             },
@@ -519,7 +520,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(
                 CreateWebFunctionEndpointErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
-                        message: crate::state::function_not_found_message(&input.function_name),
+                        message: crate::state::function_not_found_message(
+                            &signed_for,
+                            &input.function_name,
+                        ),
                         resource_id: None,
                         resource_type: None,
                     },

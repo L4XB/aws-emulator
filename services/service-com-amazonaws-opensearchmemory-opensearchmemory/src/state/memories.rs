@@ -346,6 +346,59 @@ pub fn undeclared_strategy(field: &str, space_id: &str, name: &str) -> Validatio
     )
 }
 
+/// The most metadata entries one memory holds: `MetadataMap`'s modelled
+/// `length {min: 0, max: 15}`.
+///
+/// A request's own map is held to it before a handler runs. The bound is re-applied to the
+/// RESULT of an update, because `UpdateMemory`'s `metadata` doc says "Limits apply to the
+/// resulting metadata, not to the request" — a `MERGE` of two entries into fourteen stored
+/// ones is a request inside the bound whose result is not.
+pub const MAX_METADATA_ENTRIES: usize = 15;
+
+/// The metadata an update leaves on the memory: what `metadata` and `metadataMode` ask for,
+/// applied to what the record stores.
+///
+/// Three rules, all the members' own docs. `metadata` omitted leaves the stored map alone
+/// ("Omitted fields keep their stored values"). `REPLACE`, the default, "Replace[s] the
+/// stored metadata with exactly the entries supplied, removing any key not present".
+/// `MERGE` "Merges the supplied entries into the stored metadata. Keys that you don't
+/// supply keep their values. An entry whose value is the empty string removes that key."
+/// The result is held to [`MAX_METADATA_ENTRIES`], "not to the request".
+pub fn updated_metadata(
+    stored: &BTreeMap<String, String>,
+    requested: Option<BTreeMap<String, String>>,
+    merge: bool,
+) -> Result<BTreeMap<String, String>, ValidationException> {
+    let Some(requested) = requested else {
+        return Ok(stored.clone());
+    };
+    let resolved = if merge {
+        let mut resolved = stored.clone();
+        for (key, value) in requested {
+            if value.is_empty() {
+                resolved.remove(&key);
+            } else {
+                resolved.insert(key, value);
+            }
+        }
+        resolved
+    } else {
+        requested
+    };
+    if resolved.len() > MAX_METADATA_ENTRIES {
+        return Err(invalid_field(
+            "metadata",
+            format!(
+                "The resulting metadata would hold {} entries. A memory holds at most \
+                 {MAX_METADATA_ENTRIES}.",
+                resolved.len()
+            ),
+            "fieldValidationFailed",
+        ));
+    }
+    Ok(resolved)
+}
+
 /// When a memory written at `created_at_millis` expires in a space that keeps each memory
 /// for `memory_expiry_days`.
 ///

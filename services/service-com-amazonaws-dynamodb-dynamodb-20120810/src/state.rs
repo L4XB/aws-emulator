@@ -4801,6 +4801,13 @@ pub use encryption::*;
 /// that write another service's store.
 pub mod encryption_grant;
 
+/// Whether the CALLER of a data-plane call may USE the key a table is encrypted under, in its
+/// own file: it is one decision — KMS's own, over the key's authorities — read by every
+/// surface that reaches a stored item. Re-exported below, so every caller still names it
+/// `crate::state::…`.
+mod encryption_access;
+pub use encryption_access::*;
+
 /// The replicas a global table spans — the regional tables of its replication group, the
 /// `ReplicaUpdates` actions that add, change and remove them, and the item replication
 /// between them. Re-exported below, so every caller still names them `crate::state::…`.

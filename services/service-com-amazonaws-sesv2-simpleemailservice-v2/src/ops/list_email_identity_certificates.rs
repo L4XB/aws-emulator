@@ -222,10 +222,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // "The results include certificates in all states": every stored association
-        // is reported, whatever status it currently carries.
+        // is reported, whatever status it currently carries. The validity reported
+        // beside each is the ACM certificate's own, read from the service that holds it
+        // ([`crate::state::certificate_expiry_time`]) rather than kept here.
         let certificates: Vec<IdentityCertificate> = page
             .iter()
-            .map(|(_, certificate)| certificate.view())
+            .map(|(_, certificate)| {
+                certificate.view(crate::state::certificate_expiry_time(
+                    &*self.engine,
+                    &certificate.certificate_arn,
+                    now,
+                ))
+            })
             .collect();
         // A token only when associations remain behind this page, so a walk terminates.
         let next_token = (page.len() < remaining.len())

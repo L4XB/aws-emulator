@@ -771,8 +771,9 @@ async fn holds_no_registration(router: &MultiServiceRouter, case: &str, group: &
 ///
 /// The group names no cadence and no threshold of its own: those are durations and counts
 /// `CreateTargetGroup` settles from its own documented defaults, which is what a caller that asks
-/// for neither gets — the cadence a request DOES ask for is another suite's rule
-/// (`alb_health_check_cadence_the_request_asked_for.rs`), not this one's.
+/// for neither gets — the cadence a request DOES ask for is the owning crate's rule
+/// (`services/service-com-amazonaws-elasticloadbalancingv2-elasticloadbalancing-v10/tests/all/health_check_cadence_is_the_configured_one.rs`),
+/// not this one's.
 async fn front_door(router: &MultiServiceRouter, network: &Network, path: &str) -> (String, String) {
     let created = elbv2(
         router,

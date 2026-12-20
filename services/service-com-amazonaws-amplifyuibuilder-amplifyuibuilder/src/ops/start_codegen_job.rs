@@ -160,6 +160,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let key = (input.app_id.clone(), input.environment_name.clone());
         let data = input.codegen_job_to_create;
+
+        // A tag key in the namespace reserved for the records services write themselves is
+        // one no CALLER may name, wherever the key arrives: the start that first stores a
+        // tag set is refused exactly as the tagging surface's own write is
+        // (`crate::state::reserved_tag_key_refusal`), and no job is started. A record in
+        // that namespace still reaches the job on the in-process path, which is how the
+        // service that started it writes what it keeps about it
+        // (`crate::state::tag_key_origin`).
+        if let Some(refusal) = crate::state::reserved_tag_key_refusal(
+            crate::state::RESERVED_TAG_KEY_SET_MESSAGE,
+            crate::state::tag_key_origin(ctx),
+            &mut data.tags.iter().flatten().map(|(key, _)| key.as_str()),
+        ) {
+            return Err(StartCodegenJobErrorModeled::InvalidParameterException(refusal).into());
+        }
+
         let mut store = state.lock();
         // The clock is read with the store HELD: the instants this start stamps
         // into the job — its `createdAt`, its `modifiedAt` and the instant its

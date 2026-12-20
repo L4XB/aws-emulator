@@ -312,10 +312,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if &revision != expected {
                 return Err(GetPackageVersionAssetErrorModeled::ConflictException(
                     ConflictException {
-                        message: format!(
-                            "Package version {} {} is at revision {}, not the requested revision {}.",
-                            input.package, input.package_version, revision, expected
-                        ),
+                        message: crate::state::not_latest_revision_message(expected, &revision),
                         resource_id: Some(crate::state::package_version_resource_id(
                             input.namespace.as_deref(),
                             &input.package,

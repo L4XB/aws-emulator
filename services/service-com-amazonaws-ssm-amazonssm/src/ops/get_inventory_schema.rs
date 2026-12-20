@@ -25,7 +25,9 @@
 //! * `SubType` — "returns the sub-type schema for a specified inventory type". No type here
 //!   has a sub-type: a node's own item and a caller's custom item are each one flat set of
 //!   attributes, so a request asking for sub-type schemas is served the nothing this
-//!   endpoint holds of them.
+//!   endpoint holds of them — and one naming a `TypeName` that is no PARENT type at all
+//!   ([`crate::state::inventory_catalog::is_parent_type_name`]) is refused
+//!   `InvalidTypeNameException`, because no sub-type schema could ever hang under it.
 //!
 //! ## Shape of an operation
 //!
@@ -193,6 +195,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     InvalidTypeNameException {
                         message: Some(
                             crate::state::inventory_catalog::invalid_type_name_message(type_name),
+                        ),
+                    },
+                )
+                .into());
+            }
+            // "Returns the sub-type schema for a specified inventory type": a sub-type schema
+            // hangs under a PARENT type, which is a type Systems Manager publishes
+            // ([`crate::state::inventory_catalog::is_parent_type_name`]) — a name of the
+            // caller's own namespace is one flat set of attributes with nothing nested under
+            // it, so such a read names no schema that could ever exist and is refused rather
+            // than served the nothing this endpoint holds of it.
+            if input.sub_type.unwrap_or_default()
+                && !crate::state::inventory_catalog::is_parent_type_name(type_name)
+            {
+                return Err(GetInventorySchemaErrorModeled::InvalidTypeNameException(
+                    InvalidTypeNameException {
+                        message: Some(
+                            crate::state::inventory_catalog::invalid_parent_type_name_message(
+                                type_name,
+                            ),
                         ),
                     },
                 )

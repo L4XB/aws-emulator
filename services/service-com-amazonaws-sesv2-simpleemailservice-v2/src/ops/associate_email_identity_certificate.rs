@@ -284,6 +284,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 now,
             ),
         );
+        // The identity now signs with that certificate, which is a fact about THIS
+        // service's resource that the service holding the certificate answers for: it
+        // reports the resources using a certificate and refuses to delete or revoke one
+        // while any of them does ([`crate::state::record_certificate_consumer`]).
+        let record = &*record;
+        crate::state::record_certificate_consumer(&*self.engine, &region, record, now);
         Ok(AssociateEmailIdentityCertificateOutput {})
     }
 }

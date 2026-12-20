@@ -34,7 +34,7 @@
 use crate::application_version_processing::zip_of;
 use crate::harness::{wait_for_status, Emulator, SOLUTION_STACK};
 use crate::lifecycle::{assert_published_address, TEST_REGION};
-use crate::published_environment_name::{dialled, ok_in};
+use crate::published_environment_name::{dialled, dialled_at, ok_in, plane_port};
 
 use service_com_amazonaws_elasticbeanstalk_awselasticbeanstalkservice as eb;
 
@@ -107,31 +107,37 @@ fn rows() -> Vec<AddressRow> {
     ]
 }
 
-/// Hold one published value to this rule: an address THIS EMULATOR answers on,
+/// Hold one published value to this rule: a value THIS EMULATOR answers for,
 /// naming what the member it was published as is ABOUT, and nothing else.
 ///
-/// The shared assertion spells out the form — the `host:port` of a socket of this
-/// emulator's own ([`assert_published_address`]); this adds what the rule requires
-/// of each member: the two are DIFFERENT addresses, because the `CNAME` is where
+/// The shared assertion spells out each member's form
+/// ([`assert_published_address`]); this adds what the rule requires
+/// of each member: the two are DIFFERENT values, because the `CNAME` is where
 /// the traffic for the NAME a CNAME prefix carries is answered — which whichever
-/// environment holds that prefix answers — and the `EndpointURL` where the traffic
-/// for ONE environment is, which no swap of the names moves. Which environment
-/// each member addresses is `published_host_identities.rs`'s subject, not this
-/// one's.
+/// environment holds that prefix answers — and the `EndpointURL` the host of what
+/// answers the traffic for ONE environment, which no swap of the names moves. Which
+/// environment each member addresses is `published_host_identities.rs`'s subject,
+/// not this one's.
 fn published_value(case: &str, member: &str, value: &str) {
     assert_published_address(case, member, value);
 }
 
-/// The whole HTTP/1.1 answer a client gets for the published address `address`,
-/// named for the `member` that published it.
+/// The whole HTTP/1.1 answer a client gets for the published value `host`, named
+/// for the `member` that published it.
 ///
 /// One dial for the whole target: `published_environment_name::dialled` opens the
-/// connection to the published address itself, which is all a client that read the
-/// member has, so nothing but the published value decides which environment
-/// answers; [`published_value`] is what holds that value to the form the member
-/// publishes.
-async fn answer_at(case: &str, member: &str, host: &str) -> String {
-    dialled(&format!("{case}, the published {member}"), host).await
+/// connection to the published address itself for a value that carries its own
+/// port (the `CNAME`), and `dialled_at` opens it on the socket this emulator
+/// serves the plane on for a bare host the client RESOLVED here (the
+/// `EndpointURL`) — the published value is all a client that read the member has,
+/// so nothing but it decides which environment answers; [`published_value`] is what
+/// holds that value to the form the member publishes.
+async fn answer_at(emulator: &Emulator, case: &str, member: &str, host: &str) -> String {
+    let case = format!("{case}, the published {member}");
+    match member.ends_with(crate::lifecycle::ENDPOINT_MEMBER) {
+        true => dialled_at(&case, plane_port(emulator, &case), host, "/").await,
+        false => dialled(&case, host).await,
+    }
 }
 
 /// Upload a bundle carrying [`LAUNCH_DOCUMENT`] as its root document and create
@@ -290,7 +296,7 @@ async fn every_published_value_is_an_address_this_emulator_answers_for() {
             .version_label
             .map(|_| String::from_utf8_lossy(LAUNCH_DOCUMENT).to_string());
         for (member, address) in [("CNAME", &cname), ("EndpointURL", &endpoint_url)] {
-            let answered = answer_at(case, member, address).await;
+            let answered = answer_at(&emulator, case, member, address).await;
             match expected.as_deref() {
                 Some(document) => assert!(
                     answered.starts_with("HTTP/1.1 200") && answered.contains(document),

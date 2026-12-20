@@ -287,7 +287,11 @@ fn official_catalog_lens(input: &GetLensInput) -> Result<Lens, GetLensError> {
         lens_arn: Some(crate::state::official_lens_arn(&input.lens_alias)),
         lens_version,
         name: described.map(|official| official.name.to_string()),
-        description: described.map(|official| official.description.to_string()),
+        // The text AWS's lens catalog publishes about the lens, where its catalog row holds
+        // it, and nothing where it holds none: the same reading `ListLenses` takes of the
+        // one catalog ([`crate::state::OfficialLens::description`]), so the two reads of one
+        // lens cannot describe it differently.
+        description: described.and_then(|official| official.description.map(str::to_string)),
         // The owner of a lens AWS publishes is AWS itself rather than an account
         // ([`crate::state::AWS_OFFICIAL_LENS_OWNER`], the same owner `ListLenses` reports
         // for it).

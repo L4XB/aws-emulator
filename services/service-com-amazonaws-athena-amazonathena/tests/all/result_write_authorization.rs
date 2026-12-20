@@ -10,9 +10,9 @@
 //! bucket's own policy. An explicit `Deny` in either refuses the write whatever any grant
 //! says; otherwise the write needs an `Allow` in one of them. A write the policies in force
 //! refuse is a write that does not happen, so the execution settles FAILED carrying Athena's
-//! own sentence for a result write it could not make — the one that names the object and what
-//! the caller has to check — and leaves no object behind, rather than reporting a success
-//! whose results were never persisted.
+//! own sentence for a result write its permissions refused — fixed text naming the location
+//! that write addressed, and nothing after it — and leaves no object behind, rather than
+//! reporting a success whose results were never persisted.
 //!
 //! Athena and Amazon S3 are mounted on ONE shared engine and driven over the wire the
 //! production front door uses, with the IAM store carrying each row's own principal, so each
@@ -448,10 +448,7 @@ async fn a_query_whose_result_object_the_caller_may_not_write_fails_and_saves_no
             "case {case:?}: a refused write must fail the query, got {status}"
         );
         let expected = format!(
-            "Access denied when writing output to url: s3://{}/{object} . Please ensure you \
-             are allowed to access the S3 bucket. If specifying an expected bucket owner, \
-             confirm the bucket is owned by the expected account. If you are encrypting query \
-             results with KMS key, please ensure you are allowed to access your KMS key",
+            "Access denied when writing to location: s3://{}/{object}",
             writer.bucket
         );
         assert_eq!(

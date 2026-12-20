@@ -2643,19 +2643,15 @@ impl InstanceEventTagRegistration {
         !self.include_all_tags_of_instance && self.instance_tag_keys.is_empty()
     }
 
-    /// The attribute a deregister answers with: the tag keys that call took out of the
-    /// registration, beside the mode the registration is LEFT in.
+    /// Whether this registration has `key` registered: either every tag key of the Region is
+    /// ([`Self::include_all_tags_of_instance`], "all tag keys in the current Region are
+    /// registered"), or the key is one of those registered individually.
     ///
-    /// Not the registration as it now stands, which is what the register answers and what
-    /// the describe reports: the recorded wire answer to a deregister of the one key a
-    /// Region had registered carries THAT key, which the registration no longer holds, and
-    /// the API reference's own example of this operation answers the keys the request
-    /// named. So the keys a deregister reports are its own request's, as a set.
-    pub fn deregistered(keys: &[String], left: &Self) -> Self {
-        Self {
-            include_all_tags_of_instance: left.include_all_tags_of_instance,
-            instance_tag_keys: keys.iter().cloned().collect(),
-        }
+    /// The ONE reading of "this Region has that tag key registered", which is what a
+    /// deregister asks before it takes a key out: a key no registration holds is not one
+    /// there is anything to deregister.
+    pub fn registers_tag_key(&self, key: &str) -> bool {
+        self.include_all_tags_of_instance || self.instance_tag_keys.contains(key)
     }
 
     /// The caller-chosen bytes this registration holds: the registered keys themselves.
@@ -2668,6 +2664,23 @@ impl InstanceEventTagRegistration {
     pub fn payload_bytes(&self) -> usize {
         self.instance_tag_keys.iter().map(String::len).sum()
     }
+}
+
+/// The code EC2 answers a deregister that names a tag key the Region's scheduled-event
+/// notification registration does not hold: there is no registration of that key to take
+/// out, which is a complaint about the tag key rather than about the request's form.
+pub const INVALID_NOTIFICATION_ATTRIBUTE_INSTANCE_TAG_NOT_FOUND: &str =
+    "InvalidNotificationAttributeInstanceTagNotFound";
+
+/// Refuse a deregister of a tag key the Region has not registered: HTTP 400
+/// [`INVALID_NOTIFICATION_ATTRIBUTE_INSTANCE_TAG_NOT_FOUND`] AND NOTHING ELSE — the code
+/// states the whole condition, so the envelope carries no `<Message>` element at all
+/// ([`Scaffolded::code_only_error`]).
+///
+/// The ONE construction of that refusal, so the handler and the suite that asserts it cannot
+/// drift apart.
+pub fn invalid_notification_attribute_instance_tag_not_found<E>() -> Scaffolded<E> {
+    Scaffolded::code_only_error(INVALID_NOTIFICATION_ATTRIBUTE_INSTANCE_TAG_NOT_FOUND, 400)
 }
 
 /// The caller-chosen bytes one STORED registration holds: the Region name it is keyed by

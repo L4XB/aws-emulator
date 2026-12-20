@@ -374,12 +374,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The rules the Amazon N2 parameters of a request are documented under, read
         // against the values the request RESOLVED to above: which other members a root
-        // hierarchy may be combined with, and which validation method and key algorithm
-        // an Amazon N2 certificate may be issued under
-        // ([`crate::state::amazon_n2_request_refusal`]). A request outside them
-        // describes a certificate ACM does not issue, so it is refused before anything
-        // is stored — `InvalidParameterException` being the error this operation models
-        // for an input parameter that was invalid.
+        // hierarchy may be combined with, which usage profile each hierarchy is issued
+        // with, and which validation method and key algorithm an Amazon N2 certificate
+        // may be issued under ([`crate::state::amazon_n2_request_refusal`]). A request
+        // outside them describes a certificate ACM does not issue, so it is refused
+        // before anything is stored. This operation models no client-input error for a
+        // request it cannot issue a certificate for, so the refusal is the wrapper's 400
+        // `ValidationException` — the status and the code ACM answers every refusal of
+        // these parameters with, the same channel the private-certificate options
+        // refusal above is answered through.
         if let Some(message) = crate::state::amazon_n2_request_refusal(
             input.root_hierarchy_type.as_deref(),
             input.certificate_usage.as_deref(),
@@ -387,12 +390,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &validation_method,
             &key_algorithm,
         ) {
-            return Err(RequestCertificateErrorModeled::InvalidParameterException(
-                InvalidParameterException {
-                    message: Some(message),
-                },
-            )
-            .into());
+            return Err(crate::scaffolded::Scaffolded::validation(message));
         }
 
         // The Extended Key Usage profile the certificate this request creates carries,

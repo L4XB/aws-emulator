@@ -93,7 +93,13 @@ const GENERATED_ID_OUTPUT: &str = "GeneratedSecretId";
 
 /// The name the first secret's declaration STATES, so the handle a row supplies as its name is
 /// one the template carried rather than one read back out of the answer being checked.
-const DECLARED_NAME: &str = "xsvc-stack-handles-declared-secret";
+///
+/// It does not end in a hyphen and six letters or digits: Secrets Manager appends exactly that
+/// to a secret's name ("Do not end your secret name with a hyphen followed by six characters",
+/// `CreateSecret$Name`, that service's model), so a name ending that way would make the PARTIAL
+/// ARN below indistinguishable from a complete one — and a row addressing the secret by it
+/// would be naming no secret rather than this one.
+const DECLARED_NAME: &str = "xsvc-stack-handles-declared-secrets";
 
 /// The value each secret is declared with: plain text, and a JSON credential document —
 /// `SecretString` is free text whose only constraint is a length of at least one

@@ -254,7 +254,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .collect();
 
         let identity_type = Some(record.identity_kind.as_str().to_string());
-        let verified_for_sending_status = record.verified_for_sending;
+        // Whether this account may send from the new identity, which an address holds
+        // from its own verification or from the verified domain identity above it — so
+        // an address created under a domain the account has already verified is
+        // reported sendable, with no step of its own left to take. Read from the store,
+        // not from the new record on its own, for the same reason the DKIM attributes
+        // below are
+        // ([`crate::state::ComAmazonawsSesv2SimpleemailserviceV2State::verified_for_sending`]).
+        let verified_for_sending_status = store.verified_for_sending(&record);
         // The DKIM attributes are reported from the store, not from the new record on
         // its own: an address identity under a domain identity carries no DKIM
         // configuration of its own, so this response states the attributes every

@@ -29,7 +29,7 @@ use base64::Engine as _;
 use serde_json::{json, Value};
 
 use crate::codedeploy_lifecycle::{
-    error_code, terminal_deployment_within, Emulator, DEFAULT_REGION,
+    error_code, poll_deployment_until, terminal_deployment_within, Emulator, DEFAULT_REGION,
 };
 
 /// The service role every deployment group here is created with.
@@ -40,9 +40,22 @@ const SERVICE_ROLE: &str = "arn:aws:iam::123456789012:role/CodeDeployRole";
 const FUNCTIONS_URI: &str = "/2015-03-31/functions";
 
 /// How long a case here waits for a deployment whose validation function has to
-/// run inside the window: one invocation of a Python handler, plus the span the
-/// deployment itself takes.
-const HOOKED_DEADLINE: Duration = Duration::from_secs(30);
+/// run inside the window: one invocation of a Python handler, plus the spans the
+/// deployment itself — and the rollback a failed one triggers — are owed.
+///
+/// No case here is about how FAST any of that is: each waits for a CONDITION the
+/// emulator's own clock owes it, so the budget is deliberately generous, well
+/// above the sum of those spans. A loaded host runs a Python handler, this
+/// emulator's clock and a case's own polling no faster than it runs everything
+/// else on it, so a budget that is only a small multiple of what it waits for is
+/// one that reports a busy host as a broken service.
+const HOOKED_DEADLINE: Duration = Duration::from_secs(180);
+
+/// How often a case looks again at the version an alias invokes; see
+/// [`alias_version_within`]. Fine enough that a case goes on close to the instant
+/// the move it waits for lands, and the only thing any of these waits is for is a
+/// CONDITION.
+const ALIAS_SAMPLE_INTERVAL: Duration = Duration::from_millis(25);
 
 /// How long the cases that read a target's whole lifecycle sequence wait for a
 /// deployment to reach its terminal status.
@@ -76,20 +89,22 @@ fn package(source: &str) -> Vec<u8> {
 }
 
 /// The source of a validation function that reports `status` for the lifecycle
-/// event it is invoked for, after sleeping `delay_seconds`.
+/// event it is invoked for.
 ///
 /// It is the function AWS documents for a Lambda hook: it reads the deployment id
 /// and the hook execution id out of the event CodeDeploy handed it and reports its
 /// result through `PutLifecycleEventHookExecutionStatus`.
-fn validation_function_source(status: &str, delay_seconds: f64) -> String {
+///
+/// It reports at once. A case that needs a deployment to be read while its hook
+/// has NOT reported holds the function back instead ([`hold_pending`]), because a
+/// handler that slept for that window would make what the case reads depend on how
+/// fast the host runs it.
+fn validation_function_source(status: &str) -> String {
     format!(
-        "import time\n\
-         \n\
-         import boto3\n\
+        "import boto3\n\
          \n\
          \n\
          def lambda_handler(event, context):\n\
-         \x20   time.sleep({delay_seconds})\n\
          \x20   boto3.client(\"codedeploy\").put_lifecycle_event_hook_execution_status(\n\
          \x20       deploymentId=event[\"DeploymentId\"],\n\
          \x20       lifecycleEventHookExecutionId=event[\"LifecycleEventHookExecutionId\"],\n\
@@ -153,6 +168,21 @@ async fn given_function_pending_for(
     pending_for: Duration,
 ) {
     given_function(emulator, case, name, source).await;
+    hold_pending(emulator, case, name, pending_for);
+}
+
+/// Put `name` back into the state AWS Lambda reports a function it is still
+/// provisioning in, with the move to `Active` the clock owes it falling due
+/// `pending_for` from now.
+///
+/// AWS Lambda runs nothing for a function in that state and refuses an invocation
+/// of one by telling the caller to wait for it and make the call again, so this is
+/// the GATE a case closes when a hook of its own has to be dispatched and left
+/// without a report. The window is a due INSTANT in Lambda's own store, moved the
+/// way [`activate`] moves one, so closing it costs no sleep here and nothing but
+/// [`activate`] — or that instant passing — opens it again: a case that holds a
+/// hook this way holds it for as long as it says, whatever else the host is doing.
+fn hold_pending(emulator: &Emulator, case: &str, name: &str, pending_for: Duration) {
     let state = emulator
         .engine
         .state::<service_com_amazonaws_lambda_awsgirapiservice::state::ComAmazonawsLambdaAwsgirapiserviceState>();
@@ -242,6 +272,35 @@ async fn alias_version_in(
         .as_str()
         .unwrap_or_default()
         .to_string()
+}
+
+/// Wait until the alias of `function` invokes `version`, looking again every
+/// [`ALIAS_SAMPLE_INTERVAL`] for at most `deadline`.
+///
+/// The ONE alias wait of this suite, so every case that waits for a traffic shift
+/// to land waits the same way: for the CONDITION — which version the alias invokes
+/// — rather than for a span of time. The deadline bounds the wait; it measures
+/// nothing, and no case asserts on how long the move took.
+async fn alias_version_within(
+    emulator: &Emulator,
+    case: &str,
+    function: &str,
+    version: &str,
+    deadline: Duration,
+) {
+    let deadline_at = Instant::now() + deadline;
+    loop {
+        let reading = alias_version(emulator, case, function).await;
+        if reading == version {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline_at,
+            "case {case:?}: expected the alias of {function} to invoke version {version} within \
+             {deadline:?}, got {reading}"
+        );
+        tokio::time::sleep(ALIAS_SAMPLE_INTERVAL).await;
+    }
 }
 
 /// A Lambda application with one deployment group on it, carrying `members`.
@@ -501,9 +560,10 @@ struct Hooked {
     lifecycle_event: &'static str,
     /// The result that function reports.
     reports: &'static str,
-    /// How long the function takes before reporting, which is the window the
-    /// deployment has to stay in flight for.
-    delay_seconds: f64,
+    /// Whether the case reads the deployment while its hook has been dispatched
+    /// and has NOT reported, a window it holds open by holding the function back
+    /// ([`hold_pending`]) rather than by a span of time.
+    read_while_unreported: bool,
     /// The terminal status the deployment must reach.
     status: &'static str,
     /// The version the alias must invoke once it has.
@@ -517,22 +577,22 @@ struct Hooked {
 #[tokio::test]
 async fn a_deployments_lifecycle_event_completes_with_what_its_validation_function_reports() {
     // Rows differ along which lifecycle event the hook is declared for (one
-    // before traffic moves, one after), the result the function reports, and how
-    // long it takes to report it.
+    // before traffic moves, one after), the result the function reports, and
+    // whether the deployment is read while that report is still outstanding.
     let cases: &[Hooked] = &[
         Hooked {
             case: "a BeforeAllowTraffic hook that succeeds",
             lifecycle_event: "BeforeAllowTraffic",
             reports: "Succeeded",
-            delay_seconds: 0.0,
+            read_while_unreported: false,
             status: "Succeeded",
             alias: "2",
         },
         Hooked {
-            case: "a BeforeAllowTraffic hook that takes a while to succeed",
+            case: "a BeforeAllowTraffic hook that has not reported yet",
             lifecycle_event: "BeforeAllowTraffic",
             reports: "Succeeded",
-            delay_seconds: 2.0,
+            read_while_unreported: true,
             status: "Succeeded",
             alias: "2",
         },
@@ -542,7 +602,7 @@ async fn a_deployments_lifecycle_event_completes_with_what_its_validation_functi
             case: "a BeforeAllowTraffic hook that fails",
             lifecycle_event: "BeforeAllowTraffic",
             reports: "Failed",
-            delay_seconds: 0.0,
+            read_while_unreported: false,
             status: "Failed",
             alias: "1",
         },
@@ -550,7 +610,7 @@ async fn a_deployments_lifecycle_event_completes_with_what_its_validation_functi
             case: "an AfterAllowTraffic hook that succeeds",
             lifecycle_event: "AfterAllowTraffic",
             reports: "Succeeded",
-            delay_seconds: 0.0,
+            read_while_unreported: false,
             status: "Succeeded",
             alias: "2",
         },
@@ -560,7 +620,7 @@ async fn a_deployments_lifecycle_event_completes_with_what_its_validation_functi
             case: "an AfterAllowTraffic hook that fails",
             lifecycle_event: "AfterAllowTraffic",
             reports: "Failed",
-            delay_seconds: 0.0,
+            read_while_unreported: false,
             status: "Failed",
             alias: "2",
         },
@@ -579,9 +639,18 @@ async fn a_deployments_lifecycle_event_completes_with_what_its_validation_functi
             &emulator,
             case.case,
             &hook_function,
-            &validation_function_source(case.reports, case.delay_seconds),
+            &validation_function_source(case.reports),
         )
         .await;
+        if case.read_while_unreported {
+            // The window this row reads the deployment in, held open by the state
+            // AWS Lambda reports a function it is still provisioning in rather
+            // than by a span of time: the hook is dispatched at a function that
+            // runs nothing yet, so the report it is waiting for is outstanding for
+            // as long as this row says — on any host — and the deployment is in
+            // flight throughout.
+            hold_pending(&emulator, case.case, &hook_function, HELD_PENDING_FOR);
+        }
 
         let content = app_spec(
             &function,
@@ -593,7 +662,7 @@ async fn a_deployments_lifecycle_event_completes_with_what_its_validation_functi
         // While the validation function has not reported, the deployment is in
         // flight — whatever the clock would otherwise have owed it — and its
         // deployment group takes no other deployment.
-        if case.delay_seconds > 0.0 {
+        if case.read_while_unreported {
             let info = emulator
                 .ok("GetDeployment", json!({"deploymentId": deployment_id}))
                 .await["deploymentInfo"]
@@ -627,25 +696,16 @@ async fn a_deployments_lifecycle_event_completes_with_what_its_validation_functi
             // The lifecycle event the function is validating is reported as
             // under way: it has been dispatched and no result has arrived. The
             // target reads only once CodeDeploy has dispatched the deployment,
-            // which is what `DeploymentNotStartedException` refuses before.
-            let deadline_at = Instant::now() + HOOKED_DEADLINE;
-            loop {
-                let polled = emulator
-                    .ok("GetDeployment", json!({"deploymentId": deployment_id}))
-                    .await["deploymentInfo"]["status"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_string();
-                if polled != "Created" {
-                    break;
-                }
-                assert!(
-                    Instant::now() < deadline_at,
-                    "case {:?}: expected the deployment to be dispatched, got {polled}",
-                    case.case
-                );
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
+            // which is what `DeploymentNotStartedException` refuses before, so
+            // this waits for the dispatch the clock owes it.
+            poll_deployment_until(
+                &emulator,
+                &deployment_id,
+                case.case,
+                HOOKED_DEADLINE,
+                |info| info["status"].as_str() != Some("Created"),
+            )
+            .await;
             let running =
                 lifecycle_event_status(&emulator, case.case, &deployment_id, case.lifecycle_event)
                     .await;
@@ -655,6 +715,10 @@ async fn a_deployments_lifecycle_event_completes_with_what_its_validation_functi
                 case.case,
                 case.lifecycle_event
             );
+            // And the report arrives as soon as AWS Lambda can run the function:
+            // the activation its own clock owes the function is brought forward,
+            // and the hook that was waiting for it is invoked.
+            activate(&emulator);
         }
 
         let info = terminal_deployment_within(&emulator, &deployment_id, case.case, HOOKED_DEADLINE)
@@ -824,14 +888,14 @@ async fn a_failed_deployment_is_rolled_back_when_its_configuration_asks_for_it()
             &emulator,
             case,
             "approve",
-            &validation_function_source("Succeeded", 0.0),
+            &validation_function_source("Succeeded"),
         )
         .await;
         given_function(
             &emulator,
             case,
             "reject",
-            &validation_function_source("Failed", 0.0),
+            &validation_function_source("Failed"),
         )
         .await;
 
@@ -889,19 +953,7 @@ async fn a_failed_deployment_is_rolled_back_when_its_configuration_asks_for_it()
         );
         // The rollback redeploys the revision the group was on, so the alias is
         // back on the version that deployment put it at.
-        let deadline_at = Instant::now() + HOOKED_DEADLINE;
-        loop {
-            let back = alias_version(&emulator, case, "handler").await;
-            if back == "2" {
-                break;
-            }
-            assert!(
-                Instant::now() < deadline_at,
-                "case {case:?}: expected the rollback to put the alias back on version 2, got \
-                 {back}"
-            );
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
+        alias_version_within(&emulator, case, "handler", "2", HOOKED_DEADLINE).await;
         // And it is the group's last successful deployment.
         let read = emulator
             .ok(
@@ -919,10 +971,13 @@ async fn a_failed_deployment_is_rolled_back_when_its_configuration_asks_for_it()
     }
 }
 
-/// How often a case samples the alias of a deployment nothing is calling
-/// CodeDeploy about: fine enough to catch the window a post-traffic hook holds
-/// open, and the only thing any of these waits is for is a CONDITION.
-const ALIAS_SAMPLE_INTERVAL: Duration = Duration::from_millis(25);
+/// How long a case HOLDS a validation function back for; see [`hold_pending`].
+///
+/// Longer than any run of a case here, because what opens that gate again is the
+/// case itself rather than the clock: a window held this way is as wide as the
+/// steps the case takes inside it, on any host, so nothing it reads inside the
+/// window depends on how fast the host runs.
+const HELD_PENDING_FOR: Duration = Duration::from_secs(3_600);
 
 /// One row of the handover table: what the SECOND deployment's post-traffic hook
 /// reports, and what that deployment then ends as.
@@ -940,10 +995,11 @@ struct Handover {
 /// event — before the hook that runs after the traffic is dispatched — so it does
 /// not depend on the verdict that hook decides, and the traffic it moved STAYS
 /// where it put it: what puts it back is the ROLLBACK deployment, whose own
-/// traffic shift falls due like every other deployment's. So a client watching
-/// only the alias sees it reach the version the revision targets whatever the
-/// deployment goes on to end as, and still reads it there once that deployment has
-/// failed, until its rollback runs.
+/// traffic shift falls due like every other deployment's and is held, like every
+/// other deployment's, by the lifecycle event hook that runs before it. So a
+/// client watching only the alias sees it reach the version the revision targets
+/// whatever the deployment goes on to end as, and still reads it there once that
+/// deployment has failed, for as long as its rollback has not moved it.
 #[tokio::test]
 async fn a_failed_deployments_shift_stands_until_its_rollback_puts_the_alias_back() {
     // Rows differ along what the second deployment's post-traffic hook reports —
@@ -990,27 +1046,24 @@ async fn a_failed_deployments_shift_stands_until_its_rollback_puts_the_alias_bac
         )
         .await;
         given_versions_and_alias(&emulator, case.case, &function, 3).await;
-        // The first revision's hook approves, but takes a while over it. That
-        // matters twice: the first deployment waits for it, and so does the
-        // ROLLBACK of the second one, which redeploys this same revision and runs
-        // its lifecycle events — which is the window in which the alias still
-        // reads what the failed deployment left.
+        // The first revision's hook approves. That matters twice: the first
+        // deployment waits for its report, and so does the ROLLBACK of the second
+        // one, which redeploys this same revision and runs its lifecycle events —
+        // which is the gate that holds the alias where the failed deployment left
+        // it (see the hold below).
         given_function(
             &emulator,
             case.case,
             "approve",
-            &validation_function_source("Succeeded", 2.0),
+            &validation_function_source("Succeeded"),
         )
         .await;
         if let Some(reported) = case.reports {
-            // The second deployment's hook takes a while to report, so the alias
-            // that deployment has ALREADY moved is readable for the whole of the
-            // window its validation holds open.
             given_function(
                 &emulator,
                 case.case,
                 "second",
-                &validation_function_source(reported, 1.0),
+                &validation_function_source(reported),
             )
             .await;
         }
@@ -1039,6 +1092,18 @@ async fn a_failed_deployments_shift_stands_until_its_rollback_puts_the_alias_bac
             case.case
         );
 
+        // What holds open the window this case reads the alias in, and the reason
+        // nothing it reads inside that window depends on how fast the host runs: a
+        // deployment moves no traffic while a lifecycle event hook that runs
+        // BEFORE the traffic has not reported `Succeeded`, and the rollback of the
+        // second leg redeploys the revision above, whose hook is this function. AWS
+        // Lambda runs nothing for a function it is still provisioning, so that
+        // rollback is held at its own `BeforeAllowTraffic` — by the state of the
+        // store rather than by a span of time — until this case opens the gate
+        // again ([`activate`]). The first leg is over, so nothing else here invokes
+        // it.
+        hold_pending(&emulator, case.case, "approve", HELD_PENDING_FOR);
+
         // The leg under test. From its creation until the alias has moved NOTHING
         // calls CodeDeploy: the shift is the clock's to carry out.
         let hooks: Vec<(&str, &str)> = case
@@ -1052,20 +1117,10 @@ async fn a_failed_deployments_shift_stands_until_its_rollback_puts_the_alias_bac
             &app_spec_from(&function, "2", "3", &hooks),
         )
         .await;
-        let deadline_at = Instant::now() + HOOKED_DEADLINE;
-        loop {
-            let reading = alias_version(&emulator, case.case, &function).await;
-            if reading == "3" {
-                break;
-            }
-            assert!(
-                Instant::now() < deadline_at,
-                "case {:?}: expected the alias on version 3 with nothing but the clock running, \
-                 got {reading}",
-                case.case
-            );
-            tokio::time::sleep(ALIAS_SAMPLE_INTERVAL).await;
-        }
+        // Whatever its post-traffic hook goes on to report, the shift happens: this
+        // waits for THAT, and the hold above is what keeps the reading from
+        // depending on when this case gets to look.
+        alias_version_within(&emulator, case.case, &function, "3", HOOKED_DEADLINE).await;
 
         let info = terminal_deployment_within(&emulator, &second, case.case, HOOKED_DEADLINE).await;
         assert_eq!(
@@ -1094,8 +1149,10 @@ async fn a_failed_deployments_shift_stands_until_its_rollback_puts_the_alias_bac
             case.case
         );
         // The deployment has FAILED and the traffic it shifted is still where it
-        // put it: what puts it back is the rollback deployment, which is holding
-        // at the lifecycle event hook of the revision it redeploys.
+        // put it: what puts it back is the rollback deployment, which is held at
+        // the lifecycle event hook of the revision it redeploys and so has moved
+        // nothing. The hold is a state of the store, not a span of time, so this
+        // reading is the same however long this case took to get here.
         let left = alias_version(&emulator, case.case, &function).await;
         assert_eq!(
             left, "3",
@@ -1103,21 +1160,28 @@ async fn a_failed_deployments_shift_stands_until_its_rollback_puts_the_alias_bac
              got {left}",
             case.case
         );
-        // The rollback is a deployment of its own, driven by the same clock: it
-        // puts the alias back on the version the failed deployment found it at.
-        let deadline_at = Instant::now() + HOOKED_DEADLINE;
-        loop {
-            let back = alias_version(&emulator, case.case, &function).await;
-            if back == "2" {
-                break;
-            }
-            assert!(
-                Instant::now() < deadline_at,
-                "case {:?}: expected the rollback to put the alias back on version 2, got {back}",
-                case.case
-            );
-            tokio::time::sleep(ALIAS_SAMPLE_INTERVAL).await;
-        }
+        // Opening that gate is the ONE thing that lets the rollback move the
+        // alias: the activation AWS Lambda's own clock owes the validation
+        // function is brought forward, the hook that was waiting for the function
+        // is invoked, reports, and the rollback's own traffic shift — due like
+        // every other deployment's — puts the alias back on the version the failed
+        // deployment found it at.
+        activate(&emulator);
+        alias_version_within(&emulator, case.case, &function, "2", HOOKED_DEADLINE).await;
+        // And it got there as a deployment of its own, which the service created
+        // and the clock then ran to the outcome an approved deployment reaches.
+        let rolled_back =
+            terminal_deployment_within(&emulator, &rollback_id, case.case, HOOKED_DEADLINE).await;
+        assert_eq!(
+            (
+                rolled_back["status"].as_str(),
+                rolled_back["creator"].as_str(),
+            ),
+            (Some("Succeeded"), Some("codeDeployRollback")),
+            "case {:?}: expected the rollback to be a deployment the service ran to success, got \
+             {rolled_back:?}",
+            case.case
+        );
     }
 }
 
@@ -1231,7 +1295,7 @@ async fn a_lambda_targets_lifecycle_events_are_the_whole_sequence_its_deployment
                 &emulator,
                 case.case,
                 &hook_function,
-                &validation_function_source(reports, 0.0),
+                &validation_function_source(reports),
             )
             .await;
         }
@@ -1306,7 +1370,7 @@ async fn a_cased_deployment_is_read_the_same_way(
         &emulator,
         &case,
         &hook_function,
-        &validation_function_source(reports, 0.0),
+        &validation_function_source(reports),
     )
     .await;
 
@@ -1481,7 +1545,7 @@ async fn a_hook_is_invoked_at_the_function_of_the_deployments_own_region() {
             case.case,
             case.region,
             &hook_function,
-            &validation_function_source("Succeeded", 0.0),
+            &validation_function_source("Succeeded"),
         )
         .await;
 
@@ -1554,7 +1618,7 @@ async fn a_hook_dispatched_while_its_function_is_still_provisioned_runs_once_it_
             case: "a BeforeAllowTraffic hook whose function is still being provisioned",
             lifecycle_event: "BeforeAllowTraffic",
             reports: "Succeeded",
-            delay_seconds: 0.0,
+            read_while_unreported: false,
             status: "Succeeded",
             alias: "2",
         },
@@ -1562,7 +1626,7 @@ async fn a_hook_dispatched_while_its_function_is_still_provisioned_runs_once_it_
             case: "an AfterAllowTraffic hook whose function is still being provisioned",
             lifecycle_event: "AfterAllowTraffic",
             reports: "Succeeded",
-            delay_seconds: 0.0,
+            read_while_unreported: false,
             status: "Succeeded",
             alias: "2",
         },
@@ -1573,7 +1637,7 @@ async fn a_hook_dispatched_while_its_function_is_still_provisioned_runs_once_it_
             case: "a provisioning function that reports a failure once it runs",
             lifecycle_event: "BeforeAllowTraffic",
             reports: "Failed",
-            delay_seconds: 0.0,
+            read_while_unreported: false,
             status: "Failed",
             alias: "1",
         },
@@ -1597,7 +1661,7 @@ async fn a_hook_dispatched_while_its_function_is_still_provisioned_runs_once_it_
             &emulator,
             case.case,
             &hook_function,
-            &validation_function_source(case.reports, case.delay_seconds),
+            &validation_function_source(case.reports),
             PENDING_FOR,
         )
         .await;

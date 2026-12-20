@@ -685,6 +685,70 @@ pub fn stated_map_value_clauses_quoting(
     order: MapEntryOrder,
     quoting: MapQuoting,
 ) -> HashMap<String, String> {
+    stated_clauses_within(
+        violations,
+        req,
+        input_schemas,
+        pattern,
+        order,
+        quoting,
+        TOP_LEVEL_MAP_MEMBER,
+    )
+}
+
+/// How deep below an operation's input the entry points above look for a map member: ONE
+/// step, which is the member a clause at the top level of the body names.
+const TOP_LEVEL_MAP_MEMBER: usize = 1;
+
+/// [`stated_map_value_clauses`], for a service whose constrained-value map is declared on a
+/// member of a NESTED structure rather than on the operation's input.
+///
+/// The walk reports an offending entry of such a map at `<member>.….<map member>.<key>`, and
+/// a path cannot say which of its steps is the map and which the caller's own key — so
+/// `deepest_member` is how many steps of a path may be the MEMBER, which a service reads off
+/// its model. The SHORTEST prefix that names a declared collection member whose map the
+/// request really carried that entry under is the one a clause is stated at, so a key that
+/// itself carries a `.` is still read as the key it is.
+///
+/// Everything else is the same body [`stated_map_value_clauses`] runs, so a nested map and a
+/// top-level one cannot be worded differently: the same sentence, the same set read off
+/// `input_schemas`, the same `@sensitive` withholding, the same per-member caching and the
+/// same bound on how many paths one refusal reads the body for.
+///
+/// The set is read off the shapes by the member's OWN name ([`declaring_member`]), which a
+/// flat list of shapes is all that can be looked up — so `input_schemas` may name shapes whose
+/// same-named members target the same map shape, and nothing beyond that is assumed of them.
+#[must_use]
+pub fn stated_map_value_clauses_below(
+    violations: &[Violation],
+    req: &RtRequest,
+    input_schemas: &[&'static Schema],
+    pattern: PatternRendering,
+    order: MapEntryOrder,
+    deepest_member: usize,
+) -> HashMap<String, String> {
+    stated_clauses_within(
+        violations,
+        req,
+        input_schemas,
+        pattern,
+        order,
+        MapQuoting::shared(),
+        deepest_member,
+    )
+}
+
+/// The ONE body both entry points above run, over member paths of at most `deepest_member`
+/// steps.
+fn stated_clauses_within(
+    violations: &[Violation],
+    req: &RtRequest,
+    input_schemas: &[&'static Schema],
+    pattern: PatternRendering,
+    order: MapEntryOrder,
+    quoting: MapQuoting,
+    deepest_member: usize,
+) -> HashMap<String, String> {
     let mut submitted = SubmittedMaps::of(req);
     // What each map member earns, built the first time a violation names it — the NEGATIVE
     // answer included, so a member no clause can be stated at is decided once too.
@@ -698,29 +762,42 @@ pub fn stated_map_value_clauses_quoting(
         if violation.sensitive && !quoting.states_marked_maps {
             continue;
         }
-        let Some((member, key)) = entry_of(&violation.path) else {
-            continue;
-        };
-        if !stated.contains_key(member) {
-            let built = member_clause(member, &mut submitted, input_schemas, pattern, order, quoting);
-            stated.insert(member.to_string(), built);
-        }
-        let Some(Some(member_clause)) = stated.get(member) else {
-            continue;
-        };
-        // The key half stays per violation: a clause is stated only for an entry the
-        // REQUEST carried under that member, which is a set lookup rather than a scan of
-        // the map once per violation.
-        if member_clause.keys.contains(key) {
-            let stated_clause = if violation.sensitive {
-                &member_clause.withheld
-            } else {
-                &member_clause.clause
+        for (member, key) in entries_of(&violation.path, deepest_member) {
+            if !stated.contains_key(&member) {
+                let built =
+                    member_clause(&member, &mut submitted, input_schemas, pattern, order, quoting);
+                stated.insert(member.clone(), built);
+            }
+            let Some(Some(member_clause)) = stated.get(&member) else {
+                continue;
             };
-            clauses.insert(violation.path.clone(), stated_clause.clone());
+            // The key half stays per violation: a clause is stated only for an entry the
+            // REQUEST carried under that member, which is a set lookup rather than a scan of
+            // the map once per violation.
+            if member_clause.keys.contains(&key) {
+                let stated_clause = if violation.sensitive {
+                    &member_clause.withheld
+                } else {
+                    &member_clause.clause
+                };
+                clauses.insert(violation.path.clone(), stated_clause.clone());
+                break;
+            }
         }
     }
     clauses
+}
+
+/// The `(map member path, entry key)` pairs `path` could name, shortest member path first
+/// and at most `deepest_member` of them.
+///
+/// [`entry_of`] is this for a member path of ONE step; the difference is only how many of a
+/// path's steps may belong to the member, which no path can say for itself.
+fn entries_of(path: &str, deepest_member: usize) -> Vec<(String, String)> {
+    let segments: Vec<&str> = path.split('.').collect();
+    (1..segments.len().min(deepest_member + 1))
+        .map(|depth| (segments[..depth].join("."), segments[depth..].join(".")))
+        .collect()
 }
 
 /// What one MAP member earns: the clause stated at it, and the keys the request carried
@@ -742,9 +819,11 @@ struct MemberClause {
 ///
 /// THREE facts have to hold together, and each is read rather than assumed: the operation's
 /// input declares that member with a constraint set for its collection's values
-/// ([`element_constraint_set`]), the REQUEST carried that member as a map of strings, and
-/// the service states an order for its entries. The whole map renders ONCE here, so a
-/// refusal renders at most one map per member it names.
+/// ([`element_constraint_set`], looked up by the member's OWN name, which is the last step of
+/// its path — a nested member is declared by the shape that holds it and not by the input),
+/// the REQUEST carried that member as a map of strings, and the service states an order for
+/// its entries. The whole map renders ONCE here, so a refusal renders at most one map per
+/// member it names.
 fn member_clause(
     member: &str,
     submitted: &mut SubmittedMaps<'_>,
@@ -753,7 +832,7 @@ fn member_clause(
     order: MapEntryOrder,
     quoting: MapQuoting,
 ) -> Option<MemberClause> {
-    let declared = element_constraint_set(input_schemas, member)?;
+    let declared = element_constraint_set(input_schemas, declaring_member(member))?;
     let entries = submitted.of_path(member)?;
     let keys: HashSet<String> = entries.iter().map(|(key, _)| key.clone()).collect();
     let pairs = order(entries)?;
@@ -808,6 +887,23 @@ fn stated_map_value_clause(
 /// may itself carry a `.`.
 fn entry_of(path: &str) -> Option<(&str, &str)> {
     path.split_once('.')
+}
+
+/// The name the SHAPE that holds it declares a member path under: its last step, since a
+/// member schema carries its own traits and a nested member is declared by the structure
+/// that holds it rather than by the operation's input. A one-step path is its own name.
+///
+/// The LAST step alone, which is what the lookup it feeds can use: `element_constraint_set`
+/// reads a member off a flat list of shapes and has no path to walk. So a caller that passes
+/// a member depth past one ([`stated_map_value_clauses_below`]) may hand over only shapes
+/// whose same-named members target the same map shape — which is what makes the set read for
+/// `<nested>.<member>` known to be the set of the member the clause quotes. That holds for one
+/// shape per name, and for the case this bound exists for: one map shape reached through
+/// several documents of one service. Two shapes declaring one name with DIFFERENT value
+/// bounds would need the whole path walked instead, and `element_constraint_set` already
+/// answers `None` where two of the handed-over shapes disagree.
+fn declaring_member(member: &str) -> &str {
+    member.rsplit_once('.').map_or(member, |(_, leaf)| leaf)
 }
 
 /// One constraint of a collection's element/value shape as a clause states it: the
@@ -1431,6 +1527,92 @@ impl<'de> ::serde::Deserialize<'de> for Scalar {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// RULE: a violation path says nothing about which of its steps is the MAP MEMBER and
+    /// which the caller's own key, so a service states how many may be the member: the
+    /// candidate splits are the shortest member path first, at most that many of them, and a
+    /// path with no step at all names no entry.
+    #[test]
+    fn a_paths_candidate_map_members_are_bounded_by_the_depth_the_service_states() {
+        // (case, path, how many steps may be the member, the candidate (member, key) pairs)
+        type Case<'a> = (&'a str, &'a str, usize, Vec<(&'a str, &'a str)>);
+        let cases: Vec<Case> = vec![
+            (
+                "a top-level map's entry",
+                "attributes.channel",
+                1,
+                vec![("attributes", "channel")],
+            ),
+            (
+                "a key carrying the separator, at one step",
+                "attributes.http.url",
+                1,
+                vec![("attributes", "http.url")],
+            ),
+            (
+                "a nested map's entry, at two steps",
+                "samplingRule.attributes.channel",
+                2,
+                vec![
+                    ("samplingRule", "attributes.channel"),
+                    ("samplingRule.attributes", "channel"),
+                ],
+            ),
+            (
+                "a nested map's entry under a key carrying the separator",
+                "samplingRule.attributes.http.url",
+                2,
+                vec![
+                    ("samplingRule", "attributes.http.url"),
+                    ("samplingRule.attributes", "http.url"),
+                ],
+            ),
+            (
+                "a path shorter than the depth stated",
+                "attributes.channel",
+                2,
+                vec![("attributes", "channel")],
+            ),
+            ("a path with no step at all", "attributes", 2, Vec::new()),
+        ];
+
+        for (case, path, deepest, expected) in &cases {
+            let actual = entries_of(path, *deepest);
+            let stated: Vec<(&str, &str)> = actual
+                .iter()
+                .map(|(member, key)| (member.as_str(), key.as_str()))
+                .collect();
+            assert_eq!(
+                &stated, expected,
+                "case {case:?}: expected the candidates {expected:?}, got {stated:?}"
+            );
+        }
+    }
+
+    /// RULE: the requirement set is read off the shape that DECLARES the member, so a member
+    /// path is looked up by its own name — its last step — whatever holds it.
+    #[test]
+    fn a_member_is_declared_under_its_own_name() {
+        for (case, path, expected) in [
+            ("a top-level member", "attributes", "attributes"),
+            (
+                "a member of a nested structure",
+                "samplingRule.attributes",
+                "attributes",
+            ),
+            (
+                "a member two structures deep",
+                "a.b.attributes",
+                "attributes",
+            ),
+        ] {
+            let actual = declaring_member(path);
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+        }
+    }
 
     /// RULE: one refusal reads the body for at most [`MAX_PARSED_PATHS`] distinct member
     /// paths, however many clauses ask — a clause stated at `<map member>.<key>` carries

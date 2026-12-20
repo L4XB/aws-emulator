@@ -118,7 +118,9 @@ fn policy_types(entry: &Value) -> Option<Vec<String>> {
     )
 }
 
-/// A `Policies` document carrying one policy of each of the first `count` policy types.
+/// A `Policies` document carrying one policy of each of the first `count` policy types, each
+/// with the attributes ITS type is read by: the instant an expiration comes due, and the
+/// period and unit a notification is raised at.
 fn policy_document(count: usize) -> Value {
     json!(POLICY_TYPES
         .iter()
@@ -126,7 +128,11 @@ fn policy_document(count: usize) -> Value {
         .map(|policy_type| json!({
             "Type": policy_type,
             "Version": "1.0",
-            "Attributes": { "Timestamp": "2035-01-01T00:00:00.000Z" }
+            "Attributes": match *policy_type {
+                "ExpirationNotification" => json!({ "Before": "1", "Unit": "Days" }),
+                "NoChangeNotification" => json!({ "After": "2", "Unit": "Days" }),
+                _ => json!({ "Timestamp": "2035-01-01T00:00:00.000Z" }),
+            }
         }))
         .collect::<Vec<Value>>())
 }

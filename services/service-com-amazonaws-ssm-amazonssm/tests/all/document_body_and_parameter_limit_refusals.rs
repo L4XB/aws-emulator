@@ -504,14 +504,9 @@ async fn a_schema_version_no_schema_is_published_for_is_refused_as_content() {
         )
         .await;
         let expected = if published {
-            format!(
-                "Document schema version '{declared}' isn't supported for a {document_type} \
-                 document; the supported schema versions are {}",
-                match document_type {
-                    "Command" => "1.2, 2.0, 2.2",
-                    _ => "0.3",
-                }
-            )
+            // The sentence the service states a schema version its document TYPE is not
+            // written in with: the version, the fixed text and the type the request stated.
+            format!("{declared} is not a valid schema version for {document_type} document type")
         } else {
             format!(
                 "Document schema version is invalid. Value: {declared} at Line: 1, \

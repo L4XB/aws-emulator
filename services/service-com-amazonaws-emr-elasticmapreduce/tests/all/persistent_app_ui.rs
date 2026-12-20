@@ -801,15 +801,18 @@ async fn unknown_persistent_app_ui_ids_and_types_are_refused_rather_than_answere
 // WHICH member a refusal names
 // ---------------------------------------------------------------------------
 
-/// THE RULE: a refusal names the member the caller got WRONG, and the UI the URL opens is
-/// RESOLVED before the request's other members are judged. On `GetPersistentAppUIPresignedURL`
-/// an id of the class this surface's ids are drawn from that no user interface of the account
+/// THE RULE: a refusal names the member the caller got WRONG. A member the REQUEST itself got
+/// wrong is answered for before any resource it names is resolved: a
+/// `GetPersistentAppUIPresignedURL` that names no `PersistentAppUIType` names no interface to
+/// open whatever the account holds, and is refused by naming that member
+/// ("PersistentAppUIType is not valid.") in the request-validation envelope. Once the
+/// request's own members are right, the id is RESOLVED: an id of the class this surface's ids
+/// are drawn from that no user interface of the account
 /// is held under is refused by the backend that serves it, stating that no such UI exists and
 /// quoting the id ("PersistentAppUI with ID '<id>' does not exist (Service: EMRProfilers; …)")
-/// under this operation's own modelled client error; once the id RESOLVES, a request that
-/// names no `PersistentAppUIType`, and one that names a type the UI does not publish, are
-/// both refused by naming that member ("PersistentAppUIType is not valid.") in the
-/// request-validation envelope. Both are HTTP 400.
+/// under this operation's own modelled client error; and a type the UI it resolved does not
+/// publish is refused by naming that member, the same sentence an absent one earns. Both are
+/// HTTP 400.
 ///
 /// The rows span what the rule generalises over: WHICH member is unresolvable (the id, the
 /// type, both at once) and the id forms a caller can get wrong — another resource's shape, a
@@ -848,13 +851,13 @@ async fn a_presigned_url_refusal_names_the_member_that_did_not_resolve() {
         "p-0000000000000",
         &format!("{id}x"),
     ] {
-        // An id of this surface's class that resolves to no UI: what did not resolve is the
-        // id, and it is answered for before anything else the request asks for — whether the
-        // type is one this UI would publish, one it would not, or absent altogether.
+        // An id of this surface's class that resolves to no UI: once the request's own
+        // members are right, what did not resolve is the id, whether the type is one this UI
+        // would publish or one it would not. A request naming NO type got its own member
+        // wrong, so it is refused for that member ahead of the lookup.
         for (what, ui_type) in [
             ("a well-formed type", Some(DEFAULT_UI_TYPE)),
             ("a type this UI would not publish", Some("YTS")),
-            ("no type at all", None),
         ] {
             let mut request = json!({ "PersistentAppUIId": unknown });
             if let Some(ui_type) = ui_type {
@@ -867,6 +870,12 @@ async fn a_presigned_url_refusal_names_the_member_that_did_not_resolve() {
                 format!("PersistentAppUI with ID '{unknown}' does not exist"),
             ));
         }
+        rows.push((
+            format!("an unresolvable id {unknown:?} with no type at all"),
+            json!({ "PersistentAppUIId": unknown }),
+            REQUEST_VALIDATION,
+            UNKNOWN_TYPE_SENTENCE.to_string(),
+        ));
     }
     // Once the id RESOLVES, the type is what is judged: a type this UI does not publish, and
     // no type at all, both name no interface to open.

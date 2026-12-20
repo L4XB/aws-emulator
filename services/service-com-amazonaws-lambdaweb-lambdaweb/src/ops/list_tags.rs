@@ -173,7 +173,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         else {
             return Err(ListTagsErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
-                    message: crate::state::function_not_found_message(&input.resource),
+                    message: crate::state::function_not_found_message(&region, &input.resource),
                     resource_id: None,
                     resource_type: None,
                 },

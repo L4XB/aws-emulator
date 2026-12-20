@@ -272,6 +272,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .collect();
             group.traffic_sources = Some(remaining);
             group.target_group_arns = Some(kept_target_groups);
+            // The create's attachment of each of these has ENDED, so a later `Attach*` of the
+            // same traffic source is that call's attachment rather than the create's
+            // ([`crate::state::StoredGroup::attached_at_create`]).
+            for source in &requested {
+                group.attached_at_create.remove(&source.identifier);
+            }
         }
 
         crate::state::audit(ctx.parts(), Self::NAME, &name, "traffic sources detached");

@@ -312,6 +312,57 @@ pub async fn invoke_within(
     })
 }
 
+/// What reading the RESOURCE-BASED policy in force on a function established.
+///
+/// Told apart because only the middle case withholds anything: a document AWS Lambda answered
+/// (the empty one for a function carrying no policy) is what the grant is decided on, while
+/// nothing answering at all establishes nothing — no AWS Lambda is mounted to ask, or the call
+/// could not be dispatched — and refusing on evidence this emulator does not have would deny
+/// what AWS permits.
+#[derive(Debug, Clone)]
+pub enum PolicyRead {
+    /// The document AWS Lambda reported for the function, empty where it holds none.
+    Answered(String),
+    /// Nothing answered, so nothing about the function's policy is established.
+    Unanswered,
+}
+
+/// The resource-based policy in force on `target`: the document `AddPermission` and
+/// `PutResourcePolicy` wrote and `GetPolicy` reports ("Returns the resource-based IAM policy
+/// for a function, version, or alias").
+///
+/// Read FROM AWS LAMBDA ITSELF over the same in-process transport the invocation is made with
+/// ([`client`]) rather than held a second time here, so a permission added or removed there
+/// takes effect on the next call. A pure READ: nothing a later caller sees is changed.
+pub async fn resource_policy(callback: &EmbeddedEmulator, target: &FunctionTarget) -> PolicyRead {
+    match client(callback, &target.region)
+        .get_policy()
+        .function_name(&target.arn)
+        .send()
+        .await
+    {
+        Ok(reported) => PolicyRead::Answered(reported.policy.unwrap_or_default()),
+        // "The resource specified in the request does not exist": the function holds no
+        // policy, which IS an answer about the grant.
+        Err(error)
+            if error.as_service_error().is_some_and(
+                ::aws_sdk_lambda::operation::get_policy::GetPolicyError::is_resource_not_found_exception,
+            ) =>
+        {
+            PolicyRead::Answered(String::new())
+        }
+        Err(error) => {
+            ::tracing::warn!(
+                function = %target.arn,
+                error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
+                "nothing answered about the resource policy of a Lambda function this API \
+                 names; its grant is left unread"
+            );
+            PolicyRead::Unanswered
+        }
+    }
+}
+
 /// The ANSWER a relayed refusal came back on, as far as it says who answered: the HTTP status
 /// Lambda answered the invocation with, and the identifier it reported for that call.
 ///

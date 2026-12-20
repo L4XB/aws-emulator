@@ -290,23 +290,19 @@ impl Row {
     }
 
     /// The body the main prefix's object carries: the records the transformation left, in
-    /// arrival order, each followed by the delimiter the destination's
-    /// `AppendDelimiterToRecord` processor asks for.
+    /// arrival order, separated by the delimiter the destination's `AppendDelimiterToRecord`
+    /// processor asks for — between the records and never after the last one.
     ///
     /// Empty when the transformation left nothing to deliver, in which case no object is
     /// written at all.
     fn expected_main(&self) -> Vec<u8> {
-        let mut body = String::new();
-        for put in &self.puts {
-            let Some(delivered) = put.delivered(self.processing_enabled) else {
-                continue;
-            };
-            body.push_str(&delivered);
-            if self.processing_enabled {
-                body.push('\n');
-            }
-        }
-        body.into_bytes()
+        let delivered: Vec<String> = self
+            .puts
+            .iter()
+            .filter_map(|put| put.delivered(self.processing_enabled))
+            .collect();
+        let separator = if self.processing_enabled { "\n" } else { "" };
+        delivered.join(separator).into_bytes()
     }
 
     /// The records the error output holds, as `(source bytes, errorCode)` in arrival order.

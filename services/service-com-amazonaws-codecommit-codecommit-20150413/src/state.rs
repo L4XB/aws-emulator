@@ -2624,7 +2624,9 @@ pub struct PullRequestRecord {
     pub targets: Vec<PullRequestTargetRecord>,
     /// The approval rules applied to this pull request, in the order they were
     /// applied: the ones derived from the repository's associated approval rule
-    /// templates when it was created, and any rule added to it later.
+    /// templates when it was created, and any rule added to it later. What a
+    /// READER of the pull request reports is this same set in reporting order
+    /// ([`PullRequestRecord::approval_rules_in_report_order`]).
     pub approval_rules: Vec<ApprovalRuleRecord>,
     /// The approval state each reviewer has recorded on this pull request, keyed
     /// by that reviewer's identity ARN and holding one of
@@ -2658,6 +2660,23 @@ pub struct PullRequestRecord {
 }
 
 impl PullRequestRecord {
+    /// This pull request's approval rules in the order CodeCommit REPORTS them:
+    /// the rules created on the pull request itself first, then the rules an
+    /// approval rule template applied to it, each group in the order it was
+    /// applied.
+    ///
+    /// The one ordering of a pull request's rules this crate makes, so the list a
+    /// reader of the pull request answers and the rule names an evaluation reports
+    /// cannot disagree. A rule's ORIGIN is the only thing it sorts on, so rules of
+    /// one origin keep the order they were applied in.
+    pub fn approval_rules_in_report_order(&self) -> Vec<&ApprovalRuleRecord> {
+        let (own, from_templates): (Vec<&ApprovalRuleRecord>, Vec<&ApprovalRuleRecord>) = self
+            .approval_rules
+            .iter()
+            .partition(|rule| rule.origin_template.is_none());
+        own.into_iter().chain(from_templates).collect()
+    }
+
     /// The approval rule this pull request holds under this name, if it holds one.
     ///
     /// An `approvalRuleName` is unique within one pull request, so at most one rule
@@ -2723,7 +2742,8 @@ impl PullRequestRecord {
 
     /// The names of the approval rules applied to this pull request, split into
     /// the ones whose conditions its approvals MEET and the ones they do not, each
-    /// in the order the rules were applied.
+    /// in the order this pull request's rules are reported in
+    /// ([`Self::approval_rules_in_report_order`]).
     ///
     /// Each rule is read the one way this crate reads an approval rule document
     /// ([`approval_rule_satisfied`]), and the split is made in this ONE place, so
@@ -2734,7 +2754,7 @@ impl PullRequestRecord {
         let approvers = self.approvers();
         let mut satisfied = Vec::new();
         let mut not_satisfied = Vec::new();
-        for rule in &self.approval_rules {
+        for rule in self.approval_rules_in_report_order() {
             if approval_rule_satisfied(&rule.content, &approvers) {
                 satisfied.push(rule.approval_rule_name.clone());
             } else {
@@ -2745,7 +2765,8 @@ impl PullRequestRecord {
     }
 
     /// The names of the approval rules applied to this pull request whose
-    /// conditions its approvals do not meet, in the order the rules were applied.
+    /// conditions its approvals do not meet, in the order this pull request's
+    /// rules are reported in.
     ///
     /// Each rule is read the one way this crate reads an approval rule document
     /// ([`approval_rule_satisfied`]), so the rules a merge is refused for are the
@@ -2874,8 +2895,8 @@ impl PullRequestRecord {
             client_request_token: self.client_request_token.clone(),
             revision_id: Some(self.revision_id()),
             approval_rules: Some(
-                self.approval_rules
-                    .iter()
+                self.approval_rules_in_report_order()
+                    .into_iter()
                     .map(ApprovalRuleRecord::to_modeled)
                     .collect(),
             ),

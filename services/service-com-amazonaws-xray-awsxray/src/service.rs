@@ -73,6 +73,17 @@
 //! so a body no modelled input can be read from names no request to judge and
 //! keeps the deserialization layer's own refusal ([`request_layer`]).
 //!
+//! # The bounds this service does not apply on the wire
+//!
+//! A few of the model's own `@length` maxima are documentation bounds rather
+//! than server-side checks ([`unenforced_lengths`] states which, and why).
+//! Nothing behind the framework's constraint walk can serve a request that
+//! breaks one, because that walk runs inside the generated
+//! deserialize -> validate -> handle -> serialize sequence, so the judgement is
+//! made in FRONT of it — in [`Gated`], the door this service already takes IAM's
+//! decision at — and a request whose only fault is one of them is read, handled
+//! and serialized there by those same steps.
+//!
 //! The model-derived half of this service — its identity, wire protocol, routing
 //! table, and the default error renderers — lives in the generated `ServiceDefinition`
 //! and is reached, not edited, through the one `definition` method below. You
@@ -80,7 +91,9 @@
 
 pub mod applied_patterns;
 pub mod authorization;
+mod map_value_clauses;
 pub mod request_layer;
+pub mod unenforced_lengths;
 
 use aws_smithy_schema_server::constraints::{Violation, ViolationKind};
 use service_common::unstated_members::StatingEveryAbsence;
@@ -384,6 +397,15 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
 /// operation it delegates to.
 struct Gated<Op: Operation, Eng> {
     engine: Arc<Eng>,
+    /// This service's own instance of `Op`, built from the SAME shared engine as
+    /// the routing table's. It is reached for one request only: one whose sole
+    /// fault is a bound this service does not apply on the wire, which is served
+    /// past the framework's constraint walk by calling `handle` directly
+    /// ([`unenforced_lengths`]) — the framework hands no already-built input to
+    /// an operation, so that path needs the operation itself and not an erased
+    /// one. Every other request goes to the wrapper below, so there is no second
+    /// store: both instances read and write the one engine.
+    operation: Op,
     /// The shared wrapper for this operation: it either refuses the request with
     /// every `@required` member it omitted, or hands it to the one generated
     /// instance of `Op` in the routing table.
@@ -391,9 +413,10 @@ struct Gated<Op: Operation, Eng> {
 }
 
 impl<Op: Operation, Eng> Gated<Op, Eng> {
-    fn new(engine: Arc<Eng>, served: &dyn ErasedServiceDefinition) -> Self {
+    fn new(operation: Op, engine: Arc<Eng>, served: &dyn ErasedServiceDefinition) -> Self {
         Self {
             engine,
+            operation,
             stating_absences: StatingEveryAbsence::new(served),
         }
     }
@@ -421,9 +444,28 @@ impl<Op: Operation, Eng: Send + Sync + 'static> ErasedOperation for Gated<Op, En
             if let Some(denial) = denial {
                 return authorization::refusal_response(&denial);
             }
-            // Then the request itself: every `@required` member it omitted, or
-            // the generated operation, which owns deserialize -> validate ->
-            // handle -> serialize and every modelled error.
+            // Then the request itself: a request whose ONLY fault is a bound
+            // this service does not apply on the wire is read, handled and
+            // serialized in front of the framework's constraint walk, which
+            // would otherwise refuse it before any handler ran
+            // ([`unenforced_lengths`]). Only an operation whose input declares
+            // the document those bounds belong to is read for one, so no other
+            // operation pays a walk for a requirement it cannot break.
+            let past_the_walk = unenforced_lengths::carries_a_sampling_rule(Op::INPUT_SCHEMA) && {
+                let protocol = svc.definition().protocol();
+                unenforced_lengths::served_past_the_walk::<Op>(protocol, req)
+            };
+            if past_the_walk {
+                if let Some(served) =
+                    service_common::past_the_walk::served_past_the_walk(&self.operation, svc, req, ctx)
+                        .await
+                {
+                    return served;
+                }
+            }
+            // Otherwise every `@required` member the request omitted, or the
+            // generated operation, which owns deserialize -> validate -> handle
+            // -> serialize and every modelled error.
             self.stating_absences.run(svc, req, ctx).await
         })
     }
@@ -454,8 +496,11 @@ fn gated_table<Eng: Send + Sync + 'static>(
             $(
                 wrappers.insert(
                     <$operation as Operation>::NAME,
-                    Box::new(Gated::<$operation, Eng>::new(Arc::clone(engine), served))
-                        as Box<dyn ErasedOperation>,
+                    Box::new(Gated::<$operation, Eng>::new(
+                        <$operation>::new(Arc::clone(engine)),
+                        Arc::clone(engine),
+                        served,
+                    )) as Box<dyn ErasedOperation>,
                 );
             )*
         };

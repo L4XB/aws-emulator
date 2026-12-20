@@ -9,9 +9,10 @@
 //! The rule under test is the one both writers share: a (propagation route table,
 //! attachment) pair either propagates or does not, so an enable needs a pair that does not
 //! yet and a disable needs one that does — the other way round each is refused with
-//! `IncorrectState` and writes nothing — and the pair moves into the TRANSIENT state of the
-//! move asked for, with the clock owing it the end of it (`enabled` after an enable, the
-//! removal of the propagation after a disable). Every id a request names is resolved against
+//! `IncorrectState` and writes nothing — an enable puts the pair in force as far as the
+//! attachment it propagates from allows (settled `enabled` for an attachment in service), and
+//! a disable moves it into the TRANSIENT state of a disable with the clock owing the
+//! propagation's removal. Every id a request names is resolved against
 //! the store first, so an unknown or malformed one is refused with that resource's own code
 //! rather than acted on.
 //!
@@ -29,7 +30,7 @@ use ec2::ops::types::{
 };
 use ec2::state::{
     ANNOUNCEMENT_STATE_AVAILABLE, ComAmazonawsEc2Amazonec2State as Ec2State,
-    PROPAGATION_STATE_DISABLING, PROPAGATION_STATE_ENABLED, PROPAGATION_STATE_ENABLING,
+    PROPAGATION_STATE_DISABLING, PROPAGATION_STATE_ENABLED,
     TRANSIT_GATEWAY_ATTACHMENT_RESOURCE_TYPE_CLIENT_VPN,
     TRANSIT_GATEWAY_ATTACHMENT_RESOURCE_TYPE_PEERING, TRANSIT_GATEWAY_ATTACHMENT_RESOURCE_TYPE_VPC,
     TRANSIT_GATEWAY_ATTACHMENT_STATE_AVAILABLE, TRANSITION_DELAY, TransitGatewayAttachmentView,
@@ -238,11 +239,11 @@ async fn reported_states(
     elements(&body, "state")
 }
 
-/// Enabling a propagation of ANY attachment kind, named either way, puts the pair into the
-/// transient state of an enable with the clock owing it `enabled`; disabling it then puts it
-/// into the transient state of a disable with the clock owing its REMOVAL, after which the
-/// pair can propagate again. Each call that has nothing to do is refused, which is how the
-/// previous one's write is observable to a later request.
+/// Enabling a propagation of ANY attachment kind, named either way, puts the pair in force at
+/// the call — the attachments here are all in service, so the enable answers the settled
+/// `enabled`; disabling it then puts it into the transient state of a disable with the clock
+/// owing its REMOVAL, after which the pair can propagate again. Each call that has nothing to
+/// do is refused, which is how the previous one's write is observable to a later request.
 #[tokio::test]
 async fn enabling_and_disabling_a_propagation_walks_the_pair_through_both_moves() {
     for kind in kinds() {
@@ -285,8 +286,9 @@ async fn enabling_and_disabling_a_propagation_walks_the_pair_through_both_moves(
                 "case {case:?}: a refused disable must write nothing"
             );
 
-            // The enable: answered in the TRANSIENT state, carrying the stored attachment's
-            // own resource rather than an echo of the request.
+            // The enable: the attachment is in service, so the propagation is in force at the
+            // call and this answer carries the settled state, with the stored attachment's own
+            // resource rather than an echo of the request.
             let (status, body) =
                 invoke(&router, "EnableTransitGatewayRouteTablePropagation", &request).await;
             assert_eq!(
@@ -296,8 +298,8 @@ async fn enabling_and_disabling_a_propagation_walks_the_pair_through_both_moves(
             );
             assert_eq!(
                 element(&body, "state").as_deref(),
-                Some(PROPAGATION_STATE_ENABLING),
-                "case {case:?}: expected the transient state of an enable, got {body}"
+                Some(PROPAGATION_STATE_ENABLED),
+                "case {case:?}: expected the settled state of an enable, got {body}"
             );
             assert_eq!(
                 element(&body, "transitGatewayAttachmentId").as_deref(),
@@ -321,16 +323,17 @@ async fn enabling_and_disabling_a_propagation_walks_the_pair_through_both_moves(
             );
             assert_eq!(
                 stored_state(&engine, &route_table_id, &attachment_id).as_deref(),
-                Some(PROPAGATION_STATE_ENABLING),
+                Some(PROPAGATION_STATE_ENABLED),
                 "case {case:?}: the store must hold what the response reported"
             );
             assert_eq!(
                 reported_states(&router, &route_table_id, &attachment_id).await,
-                vec![PROPAGATION_STATE_ENABLING.to_string()],
-                "case {case:?}: the propagation must be reported once, enabling"
+                vec![PROPAGATION_STATE_ENABLED.to_string()],
+                "case {case:?}: the propagation must be reported once, enabled"
             );
 
-            // A second enable has nothing to enable: the pair already propagates.
+            // A second enable has nothing to enable: the pair already propagates, which this
+            // resource answers with its own duplicate code.
             let (status, body) =
                 invoke(&router, "EnableTransitGatewayRouteTablePropagation", &request).await;
             assert_eq!(
@@ -339,16 +342,8 @@ async fn enabling_and_disabling_a_propagation_walks_the_pair_through_both_moves(
             );
             assert_eq!(
                 error_code(&body),
-                ec2::state::INCORRECT_STATE,
-                "case {case:?}: expected IncorrectState, got {body}"
-            );
-
-            // The move the clock owed falls due on its own, without anybody asking for it.
-            tokio::time::sleep(past_the_transition()).await;
-            assert_eq!(
-                reported_states(&router, &route_table_id, &attachment_id).await,
-                vec![PROPAGATION_STATE_ENABLED.to_string()],
-                "case {case:?}: the clock owed this propagation its enabled state"
+                ec2::state::TRANSIT_GATEWAY_ROUTE_TABLE_PROPAGATION_DUPLICATE,
+                "case {case:?}: expected the propagation's own duplicate code, got {body}"
             );
 
             // The disable: the same state machine with the other outcome.

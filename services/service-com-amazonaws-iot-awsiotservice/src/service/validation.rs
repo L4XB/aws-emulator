@@ -38,9 +38,11 @@
 //!   whose recorded refusals name the expression or the bound ALONE are the exception, held
 //!   as reference data about the member
 //!   ([`PATTERN_MEMBERS_STATED_WITHOUT_THE_REJECTED_VALUE`],
-//!   [`LENGTH_BOUND_MEMBERS_STATED_WITHOUT_THE_REJECTED_VALUE`]) — a domain-configuration
-//!   name and a policy version id outside their expressions, and a transfer's target account
-//!   outside both its expression and its bound. A member is named there, not an operation or
+//!   [`LENGTH_BOUND_MEMBERS_STATED_WITHOUT_THE_REJECTED_VALUE`]) — the members a certificate,
+//!   a policy, a certificate provider or a domain configuration is addressed by and a policy
+//!   version id outside their expressions, a certificate id and a policy name past their
+//!   bounds, and a transfer's target account outside both its expression and its bound. A
+//!   member is named there, not an operation or
 //!   a request, so the decision holds for every operation that carries that member, in
 //!   whatever binding and against whatever expression or bound its own type declares;
 //! * a COLLECTION member outside its `@length` is the one length clause that DOES state a
@@ -256,12 +258,14 @@ fn quoted_expression(expression: &str) -> String {
 const EXPRESSIONS_PUBLISHED_KEEPING_THE_OPENING_ANCHOR: &[&str] = &["^[1-9]+.[0-9]+$"];
 
 /// The members whose `@pattern` clause this service states WITHOUT the value that missed the
-/// expression: the name a domain configuration is addressed by, the id of a policy version
-/// and the account a certificate transfer names.
+/// expression: the members a certificate, a policy, a certificate provider or a domain
+/// configuration is addressed by, the id of a policy version and the account a certificate
+/// transfer names.
 ///
 /// A clause states the text the request submitted, so this list is the EXCEPTION and not the
 /// rule, and which members are on it is reference data about the MEMBER rather than something
 /// readable off the request or off the requirement: this service's recorded refusals of a
+/// certificate id, of a policy name, of a certificate-provider name, of a
 /// domain-configuration name and of a policy version id outside their expressions, and of a
 /// transfer's target account outside both its expression and its bound, name the expression
 /// alone, while its recorded refusals of a thing name, of a job id, of a mitigation-action
@@ -270,7 +274,10 @@ const EXPRESSIONS_PUBLISHED_KEEPING_THE_OPENING_ANCHOR: &[&str] = &["^[1-9]+.[0-
 /// such a member, in whatever binding and against whatever expression that member's own type
 /// declares; every other member is stated with the text the request sent.
 const PATTERN_MEMBERS_STATED_WITHOUT_THE_REJECTED_VALUE: &[&str] = &[
+    "certificateId",
+    "certificateProviderName",
     "domainConfigurationName",
+    "policyName",
     "policyVersionId",
     "targetAwsAccount",
 ];
@@ -293,13 +300,18 @@ const PATTERN_MEMBERS_STATED_WITHOUT_THE_REJECTED_VALUE: &[&str] = &[
 const NUMERIC_MEMBERS_STATED_WITH_THE_REJECTED_VALUE: &[&str] = &["maxResults", "pageSize"];
 
 /// The members whose `@length` clause this service states WITHOUT the text that broke the
-/// bound: the account a certificate transfer names.
+/// bound: the id a certificate is addressed by, the name a policy is addressed by, and the
+/// account a certificate transfer names.
 ///
 /// The exception to the same default, read off the same kind of reference datum as
 /// [`PATTERN_MEMBERS_STATED_WITHOUT_THE_REJECTED_VALUE`]: this service's recorded refusal of a
 /// transfer's target account, `length 12..12, pattern ^[0-9]+$`
 /// (`smithy_query(query="operation",operation="TransferCertificate")`), states neither its
-/// length clause nor its expression clause with a value, while its recorded refusals of a
+/// length clause nor its expression clause with a value, and so do its recorded refusals of a
+/// certificate id past `CertificateId`'s fixed length and of a policy name past
+/// `PolicyName`'s maximum
+/// (`smithy_query(query="shape",shape="CertificateId,PolicyName")`), while its recorded
+/// refusals of a
 /// thing name, a thing type name, a job id, a job template's id, a managed job template's
 /// name, a task id, a command execution id, an audit finding's id, a cancellation reason code,
 /// a destination confirmation token, a mitigation action's name and an audit suppression's
@@ -307,7 +319,8 @@ const NUMERIC_MEMBERS_STATED_WITH_THE_REJECTED_VALUE: &[&str] = &["maxResults", 
 /// every operation that carries such a member, in whatever binding and at either end of
 /// whatever bound its own type declares; every other string member is stated with the text the
 /// request sent.
-const LENGTH_BOUND_MEMBERS_STATED_WITHOUT_THE_REJECTED_VALUE: &[&str] = &["targetAwsAccount"];
+const LENGTH_BOUND_MEMBERS_STATED_WITHOUT_THE_REJECTED_VALUE: &[&str] =
+    &["certificateId", "policyName", "targetAwsAccount"];
 
 /// The members whose ENUMERATED-set clause this service states with NO value: the status a
 /// registration of a certificate PROPOSES, under the one name this model gives it.
@@ -580,9 +593,63 @@ mod tests {
             ),
             (
                 "a member past its length maximum",
-                violation("policyName", ViolationKind::MaxLength(128), Some("pppp")),
-                "1 validation error detected: Value 'pppp' at 'policyName' failed to satisfy \
+                violation("thingName", ViolationKind::MaxLength(128), Some("tttt")),
+                "1 validation error detected: Value 'tttt' at 'thingName' failed to satisfy \
                  constraint: Member must have length less than or equal to 128",
+            ),
+            (
+                // The members the CERTIFICATE and POLICY planes are addressed by are stated
+                // without the text that broke their bound, at either class: a policy name
+                // past its maximum here, a certificate id past its fixed length below.
+                "a policy name past its length maximum",
+                violation("policyName", ViolationKind::MaxLength(128), Some("pppp")),
+                "1 validation error detected: Value at 'policyName' failed to satisfy \
+                 constraint: Member must have length less than or equal to 128",
+            ),
+            (
+                "a certificate id past its fixed length",
+                violation(
+                    "certificateId",
+                    ViolationKind::MaxLength(64),
+                    Some(&"a".repeat(65)),
+                ),
+                "1 validation error detected: Value at 'certificateId' failed to satisfy \
+                 constraint: Member must have length less than or equal to 64",
+            ),
+            (
+                // The same members outside their EXPRESSIONS, the other class the two lists
+                // cover: one addressed through a certificate, one through a policy and one
+                // through a certificate provider.
+                "a certificate id outside its expression",
+                violation(
+                    "certificateId",
+                    ViolationKind::Pattern("^(0x)?[a-fA-F0-9]+$".to_owned()),
+                    Some("9629f4a110287117ad3d2d237f827a99524b81e220acb6f5a09ab8dfd818ec5g"),
+                ),
+                "1 validation error detected: Value at 'certificateId' failed to satisfy \
+                 constraint: Member must satisfy regular expression pattern: \
+                 (0x)?[a-fA-F0-9]+",
+            ),
+            (
+                "a policy name outside its expression",
+                violation(
+                    "policyName",
+                    ViolationKind::Pattern("^[\\w+=,.@-]+$".to_owned()),
+                    Some("policy!"),
+                ),
+                "1 validation error detected: Value at 'policyName' failed to satisfy \
+                 constraint: Member must satisfy regular expression pattern: [\\w+=,.@-]+",
+            ),
+            (
+                "a certificate provider name outside its expression",
+                violation(
+                    "certificateProviderName",
+                    ViolationKind::Pattern("^[\\w=,@-]+$".to_owned()),
+                    Some("provider!"),
+                ),
+                "1 validation error detected: Value at 'certificateProviderName' failed to \
+                 satisfy constraint: Member must satisfy regular expression pattern: \
+                 [\\w=,@-]+",
             ),
             (
                 // The exception at the other end of a bound: a transfer's target account is

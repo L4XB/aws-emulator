@@ -680,6 +680,14 @@ async fn every_reported_timestamp_is_epoch_seconds_at_millisecond_resolution() {
             members: &["creationDateTime"],
         },
         Reports {
+            case: "a slot an update stored",
+            method: "PUT",
+            uri: slot_uri(&bot_id, "DRAFT", "en_US", &intent_id, &slot_id),
+            body: Some(slot_body("Size", json!({}))),
+            status: 200,
+            members: &["creationDateTime", "lastUpdatedDateTime"],
+        },
+        Reports {
             case: "a slot a read reports",
             method: "GET",
             uri: slot_uri(&bot_id, "DRAFT", "en_US", &intent_id, &slot_id),

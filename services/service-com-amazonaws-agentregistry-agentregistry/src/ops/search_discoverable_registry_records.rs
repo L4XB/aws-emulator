@@ -181,7 +181,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Which ranking method answers this request: the one it asked for, or the
         // default this Region applies to a request that names none. The method decides
         // which records are results, in what order they are ranked, how large a page may
-        // be and whether a page past the first is reachable at all.
+        // be and how many results one search has across every page of it.
         let search_type = match input.search_type.as_deref() {
             None => DEFAULT_SEARCH_TYPE,
             // Unreachable for a value outside the enum: the boundary validator refuses
@@ -331,7 +331,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // records past that total are no results of this search and are reachable through
         // no page of it: "[t]o retrieve more records, refine the query or filters, or use
         // `ListDiscoverableRegistryRecords` to list every record."
-        ranked.truncate(search_type.total_results(max_results));
+        ranked.truncate(search_type.total_results());
 
         // The page the token named, and a token of its own only while this search has
         // results it has not served: "[t]his field is absent when there are no more
@@ -401,12 +401,12 @@ const SEARCH_TYPE_HYBRID: &str = "HYBRID";
 ///   one search with ([`SearchMode::total_results`]).
 /// * `SEMANTIC` "[r]anks records by semantic similarity to the query and returns the most
 ///   similar records, up to `maxResults`, even when none of them closely matches the
-///   query" — one ranking of the whole registry, cut at the page size, so there is no
-///   further page to walk to: the answer already carries "the maximum number of results for
-///   its search type".
+///   query" — one ranking of the whole registry, in which every record is a result, walked
+///   a page of `maxResults` at a time as far as the total this operation answers one search
+///   with ([`SearchMode::total_results`]).
 /// * `HYBRID` "[c]ombines keyword ranking and semantic ranking": the records the query's
 ///   terms match, ordered by the keyword ranking first and by similarity within it, walked
-///   a page at a time as far as its own total, which is the one `SEMANTIC` carries.
+///   a page at a time as far as that same total.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SearchMode {
     Keyword,
@@ -450,17 +450,17 @@ impl SearchMode {
 
     /// How many results one search ranked by this method HAS, across every page of it: the
     /// total the operation documents for the method ([`TOTAL_RESULTS_KEYWORD`],
-    /// [`TOTAL_RESULTS_SEMANTIC`]) — and, for the similarity ranking, no more than the
-    /// `max_results` its own member doc bounds the ranking by, because that method "returns
-    /// the most similar records, up to `maxResults`" and nothing beyond them, so its one
-    /// page already carries "the maximum number of results for its search type" and no
-    /// token follows it. The two methods whose result set the query's terms decide are
-    /// walked a page at a time, as far as that total.
-    fn total_results(self, max_results: usize) -> usize {
+    /// [`TOTAL_RESULTS_SEMANTIC`]), which the operation's own doc states for the two
+    /// similarity-ranked methods TOGETHER — "at most 20 results when it is `HYBRID` or
+    /// `SEMANTIC`". The page size is no part of it: `maxResults` is "[t]he maximum number
+    /// of results to return in one page" and the operation's `@paginated` carries it as
+    /// `pageSize`, so every method is walked a page at a time as far as this total, and
+    /// "the maximum number of results for its search type" — the one count that withholds
+    /// a token with results still unserved — is this number, never the page's.
+    fn total_results(self) -> usize {
         match self {
             Self::Keyword => TOTAL_RESULTS_KEYWORD,
-            Self::Hybrid => TOTAL_RESULTS_SEMANTIC,
-            Self::Semantic => TOTAL_RESULTS_SEMANTIC.min(max_results),
+            Self::Semantic | Self::Hybrid => TOTAL_RESULTS_SEMANTIC,
         }
     }
 

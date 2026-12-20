@@ -261,6 +261,19 @@ fn names_a_date_alone(text: &str) -> bool {
 /// case-insensitively, which is how a document may spell them.
 const BOOL_OPERATOR: &str = "Bool";
 
+/// The one text a boolean condition value reads as TRUE; everything else reads as false.
+///
+/// A `Bool` clause compares the key "to `true` or `false`", so each side is read as the
+/// BOOLEAN it names rather than as its own text: a value that is neither literal names no
+/// truth of its own and is read as `false`, which is what makes a clause stating one hold
+/// for a request whose key is false instead of comparing against nothing.
+const BOOLEAN_TRUE: &str = "true";
+
+/// The boolean `text` names ([`BOOLEAN_TRUE`]).
+fn boolean(text: &str) -> bool {
+    text.trim().eq_ignore_ascii_case(BOOLEAN_TRUE)
+}
+
 /// IAM's BINARY operator: "`BinaryEquals` — this condition lets you construct `Condition`
 /// elements that test key values that are in binary format. It compares the value of the
 /// specified key byte for byte against a base-64 encoded representation of the binary value
@@ -2437,6 +2450,15 @@ fn clause_holds(operator: &str, expected: &[Expanded], actual: &str) -> bool {
                 .any(|value| binary(&value.text()).is_some_and(|stated| stated == reached))
         })
     };
+    // Both sides as BOOLEANS: a boolean clause compares the truth each side names, and a
+    // value that names neither literal names falsehood ([`boolean`]) — so a clause stating
+    // such a value holds exactly where the key is false.
+    let any_boolean = || {
+        let reached = boolean(actual);
+        expected
+            .iter()
+            .any(|value| boolean(&value.text()) == reached)
+    };
     let any_instant = |ordered: fn(i64, i64) -> bool| {
         instant(actual).is_some_and(|reached| {
             expected
@@ -2471,8 +2493,9 @@ fn clause_holds(operator: &str, expected: &[Expanded], actual: &str) -> bool {
         // spelling ([`in_network`]).
         "IpAddress" => any_in_network(),
         "NotIpAddress" => !any_in_network(),
-        // A boolean key carries one of the two literals, compared as such.
-        BOOL_OPERATOR => any_equals(false),
+        // A boolean key carries one of the two literals, and each side is read as the
+        // boolean it names ([`boolean`]).
+        BOOL_OPERATOR => any_boolean(),
         // A binary key carries base-64 encoded data, compared as the bytes it encodes.
         BINARY_OPERATOR => any_binary(),
         // Unreachable: the caller checks the operator against the two operator tables
@@ -3036,6 +3059,58 @@ mod tests {
             "case 'a deny whose IfExists clause holds on an absent key': expected the deny to \
              apply, got {reached:?}"
         );
+    }
+
+    /// A `Bool` clause compares the TRUTH each side names, not the text: the two literals in
+    /// any case, and a value that names neither — which IAM's own policy checks report as a
+    /// type mismatch — names falsehood, so a clause stating one holds exactly where the key
+    /// is false.
+    #[test]
+    fn a_bool_clause_reads_both_sides_as_the_boolean_they_name() {
+        let held = principals();
+        let published = ["aws:SecureTransport"];
+        // (case, the value as the document writes it, whether the clause holds where the key
+        // is true, whether it holds where the key is false). The rows differ along what the
+        // rule generalises over: the JSON type the value is written as, its case, whether it
+        // names a boolean at all, and a single value against a list of them.
+        let rows: [(&str, &str, bool, bool); 9] = [
+            ("the literal true", "\"true\"", true, false),
+            ("the literal false", "\"false\"", false, true),
+            ("a JSON boolean", "true", true, false),
+            ("the literal in upper case", "\"TRUE\"", true, false),
+            ("an integer, which names no boolean", "7", false, true),
+            ("a word, which names no boolean", "\"yes\"", false, true),
+            ("the empty string", "\"\"", false, true),
+            ("a list holding the literal true", "[\"true\"]", true, false),
+            (
+                "a list holding a word beside the literal true",
+                "[\"yes\",\"true\"]",
+                true,
+                true,
+            ),
+        ];
+        for (case, stated, holds_when_true, holds_when_false) in rows {
+            let document = identity(&format!(
+                "{{\"Effect\":\"Allow\",\"Action\":\"rum:PutRumEvents\",\"Resource\":\"*\",\
+                 \"Condition\":{{\"Bool\":{{\"aws:SecureTransport\":{stated}}}}}}}"
+            ));
+            for (carried, holds) in [("true", holds_when_true), ("false", holds_when_false)] {
+                let context = [("aws:SecureTransport".to_string(), carried.to_string())];
+                let request = Request::new("rum:PutRumEvents", RESOURCE, &held)
+                    .with_context(&context)
+                    .with_published_keys(&published);
+                let reached = identity_decision(std::slice::from_ref(&document), &request);
+                let expected = if holds {
+                    Decision::Allowed
+                } else {
+                    Decision::NotStated
+                };
+                assert_eq!(
+                    reached, expected,
+                    "case {case:?} with the key {carried}: expected {expected:?}, got {reached:?}"
+                );
+            }
+        }
     }
 
     #[test]

@@ -1238,7 +1238,7 @@ async fn type_data_type_key_id_and_tag_rules() {
                 "Type": "String",
                 "Value": "v",
                 "Tier": "Standard",
-                "Policies": "[{\"Type\":\"Expiration\",\"Version\":\"1.0\"}]",
+                "Policies": "[{\"Type\":\"Expiration\",\"Version\":\"1.0\",\"Attributes\":{\"Timestamp\":\"2035-01-01T00:00:00.000Z\"}}]",
             }),
             "ValidationException",
         ),
@@ -1426,7 +1426,12 @@ pub(crate) async fn create_document(router: &MultiServiceRouter, name: &str, tag
     let (status, response) = call(
         router,
         "CreateDocument",
-        &json!({ "Name": name, "Content": DOCUMENT_CONTENT, "Tags": tags }),
+        &json!({
+            "Name": name,
+            "Content": DOCUMENT_CONTENT,
+            "DocumentType": "Command",
+            "Tags": tags,
+        }),
     )
     .await;
     assert_eq!(

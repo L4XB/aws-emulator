@@ -154,6 +154,9 @@ pub(in crate::state) fn provisioner_for(resource_type: &str) -> Option<Provision
             Some(Provisioner::NeptuneDbClusterParameterGroup)
         }
         neptune_relational::NEPTUNE_DB_SUBNET_GROUP => Some(Provisioner::NeptuneDbSubnetGroup),
+        neptune_relational::NEPTUNE_EVENT_SUBSCRIPTION => {
+            Some(Provisioner::NeptuneEventSubscription)
+        }
         neptune_relational::NEPTUNE_GLOBAL_CLUSTER => Some(Provisioner::NeptuneGlobalCluster),
         docdb_resources::DOCDB_DB_CLUSTER => Some(Provisioner::DocdbDbCluster),
         docdb_resources::DOCDB_DB_INSTANCE => Some(Provisioner::DocdbDbInstance),

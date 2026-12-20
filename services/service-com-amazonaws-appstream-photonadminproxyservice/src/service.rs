@@ -53,10 +53,9 @@ use aws_smithy_types::body::SdkBody;
 use smithy_server_runtime::{
     http, BoxFuture, ErasedOperation, ErasedServiceDefinition, Operation, OperationContext,
     OperationRoutingTable, Refusal, Refused, ServerHttpProtocol, ServiceIdentity, Service,
-    WireProtocol,
+    Violation, WireProtocol,
 };
 use std::collections::HashMap;
-use std::marker::PhantomData;
 use std::sync::Arc;
 
 pub mod streaming_session;
@@ -108,7 +107,7 @@ macro_rules! wrap_operations {
             $table.add_operation(
                 <crate::ops::$module::$operation<Eng> as Operation>::NAME,
                 ::std::boxed::Box::new(
-                    StatedRefusal::<crate::ops::$module::$operation<Eng>>::new(),
+                    StatedRefusal::of::<crate::ops::$module::$operation<Eng>>(),
                 ) as ::std::boxed::Box<dyn ErasedOperation>,
             );
         )+
@@ -262,11 +261,13 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
 /// the element sets are read off. Both are collected here, per operation, where the request
 /// can be re-read.
 ///
-/// Zero-sized: the wrapper holds no engine and no operation instance. It carries the
-/// operation TYPE, which is all it needs — the input shape to read the request into, and
-/// that shape's `Schema` to read it against — and hands a request it does not refuse to the
-/// one instance the generated routing table built from the shared engine, so there is no
-/// second instance of any operation and no second store.
+/// NOT generic in the operation: everything the body below needs from one is its NAME, its
+/// input `Schema` and the walk over its input — a name, a reference and a function pointer —
+/// so one copy of that body serves every wrapped operation rather than one copy per operation
+/// in every binary that links this service. The wrapper holds no engine and no operation
+/// instance, and hands a request it does not refuse to the one instance the generated routing
+/// table built from the shared engine, so there is no second instance of any operation and no
+/// second store.
 ///
 /// Nothing else is re-implemented and no check is repeated with different words: the
 /// violations come from the framework's own machinery (the protocol's deserializer and
@@ -277,20 +278,43 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
 /// refusal channel. The cost is DELIBERATE: a request this wrapper does not refuse is read
 /// twice, once here and once in the operation's own sequence, because the framework hands no
 /// already-built input to an operation.
-struct StatedRefusal<Op> {
-    operation: PhantomData<fn() -> Op>,
+struct StatedRefusal {
+    /// The operation's own name: the key the generated routing table holds it under, and the
+    /// operation a refused request is recorded against.
+    operation: &'static str,
+    /// The input shape the element sets a clause states are read off.
+    schema: &'static ::aws_smithy_schema::Schema,
+    /// The framework's own walk over this operation's input.
+    violations: ViolationWalk,
 }
 
-impl<Op> StatedRefusal<Op> {
-    /// The wrapper for one operation type. Const because it holds nothing.
-    const fn new() -> Self {
+/// How [`StatedRefusal`] collects one request's violations and the lists it carried: the
+/// framework's own walk over ONE operation's input ([`refusing_violations_of`]), passed as a
+/// pointer so the body below is compiled once rather than once per operation.
+type ViolationWalk =
+    fn(&dyn ServerHttpProtocol, &RtRequest) -> (Vec<Violation>, HashMap<String, String>);
+
+/// The framework's own walk over ONE operation's input, as a function the wrapper can hold
+/// without being generic over that operation.
+fn refusing_violations_of<Op: Operation>(
+    protocol: &dyn ServerHttpProtocol,
+    req: &RtRequest,
+) -> (Vec<Violation>, HashMap<String, String>) {
+    ::service_common::validation::refusing_violations_with_lists::<Op>(protocol, req)
+}
+
+impl StatedRefusal {
+    /// The wrapper for one operation type.
+    fn of<Op: Operation>() -> Self {
         Self {
-            operation: PhantomData,
+            operation: Op::NAME,
+            schema: Op::INPUT_SCHEMA,
+            violations: refusing_violations_of::<Op>,
         }
     }
 }
 
-impl<Op: Operation> ErasedOperation for StatedRefusal<Op> {
+impl ErasedOperation for StatedRefusal {
     fn run<'r>(
         &'r self,
         svc: &'r dyn Service,
@@ -304,17 +328,13 @@ impl<Op: Operation> ErasedOperation for StatedRefusal<Op> {
             // below would make this future non-`Send`.
             let refused = {
                 let definition = svc.definition();
-                let (violations, lists) =
-                    ::service_common::validation::refusing_violations_with_lists::<Op>(
-                        definition.protocol(),
-                        req,
-                    );
+                let (violations, lists) = (self.violations)(definition.protocol(), req);
                 // A violation set this renderer has no wording for — and a failure that is
                 // not a refusal at all, which hands over no violations — leaves the request
                 // to the layers behind this wrapper: the fail-safe direction.
                 refusal_wording::refused(
                     &Refusal::Invalid(violations.clone()),
-                    &[Op::INPUT_SCHEMA],
+                    &[self.schema],
                     &lists,
                 )
                 .map(|stated| {
@@ -333,7 +353,13 @@ impl<Op: Operation> ErasedOperation for StatedRefusal<Op> {
                 // The row the framework's own sequence would have recorded for this request,
                 // classified from the response that was actually produced, so the row cannot
                 // drift from the answer it describes.
-                record_refusal::<Op>(ctx, started.elapsed(), response.status().as_u16(), &code);
+                record_refusal(
+                    ctx,
+                    self.operation,
+                    started.elapsed(),
+                    response.status().as_u16(),
+                    &code,
+                );
                 return response;
             }
             // Nothing to state: the request is served by the generated operation, which runs
@@ -342,7 +368,7 @@ impl<Op: Operation> ErasedOperation for StatedRefusal<Op> {
             // than through `override_operation`, which would route straight back here. Bound
             // in its own statement so nothing borrowed from the definition is held across
             // the await.
-            let served = svc.definition().routing_table().get(Op::NAME);
+            let served = svc.definition().routing_table().get(self.operation);
             match served {
                 Some(operation) => operation.run(svc, req, ctx).await,
                 // Unreachable in practice: this wrapper is only reachable under the key the
@@ -367,8 +393,9 @@ impl<Op: Operation> ErasedOperation for StatedRefusal<Op> {
 /// folded handle (this service's signing name and the operation's own name), and the same
 /// already-sanitized request metadata. Gated on a client collecting, exactly as the framework
 /// gates it.
-fn record_refusal<Op: Operation>(
+fn record_refusal(
     ctx: &OperationContext<'_>,
+    operation: &'static str,
     latency: ::std::time::Duration,
     status: u16,
     code: &str,
@@ -377,7 +404,7 @@ fn record_refusal<Op: Operation>(
         return;
     }
     let handle =
-        emulator_telemetry::OperationHandle::folded(ctx.identity().signing_name_static(), Op::NAME);
+        emulator_telemetry::OperationHandle::folded(ctx.identity().signing_name_static(), operation);
     emulator_telemetry::record_generated_operation_with_handle(
         &handle,
         latency,

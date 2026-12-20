@@ -702,6 +702,70 @@ fn constraint_envelope(violations: &[Violation], stated_by: StatedBy) -> Option<
     }
 }
 
+/// The input position `RequestCertificate` carries the root hierarchy a certificate is to
+/// be issued from at, in the spelling the validating walk writes a member path in.
+///
+/// The one position of this service's input surface at which a root hierarchy names what
+/// to ISSUE from; the filter member `ListCertificates` selects on
+/// (`rootHierarchyTypes.<index>.member`) names what to LIST, which is a value set rather
+/// than an issuance rule, and keeps the constraint clause.
+const ROOT_HIERARCHY_TYPE_POSITION: &str = "rootHierarchyType";
+
+/// The refusal of a root hierarchy ACM accepts on the wire but issues no certificate
+/// from, with the violations that are still to be worded as constraint clauses.
+///
+/// ACM takes a `RootHierarchyType` at the SHAPE whether or not a certificate can be issued
+/// from it and judges it on the ISSUANCE rule — a hierarchy it does not issue from is
+/// refused for that, naming the hierarchy asked for
+/// ([`crate::state::unissuable_root_hierarchy_message`]), and not as a member that failed
+/// an enum's value set. So a violation recorded at that one position
+/// ([`ROOT_HIERARCHY_TYPE_POSITION`]) is taken OUT of the constraint clauses: it is no
+/// part of what the shape refused, and it states the issuance rule only when nothing else
+/// about the request's shape failed — a request with another member outside its own
+/// declared bound never reaches the issuance rule at all.
+///
+/// The hierarchy the sentence names is the text the validating walk recorded at that
+/// position, which that walk has already bounded, so a long value a caller sent cannot
+/// grow the refusal it is answered with.
+fn unissuable_root_hierarchy(violations: &[Violation]) -> (Option<String>, Vec<Violation>) {
+    let unissuable = violations
+        .iter()
+        .find(|violation| {
+            violation.path == ROOT_HIERARCHY_TYPE_POSITION
+                && matches!(violation.kind, ViolationKind::EnumValue(_))
+        })
+        .and_then(|violation| violation.value.as_deref())
+        .map(crate::state::unissuable_root_hierarchy_message);
+    let rest: Vec<Violation> = violations
+        .iter()
+        .filter(|violation| {
+            !(violation.path == ROOT_HIERARCHY_TYPE_POSITION
+                && matches!(violation.kind, ViolationKind::EnumValue(_)))
+        })
+        .cloned()
+        .collect();
+    (unissuable.filter(|_| rest.is_empty()), rest)
+}
+
+/// The whole message this service answers a refused request with, worded by the layer
+/// `stated_by` names: the semantic refusal of a root hierarchy ACM issues no certificate
+/// from ([`unissuable_root_hierarchy`]), else the constraint envelope over what the shape
+/// refused ([`constraint_envelope`]).
+///
+/// The ONE place a refusal's message is decided, so a request refused before any handler
+/// ran reads the same whether it reached the wording seam
+/// ([`Service::override_refusal`]) or the wrapper that states every constraint one request
+/// broke ([`stated_refusals`]) — the two serve different operations of the same surface.
+///
+/// `None` declines the refusal, keeping the framework's own wording — see [`requirement`].
+pub(crate) fn refusal_message(violations: &[Violation], stated_by: StatedBy) -> Option<String> {
+    let (unissuable, rest) = unissuable_root_hierarchy(violations);
+    match unissuable {
+        Some(message) => Some(message),
+        None => constraint_envelope(&rest, stated_by),
+    }
+}
+
 /// The `com-amazonaws-acm-certificatemanager` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
 ///
@@ -826,7 +890,7 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         match refusal {
             Refusal::Invalid(violations) => Some(Refused {
                 code: VALIDATION_EXCEPTION.to_string(),
-                message: constraint_envelope(violations, StatedBy::CertificateSurface)?,
+                message: refusal_message(violations, StatedBy::CertificateSurface)?,
             }),
             _ => None,
         }

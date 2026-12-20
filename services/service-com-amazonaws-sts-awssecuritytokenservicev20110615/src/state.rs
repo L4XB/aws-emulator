@@ -3542,6 +3542,37 @@ pub fn session_token_metrics(credentials: &Credentials) -> (i32, i32) {
     )
 }
 
+/// The condition keys STS answers about the INSTANT an `AssumeRole` is decided at:
+/// "`aws:CurrentTime` — the date and time of the request" and "`aws:EpochTime` — the date
+/// and time of the request in epoch or Unix time" (AWS General Reference, *Global condition
+/// context keys*), which every request carries whatever it asks for.
+///
+/// Answering them is what lets a trust policy that bounds WHEN the role may be assumed
+/// decide this request — a clause over a key nothing answers stays undecided and withholds
+/// the grant, so a role bounded in time could never be assumed at all.
+const CURRENT_TIME_CONDITION_KEY: &str = "aws:CurrentTime";
+const EPOCH_TIME_CONDITION_KEY: &str = "aws:EpochTime";
+
+/// The two keys above, published for every decision: the clock always has an answer.
+pub const PUBLISHED_TIME_CONDITION_KEYS: &[&str] =
+    &[CURRENT_TIME_CONDITION_KEY, EPOCH_TIME_CONDITION_KEY];
+
+/// The instant `now` in the two spellings those keys carry: an ISO 8601 date/time and the
+/// same instant as epoch seconds.
+#[must_use]
+pub fn request_time_conditions(now: SystemTime) -> Vec<(String, String)> {
+    let stated = ::aws_smithy_types::DateTime::from(now);
+    let mut context = Vec::with_capacity(2);
+    if let Ok(rendered) = stated.fmt(::aws_smithy_types::date_time::Format::DateTime) {
+        context.push((CURRENT_TIME_CONDITION_KEY.to_string(), rendered));
+    }
+    context.push((
+        EPOCH_TIME_CONDITION_KEY.to_string(),
+        unix_seconds(now).to_string(),
+    ));
+    context
+}
+
 /// Seconds since the Unix epoch, for a timestamp on the wire. A time before the
 /// epoch cannot arise here (every instant is `now` or later), and reads as the epoch
 /// if it ever did.

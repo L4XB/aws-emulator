@@ -10,8 +10,8 @@
 use serde_json::{json, Value};
 
 use crate::harness::{
-    call, create_profile, error_code, field_constraint, CACHE_EXTENSION, emulator,
-    PARAMETERS_EXTENSION, SECRETS_EXTENSION,
+    call, create_profile, error_code, field_constraint, APPCONFIG_EXTENSION, CACHE_EXTENSION,
+    emulator, PARAMETERS_EXTENSION, SECRETS_EXTENSION,
 };
 
 /// Every id the seeded catalog publishes, in the order a listing walks them (`ExtensionId`
@@ -25,6 +25,12 @@ use crate::harness::{
 /// The instants are RFC 3339 date-times, which is the form the model binds every timestamp
 /// member of this service to (`IsoTimestamp`, `@timestampFormat("date-time")`).
 const CATALOG: &[(&str, &str, &str, &str)] = &[
+    (
+        APPCONFIG_EXTENSION,
+        "AWS AppConfig",
+        "2.0.0",
+        "2026-12-01T00:00:00Z",
+    ),
     (
         PARAMETERS_EXTENSION,
         "AWS Systems Manager Parameter Store",

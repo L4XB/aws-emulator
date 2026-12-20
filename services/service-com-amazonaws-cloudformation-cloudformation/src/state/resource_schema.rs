@@ -28,7 +28,12 @@
 //!   name is a path through one (`Endpoint.Address` is `Endpoint`'s `Address`), each typed
 //!   `string` because every value this emulator reports for one is text, together with every
 //!   property the type's primary identifier is made of where that identifier is RECORDED
-//!   here ([`declared_primary_identifier`]), so each pointer below resolves;
+//!   here ([`declared_primary_identifier`]) and every property its schema declares required
+//!   ([`declared_required_properties`]), so each pointer and name below resolves;
+//! * `required` — the properties a model of the type cannot be without, for a type whose
+//!   required list the workspace records: the list a client reads to learn what a resource of
+//!   the type cannot be created without, and the one the API that creates one holds a model
+//!   to, so the registry and that API cannot state different requirements;
 //! * `primaryIdentifier` — the JSON pointers into `properties` whose values identify one
 //!   resource of the type, which is what tells a client which property to pass as the
 //!   identifier of a resource of this type, for a type whose identifier this emulator
@@ -39,7 +44,9 @@
 //!   records ([`::service_common::cfn_provisioning`]). That block is what states which
 //!   actions the type supports, so a client that pre-checks capability reads it here and the
 //!   API that acts through those handlers gates on the same record;
-//! * `sourceUrl` — the repository the type's resource provider is published in.
+//! * `sourceUrl` — the repository the type's resource provider is published in, for a type a
+//!   provider stands behind ([`super::registry::published_source_url`], the same decision the
+//!   record's own `SourceUrl` is made by).
 //!
 //! What it deliberately does NOT carry is anything the emulator does not know:
 //!
@@ -57,13 +64,20 @@
 //!   handler of such a type requires — the permissions [`schema_handler_permissions`] reads
 //!   back out of a schema that declares them — is not something the return-value catalogue
 //!   records either, and neither is the handler block itself;
+//! * no `required`, for a type whose required list the workspace does not record: an empty
+//!   list would state that a resource of the type can be created with no property at all;
 //! * no `description`, which is prose about the type that this emulator holds nowhere —
 //!   the same reason the record's own `Description` member stays absent.
 //!
-//! A type the catalogue carries nothing for gets NO schema rather than an empty document:
-//! a record without a schema is what an extension whose schema this emulator does not hold
-//! — a private extension registered from a handler package, or a public resource type no
-//! resource provider stands behind, whose defining document is nowhere here — reports.
+//! What decides whether there is a document at all is the REGISTRY, not how much of the above
+//! is known: every record the registry holds for an Amazon-Web-Services-published resource
+//! type is described with its document, because "a registry record whose schema is absent
+//! cannot be told apart from a type that is not registered at all" — so a type the catalogues
+//! carry little for is defined by a document carrying little, and only a type the registry
+//! holds NO record for has no schema here ([`resource_type_schema`]). The other kind of record
+//! with no schema is an extension whose defining document was never uploaded here: a private
+//! extension registered from a handler package, or an extension a third party published into
+//! the public registry.
 //!
 //! The other document the registry holds per extension is its ACCOUNT-LEVEL CONFIGURATION
 //! schema ([`configuration_definition_schema`]): `ConfigurationSchema`, the document that
@@ -126,19 +140,23 @@ pub fn configuration_definition_schema(type_name: &str, properties: &[&str]) -> 
 }
 
 /// The resource schema of the resource type `type_name`, as the JSON text the registry
-/// holds and `DescribeType` reports as `Schema`; `None` for a type this emulator carries
-/// no published properties for, which is a type its registry holds no record for either.
+/// holds and `DescribeType` reports as `Schema`; `None` for a type this registry holds no
+/// Amazon-Web-Services-published record for, which has no defining document here because it
+/// has no record here either.
+///
+/// Every record the registry DOES hold is described with its document: "a registry record
+/// whose schema is absent cannot be told apart from a type that is not registered at all", so
+/// the membership question is asked once, of the registry itself
+/// ([`super::registry::holds_aws_published_resource_type`]), rather than of how much this
+/// emulator happens to know about the type. A type the catalogues carry little for is
+/// therefore defined by a document carrying little — its own name, the properties it
+/// publishes, and whichever of the blocks above the workspace records for it — and not by the
+/// absence of one.
 pub fn resource_type_schema(type_name: &str) -> Option<String> {
-    let published = super::template::published_attribute_names(type_name);
-    // A type whose HANDLER BLOCK the workspace records has a defining document here even when
-    // the return-value catalogue carries nothing for it: that block is part of what the type's
-    // publisher declares about it, and a record whose schema is absent cannot be told apart
-    // from a type that is not registered at all.
-    let handlers = ::service_common::cfn_provisioning::declared_handlers(type_name)
-        .unwrap_or_default();
-    if published.is_empty() && handlers.is_empty() {
+    if !super::registry::holds_aws_published_resource_type(type_name) {
         return None;
     }
+    let published = super::template::published_attribute_names(type_name);
     Some(document(type_name, published).to_string())
 }
 
@@ -156,6 +174,13 @@ fn document(type_name: &str, published: &[&str]) -> Value {
     for property in &identifiers {
         define_property(&mut properties, property);
     }
+    // And the properties the type's schema declares REQUIRED, for the same reason: each name
+    // the `required` list below carries is a property of the type, so a client reading the
+    // list off the registry can read what that property is here.
+    let required = declared_required_properties(type_name);
+    for property in required {
+        define_property(&mut properties, property);
+    }
     let mut document = Map::new();
     document.insert(
         "$schema".to_string(),
@@ -163,6 +188,22 @@ fn document(type_name: &str, published: &[&str]) -> Value {
     );
     document.insert("typeName".to_string(), Value::String(type_name.to_string()));
     document.insert("properties".to_string(), Value::Object(properties));
+    // "The properties a model of the type cannot be without", in the order the type's own
+    // reference publishes them: the list a client reads to learn which properties a resource
+    // of the type cannot be created without, and the one Cloud Control API holds a model to
+    // ([`declared_required_properties`]). A type whose required list the workspace does not
+    // record states none, rather than an empty list claiming the type requires nothing.
+    if !required.is_empty() {
+        document.insert(
+            "required".to_string(),
+            Value::Array(
+                required
+                    .iter()
+                    .map(|property| Value::String((*property).to_string()))
+                    .collect(),
+            ),
+        );
+    }
     if !identifiers.is_empty() {
         document.insert(
             "primaryIdentifier".to_string(),
@@ -174,7 +215,7 @@ fn document(type_name: &str, published: &[&str]) -> Value {
             ),
         );
     }
-    if let Some(source_url) = super::registry::aws_published_source_url(type_name) {
+    if let Some(source_url) = super::registry::published_source_url(type_name) {
         document.insert("sourceUrl".to_string(), Value::String(source_url));
     }
     // The SECONDARY identifiers the type's schema declares, where the workspace records any:
@@ -392,6 +433,16 @@ fn declared_primary_identifier(type_name: &str) -> Vec<String> {
     super::primary_identifier::recorded_identity(type_name)
 }
 
+/// The properties the resource provider schema of `type_name` declares `required`, as far as
+/// this emulator RECORDS them ([`::service_common::cfn_provisioning::declared_required_properties`])
+/// — the empty list for a type whose required list it does not.
+///
+/// That record is the workspace's, shared with the API that holds a resource model to it, so
+/// the list a client reads off this schema and the list a create is judged by are one.
+fn declared_required_properties(type_name: &str) -> &'static [&'static str] {
+    ::service_common::cfn_provisioning::declared_required_properties(type_name).unwrap_or_default()
+}
+
 /// The JSON pointer a provider definition schema names one of its own properties by: the
 /// path into the document's `properties` object, with a published name that is a PATH
 /// through a property pointing through that property's own `properties`
@@ -563,8 +614,57 @@ mod tests {
         }
     }
 
-    /// A type whose properties this emulator knows nothing about gets no schema at all,
-    /// rather than a document defining no property.
+    /// RULE: every record the registry holds for an Amazon-Web-Services-published resource
+    /// type is defined by a document — a type the catalogues carry little for is defined by a
+    /// document carrying little, never by the absence of one — and that document names the
+    /// type and defines every property its `required` list carries, so each name the list
+    /// states resolves in the same document.
+    ///
+    /// Asked of the WHOLE catalogue the registry resolves
+    /// ([`super::registry::aws_published_resource_types`]), so no entry of it is exempt.
+    #[test]
+    fn every_type_the_registry_holds_is_defined_by_a_document() {
+        for type_name in super::super::registry::aws_published_resource_types() {
+            let schema = resource_type_schema(type_name)
+                .unwrap_or_else(|| panic!("case {type_name:?}: expected a schema, got none"));
+            let document: Value = ::serde_json::from_str(&schema).unwrap_or_else(|error| {
+                panic!("case {type_name:?}: expected JSON, got {schema:?} ({error})")
+            });
+            assert_eq!(
+                document.get("typeName").and_then(Value::as_str),
+                Some(type_name),
+                "case {type_name:?}: expected the schema to name its own type, got \
+                 {document:?}"
+            );
+            let required: Vec<&str> = document
+                .get("required")
+                .and_then(Value::as_array)
+                .map(|properties| {
+                    properties
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<&str>>()
+                })
+                .unwrap_or_default();
+            assert_eq!(
+                required,
+                declared_required_properties(type_name),
+                "case {type_name:?}: expected the recorded required list to be declared, got \
+                 {document:?}"
+            );
+            for property in required {
+                let defined = document.pointer(&property_pointer(property));
+                assert!(
+                    defined.is_some(),
+                    "case {type_name:?}: expected the required {property:?} to be defined, \
+                     got {document:?}"
+                );
+            }
+        }
+    }
+
+    /// A type the registry holds no record for gets no schema at all, rather than a document
+    /// defining no property: the document exists because the record does.
     #[test]
     fn an_uncatalogued_type_has_no_schema() {
         let schema = resource_type_schema("AWS::NotAService::NotAType");

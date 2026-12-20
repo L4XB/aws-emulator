@@ -30,17 +30,19 @@
 //!    reachable repository holds is `NOT_FOUND` in `failedVersions` and stops the whole
 //!    batch, so its resolvable siblings are `SKIPPED` rather than copied; a `versionRevisions`
 //!    entry is a precondition on the resolved version's content (`MISMATCHED_REVISION` when it
-//!    does not hold), and a version the destination already holds is `ALREADY_EXISTS` unless
-//!    `allowOverwrite` is set.
+//!    does not hold); and a version the destination already holds at the resolved version's
+//!    own revision succeeds at that unchanged revision without being rewritten.
+//! 5. The SOURCE repository's own record of the package decides whether the chain is searched
+//!    at all: a package whose `upstream` restriction blocks ingestion — which is what a
+//!    package created by a direct publish carries — resolves out of the chain, so only the
+//!    source's own versions are reachable until that restriction is moved to `ALLOW`.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::domain_repository_lifecycle::create_repository;
 use crate::harness::{auth_for, call, create_domain, emulator, Answer, REGION};
-use crate::package_version_publish::{
-    binary_content, describe, publish, Publish, DOMAIN, NAMESPACE,
-};
+use crate::package_version_publish::{binary_content, describe, publish, Publish, DOMAIN};
 
 /// The repository every version below is PUBLISHED into: the back of every chain.
 const BACK: &str = "upstream-back";
@@ -62,12 +64,10 @@ const ASSET: &str = "payload.bin";
 /// Disposed, Deleted]).
 const PUBLISHED: &str = "Published";
 
-/// `PackageVersionErrorCode$NOT_FOUND` / `$MISMATCHED_REVISION` / `$ALREADY_EXISTS` /
-/// `$SKIPPED`, the per-version codes this suite asserts
-/// (`PackageVersionError$errorCode`).
+/// `PackageVersionErrorCode$NOT_FOUND` / `$MISMATCHED_REVISION` / `$SKIPPED`, the
+/// per-version codes this suite asserts (`PackageVersionError$errorCode`).
 const NOT_FOUND: &str = "NOT_FOUND";
 const MISMATCHED_REVISION: &str = "MISMATCHED_REVISION";
-const ALREADY_EXISTS: &str = "ALREADY_EXISTS";
 const SKIPPED: &str = "SKIPPED";
 
 /// A router holding [`DOMAIN`] with the chain `BACK <- MID <- FRONT`, a [`SOLO`]
@@ -557,6 +557,95 @@ async fn the_nearest_repository_holding_the_version_is_the_one_copied() {
     );
 }
 
+/// RULE 5: the SOURCE repository's own record of the package decides whether anything
+/// upstream is reachable through it — its `upstream` restriction "determines if new versions
+/// of the package can be added to the repository from an external connection or upstream
+/// source", and a package that came to exist by a direct publish carries that restriction
+/// BLOCKED. So a copy out of a repository that publishes the package itself sees only its own
+/// versions, `includeFromUpstream` or not, until the restriction is moved to `ALLOW`.
+#[tokio::test]
+async fn a_source_package_that_blocks_upstream_ingestion_resolves_out_of_the_chain() {
+    let destination = "dest-source-blocked";
+    let router = emulator_with_chain(&[destination]).await;
+    let package = "locally-published";
+
+    // The chain holds one version each: FRONT published its own (so FRONT's package record
+    // blocks upstream ingestion), and BACK holds another the chain would otherwise reach.
+    let local = publication(FRONT, package, "2.0.0", 5);
+    let upstream_only = publication(BACK, package, "1.0.0", 6);
+    given_published(&router, &local).await;
+    given_published(&router, &upstream_only).await;
+
+    // The version FRONT holds itself copies; the one only an upstream holds is NOT_FOUND, and
+    // the batch it stopped materialized nothing.
+    let answer = copy(
+        &router,
+        FRONT,
+        destination,
+        &local,
+        json!({ "versions": ["1.0.0", "2.0.0"], "includeFromUpstream": true }),
+    )
+    .await;
+    assert_eq!(
+        (successful(&answer, "a blocked source"), failed(&answer)),
+        (
+            Vec::new(),
+            vec![
+                ("1.0.0".to_string(), NOT_FOUND.to_string()),
+                ("2.0.0".to_string(), SKIPPED.to_string()),
+            ]
+        ),
+        "a source package blocking upstream ingestion must reach no upstream version, got \
+         {answer:?}"
+    );
+    assert_eq!(
+        listed_packages(&router, destination).await,
+        Vec::<String>::new(),
+        "the stopped copy must leave the destination empty"
+    );
+
+    // Moving that restriction to ALLOW is what opens the chain: the identical call then
+    // copies both versions.
+    let allowed = call(
+        &router,
+        "POST",
+        &format!(
+            "/v1/package?domain={DOMAIN}&repository={FRONT}&format={}&package={package}{}",
+            local.format,
+            local
+                .namespace
+                .as_deref()
+                .map(|namespace| format!("&namespace={namespace}"))
+                .unwrap_or_default()
+        ),
+        Some(json!({ "restrictions": { "publish": "ALLOW", "upstream": "ALLOW" } })),
+    )
+    .await;
+    assert_eq!(
+        allowed.status, 200,
+        "PutPackageOriginConfiguration must succeed, got {allowed:?}"
+    );
+    let answer = copy(
+        &router,
+        FRONT,
+        destination,
+        &local,
+        json!({ "versions": ["1.0.0", "2.0.0"], "includeFromUpstream": true }),
+    )
+    .await;
+    assert_eq!(
+        (successful(&answer, "an unblocked source"), failed(&answer)),
+        (
+            vec![
+                ("1.0.0".to_string(), PUBLISHED.to_string()),
+                ("2.0.0".to_string(), PUBLISHED.to_string()),
+            ],
+            Vec::new()
+        ),
+        "an unblocked source must reach the upstream version too, got {answer:?}"
+    );
+}
+
 /// One row of RULE 4: the body the copy sends, and the `(version, outcome)` rows each of
 /// the two modelled maps must then carry.
 #[derive(Debug)]
@@ -611,10 +700,14 @@ async fn an_upstream_copy_reports_each_named_version_in_one_of_the_two_maps() {
             expected_failed: vec![("1.0.0", MISMATCHED_REVISION)],
         },
         PerVersion {
-            case: "a version the destination already holds, without allowOverwrite",
+            case: "a version the destination already holds at the resolved revision, without \
+                   allowOverwrite",
             body: json!({ "versions": ["1.0.0"], "includeFromUpstream": true }),
-            expected_successful: Vec::new(),
-            expected_failed: vec![("1.0.0", ALREADY_EXISTS)],
+            // The destination holds exactly what this copy would write (the row above put it
+            // there), so the copy succeeds for that version at its unchanged revision without
+            // rewriting it.
+            expected_successful: vec![("1.0.0", PUBLISHED)],
+            expected_failed: Vec::new(),
         },
     ];
 
@@ -651,9 +744,9 @@ async fn an_upstream_copy_reports_each_named_version_in_one_of_the_two_maps() {
         );
     }
 
-    // The `NOT_FOUND` entry states the coordinate the copy looked for and the repository
-    // it looked in — the SOURCE — by that repository's own internal id, which is the
-    // sentence every version-absent refusal of this service states
+    // The `NOT_FOUND` entry states the per-code sentence of the `failedVersions` map: the
+    // map is keyed by the version already, so the entry is about that version and carries
+    // no repository, id or coordinate rendering
     // (`tests/all/package_version_not_found_coordinate.rs` pins it over the whole class).
     let answer = copy(
         &router,
@@ -664,14 +757,8 @@ async fn an_upstream_copy_reports_each_named_version_in_one_of_the_two_maps() {
     )
     .await;
     let message = failure_message(&answer, "9.9.9");
-    let expected_coordinate = format!(
-        "packageCoordinate = 'PackageVersionCoordinateEntity{{name={package}, type=GENERIC, \
-         namespace={NAMESPACE}, version=9.9.9, displayName={NAMESPACE}/{package}/9.9.9}}'."
-    );
-    assert!(
-        message.starts_with("Package version not found in repo. repoId = '")
-            && message.ends_with(&expected_coordinate),
-        "expected the version-not-found sentence carrying {expected_coordinate:?}, got \
-         {message:?}"
+    assert_eq!(
+        message, "Could not find version 9.9.9",
+        "expected the per-version not-found sentence, got {message:?}"
     );
 }

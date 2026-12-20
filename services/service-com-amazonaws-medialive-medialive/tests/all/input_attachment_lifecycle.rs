@@ -5,10 +5,14 @@
 //!
 //! Three rules, each asserted over a table that spans what it generalises over:
 //!
-//! * an input is attached to at most ONE channel at a time, so a channel write
-//!   whose `InputAttachments` names an input another channel already attaches is
-//!   refused with the operation's modelled `ConflictException` (409) carrying
-//!   `inputId=<id> is already attached`, and nothing is written;
+//! * an input whose ingest this service DEDICATES to one channel — an input an
+//!   upstream system pushes its stream to, a device, a flow — is attached to at
+//!   most ONE channel at a time, so a channel write whose `InputAttachments`
+//!   names such an input while another channel already attaches it is refused
+//!   with the operation's modelled `ConflictException` (409) carrying
+//!   `inputId=<id> is already attached`, and nothing is written, while an input
+//!   this service PULLS from the caller's own source URLs (`Sources` is "The
+//!   source URLs for a PULL-type input") feeds as many channels as attach it;
 //! * an input security group is not deleted while inputs still use it
 //!   (`InputSecurityGroup$Inputs` is "The list of inputs currently using this
 //!   Input Security Group"), so `DeleteInputSecurityGroup` is refused with 409
@@ -184,28 +188,30 @@ struct DoubleBooking {
     settle_holder: bool,
 }
 
-/// Rule: an input is attached to at most one channel at a time, so
-/// `CreateChannel` refuses a request whose `InputAttachments` names an input
-/// another channel already attaches — 409 `ConflictException` carrying
-/// `inputId=<id> is already attached` — and creates no channel.
+/// Rule: an input whose ingest this service dedicates to one channel is
+/// attached to at most one channel at a time, so `CreateChannel` refuses a
+/// request whose `InputAttachments` names such an input while another channel
+/// already attaches it — 409 `ConflictException` carrying `inputId=<id> is
+/// already attached` — and creates no channel.
 ///
-/// The rows differ along what the rule generalises over: the input's ingest
-/// family, how many attachments the holder gives it, where in the refused
-/// request's list the held input sits, and whether the holder has settled out of
-/// the state its create started it in.
+/// The rows differ along what the rule generalises over: the dedicated-ingest
+/// family the input belongs to (an endpoint an upstream system pushes to, a
+/// MediaConnect flow), how many attachments the holder gives it, where in the
+/// refused request's list the held input sits, and whether the holder has
+/// settled out of the state its create started it in.
 #[tokio::test]
 async fn attaching_an_input_another_channel_holds_is_refused() {
     let table: [DoubleBooking; 5] = [
         DoubleBooking {
-            case: "url pull held by one attachment",
-            input_type: "URL_PULL",
+            case: "rtmp push held by one attachment",
+            input_type: "RTMP_PUSH",
             held_by: 1,
             position: 0,
             settle_holder: true,
         },
         DoubleBooking {
-            case: "rtmp push held by one attachment",
-            input_type: "RTMP_PUSH",
+            case: "mediaconnect held by one attachment",
+            input_type: "MEDIACONNECT",
             held_by: 1,
             position: 0,
             settle_holder: true,
@@ -219,14 +225,14 @@ async fn attaching_an_input_another_channel_holds_is_refused() {
         },
         DoubleBooking {
             case: "the held input behind a free one",
-            input_type: "URL_PULL",
+            input_type: "RTMP_PUSH",
             held_by: 1,
             position: 1,
             settle_holder: true,
         },
         DoubleBooking {
             case: "the holder still in its transient state",
-            input_type: "TS_FILE",
+            input_type: "MEDIACONNECT",
             held_by: 1,
             position: 0,
             settle_holder: false,
@@ -332,18 +338,105 @@ async fn attaching_an_input_another_channel_holds_is_refused() {
     }
 }
 
-/// Rule (the same rule, through the other write): `UpdateChannel` refuses an
-/// attachment list that would attach an input another channel holds, while a
-/// list that re-declares the channel's OWN attachment is accepted — the
-/// conflict is about a SECOND holder, not about the input being attached.
+/// Rule (the other side of the same rule): an input this service PULLS from
+/// feeds as many channels as attach it — `Sources` is "The source URLs for a
+/// PULL-type input", and a source URL is fetched afresh by every channel that
+/// asks for it — so a further `CreateChannel` naming a pulled-from input another
+/// channel already attaches is ACCEPTED, and the input reports every channel
+/// that attaches it in its `AttachedChannels`.
 ///
-/// The rows span both sides of that distinction and both ingest families.
+/// The rows span every pulled-from `InputType` the model declares
+/// (`smithy_query(query="shape", shape="InputType")` and the `Sources` doc:
+/// URL_PULL, RTMP_PULL, MP4_FILE, TS_FILE) and how many channels attach the one
+/// input.
+#[tokio::test]
+async fn several_channels_may_attach_one_pulled_from_input() {
+    // (case, the pulled-from input type, how many channels attach it)
+    let table: [(&str, &str, usize); 4] = [
+        ("url pull on two channels", "URL_PULL", 2),
+        ("rtmp pull on two channels", "RTMP_PULL", 2),
+        ("mp4 file on two channels", "MP4_FILE", 2),
+        ("ts file on three channels", "TS_FILE", 3),
+    ];
+
+    for (case, input_type, channels) in table {
+        let router = medialive();
+        let shared = create_input(&router, case, input_body("clip", input_type)).await;
+        let input_id = shared["id"].as_str().unwrap_or_default().to_string();
+
+        let mut created: Vec<String> = Vec::new();
+        for index in 0..channels {
+            let (status, channel) = create_channel(
+                &router,
+                json!({
+                    "name": format!("viewer-{index}"),
+                    "encoderSettings": channel_encoder_settings(),
+                    "inputAttachments": [attachment("clip", &input_id)],
+                }),
+            )
+            .await;
+            assert_eq!(
+                status, 201,
+                "case {case:?}: channel {index}: expected the pulled-from input to be attachable \
+                 again, got {status}: {channel}"
+            );
+            created.push(
+                channel["channel"]["id"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string(),
+            );
+        }
+        // Every channel the input feeds is a real channel of this account: each
+        // settles out of the state its create started it in.
+        for id in &created {
+            channel_in_state(&router, case, id, "IDLE").await;
+        }
+        assert_eq!(
+            listed_channels(&router, case).await.len(),
+            channels,
+            "case {case:?}: expected {channels} channels over the one input"
+        );
+
+        // And the input reports every one of them, in the ATTACHED state.
+        let read = describe_input(&router, case, &input_id).await;
+        let mut attached: Vec<String> = read["attachedChannels"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .map(|id| id.as_str().unwrap_or_default().to_string())
+            .collect();
+        attached.sort();
+        let mut expected = created.clone();
+        expected.sort();
+        assert_eq!(
+            attached, expected,
+            "case {case:?}: expected the input to report every channel attaching it, got {:?}",
+            read["attachedChannels"]
+        );
+        assert_eq!(
+            read["state"],
+            json!("ATTACHED"),
+            "case {case:?}: expected the shared input to be ATTACHED, got {:?}",
+            read["state"]
+        );
+    }
+}
+
+/// Rule (the same rule, through the other write): `UpdateChannel` refuses an
+/// attachment list that would attach a dedicated-ingest input another channel
+/// holds, while a list that re-declares the channel's OWN attachment is accepted
+/// — the conflict is about a SECOND holder, not about the input being attached.
+///
+/// The rows span both sides of that distinction and both dedicated-ingest
+/// families.
 #[tokio::test]
 async fn updating_a_channel_to_attach_a_held_input_is_refused() {
     // (case, the input type, whether the update names the OTHER channel's input)
     let table: [(&str, &str, bool); 4] = [
-        ("url pull held by another channel", "URL_PULL", true),
         ("rtmp push held by another channel", "RTMP_PUSH", true),
+        ("mediaconnect held by another channel", "MEDIACONNECT", true),
         ("its own attachment restated", "URL_PULL", false),
         ("its own attachment restated, pushed-to", "RTMP_PUSH", false),
     ];

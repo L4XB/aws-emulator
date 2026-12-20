@@ -60,6 +60,17 @@ fn declared_schema() -> Value {
 /// table's ARN. `encryption` is the bucket's `encryptionConfiguration`, so a case
 /// about the table's KMS key creates the bucket under one.
 async fn create_table(emulator: &Emulator, bucket: &str, encryption: Option<Value>) -> String {
+    create_table_with_schema(emulator, bucket, encryption, declared_schema()).await
+}
+
+/// The same, with the `metadata` document the create carries: a case about the
+/// COLUMN TYPES a table declares creates its table with a schema of its own.
+async fn create_table_with_schema(
+    emulator: &Emulator,
+    bucket: &str,
+    encryption: Option<Value>,
+    metadata: Value,
+) -> String {
     let case = "the table a case streams into";
     let mut request = json!({ "name": bucket });
     if let Some(encryption) = encryption {
@@ -87,7 +98,7 @@ async fn create_table(emulator: &Emulator, bucket: &str, encryption: Option<Valu
                 &json!({
                     "name": TABLE,
                     "format": "ICEBERG",
-                    "metadata": declared_schema(),
+                    "metadata": metadata,
                 }),
             )
             .await,
@@ -575,4 +586,99 @@ async fn the_channel_fails_while_the_tables_kms_key_cannot_be_used() {
         body = read.body
     );
     await_buffered_rows(&emulator, &table_arn, 0, case).await;
+}
+
+/// RULE: a row's fields are matched against the table's columns whatever TYPES
+/// those columns hold — a field naming no column is refused with the modelled
+/// `BadRequestException`, and a row whose fields all name columns is accepted,
+/// including for a table declaring a column this service writes no data-file
+/// leaf for.
+///
+/// The rows span the column types a table may be created with: a schema of
+/// leaf types only, and one carrying each kind of type that is no leaf — the
+/// parameterized `decimal` and the three nested constructors `struct`, `list`
+/// and `map` (SOURCE: the primitive and nested type sets `CreateTable` admits
+/// for a column).
+#[tokio::test]
+async fn a_field_naming_no_column_is_refused_whatever_types_the_table_declares() {
+    let emulator = Emulator::new();
+
+    // (case, the column beside `user_id` the table declares)
+    let rows: Vec<(&str, Value)> = vec![
+        (
+            "a schema of leaf types only",
+            json!({ "name": "event_type", "type": "string", "required": false }),
+        ),
+        (
+            "a schema declaring a decimal column",
+            json!({ "name": "amount", "type": "decimal(10, 2)", "required": false }),
+        ),
+        (
+            "a schema declaring a struct column",
+            json!({ "name": "device", "type": "struct<make: string>", "required": false }),
+        ),
+        (
+            "a schema declaring a list column",
+            json!({ "name": "tags", "type": "list<string>", "required": false }),
+        ),
+        (
+            "a schema declaring a map column",
+            json!({ "name": "labels", "type": "map<string, string>", "required": false }),
+        ),
+    ];
+
+    for (index, (case, column)) in rows.into_iter().enumerate() {
+        let table_arn = create_table_with_schema(
+            &emulator,
+            &format!("typed-columns-{index}"),
+            None,
+            json!({ "iceberg": { "schema": { "fields": [
+                { "name": "user_id", "type": "string", "required": true },
+                column,
+            ]}}}),
+        )
+        .await;
+
+        // A field the table has no column for is refused, whatever the types
+        // the table's other columns hold.
+        let refused = put_rows(
+            &emulator,
+            &table_arn,
+            "JSON",
+            json!({ "user_id": "u", "referrer": "elsewhere" })
+                .to_string()
+                .into_bytes(),
+        )
+        .await;
+        assert_eq!(
+            refused.status, 400,
+            "case {case:?}: expected a field naming no column to be refused, got {status} {body}",
+            status = refused.status,
+            body = refused.body
+        );
+        assert_eq!(
+            refused.message(),
+            "Each field of the payload must match a column of the table. The table has no column \
+             named referrer.",
+            "case {case:?}: expected the sentence this service states that class with"
+        );
+        // And a row whose fields all name columns is accepted.
+        let accepted = served(
+            put_rows(
+                &emulator,
+                &table_arn,
+                "JSON",
+                json!({ "user_id": "u" }).to_string().into_bytes(),
+            )
+            .await,
+            "PutRows",
+            case,
+        );
+        assert_eq!(
+            accepted.body["acceptedRows"].as_i64(),
+            Some(1),
+            "case {case:?}: expected the row to be accepted, got {body}",
+            body = accepted.body
+        );
+    }
 }

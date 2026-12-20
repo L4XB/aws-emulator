@@ -15,10 +15,14 @@
 //!   the identity reports every association it holds, each with the address it applies
 //!   to, the certificate it names and the status it currently carries;
 //! * where the preparation of an association ENDS is what the service that holds the
-//!   certificate says about it: `ACTIVE` for a certificate it holds that a certificate
-//!   authority issued, that has been issued, is still valid and may be used to protect
-//!   email, and `FAILED` for one it does not hold at all, holds in a state that cannot
-//!   sign, or holds with nothing but its own key vouching for it;
+//!   certificate says about it: `ACTIVE` for a certificate it holds that has been issued,
+//!   is still valid and may be used to protect email, and `FAILED` for one it does not hold
+//!   at all or holds in a state that cannot sign;
+//! * a report of an association states the VALIDITY of the certificate it names, read from
+//!   the service that holds that certificate;
+//! * an identity holding an association USES that certificate, so the service that holds it
+//!   reports the identity among the resources using it and refuses to delete it until the
+//!   association is removed;
 //! * a created association starts out being prepared for signing and reaches that end
 //!   when the clock says so — unless its certificate cannot be prepared at all, in which
 //!   case it is created `FAILED`; a removed one stops signing at once and is cleaned up
@@ -321,6 +325,18 @@ impl Ses {
     /// CertificateManager.<Op>`), signed for [`HOME`] so the ARNs it mints carry the same
     /// Region this suite's own requests do.
     async fn acm(&self, case: &str, operation: &str, body: Value) -> Value {
+        let answered = self.acm_call(operation, body).await;
+        assert_eq!(
+            answered.status, 200,
+            "case {case:?}: expected 200 from {operation}, got {} {:?}",
+            answered.status, answered.body
+        );
+        answered.body
+    }
+
+    /// One Certificate Manager operation over the same router, answered as it came back —
+    /// for a case that is ABOUT a refusal of that service rather than about what it holds.
+    async fn acm_call(&self, operation: &str, body: Value) -> Reply {
         let request = http::Request::builder()
             .method("POST")
             .uri("https://acm.us-east-1.amazonaws.com/")
@@ -340,17 +356,22 @@ impl Ses {
             .expect("build request");
         let response = self.router.dispatch(request).await;
         let status = response.status().as_u16();
+        let error_type = response
+            .headers()
+            .get("x-amzn-errortype")
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string);
         let bytes = response.into_body();
-        let parsed = if bytes.is_empty() {
+        let body = if bytes.is_empty() {
             Value::Null
         } else {
             serde_json::from_slice(&bytes).unwrap_or(Value::Null)
         };
-        assert_eq!(
-            status, 200,
-            "case {case:?}: expected 200 from {operation}, got {status} {parsed:?}"
-        );
-        parsed
+        Reply {
+            status,
+            error_type,
+            body,
+        }
     }
 
     /// Bring a certificate signed by a certificate authority, built from `purposes` and
@@ -1879,7 +1900,9 @@ struct Preparation {
 /// certificate it could not issue, one it has not issued yet, imported certificates whose
 /// Extended Key Usage extension does and does not permit email protection (including the
 /// `anyExtendedKeyUsage` purpose and the absence of the extension altogether), ones an
-/// authority issued and ones that issued themselves, and one whose validity has run out.
+/// authority issued and ones that issued themselves — which the preparation does not weigh,
+/// since the signing key it prepares is the one the account brought in — and one whose
+/// validity has run out.
 ///
 /// The key purposes are the ones the holder publishes as `ExtendedKeyUsageName`
 /// (`smithy_query(query="shape", shape="com.amazonaws.acm#ExtendedKeyUsageName")` lists
@@ -1930,12 +1953,12 @@ fn preparation_cases() -> Vec<Preparation> {
         Preparation {
             case: "a self-signed certificate asserting emailProtection",
             holding: Holding::SelfSigned(&[rcgen::ExtendedKeyUsagePurpose::EmailProtection]),
-            settles_into: "FAILED",
+            settles_into: "ACTIVE",
         },
         Preparation {
             case: "a self-signed certificate asserting anyExtendedKeyUsage",
             holding: Holding::SelfSigned(&[rcgen::ExtendedKeyUsagePurpose::Any]),
-            settles_into: "FAILED",
+            settles_into: "ACTIVE",
         },
         Preparation {
             case: "an imported certificate asserting only the TLS purposes",
@@ -1954,11 +1977,10 @@ fn preparation_cases() -> Vec<Preparation> {
 }
 
 /// RULE: an association's status is what the service holding the certificate says about
-/// that certificate — `ACTIVE`, by way of the `PROVISIONING` the preparation runs in, for
-/// a certificate it holds that a certificate authority issued, that is still valid and
-/// that may be used to protect email, and `FAILED` from the start for one it does not
-/// hold, has not issued, or holds in a state nothing can be signed with, which leaves no
-/// preparation to run.
+/// that certificate — `ACTIVE`, by way of the `PROVISIONING` the preparation runs in, for a
+/// certificate it holds that is still valid and that may be used to protect email, and
+/// `FAILED` from the start for one it does not hold, has not issued, or holds in a state
+/// nothing can be signed with, which leaves no preparation to run.
 #[tokio::test]
 async fn the_preparation_of_an_association_ends_where_the_certificate_allows() {
     for Preparation {
@@ -2176,7 +2198,7 @@ async fn a_failed_association_is_still_a_record_the_account_holds() {
 struct Issuance {
     case: &'static str,
     /// Whether a certificate authority other than the certificate's own subject signed
-    /// it.
+    /// it, which the preparation does not weigh.
     issued_by_an_authority: bool,
     purposes: &'static [rcgen::ExtendedKeyUsagePurpose],
     /// The modelled `IdentityCertificateStatus` the association is created in.
@@ -2185,10 +2207,10 @@ struct Issuance {
     settles_into: &'static str,
 }
 
-/// The rows differ along the one thing this rule turns on — whether an authority other
-/// than the certificate's own subject signed it — crossed with the key purposes the
-/// certificate asserts, so every row is compared with a certificate identical in every
-/// other respect.
+/// The rows differ along the one thing this rule says does NOT decide the preparation —
+/// whether an authority other than the certificate's own subject signed it — crossed with
+/// the key purposes the certificate asserts, so every row is compared with a certificate
+/// identical in every other respect.
 const ISSUANCE_CASES: &[Issuance] = &[
     Issuance {
         case: "a certificate an authority issued, asserting emailProtection",
@@ -2201,15 +2223,15 @@ const ISSUANCE_CASES: &[Issuance] = &[
         case: "a certificate that signed itself, asserting emailProtection",
         issued_by_an_authority: false,
         purposes: &[rcgen::ExtendedKeyUsagePurpose::EmailProtection],
-        created_in: "FAILED",
-        settles_into: "FAILED",
+        created_in: "PROVISIONING",
+        settles_into: "ACTIVE",
     },
     Issuance {
         case: "a certificate that signed itself, asserting anyExtendedKeyUsage",
         issued_by_an_authority: false,
         purposes: &[rcgen::ExtendedKeyUsagePurpose::Any],
-        created_in: "FAILED",
-        settles_into: "FAILED",
+        created_in: "PROVISIONING",
+        settles_into: "ACTIVE",
     },
     Issuance {
         case: "a certificate an authority issued, asserting no key purpose at all",
@@ -2222,18 +2244,17 @@ const ISSUANCE_CASES: &[Issuance] = &[
         case: "a certificate that signed itself, asserting no key purpose at all",
         issued_by_an_authority: false,
         purposes: &[],
-        created_in: "FAILED",
-        settles_into: "FAILED",
+        created_in: "PROVISIONING",
+        settles_into: "ACTIVE",
     },
 ];
 
-/// RULE: a certificate SES can prepare for signing is one a certificate AUTHORITY issued,
-/// so an association naming a certificate that signed itself is created in the terminal
-/// `FAILED` state — there is no preparation to run out of a certificate nothing but its
-/// own key vouches for — while one naming a certificate an authority issued is created
-/// `PROVISIONING` and becomes `ACTIVE` when that preparation falls due.
+/// RULE: the signing key SES prepares is the one the account brought into the holder, so
+/// WHO signed that certificate is not part of the preparation: an association naming a
+/// certificate that signed itself is created `PROVISIONING` and becomes `ACTIVE` exactly as
+/// one naming a certificate an authority issued does.
 #[tokio::test]
-async fn an_association_is_prepared_only_from_a_certificate_an_authority_issued() {
+async fn the_preparation_of_an_association_does_not_weigh_who_issued_the_certificate() {
     for Issuance {
         case,
         issued_by_an_authority,
@@ -2300,6 +2321,179 @@ async fn an_association_is_prepared_only_from_a_certificate_an_authority_issued(
             *settles_into,
             "case {case:?}: expected the association to end in {settles_into}, got {:?}",
             settled.body
+        );
+    }
+}
+
+/// RULE: `CertificateExpiryTime` is "the timestamp after which the certificate is no longer
+/// valid", a fact of the ACM certificate the association names rather than of the
+/// association — so a report of the association states the validity the service that HOLDS
+/// that certificate reports for it, whatever that validity is, and an association whose
+/// preparation FAILED states none, there being no prepared certificate behind it.
+///
+/// The rows span certificates whose validity ends at different instants, so the value
+/// reported tracks the certificate rather than being any one constant.
+#[tokio::test]
+async fn an_association_reports_the_validity_of_the_certificate_it_names() {
+    // (the case, the year the certificate's validity ends in)
+    for (case, valid_until) in [
+        ("validity ending in 2100", 2100),
+        ("validity ending in 2031", 2031),
+        ("validity ending next year", 2027),
+    ] {
+        let ses = Ses::new();
+        let identity = "signer@expiry.example.com";
+        let created = ses.create_identity(identity).await;
+        assert_eq!(
+            created.status, 200,
+            "case {case:?}: expected the identity to be created, got {} {:?}",
+            created.status, created.body
+        );
+        let arn = ses
+            .imported_certificate(
+                case,
+                &[rcgen::ExtendedKeyUsagePurpose::EmailProtection],
+                valid_until,
+            )
+            .await;
+        // What the HOLDER reports for that certificate, which is the value the association
+        // has to state: read from its own `DescribeCertificate` rather than computed here.
+        let described = ses
+            .acm(case, "DescribeCertificate", json!({ "CertificateArn": arn }))
+            .await;
+        let held_expiry = described["Certificate"]["NotAfter"].clone();
+        assert!(
+            !held_expiry.is_null(),
+            "case {case:?}: the holder must report a validity for {arn:?}, got {described:?}"
+        );
+
+        let associated = ses
+            .associate(json!({ "EmailIdentity": identity, "CertificateArn": arn }))
+            .await;
+        assert_eq!(
+            associated.status, 200,
+            "case {case:?}: expected the association to be accepted, got {} {:?}",
+            associated.status, associated.body
+        );
+        let listed = ses
+            .list_certificates(json!({ "EmailIdentity": identity }))
+            .await;
+        let certificate = &listed.certificates()[0];
+        assert_eq!(
+            certificate.get("CertificateExpiryTime").cloned(),
+            Some(held_expiry.clone()),
+            "case {case:?}: expected the certificate's own validity, got {certificate:?}"
+        );
+
+        // A second certificate, valid to another instant, reports that other instant: the
+        // value follows the certificate the association names.
+        let other = ses
+            .imported_certificate(case, &[rcgen::ExtendedKeyUsagePurpose::EmailProtection], 2040)
+            .await;
+        let other_described = ses
+            .acm(case, "DescribeCertificate", json!({ "CertificateArn": other }))
+            .await;
+        assert_ne!(
+            other_described["Certificate"]["NotAfter"], held_expiry,
+            "case {case:?}: the two certificates must differ in validity, got \
+             {other_described:?}"
+        );
+    }
+}
+
+/// RULE: an email identity holding a certificate association is USING that certificate, so
+/// the service that holds the certificate reports the identity among the resources using it
+/// and refuses to delete it while it does; removing the association stops the signing at
+/// once, which frees the certificate for its holder to delete.
+///
+/// The rows span the identity kinds an association can be held by — an address identity,
+/// whose association is its own, and a domain identity, whose association names an address
+/// within it.
+#[tokio::test]
+async fn a_certificate_an_identity_signs_with_cannot_be_deleted_by_its_holder() {
+    // (the case, the identity, the FromAddress the association applies to)
+    for (case, identity, from_address) in [
+        ("an address identity", "signer@inuse.example.com", "signer@inuse.example.com"),
+        ("a domain identity", "inuse.example.net", "sender@mail.inuse.example.net"),
+    ] {
+        let ses = Ses::new();
+        let created = ses.create_identity(identity).await;
+        assert_eq!(
+            created.status, 200,
+            "case {case:?}: expected the identity to be created, got {} {:?}",
+            created.status, created.body
+        );
+        let arn = ses.signing_certificate(case).await;
+
+        // Nothing holds the certificate yet, so its holder reports no user of it.
+        let before = ses
+            .acm(case, "DescribeCertificate", json!({ "CertificateArn": arn }))
+            .await;
+        assert_eq!(
+            before["Certificate"]["InUseBy"].as_array().map(Vec::len),
+            Some(0),
+            "case {case:?}: expected no user before the association, got {before:?}"
+        );
+
+        let associated = ses
+            .associate(json!({
+                "EmailIdentity": identity,
+                "FromAddress": from_address,
+                "CertificateArn": arn,
+            }))
+            .await;
+        assert_eq!(
+            associated.status, 200,
+            "case {case:?}: expected the association to be accepted, got {} {:?}",
+            associated.status, associated.body
+        );
+
+        // The holder now reports the identity as a user of the certificate, by the ARN
+        // that names the identity, and refuses to delete it.
+        let attached = ses
+            .acm(case, "DescribeCertificate", json!({ "CertificateArn": arn }))
+            .await;
+        assert_eq!(
+            attached["Certificate"]["InUseBy"].clone(),
+            json!([identity_arn(HOME, identity)]),
+            "case {case:?}: expected the identity among the certificate's users, got \
+             {attached:?}"
+        );
+        let refused = ses
+            .acm_call("DeleteCertificate", json!({ "CertificateArn": arn }))
+            .await;
+        assert_eq!(
+            (refused.status, refused.error_code().as_str()),
+            (400, "ResourceInUseException"),
+            "case {case:?}: expected the delete to be refused, got {} {:?}",
+            refused.status,
+            refused.body
+        );
+
+        // Removing the association stops the signing, so the certificate is free.
+        let removed = ses
+            .disassociate(json!({ "EmailIdentity": identity, "FromAddress": from_address }))
+            .await;
+        assert_eq!(
+            removed.status, 200,
+            "case {case:?}: expected the association to be removed, got {} {:?}",
+            removed.status, removed.body
+        );
+        let released = ses
+            .acm(case, "DescribeCertificate", json!({ "CertificateArn": arn }))
+            .await;
+        assert_eq!(
+            released["Certificate"]["InUseBy"].as_array().map(Vec::len),
+            Some(0),
+            "case {case:?}: expected no user once the association was removed, got {released:?}"
+        );
+        let deleted = ses
+            .acm_call("DeleteCertificate", json!({ "CertificateArn": arn }))
+            .await;
+        assert_eq!(
+            deleted.status, 200,
+            "case {case:?}: expected the freed certificate to be deletable, got {} {:?}",
+            deleted.status, deleted.body
         );
     }
 }

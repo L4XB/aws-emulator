@@ -1371,11 +1371,13 @@ async fn an_ip_set_reference_judges_the_address_at_the_configured_header_positio
 /// edge, so the origin's own body is absent from it, and the `FallbackBehavior` decides
 /// a request whose configured position holds no valid address — the position is a
 /// position in the header as the client wrote it, so an address behind a non-address
-/// entry is not judged in its place.
+/// entry is not judged in its place. A client that sends no such header at all still has
+/// one: the stage forwards the address it accepted the connection from, so the position
+/// holds that address rather than nothing.
 ///
 /// One row per fallback behavior crossed with where the listed address sits, what the
-/// entry at the position is, and whether the header is there at all; each row asserts
-/// the status AND whether the origin's body came back, which is what says the
+/// entry at the position is, and whether the client wrote the header at all; each row
+/// asserts the status AND whether the origin's body came back, which is what says the
 /// integration ran.
 #[tokio::test]
 async fn a_forwarded_ip_block_is_answered_at_the_edge_without_the_origin_body() {
@@ -1457,7 +1459,8 @@ async fn a_forwarded_ip_block_is_answered_at_the_edge_without_the_origin_body() 
             from_origin: true,
         },
         Case {
-            case: "NO_MATCH: the request carries no forwarded-for header",
+            case: "NO_MATCH: the client wrote no forwarded-for header, and the address \
+                   the stage forwards is no address of the set",
             stage: "no_match",
             forwarded: None,
             status: 200,
@@ -1472,11 +1475,13 @@ async fn a_forwarded_ip_block_is_answered_at_the_edge_without_the_origin_body() 
             from_origin: true,
         },
         Case {
-            case: "MATCH: the request carries no forwarded-for header",
+            case: "MATCH: the client wrote no forwarded-for header, so the fallback does \
+                   not decide: the position holds the address the stage forwards, which \
+                   is no address of the set",
             stage: "match",
             forwarded: None,
-            status: 403,
-            from_origin: false,
+            status: 200,
+            from_origin: true,
         },
         Case {
             case: "MATCH: the entry at the position is not an address",

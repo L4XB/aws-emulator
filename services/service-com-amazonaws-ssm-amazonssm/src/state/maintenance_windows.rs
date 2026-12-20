@@ -243,6 +243,61 @@ pub fn is_window_filter_key(key: &str) -> bool {
     WINDOW_FILTER_KEYS.contains(&key)
 }
 
+/// What a FILTER member of a maintenance window read states, whichever of the two filter
+/// shapes this service's reads carry it in ([`stated_filter`]).
+///
+/// `MaintenanceWindowFilter` and `PatchOrchestratorFilter` both declare an OPTIONAL key and an
+/// optional value list, so the rule about a filter that states no key is one rule over both
+/// rather than a copy per read.
+pub trait StatedFilter {
+    /// The key this filter states, or `None` when it states none.
+    fn stated_key(&self) -> Option<&str>;
+    /// The values stated under that key, empty where the filter states none.
+    fn stated_values(&self) -> &[String];
+}
+
+impl StatedFilter for crate::ops::types::MaintenanceWindowFilter {
+    fn stated_key(&self) -> Option<&str> {
+        super::non_empty(self.key.as_deref())
+    }
+
+    fn stated_values(&self) -> &[String] {
+        self.values.as_deref().unwrap_or_default()
+    }
+}
+
+impl StatedFilter for crate::ops::types::PatchOrchestratorFilter {
+    fn stated_key(&self) -> Option<&str> {
+        super::non_empty(self.key.as_deref())
+    }
+
+    fn stated_values(&self) -> &[String] {
+        self.values.as_deref().unwrap_or_default()
+    }
+}
+
+/// What one filter NARROWS BY: the key it states and the values stated under it, or `None`
+/// when it states no key at all.
+///
+/// A filter's `Key` is an OPTIONAL member
+/// (`smithy_query(query="shape",shape="MaintenanceWindowFilter")`), so a filter stating none is
+/// a request a describe of a window, of its targets, of its tasks or of a run of it is served:
+/// it names no property to narrow by, which is no constraint on the result rather than a key
+/// outside the documented set. RECORDED BEHAVIOUR: such a request is answered with the items
+/// the keys it DOES state select — every item the read reports when it states none — rather
+/// than refused. Every one of these reads narrows through this one reading, so no two of them
+/// disagree about what a filter without a key asks for.
+#[must_use]
+pub fn stated_filter<F: StatedFilter>(filter: &F) -> Option<(&str, &[String])> {
+    Some((filter.stated_key()?, filter.stated_values()))
+}
+
+/// The filters of `filters` that state a key ([`stated_filter`]), in the order the request
+/// carried them.
+pub fn stated_filters<F: StatedFilter>(filters: &[F]) -> impl Iterator<Item = (&str, &[String])> {
+    filters.iter().filter_map(stated_filter)
+}
+
 /// The smallest page a describe of the account's windows serves, from the modelled
 /// `MaintenanceWindowMaxResults` (`range 10..100`) — the SAME member a describe of a
 /// window's targets is bounded by, so both read the range from the one place.
@@ -384,22 +439,21 @@ pub fn schedule_page_size(max_results: Option<i32>) -> Result<usize, String> {
 /// filter carrying only such values, or no value at all, therefore admits nothing.
 ///
 /// A key outside [`SCHEDULE_FILTER_KEYS`] bounds nothing here either; its caller refuses such
-/// a key, naming it, before anything is asked about the windows.
+/// a key, naming it, before anything is asked about the windows. A filter that states NO key
+/// bounds nothing and is no such key ([`stated_filter`]): the range is the one the filters that
+/// DO state a key bound.
 #[must_use]
 pub fn schedule_filter_span(
     filters: &[PatchOrchestratorFilter],
 ) -> Option<(Option<SystemTime>, Option<SystemTime>)> {
     let mut not_before: Option<SystemTime> = None;
     let mut not_after: Option<SystemTime> = None;
-    for filter in filters {
-        let stated: Vec<SystemTime> = filter
-            .values
-            .as_deref()
-            .unwrap_or_default()
+    for (key, values) in stated_filters(filters) {
+        let stated: Vec<SystemTime> = values
             .iter()
             .filter_map(|value| schedule_filter_instant(value))
             .collect();
-        match filter.key.as_deref().unwrap_or_default() {
+        match key {
             "After" => {
                 let earliest = stated.into_iter().min()?;
                 not_before = Some(not_before.map_or(earliest, |held| held.max(earliest)));

@@ -4,8 +4,9 @@
 //! IMPLEMENTED: applies the requested `Comment` and `Finalized` to the stored revision
 //! and answers 200 with the record as it now stands. Finalizing a revision that holds no
 //! assets is refused with the modelled `ValidationException` (400) and changes nothing,
-//! and an id naming no data set or no revision of it is the modelled 404. This is the
-//! ONLY file to touch for this operation.
+//! finalizing one a job still has work outstanding on is refused with the modelled
+//! `ConflictException` (409), and an id naming no data set or no revision of it is the
+//! modelled 404. This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -183,24 +184,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let updated = {
             let mut store = state.lock();
-            let Some(data_set) = store.data_sets.get_mut(&input.data_set_id) else {
-                return Err(UpdateRevisionErrorModeled::ResourceNotFoundException(
-                    crate::state::data_set_not_found(&input.data_set_id),
-                )
-                .into());
-            };
-            let Some(record) = data_set.revisions.get_mut(&input.revision_id) else {
-                return Err(UpdateRevisionErrorModeled::ResourceNotFoundException(
-                    crate::state::revision_not_found(&input.revision_id),
-                )
-                .into());
+            // A job that was started finishes at an instant its start call fixed, so
+            // every transition the clock already owes is materialised before this call
+            // judges what is still outstanding: otherwise a finalize would be refused
+            // against work that is in fact over.
+            store.settle_jobs(crate::state::now());
+
+            // Read what the guards below are decided on while the store is only
+            // borrowed, so nothing is written before every one of them has held.
+            let (revoked, assets) = {
+                let record = store
+                    .revision(&input.data_set_id, &input.revision_id)
+                    .map_err(|missing| {
+                        UpdateRevisionError::from(
+                            UpdateRevisionErrorModeled::ResourceNotFoundException(missing),
+                        )
+                    })?;
+                (record.revoked, record.assets.len())
             };
 
             // A revision whose subscribers' access has been revoked is in the
             // read-only state for good — revoking requires it to be finalized — so no
             // later call may change it. Checked before anything is written, so a
             // refused update leaves the whole record as it was.
-            if record.revoked {
+            if revoked {
                 return Err(UpdateRevisionErrorModeled::ConflictException(
                     crate::state::revision_conflict(
                         &input.revision_id,
@@ -210,16 +217,41 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into());
             }
 
+            // Finalizing makes the revision read-only, so it cannot be admitted while a
+            // job of this revision still has work outstanding: the job's own outcome
+            // would then land in a revision that no longer admits it. The state a job
+            // reaches is what decides this, not its `Type`, so a job waiting to be
+            // started counts as much as one whose execution is running.
+            if input.finalized
+                && store.revision_has_outstanding_jobs(&input.data_set_id, &input.revision_id)
+            {
+                return Err(UpdateRevisionErrorModeled::ConflictException(
+                    crate::state::revision_conflict(
+                        &input.revision_id,
+                        crate::state::REVISION_HAS_RUNNING_JOBS_MESSAGE,
+                    ),
+                )
+                .into());
+            }
+
             // Finalizing publishes the revision's assets to subscribers, so a
             // revision holding none cannot be finalized. The guard is checked before
             // anything is written, so a refused finalize leaves the whole record —
             // `Finalized`, the comment and `UpdatedAt` — exactly as it was.
-            if input.finalized && record.assets.is_empty() {
+            if input.finalized && assets == 0 {
                 return Err(UpdateRevisionErrorModeled::ValidationException(
-                    crate::state::revision_has_no_assets_to_finalize(record.assets.len()),
+                    crate::state::revision_has_no_assets_to_finalize(assets),
                 )
                 .into());
             }
+
+            let record = store
+                .revision_mut(&input.data_set_id, &input.revision_id)
+                .map_err(|missing| {
+                    UpdateRevisionError::from(
+                        UpdateRevisionErrorModeled::ResourceNotFoundException(missing),
+                    )
+                })?;
 
             // A PATCH carries only what the caller is changing: an absent `Comment`
             // keeps the stored one rather than clearing it, and a member whose value

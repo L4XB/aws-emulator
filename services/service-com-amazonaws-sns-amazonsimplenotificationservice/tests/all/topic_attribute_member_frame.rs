@@ -9,7 +9,10 @@
 //! caller which member of its request holds the value at fault, while the same condition reached
 //! by naming the attribute to `SetTopicAttributes` carries no such frame, the name being the
 //! whole input. Whether that sentence NAMES the attribute does not decide it: the frame says
-//! where the value came from, which the sentence says either way. Either way the refusal is
+//! where the value came from, which the sentence says either way — bar the one refusal the
+//! attribute stage does not make at all, a `Policy` document the POLICY READER could not read,
+//! which that reader states ahead of anything about the request's shape and so reads the same
+//! through either member. Either way the refusal is
 //! `400 InvalidParameter`, no topic is created for the refused `CreateTopic`, and the attribute
 //! the topic already holds is left as it was.
 //!
@@ -45,6 +48,10 @@ struct Row {
     refused: String,
     sentence: String,
     accepted: &'static str,
+    /// Whether the `Attributes` MAP frames this sentence: it frames every refusal of an
+    /// attribute VALUE's own domain, and none of a document the policy reader could not read at
+    /// all.
+    framed: bool,
 }
 
 /// The rows, in the order the test drives them.
@@ -58,6 +65,7 @@ fn rows() -> Vec<Row> {
             refused: "d".repeat(101),
             sentence: DISPLAY_NAME.to_string(),
             accepted: "retail operations",
+            framed: true,
         },
         Row {
             case: "a display name far past its bound",
@@ -65,6 +73,7 @@ fn rows() -> Vec<Row> {
             refused: "d".repeat(400),
             sentence: DISPLAY_NAME.to_string(),
             accepted: "d",
+            framed: true,
         },
         Row {
             // A sentence that names the attribute AND the range it left.
@@ -75,6 +84,7 @@ fn rows() -> Vec<Row> {
                 "{MAXIMUM_MESSAGE_SIZE}: 1023 is not an integer between 1024 and 1048576 bytes"
             ),
             accepted: "1024",
+            framed: true,
         },
         Row {
             case: "a maximum message size one byte past its ceiling",
@@ -85,6 +95,7 @@ fn rows() -> Vec<Row> {
                  bytes"
             ),
             accepted: "262144",
+            framed: true,
         },
         Row {
             case: "a maximum message size that is no number",
@@ -94,6 +105,7 @@ fn rows() -> Vec<Row> {
                 "{MAXIMUM_MESSAGE_SIZE}: many is not an integer between 1024 and 1048576 bytes"
             ),
             accepted: "2048",
+            framed: true,
         },
         Row {
             // A sentence that names NO attribute: the condition as SNS states it.
@@ -102,6 +114,7 @@ fn rows() -> Vec<Row> {
             refused: "Sampled".to_string(),
             sentence: "Invalid tracing config value: Sampled".to_string(),
             accepted: "Active",
+            framed: true,
         },
         Row {
             // Another closed value set, whose sentence names the attribute and the values
@@ -111,6 +124,7 @@ fn rows() -> Vec<Row> {
             refused: "3".to_string(),
             sentence: format!("{SIGNATURE_VERSION}: Invalid value '[3]'. Must be 1 or 2."),
             accepted: "2",
+            framed: true,
         },
         Row {
             // A document GRAMMAR: the sentence SNS states for a value it cannot read as a
@@ -120,6 +134,7 @@ fn rows() -> Vec<Row> {
             refused: "[]".to_string(),
             sentence: format!("{POLICY} Error: null"),
             accepted: ACCEPTED_POLICY,
+            framed: false,
         },
         Row {
             // A percentage, whose sentence names the attribute, the value and the range.
@@ -130,6 +145,7 @@ fn rows() -> Vec<Row> {
                 "{SAMPLE_RATE}: 101 value provided is not an integer between 0-100"
             ),
             accepted: "50",
+            framed: true,
         },
     ]
 }
@@ -180,7 +196,8 @@ async fn a_refused_attribute_value_is_reported_under_the_member_it_arrived_in() 
         );
 
         // The write path that carries it in the `Attributes` MAP: the same sentence, framed by
-        // that member.
+        // that member — bar the refusal the attribute stage does not make, which reads the same
+        // through either member.
         let fresh = format!("member-frame-created-{index:02}");
         let created = sns
             .call(
@@ -203,16 +220,18 @@ async fn a_refused_attribute_value_is_reported_under_the_member_it_arrived_in() 
             "case {case:?}: expected the InvalidParameter code, got {}",
             created.body
         );
+        let expected_frame = if row.framed {
+            format!(
+                "Invalid parameter: {ATTRIBUTES_MEMBER} Reason: {}",
+                row.sentence
+            )
+        } else {
+            format!("Invalid parameter: {}", row.sentence)
+        };
         assert_eq!(
             created.element("Message").as_deref(),
-            Some(
-                format!(
-                    "Invalid parameter: {ATTRIBUTES_MEMBER} Reason: {}",
-                    row.sentence
-                )
-                .as_str()
-            ),
-            "case {case:?}: expected the sentence framed by the member it arrived in, got {}",
+            Some(expected_frame.as_str()),
+            "case {case:?}: expected {expected_frame:?}, got {}",
             created.body
         );
         let listed = sns.call("ListTopics", &[]).await;

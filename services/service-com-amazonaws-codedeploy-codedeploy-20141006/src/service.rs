@@ -60,6 +60,12 @@ pub mod role_precedence;
 /// member's maximum length: the application itself.
 pub mod application_precedence;
 
+/// What a request whose body states a value outside an enumerated member's value
+/// set answers where the refusal seam below cannot word it: the sentence naming the
+/// deployment group's own compute platform, and the error that carries no sentence
+/// at all.
+pub mod enum_refusal_precedence;
+
 /// Whether IAM lets the principal that signed a request perform the action it asked
 /// for, on the resource it addressed: who the caller is, what the account's IAM
 /// records say it may do, and the sentence a refusal is worded with.
@@ -551,7 +557,29 @@ struct RefusalAnswer {
 /// minimum failure maps to the member's `…RequiredException` alongside an absent
 /// one; every other constraint failure means the value itself is not one the
 /// service accepts.
+///
+/// A value outside an ENUMERATED member's value set is answered ahead of the table
+/// below, from [`crate::state::enum_member_refusals`]: that refusal is about a
+/// member of a VALUE SET rather than about a member of the input, so it is read from
+/// the whole path the value sat at rather than from the input member it descended
+/// from.
 fn refusal_answer(violation: &Violation) -> Option<RefusalAnswer> {
+    // A value outside an ENUMERATED member's value set is answered by the member's
+    // own domain error, worded as that error words it: the rule and every sentence
+    // live in [`crate::state::enum_member_refusals`], so each is written once for
+    // every operation that carries the member. A member that module names no error
+    // for falls through to the table below.
+    if let ViolationKind::EnumValue(_) = violation.kind {
+        if let Some(refusal) = crate::state::enum_member_refusals::enum_member_refusal(
+            &violation.path,
+            violation.value.as_deref(),
+        ) {
+            return Some(RefusalAnswer {
+                code: refusal.code,
+                sentence: refusal.sentence,
+            });
+        }
+    }
     // The path is rooted at the top-level input member and descends from there
     // (`includeOnlyStatuses.1.member`), so the root segment is the member the
     // caller sent.
@@ -600,6 +628,8 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     role_precedence: role_precedence::RolePrecedence<Eng>,
     /// The application-precedence layer, held for the same reason.
     application_precedence: application_precedence::ApplicationPrecedence<Eng>,
+    /// The enum-refusal layer, held for the same reason.
+    enum_refusal_precedence: enum_refusal_precedence::EnumRefusalPrecedence<Eng>,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -610,7 +640,10 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         Self {
             entry: crate::ServiceDefinition::new(Arc::clone(&engine)),
             role_precedence: role_precedence::RolePrecedence::new(Arc::clone(&engine)),
-            application_precedence: application_precedence::ApplicationPrecedence::new(engine),
+            application_precedence: application_precedence::ApplicationPrecedence::new(Arc::clone(
+                &engine,
+            )),
+            enum_refusal_precedence: enum_refusal_precedence::EnumRefusalPrecedence::new(engine),
         }
     }
 }
@@ -676,6 +709,18 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // generated routing table as its only source.
         if self.application_precedence.has_a_question(key, protocol, req) {
             return Some(&self.application_precedence as &dyn ErasedOperation);
+        }
+        // Last of the three, because everything above is answered AHEAD of the
+        // body's own members: this layer only words two members' refusals, one in
+        // the sentence that names the compute platform of the deployment group the
+        // request is about — a platform no member of the request carries — and one
+        // in a modelled error that carries no sentence at all, which the refusal
+        // seam below cannot render.
+        if self
+            .enum_refusal_precedence
+            .has_a_question(key, protocol, req)
+        {
+            return Some(&self.enum_refusal_precedence as &dyn ErasedOperation);
         }
         None
     }

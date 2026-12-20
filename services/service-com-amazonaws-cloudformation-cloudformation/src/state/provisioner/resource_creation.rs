@@ -672,6 +672,22 @@ impl Provisioner {
                 ))
                 .await
             }
+            // `AWS::Neptune::EventSubscription` publishes `Tags` as that same `{Key, Value}`
+            // list, which is the shape this front door's `CreateEventSubscription` takes, so a
+            // subscription a stack creates carries the tags CloudFormation gives it beside the
+            // declared ones — the position the Amazon RDS type of the same document is in,
+            // whose arm this is.
+            Self::NeptuneEventSubscription => {
+                Box::pin(rds_event_subscriptions::create_subscription(
+                    ctx,
+                    region,
+                    resource,
+                    propagated,
+                    neptune_relational::NEPTUNE_EVENT_SUBSCRIPTION,
+                    neptune_relational::NEPTUNE_SDK_SERVICE,
+                ))
+                .await
+            }
             // Every one of the Amazon DocumentDB types publishes `Tags` as the `{Key, Value}`
             // list its own create's `Tags` member takes, so a cluster, an instance, a subnet
             // group and a cluster parameter group a stack creates each carry the tags

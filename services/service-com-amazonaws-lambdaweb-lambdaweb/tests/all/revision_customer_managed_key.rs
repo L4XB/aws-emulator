@@ -95,8 +95,9 @@ http.createServer((req, res) => {
 }
 
 /// An AWS KMS client over this emulator's own in-process callback — the seam a client
-/// creating a key reaches, so the keys below are keys that service really holds.
-fn kms(emulator: &Emulator) -> aws_sdk_kms::Client {
+/// creating a key reaches, so the keys below are keys that service really holds. Shared with
+/// the sibling suite that drives the same keys through their key STATES.
+pub(crate) fn kms(emulator: &Emulator) -> aws_sdk_kms::Client {
     let callback = smithy_server_runtime::EmbeddedEmulator::from_router(emulator.router().clone());
     let config = aws_sdk_kms::Config::builder()
         .behavior_version(aws_sdk_kms::config::BehaviorVersion::latest())
@@ -134,8 +135,9 @@ async fn created_key(emulator: &Emulator, case: &str, key_spec: &str, key_usage:
         .to_string()
 }
 
-/// A symmetric encryption key — the one kind a revision may be encrypted under.
-async fn symmetric_key(emulator: &Emulator, case: &str) -> String {
+/// A symmetric encryption key — the one kind a revision may be encrypted under. Shared with
+/// the sibling suite that drives such a key through its key states.
+pub(crate) async fn symmetric_key(emulator: &Emulator, case: &str) -> String {
     created_key(emulator, case, "SYMMETRIC_DEFAULT", "ENCRYPT_DECRYPT").await
 }
 

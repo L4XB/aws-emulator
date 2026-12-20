@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateMemory
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateMemory`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateMemory::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Applies an edit to one stored memory of a space and answers the record as it now
+//! stands: the replacement text where the request carries one, the metadata its
+//! `metadataMode` resolves to, and an `updatedAt` moved to the instant of the write. A
+//! memory the space does not serve inside the request's scope — one it never held, one
+//! still being indexed, one the clock has expired, one already deleted, or one outside the
+//! actor or strategy the request narrows to — is refused as if it did not exist, and
+//! nothing is written.
 //!
 //! ## Shape of an operation
 //!
@@ -119,6 +118,8 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+use crate::state::memories;
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -192,18 +193,133 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateMemory` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateMemoryErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(UpdateMemoryErrorModeled::InternalServerException(
+                crate::state::store_unreachable("UpdateMemory"),
+            )
+            .into());
+        };
+
+        // Whatever the request itself can be refused for is resolved BEFORE the shared
+        // store is locked.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateMemory"))
+        // "Supply only the fields to change ... A request must supply content or metadata,
+        // or it fails with ValidationException."
+        if input.content.is_none() && input.metadata.is_none() {
+            return Err(UpdateMemoryErrorModeled::ValidationException(
+                crate::state::invalid_field(
+                    "content",
+                    "The request must supply content or metadata.",
+                    "other",
+                ),
+            )
+            .into());
+        }
+
+        // `MemoryUpdateContent`: "It must not be blank and must be well-formed Unicode."
+        // The length is modelled and already enforced; blankness is not.
+        if input
+            .content
+            .as_deref()
+            .is_some_and(|content| content.trim().is_empty())
+        {
+            return Err(UpdateMemoryErrorModeled::ValidationException(
+                crate::state::invalid_field(
+                    "content",
+                    "The memory content can't be blank.",
+                    "fieldValidationFailed",
+                ),
+            )
+            .into());
+        }
+
+        let requested_metadata: Option<::std::collections::BTreeMap<String, String>> =
+            input.metadata.map(|metadata| metadata.into_iter().collect());
+        if let Some(metadata) = requested_metadata.as_ref() {
+            crate::state::check_metadata_keys(metadata.keys())
+                .map_err(UpdateMemoryErrorModeled::ValidationException)?;
+        }
+        // "How metadata combines with what is stored. The default is REPLACE." The value is
+        // one of the modelled enum's, so anything else was refused before this handler ran.
+        let merge = input.metadata_mode.as_deref() == Some("MERGE");
+
+        let now = ::std::time::SystemTime::now();
+        let now_millis = crate::state::epoch_millis_of(now);
+
+        let mut store = state.lock();
+        store.settle_due(now);
+
+        // The write plane's rule for the space that owns the memory, the one `CreateMemory`
+        // follows: a space this store does not hold is reported as not there, and one that
+        // has not finished provisioning — or is being updated or deleted — is the conflict
+        // this operation's `ConflictException` describes ("the space is being created,
+        // updated, or deleted").
+        let Some(space) = store.spaces.get_mut(&input.space_id) else {
+            return Err(UpdateMemoryErrorModeled::ResourceNotFoundException(
+                crate::state::space_contents_not_found(),
+            )
+            .into());
+        };
+        if !space.accepts_memories() {
+            return Err(
+                UpdateMemoryErrorModeled::ConflictException(crate::state::space_busy(space)).into(),
+            );
+        }
+
+        // The same record a read of this scope would answer: "until the memory is indexed,
+        // GetMemory, UpdateMemory, and DeleteMemory return ResourceNotFoundException for
+        // it"; a scope outside the stored memory fails "as if the memory did not exist";
+        // and "A memory past its expiry ... reads as not found: the operation fails with
+        // ResourceNotFoundException and changes nothing."
+        let found = space
+            .scoped_memory(
+                &input.memory_id,
+                input.actor_id.as_deref(),
+                input.strategy_name.as_deref(),
+            )
+            .map(|memory| (memory.memory_id.clone(), memory.metadata.clone()));
+
+        let Some((memory_id, stored_metadata)) = found else {
+            return Err(UpdateMemoryErrorModeled::ResourceNotFoundException(
+                memories::memory_record_not_found(&input.memory_id),
+            )
+            .into());
+        };
+
+        let metadata = memories::updated_metadata(&stored_metadata, requested_metadata, merge)
+            .map_err(UpdateMemoryErrorModeled::ValidationException)?;
+
+        // "A space can use at most 50 distinct metadata keys across all of its events and
+        // memories. A request that would add a key beyond that fails with
+        // ValidationException."
+        let metadata_keys = crate::state::metadata_keys_with(space, metadata.keys())
+            .map_err(UpdateMemoryErrorModeled::ValidationException)?;
+
+        let Some(memory) = space.memories.get_mut(&memory_id) else {
+            return Err(UpdateMemoryErrorModeled::InternalServerException(
+                crate::state::store_unreachable("UpdateMemory"),
+            )
+            .into());
+        };
+        // "Updates a memory in place ... The memory keeps its memoryId across updates": the
+        // record itself is edited, so every later read of it serves the new text. "An update
+        // does not move the expiry", and `memoryType` can't change, so neither is touched.
+        if let Some(content) = input.content {
+            memory.content = content;
+        }
+        memory.metadata = metadata;
+        // "`updatedAt` equals `createdAt` for a memory that has never been updated" — this
+        // one has now been.
+        memory.updated_at_millis = now_millis;
+        // The answer is the record as the store now holds it, rendered through the same
+        // projection `GetMemory` answers with: "The updated memory, in the same shape that
+        // GetMemory returns."
+        let written = memory.clone();
+        space.metadata_keys = metadata_keys;
+
+        Ok(UpdateMemoryOutput {
+            memory: space.memory_view(&written),
+        })
     }
 }

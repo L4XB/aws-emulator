@@ -112,6 +112,12 @@ impl From<CreateContextStoreErrorModeled> for CreateContextStoreError {
     }
 }
 
+/// The message a create refused because the global network already holds its one context
+/// store carries: the service's fixed sentence for a resource it will mint no more of. It
+/// interpolates nothing — not the global network, not a number — so one such refusal reads
+/// like every other.
+const MAXIMUM_RESOURCES_EXCEEDED: &str = "Maximum allowed resources exceeded.";
+
 /// The `CreateContextStore` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -232,20 +238,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             });
         }
 
-        // A quota bounds how many context stores one global network can be made to hold: at
-        // the cap the create is refused with the modelled quota error and nothing is stored,
-        // so a repeated call cannot grow the store without end.
+        // A global network holds a single context store, so while one exists the create has
+        // no store left to mint: it is refused with the modelled quota error carrying the
+        // service's fixed sentence — which interpolates nothing, the global network included
+        // — and stores nothing, so the global network goes on listing the one store it holds.
         if store.context_store_count_of(&input.global_network_id)
             >= crate::state::MAX_CONTEXT_STORES_PER_GLOBAL_NETWORK
         {
             return Err(
                 CreateContextStoreErrorModeled::ServiceQuotaExceededException(
                     ServiceQuotaExceededException {
-                        message: format!(
-                            "global network {} already holds the maximum of {} context store(s)",
-                            input.global_network_id,
-                            crate::state::MAX_CONTEXT_STORES_PER_GLOBAL_NETWORK
-                        ),
+                        message: MAXIMUM_RESOURCES_EXCEEDED.to_string(),
                         resource_id: Some(input.global_network_id.clone()),
                         resource_type: Some(crate::state::CONTEXT_STORE_KIND.to_string()),
                         limit_code: crate::state::LIMIT_CONTEXT_STORES_PER_GLOBAL_NETWORK

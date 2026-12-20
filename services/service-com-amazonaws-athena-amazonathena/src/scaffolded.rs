@@ -456,14 +456,19 @@ impl<E> Scaffolded<E> {
 }
 
 impl<E: std::fmt::Display> std::fmt::Display for Scaffolded<E> {
+    /// ONE formatting site for the five variants, rather than one per variant: this impl is
+    /// compiled once per operation of this service (one error enum each), so what the body
+    /// holds is multiplied by that count in every binary this crate is linked into — and the
+    /// `core/router/tests/all` binary links every service crate under a size ceiling.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::NotImplemented(e) => write!(f, "{e}"),
-            Self::Modeled(e) => write!(f, "{e}"),
-            Self::InvalidRequest(e) => write!(f, "{e}"),
-            Self::AccessDenied(e) => write!(f, "{e}"),
-            Self::ValidationException(e) => write!(f, "{e}"),
-        }
+        let shown: &dyn std::fmt::Display = match self {
+            Self::NotImplemented(e) => e,
+            Self::Modeled(e) => e,
+            Self::InvalidRequest(e) => e,
+            Self::AccessDenied(e) => e,
+            Self::ValidationException(e) => e,
+        };
+        write!(f, "{shown}")
     }
 }
 

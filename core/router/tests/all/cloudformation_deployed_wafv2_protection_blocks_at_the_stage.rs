@@ -32,6 +32,11 @@
 //! minted, never read back out of the answer being checked, and one stage carries no stack of
 //! its own at all — so a `403` is the deployed protection's doing rather than the emulator
 //! refusing that address everywhere.
+//!
+//! The address each probe is judged by is the one it STATES in the forwarded-for header,
+//! which is why every row's rule declares the `IPSetForwardedIPConfig` naming that header: a
+//! statement carrying none is judged by the address the connection came from, which for a
+//! request this emulator serves is the loopback and so the same for every probe.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -214,9 +219,8 @@ impl Emulator {
         answer.body
     }
 
-    /// One unsigned GET to a deployed stage's invoke URL, stating the address it came from in
-    /// the forwarded-for header every protected resource's service reads the client address
-    /// off.
+    /// One unsigned GET to a deployed stage's invoke URL, STATING the address it comes from
+    /// in the forwarded-for header the row's rule names in its `IPSetForwardedIPConfig`.
     async fn invoke(&self, api: &str, stage: &str, from: &str) -> Answer {
         let host = format!("{api}.execute-api.{REGION}.amazonaws.com");
         let request = http::Request::builder()
@@ -391,6 +395,15 @@ impl Row {
                             "Statement": {
                                 "IPSetReferenceStatement": {
                                     "Arn": {"Fn::GetAtt": ["Listed", "Arn"]},
+                                    // The address a probe STATES is the one this statement
+                                    // judges, which is what the configuration asks for: with
+                                    // none it would judge the address the connection came
+                                    // from.
+                                    "IPSetForwardedIPConfig": {
+                                        "HeaderName": "X-Forwarded-For",
+                                        "FallbackBehavior": "NO_MATCH",
+                                        "Position": "FIRST",
+                                    },
                                 },
                             },
                             "VisibilityConfig": visibility(BLOCK_RULE),

@@ -593,6 +593,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // use leaves nothing this query could decrypt: the KMS fault is reported rather
         // than a page of items ([`crate::state::check_table_key_accessible`]).
         crate::state::check_table_key_accessible(&*self.engine, table).map_err(lift)?;
+        // Opening the table key of a CUSTOMER managed key is a `kms:Decrypt` this query
+        // performs on that key as the caller, so a caller no authority on the key reaches
+        // that operation for is answered the KMS denial rather than a page of items
+        // ([`crate::state::table_key_use_denial`]).
+        if let Some(denial) = crate::state::table_key_use_denial(&*self.engine, ctx, table) {
+            return Err(crate::scaffolded::Scaffolded::access_denied(denial));
+        }
         // Which index this query reads, with the refusals that resolution carries: a
         // name the table declares no index for, a strongly consistent read of a global
         // one, and a read of every attribute from an index that does not project them

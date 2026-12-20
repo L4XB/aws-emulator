@@ -124,7 +124,7 @@ async fn create_in(router: &MultiServiceRouter, case: &str, region: &str, name: 
         router,
         region,
         "CreateDocument",
-        &json!({ "Name": name, "Content": COMMAND_JSON }),
+        &json!({ "Name": name, "Content": COMMAND_JSON, "DocumentType": "Command" }),
     )
     .await;
     assert_eq!(

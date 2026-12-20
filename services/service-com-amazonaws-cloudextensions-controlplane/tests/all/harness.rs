@@ -31,6 +31,10 @@ pub const PARAMETERS_EXTENSION: &str = "aws:parameterstore";
 /// A third extension the seeded catalog publishes, released in one version only.
 pub const CACHE_EXTENSION: &str = "community:localcache";
 
+/// The extension the seeded catalog publishes for the AppConfig cloud extension, whose
+/// HTTP interface this emulator serves.
+pub const APPCONFIG_EXTENSION: &str = "aws:appconfig";
+
 /// One emulator with an empty profile store, mounted exactly as the router mounts it.
 ///
 /// The extension catalog is NOT empty: it is seeded with the store, because a released

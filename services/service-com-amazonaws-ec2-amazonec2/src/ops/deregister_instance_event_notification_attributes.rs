@@ -135,7 +135,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         use crate::scaffolded::Scaffolded;
         use crate::state::{
-            dry_run_operation, request_region, require_service_state, validate_tag_key,
+            dry_run_operation, invalid_notification_attribute_instance_tag_not_found,
+            request_region, require_service_state, validate_tag_key,
             InstanceEventTagRegistration,
         };
 
@@ -180,17 +181,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let state = require_service_state(&*self.engine)?;
         let mut store = state.lock();
         let current = store.instance_event_tag_registration(&region);
-        // What the Region is left holding, and the keys this call took out of it: naming
-        // keys removes exactly those, and `IncludeAllTagsOfInstance=false` deregisters every
-        // tag key — which takes the individually registered ones with it.
-        let (left, deregistered): (InstanceEventTagRegistration, Vec<String>) = if deregister_all
-        {
-            (
-                InstanceEventTagRegistration::deregistering_all(),
-                current.instance_tag_keys.iter().cloned().collect(),
-            )
+        // A key the Region has not registered is one there is no registration of to take out,
+        // so the request is refused rather than answered as a removal that happened — this
+        // resource's own not-found code, stated on its own. Asked of every key the request
+        // names, before anything is written, so a request naming one absent key alongside
+        // registered ones removes nothing either.
+        for key in requested_keys {
+            if !current.registers_tag_key(key) {
+                return Err(invalid_notification_attribute_instance_tag_not_found());
+            }
+        }
+        // What the Region is left holding: naming keys removes exactly those, and
+        // `IncludeAllTagsOfInstance=false` deregisters every tag key — which takes the
+        // individually registered ones with it.
+        let left: InstanceEventTagRegistration = if deregister_all {
+            InstanceEventTagRegistration::deregistering_all()
         } else {
-            (current.deregistering(requested_keys), requested_keys.to_vec())
+            current.deregistering(requested_keys)
         };
 
         // A `DryRun` request that would have succeeded stops HERE, having written nothing:
@@ -212,12 +219,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "The resulting set of tag keys"
         // (`DeregisterInstanceEventNotificationAttributesResult$InstanceTagAttribute`) — the
-        // keys this call deregistered, beside the mode the registration is left in; what
-        // the Region still holds is what a describe reports.
+        // registration AFTER the removal, so the key this call deregistered is absent from it
+        // and a describe of the Region reports exactly what this response carried.
         Ok(DeregisterInstanceEventNotificationAttributesOutput {
-            instance_tag_attribute: Some(
-                InstanceEventTagRegistration::deregistered(&deregistered, &left).view(),
-            ),
+            instance_tag_attribute: Some(left.view()),
         })
     }
 }

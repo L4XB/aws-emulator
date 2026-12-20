@@ -228,7 +228,7 @@ fn assert_absent_function(case: &str, identifier: &str, reply: &Reply) {
         "case {case}: expected ResourceNotFoundException, got {:?}",
         reply.body
     );
-    let expected = crate::absent_function_message::absent_function_message(identifier);
+    let expected = crate::absent_function_message::absent_function_message(REGION, identifier);
     assert_eq!(
         reply.string("message").as_deref(),
         Some(expected.as_str()),

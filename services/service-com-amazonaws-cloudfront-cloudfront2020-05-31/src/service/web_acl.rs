@@ -82,7 +82,18 @@ pub fn refusal<Eng: Send + Sync + 'static>(
     // is in memory; a body that cannot be read as bytes runs against no body rather than
     // being quietly inspected as an empty one.
     let body = req.body().bytes().map(<[u8]>::to_vec).unwrap_or_default();
-    let inspected = waf_edge::InspectedRequest::of_http(req, viewer_path, query, body);
+    // The connection the edge accepted this request on. A viewer request this plane serves
+    // is dispatched in process, so it came from this machine
+    // (`waf_edge::IN_PROCESS_CLIENT_IP`) and never from an address the viewer states in a
+    // forwarded-for header of its own: that header is a claim, and WAF reads it only where
+    // a statement's forwarded-IP configuration asks it to.
+    let inspected = waf_edge::InspectedRequest::of_http(
+        req,
+        viewer_path,
+        query,
+        body,
+        waf_edge::IN_PROCESS_CLIENT_IP,
+    );
     let Some(decided) = waf_edge::decide_against(engine, web_acl_id, &inspected) else {
         return (None, None);
     };

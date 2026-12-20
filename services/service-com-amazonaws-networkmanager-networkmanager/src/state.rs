@@ -388,9 +388,6 @@ pub const LIMIT_LINKS_PER_SITE: &str = "links-per-site";
 /// [`MAX_DEVICES_PER_GLOBAL_NETWORK`] bounds.
 pub const LIMIT_DEVICES_PER_GLOBAL_NETWORK: &str = "devices-per-global-network";
 /// See [`LIMIT_GLOBAL_NETWORKS_PER_ACCOUNT`]; the quota
-/// [`MAX_CORE_NETWORKS_PER_GLOBAL_NETWORK`] bounds.
-pub const LIMIT_CORE_NETWORKS_PER_GLOBAL_NETWORK: &str = "core-networks-per-global-network";
-/// See [`LIMIT_GLOBAL_NETWORKS_PER_ACCOUNT`]; the quota
 /// [`MAX_CONNECTIONS_PER_GLOBAL_NETWORK`] bounds.
 pub const LIMIT_CONNECTIONS_PER_GLOBAL_NETWORK: &str = "connections-per-global-network";
 /// See [`LIMIT_GLOBAL_NETWORKS_PER_ACCOUNT`]; the quota
@@ -1130,8 +1127,9 @@ pub const MAX_ROUTE_ANALYSES_PER_GLOBAL_NETWORK: usize = 100;
 pub const SETTLE_DELAY: Duration = Duration::from_millis(500);
 
 /// The `PolicyVersionId` the first version of a core network's policy takes — the one a
-/// create's document becomes ([`CoreNetworkRecord::add_policy_version`] mints from
-/// [`CoreNetworkRecord::policy_version_counter`], which starts at zero).
+/// create's document becomes, and the one the next put takes again on a core network whose
+/// history has been emptied ([`CoreNetworkRecord::add_policy_version`] allocates from the
+/// highest id the history STILL HOLDS).
 pub const FIRST_POLICY_VERSION: i32 = 1;
 
 /// How many policy versions one core network may hold.
@@ -1141,9 +1139,10 @@ pub const FIRST_POLICY_VERSION: i32 = 1;
 /// put never replaces one and the history would otherwise grow without end, and neither
 /// the model nor the published quotas state a number. `PutCoreNetworkPolicy` models no
 /// quota error at all (`smithy_query operation=PutCoreNetworkPolicy`), so a put past this
-/// cap is refused with its modelled `ValidationException` (HTTP 400,
+/// cap is refused with the modelled `ValidationException` (HTTP 400,
 /// [`VALIDATION_REASON_OTHER`]) and stores nothing; deleting a version frees room for
-/// another put, though never its version id ([`CoreNetworkRecord::policy_version_counter`]).
+/// another put, and frees its version id too whenever it was the newest one the history
+/// held ([`CoreNetworkRecord::add_policy_version`]).
 pub const MAX_POLICY_VERSIONS_PER_CORE_NETWORK: usize = 100;
 
 /// The members of `CoreNetworkPolicyAlias` (`smithy_query shape=CoreNetworkPolicyAlias`:

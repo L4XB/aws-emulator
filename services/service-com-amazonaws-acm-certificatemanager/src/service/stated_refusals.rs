@@ -155,7 +155,8 @@ struct StatedPerOperation {
 
 /// The answer `served`'s layer gives to every modelled constraint `req` breaks: the violations
 /// the framework's own walk finds, the ones whose expression that walk could not compile, and
-/// the wording [`super::constraint_envelope`] gives them under `served`'s layer.
+/// the wording [`super::refusal_message`] gives them under `served`'s layer — which is the
+/// semantic refusal where the request named a root hierarchy ACM issues no certificate from.
 ///
 /// `None` when the request breaks none — and for a failure that is NOT a refusal (a body the
 /// codec cannot read at all, a member of the wrong type), which the framework's own walk
@@ -171,7 +172,7 @@ fn stated_refusal(
         return None;
     }
     let violations = stated_together_keeping_clause_order(served.input_schema, walked, unapplied);
-    let message = super::constraint_envelope(&violations, served.stated_by)?;
+    let message = super::refusal_message(&violations, served.stated_by)?;
     Some((
         violations,
         Refused {

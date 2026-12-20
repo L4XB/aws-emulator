@@ -12,9 +12,10 @@
 //! to satisfy constraint: Member must have length {less,greater} than or equal to <bound>` —
 //! because the member name and the bound both come from the model and the submitted text is
 //! the one part of the sentence a caller cannot reconstruct. The few members whose recorded
-//! refusals name the bound alone are the exception, and the `targetAwsAccount` rows below are
-//! one of them: that member's recorded refusal states neither its length clause nor its
-//! expression clause with a value. The classes that quote something OTHER than a string are
+//! refusals name the bound alone are the exception, and the `targetAwsAccount`, `policyName`
+//! and `certificateId` rows below are three of them: those members' recorded refusals state
+//! neither their length clause nor their expression clause with a value. The classes that
+//! quote something OTHER than a string are
 //! unchanged, which is what keeps this about the length class rather than about the envelope:
 //! an enumerated set is still stated beside the value it rejected, in the same message as a
 //! length clause when one request breaks both.
@@ -279,9 +280,10 @@ fn refused_requests() -> Vec<RefusedRequest> {
         method: "POST",
         path: format!("/policies/{name}"),
         body: Some(json!({ "policyDocument": "{}" })),
-        clauses: vec![past_the_maximum("policyName", Some(&name), 128)],
+        // A policy name is one of the members whose recorded refusals name the bound alone.
+        clauses: vec![past_the_maximum("policyName", None, 128)],
         rejected: name.clone(),
-        quotes_the_value: true,
+        quotes_the_value: false,
     });
     rows.push(RefusedRequest {
         case: "CreateThing with a thing name past its maximum".to_string(),
@@ -368,7 +370,7 @@ async fn a_class_that_quotes_the_submitted_value_still_quotes_it() {
             "an unmodelled status beside an over-long certificate id",
             over_long_id.clone(),
             2,
-            Some(past_the_maximum("certificateId", Some(&over_long_id), 64)),
+            Some(past_the_maximum("certificateId", None, 64)),
         ),
     ];
 

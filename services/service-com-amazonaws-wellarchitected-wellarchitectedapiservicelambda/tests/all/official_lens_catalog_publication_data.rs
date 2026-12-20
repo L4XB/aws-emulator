@@ -25,7 +25,9 @@
 //!    owner.
 //! 4. `CreatedAt` and `UpdatedAt` are each lens's OWN published instants, held as that row's
 //!    data: independent of the day its `LensVersion` names in both directions, so a lens AWS
-//!    revised after publishing the version it carries reports a later `UpdatedAt`.
+//!    revised after publishing the version it carries reports a later `UpdatedAt`, and a lens
+//!    this catalog holds no published instant for reports neither — rather than one read off
+//!    the day its version names.
 //!
 //! The rows are the catalog's own lenses, which differ in name, in where the version they
 //! report comes from and in the question set behind them; rule 2's rows differ in signed
@@ -48,25 +50,23 @@ use super::workload_harness::{
     created_id, encode_path_segment, minimal_create, review_template, Client, SIGNED_REGION,
 };
 
-/// The `LensSummary` members that carry a lens's published identity and catalog text, each
-/// modelled as a string: `LensArn`, `LensAlias`, `LensName`, `LensType`, `Description`,
-/// `LensVersion`, `Owner` and `LensStatus`
+/// The `LensSummary` members that carry a lens's published identity, each modelled as a
+/// string and reported for every lens the catalog carries: `LensArn`, `LensAlias`,
+/// `LensName`, `LensType`, `LensVersion`, `Owner` and `LensStatus`
 /// (`smithy_query(query="shape", shape="LensSummary")`).
-const PUBLISHED_TEXT_MEMBERS: [&str; 8] = [
+///
+/// `Description` is not among them: it is published TEXT about the lens, so it is reported
+/// where the lens's catalog row holds that text and not at all where it does not (see
+/// [`published_data`]).
+const PUBLISHED_TEXT_MEMBERS: [&str; 7] = [
     "LensArn",
     "LensAlias",
     "LensName",
     "LensType",
-    "Description",
     "LensVersion",
     "Owner",
     "LensStatus",
 ];
-
-/// The two `LensSummary` members that carry an instant — "The date and time when the lens
-/// was created" and "… last updated" (`smithy_query(query="shape", shape="LensSummary")`),
-/// which restJson1 carries as epoch seconds.
-const PUBLISHED_INSTANT_MEMBERS: [&str; 2] = ["CreatedAt", "UpdatedAt"];
 
 /// `LensDescription`'s modelled `@length(min: 1, max: 1024)` and `LensVersion`'s
 /// `@length(min: 1, max: 32)` (`smithy_query(query="shape", shape="LensSummary")`), as the
@@ -92,8 +92,15 @@ fn text(value: &Value, name: &str) -> String {
 /// compared member by member.
 ///
 /// Each member is checked for presence here, so a comparison between two responses that
-/// both omit one cannot pass as agreement.
+/// both omit one cannot pass as agreement — and the members that carry PUBLISHED data about
+/// the lens (its description and its two instants) are checked to be reported exactly where
+/// that lens's catalog row holds them: a row that holds none reports none rather than text
+/// spelled from the lens's name or an instant read off the day its version names.
 fn published_data(summary: &Value, case: &str) -> BTreeMap<String, String> {
+    let alias = text(summary, "LensAlias");
+    let official = state::official_lens(&alias).unwrap_or_else(|| {
+        panic!("case {case:?}: the catalog must carry {alias:?}, got {summary:?}")
+    });
     let mut data = BTreeMap::new();
     for member in PUBLISHED_TEXT_MEMBERS {
         let value = text(summary, member);
@@ -103,15 +110,54 @@ fn published_data(summary: &Value, case: &str) -> BTreeMap<String, String> {
         );
         data.insert(member.to_string(), value);
     }
-    for member in PUBLISHED_INSTANT_MEMBERS {
-        let at = summary.get(member).and_then(Value::as_f64);
-        let at = at.filter(|at| *at > 0.0).unwrap_or_else(|| {
-            panic!("case {case:?}: a published lens reports {member} as an instant, got {summary:?}")
-        });
-        data.insert(member.to_string(), format!("{at}"));
+    match official.description {
+        Some(_) => {
+            let described = text(summary, "Description");
+            assert!(
+                !described.is_empty(),
+                "case {case:?}: a lens whose published text the catalog holds reports \
+                 Description, got {summary:?}"
+            );
+            data.insert("Description".to_string(), described);
+        }
+        None => assert!(
+            summary.get("Description").is_none(),
+            "case {case:?}: the catalog holds no published description of the lens, so the \
+             summary carries none, got {summary:?}"
+        ),
+    }
+    for (member, held) in [
+        ("CreatedAt", official.created_at()),
+        ("UpdatedAt", official.updated_at()),
+    ] {
+        match held {
+            Some(_) => {
+                let at = summary
+                    .get(member)
+                    .and_then(Value::as_f64)
+                    .filter(|at| *at > 0.0)
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "case {case:?}: a lens whose published instant the catalog holds \
+                             reports {member} as an instant, got {summary:?}"
+                        )
+                    });
+                data.insert(member.to_string(), format!("{at}"));
+            }
+            None => assert!(
+                summary.get(member).is_none(),
+                "case {case:?}: the catalog holds no published {member} for the lens, so the \
+                 summary carries none, got {summary:?}"
+            ),
+        }
     }
     for (member, min, max) in MODELLED_TEXT_LENGTHS {
-        let length = text(summary, member).chars().count();
+        // A member the summary does not carry has no length to check: which members a row
+        // reports is pinned above.
+        let Some(value) = summary.get(member).and_then(Value::as_str) else {
+            continue;
+        };
+        let length = value.chars().count();
         assert!(
             length >= min && length <= max,
             "case {case:?}: {member} is @length({min}, {max}), got {length} characters in \
@@ -298,13 +344,8 @@ async fn get_lens_reports_the_same_published_data_as_the_listing() {
 
         // `GetLens` names the lens in `Lens$Name`; a summary in `LensSummary$LensName`.
         // Every other member is spelled the same on both shapes.
-        let read: [(&str, String, String); 5] = [
+        let read: [(&str, String, String); 4] = [
             ("LensName", text(&lens, "Name"), listed["LensName"].clone()),
-            (
-                "Description",
-                text(&lens, "Description"),
-                listed["Description"].clone(),
-            ),
             (
                 "LensVersion",
                 text(&lens, "LensVersion"),
@@ -325,6 +366,14 @@ async fn get_lens_reports_the_same_published_data_as_the_listing() {
                  {expected:?}, got {reported:?}"
             );
         }
+        // The description is published text about the lens: the two reads report it where
+        // the catalog holds it, and both report none where it does not — neither read
+        // composes one of its own.
+        assert_eq!(
+            lens.get("Description").and_then(Value::as_str),
+            listed.get("Description").map(String::as_str),
+            "case {case:?}: GetLens and ListLenses must agree about Description, got {lens:?}"
+        );
     }
 }
 
@@ -343,44 +392,59 @@ fn epoch_seconds(stamp: &str) -> f64 {
 /// it carries was published (so `UpdatedAt` falls AFTER that day), lenses whose published
 /// instant falls BEFORE the day its version names and INSIDE it at a time of day of its own
 /// (so neither instant is derivable from the version, in either direction), and a lens this
-/// catalog carries no published instant for, which reports the start of the day its version
-/// names.
+/// catalog holds no published instant for, which reports neither.
 ///
 /// SOURCE of the quoted instants: the instants AWS's lens catalog publishes for those
 /// lenses, as `state::OFFICIAL_LENS_CATALOG` carries them per row.
 #[tokio::test]
 async fn list_lenses_reports_each_lenss_own_published_instants() {
-    // (LensAlias, CreatedAt, UpdatedAt, whether UpdatedAt falls after the version's day)
-    let rows: [(&str, &str, &str, bool); 5] = [
+    // (LensAlias, CreatedAt, UpdatedAt, whether UpdatedAt falls after the version's day) —
+    // `None` for a lens whose published instants this catalog does not hold.
+    let rows: [(&str, Option<&str>, Option<&str>, bool); 7] = [
         (
             "wellarchitected",
-            "2019-09-13T20:13:30Z",
-            "2026-10-01T11:23:33Z",
+            Some("2019-09-13T20:13:30Z"),
+            Some("2026-10-01T11:23:33Z"),
             true,
         ),
         (
             "connectedmobility",
-            "2024-03-21T19:50:10Z",
-            "2024-03-21T19:50:10Z",
+            Some("2024-03-21T19:50:10Z"),
+            Some("2024-03-21T19:50:10Z"),
             false,
         ),
         // Published at a time of day INSIDE the day its version names, so its instants
         // fall after that day's start while naming a time of day of their own.
         (
             "dataanalytics",
-            "2024-03-26T13:33:26Z",
-            "2024-03-26T13:33:26Z",
+            Some("2024-03-26T13:33:26Z"),
+            Some("2024-03-26T13:33:26Z"),
             true,
         ),
         // Published on an EARLIER day than the one its version names.
         (
             "devops",
-            "2024-03-21T19:25:23Z",
-            "2024-03-21T19:25:23Z",
+            Some("2024-03-21T19:25:23Z"),
+            Some("2024-03-21T19:25:23Z"),
             false,
         ),
-        // No published instant of its own: the start of the day its version names.
-        ("sap", "2025-01-15T00:00:00Z", "2025-01-15T00:00:00Z", false),
+        // Two more lenses published at instants of their own: one on an earlier day than
+        // the one its version names, one at a time of day inside that day.
+        (
+            "government",
+            Some("2024-03-21T18:30:54Z"),
+            Some("2024-03-21T18:30:54Z"),
+            false,
+        ),
+        (
+            "healthcare",
+            Some("2024-06-27T16:11:09Z"),
+            Some("2024-06-27T16:11:09Z"),
+            true,
+        ),
+        // No published instant of its own: the summary carries neither member, rather than
+        // the start of the day its version names.
+        ("sap", None, None, false),
     ];
 
     let client = Client::new();
@@ -397,25 +461,27 @@ async fn list_lenses_reports_each_lenss_own_published_instants() {
             .get(alias)
             .unwrap_or_else(|| panic!("case {case:?}: the lens must be listed, got {catalog:?}"));
 
-        let reported_created = listed["CreatedAt"].clone();
-        let reported_updated = listed["UpdatedAt"].clone();
+        let reported_created = listed.get("CreatedAt").cloned();
+        let reported_updated = listed.get("UpdatedAt").cloned();
         assert_eq!(
             reported_created,
-            format!("{}", epoch_seconds(created)),
+            created.map(|at| format!("{}", epoch_seconds(at))),
             "case {case:?}: expected CreatedAt {created:?}, got {listed:?}"
         );
         assert_eq!(
             reported_updated,
-            format!("{}", epoch_seconds(updated)),
+            updated.map(|at| format!("{}", epoch_seconds(at))),
             "case {case:?}: expected UpdatedAt {updated:?}, got {listed:?}"
         );
         assert!(
-            epoch_seconds(created) <= epoch_seconds(updated),
+            created
+                .zip(updated)
+                .is_none_or(|(at, then)| epoch_seconds(at) <= epoch_seconds(then)),
             "case {case:?}: a lens is created no later than it is revised, got {listed:?}"
         );
         assert_eq!(
-            again.get(alias).map(|row| row["UpdatedAt"].clone()),
-            Some(reported_updated),
+            again.get(alias).and_then(|row| row.get("UpdatedAt").cloned()),
+            reported_updated,
             "case {case:?}: reading the catalog must not move the lens's instants"
         );
 
@@ -424,6 +490,9 @@ async fn list_lenses_reports_each_lenss_own_published_instants() {
         // lens's falls before its own version day — so neither can be read off the version
         // string, in either direction.
         let version_day = epoch_seconds(&format!("{}T00:00:00Z", official.version));
+        let Some(updated) = updated else {
+            continue;
+        };
         assert_eq!(
             epoch_seconds(updated) > version_day,
             revised_after_version_day,

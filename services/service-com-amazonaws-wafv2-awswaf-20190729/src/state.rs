@@ -3201,6 +3201,27 @@ pub fn new_uuid() -> String {
     uuid_text(bytes)
 }
 
+/// How many bytes of entropy the id WAF gives ONE web request it decided carries.
+///
+/// The id is rendered in the URL-safe base64 alphabet, and eleven bytes are what fill its
+/// published width: fifteen characters of that alphabet and the one `=` that pads the last
+/// group. Recorded form — the model states no shape for it, because the id never appears
+/// in an API answer: it reaches a client only through the request-id placeholder of a
+/// custom response (`crate::service::edge`).
+const REQUEST_ID_BYTES: usize = 11;
+
+/// A fresh id for one web request the data plane decided.
+///
+/// Opaque, random and per request: it names that one evaluation, so a client reading it
+/// out of a custom response can tell WAF which request it is asking about. The entropy is
+/// [`fresh_entropy`]'s, like every other id this service mints, and the rendering is the
+/// URL-safe alphabet the published form uses ([`REQUEST_ID_BYTES`]).
+pub fn new_request_id() -> String {
+    use ::base64::Engine as _;
+    let digest = fresh_entropy();
+    ::base64::engine::general_purpose::URL_SAFE.encode(&digest[..REQUEST_ID_BYTES])
+}
+
 /// The lowercase, hyphenated UUID text `bytes` spells, in the form every
 /// `EntityId` and `LockToken` of this model takes.
 ///

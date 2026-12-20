@@ -672,6 +672,10 @@ pub fn invalid_network_insights_access_scope_id_value<E>(scope_id: &str) -> Scaf
 /// the same one [`invalid_network_insights_access_scope_id_not_found`] answers for the scope
 /// — so a client reading the text sees which id it was and the two reads of this surface
 /// cannot word one condition two ways.
+///
+/// Reserved for an id in the ISSUED long form ([`issued_long_id_is_well_formed`]): a value
+/// outside it names no analysis this account could ever have held, which is the other half of
+/// the pair ([`invalid_network_insights_access_scope_analysis_id_value`]).
 pub fn invalid_network_insights_access_scope_analysis_id_not_found<E>(
     analysis_id: &str,
 ) -> Scaffolded<E> {
@@ -682,18 +686,22 @@ pub fn invalid_network_insights_access_scope_analysis_id_not_found<E>(
     )
 }
 
-/// Refuse an analysis id the operation ACTING on the one analysis it names cannot resolve:
-/// HTTP 400 `InvalidParameterValue`, naming the member that carried it and the value.
+/// Refuse an analysis id that is no analysis id at all — a value outside the long form this
+/// service could have ISSUED ([`issued_long_id_is_well_formed`]): HTTP 400
+/// `InvalidParameterValue`, naming the member that carried it and the value.
 ///
-/// Which of the two refusals EC2 answers for an id it cannot resolve is a fact of the
-/// OPERATION rather than of the id — the split
-/// [`invalid_network_insights_access_scope_id_value`] records for the scope of this surface
-/// and [`invalid_network_insights_path_id_value`] for its path: the reads answer this
-/// resource's own [`INVALID_NETWORK_INSIGHTS_ACCESS_SCOPE_ANALYSIS_ID_NOT_FOUND`], while the
-/// operation that acts on the one analysis it is given states that the
-/// `NetworkInsightsAccessScopeAnalysisId` it was given is not a valid one — one answer for
-/// every id it cannot resolve, whatever its form. This is the ONE place that second wording
-/// lives, so the operation and the suite that asserts it cannot drift apart.
+/// The two refusals EC2 answers for an analysis id it cannot resolve are a fact of the VALUE,
+/// the split [`invalid_network_insights_access_scope_id_value`] records for the scope of this
+/// surface and [`invalid_network_insights_path_id_value`] for its path: a value the mint could
+/// never have handed out — the all-zero placeholder a client reaches for, another resource's
+/// id, a suffix of another length or casing, free text — does not reach the id-specific
+/// lookup at all, so EC2 states that the `NetworkInsightsAccessScopeAnalysisId` it was given is
+/// not a valid one, while an id INSIDE that form the account holds no analysis under is this
+/// resource's own [`INVALID_NETWORK_INSIGHTS_ACCESS_SCOPE_ANALYSIS_ID_NOT_FOUND`]. Both the
+/// delete that acts on the one analysis it is given and the findings read that reports it
+/// draw that line, so a caller branching on the code reads one classification for one value
+/// whichever operation it named it to. This is the ONE place that wording lives, so the
+/// operations and the suites that assert them cannot drift apart.
 pub fn invalid_network_insights_access_scope_analysis_id_value<E>(
     analysis_id: &str,
 ) -> Scaffolded<E> {

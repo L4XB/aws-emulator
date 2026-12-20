@@ -57,6 +57,7 @@ use ::smithy_server_runtime::EmbeddedEmulator;
 use crate::ops::types::{AuthMode, EventConfig};
 use crate::state::ComAmazonawsAppsyncAwsdeepdishcontrolplaneserviceState as ServiceStore;
 
+pub mod authorizer;
 pub mod gauges;
 pub mod handlers;
 pub mod integration;
@@ -208,6 +209,14 @@ pub struct PresentedAuth {
     pub api_key: Option<String>,
     /// The `Authorization` field presented, when one was.
     pub authorization: Option<String>,
+    /// EVERY field the call carried, under the lowercase name HTTP gives each one — the
+    /// fields a request sent, and for a real-time client the object it encodes them in,
+    /// since that object IS the fields such a client would have sent.
+    ///
+    /// Kept beside the two the providers are decided by because an authorizer of this API is
+    /// handed them ([`authorizer`]): a client's authorizer keying its decision, or the context
+    /// it publishes, off a request field reads it from there.
+    pub fields: ::serde_json::Map<String, ::serde_json::Value>,
 }
 
 /// The field an API key is presented in.
@@ -233,6 +242,20 @@ impl PresentedAuth {
         Self {
             api_key: field(API_KEY_FIELD),
             authorization: field(AUTHORIZATION_FIELD),
+            fields: headers
+                .iter()
+                .filter_map(|(name, value)| {
+                    value
+                        .to_str()
+                        .ok()
+                        .map(|value| {
+                            (
+                                name.as_str().to_ascii_lowercase(),
+                                ::serde_json::Value::String(value.to_string()),
+                            )
+                        })
+                })
+                .collect(),
         }
     }
 
@@ -290,6 +313,16 @@ impl PresentedAuth {
         Self {
             api_key: member(API_KEY_FIELD),
             authorization: member(AUTHORIZATION_FIELD),
+            fields: object
+                .as_object()
+                .map(|members| {
+                    members
+                        .iter()
+                        .filter(|(_, value)| value.is_string())
+                        .map(|(name, value)| (name.to_ascii_lowercase(), value.clone()))
+                        .collect()
+                })
+                .unwrap_or_default(),
         }
     }
 
@@ -501,6 +534,69 @@ fn authorized_modes<'a>(
         PlaneCall::Connect => &event_config.connection_auth_modes,
         PlaneCall::Publish => &event_config.default_publish_auth_modes,
         PlaneCall::Subscribe => &event_config.default_subscribe_auth_modes,
+    }
+}
+
+/// What this plane decided about ONE call of it, which is what each endpoint answers from.
+///
+/// Told apart because each is a different answer: a call whose material belongs to no provider
+/// the API set up for it is refused with the class alone, a call the API's own Lambda
+/// AUTHORIZER DENIED carries the sentence AppSync words an unauthorized call with — the denial
+/// is a decision taken about this caller rather than a pairing this plane refused, which is how
+/// a GraphQL API's own authorizer words one too
+/// ([`crate::service::graphql_api::authorizer::Decided::refusal`]) — and a call whose
+/// authorizer could not be ASKED was never judged at all, so it is refused as a bad request.
+#[derive(Debug, Clone)]
+pub enum CallDecision {
+    /// The call is served, with what a channel namespace's handler reads as `ctx.identity` —
+    /// `None` where no Lambda authorizer decided the call, there being nothing to publish.
+    Admitted {
+        /// See [`CallDecision::Admitted`].
+        identity: Option<::serde_json::Value>,
+    },
+    /// Nothing authorizes the call.
+    Unauthorized,
+    /// The API's Lambda authorizer DENIED it.
+    Denied,
+    /// The API's Lambda authorizer could not be invoked, so NO decision was taken.
+    Undecided,
+}
+
+/// Whether `call` is served, by the WHOLE of this plane's decision: the floor every call is
+/// judged on ([`authorized`]) and then, where the API set one up for this call, the client's own
+/// Lambda authorizer ([`authorizer::decided`]).
+///
+/// The floor comes first because it is what says the material presented belongs to a provider
+/// the API set up for this call at all: an authorizer is handed a token only on an API that
+/// configured one to be handed it. No guard of this service's store is held across the
+/// invocation.
+pub async fn decided_call(
+    context: &PlaneContext,
+    call: PlaneCall,
+    scope: &authorizer::Scoped<'_>,
+    auth: &PresentedAuth,
+) -> CallDecision {
+    let on_the_floor = {
+        let store = context.state.lock();
+        authorized(
+            &store,
+            &context.calls.engine,
+            &context.api_id,
+            call,
+            scope.namespace,
+            auth,
+        )
+    };
+    if !on_the_floor {
+        return CallDecision::Unauthorized;
+    }
+    match authorizer::decided(context, call, scope, auth).await {
+        authorizer::Decided::NotApplicable => CallDecision::Admitted { identity: None },
+        authorizer::Decided::Admitted { identity } => CallDecision::Admitted {
+            identity: Some(identity),
+        },
+        authorizer::Decided::Denied => CallDecision::Denied,
+        authorizer::Decided::Undecided => CallDecision::Undecided,
     }
 }
 

@@ -12,14 +12,16 @@
 //!
 //! So the environment plane gets SOCKETS of the EMULATOR's own, opened through
 //! the core (`engine.listeners()`, which owns the socket, the bind interface and
-//! the port range), and what an environment publishes is the `host:port` of the
-//! one that answers it ([`open_environment_address`] for the environment itself,
-//! [`open_environment_name_address`] for the name it carries): a client holding
-//! nothing but that value dials it and asks the application for a path under it.
-//! One socket per thing published is what makes a bare authority enough — the PORT
-//! says what the request is for — and a name's socket belongs to the NAME, so a
-//! `SwapEnvironmentCNAMEs` leaves every client dialling the name it dialled
-//! before, served by the environment that carries it now.
+//! the port range): one for the NAME an environment carries, whose `host:port` is
+//! what it publishes as its `CNAME` ([`open_environment_name_address`]), and one
+//! for the environment ITSELF ([`open_environment_address`]), which a client
+//! holding only this emulator's authority reaches it at. One socket per thing is
+//! what makes a bare authority enough — the PORT says what the request is for —
+//! and a name's socket belongs to the NAME, so a `SwapEnvironmentCNAMEs` leaves
+//! every client dialling the name it dialled before, served by the environment
+//! that carries it now. What an environment publishes as its `EndpointURL` is the
+//! HOST of what answers its traffic ([`super::Environment::endpoint_url`]), which
+//! every socket of this plane serves for a client that resolved it here.
 //!
 //! Beside them, ONE socket serves every environment of an engine
 //! ([`environment_plane_authority`]) for a client that states a published NAME
@@ -391,18 +393,18 @@ fn forwarded_under(
 }
 
 /// Open a socket of this emulator's own for the environment `environment_id` of
-/// `region`, and answer the `host:port` it is reached at — the address that
-/// environment PUBLISHES ([`super::Environment::endpoint_url`]).
+/// `region`, and answer the `host:port` it is reached at — where a client holding
+/// only this emulator's authority reaches that environment's own traffic.
 ///
-/// A published endpoint is dialled AS PUBLISHED: a client reads it, opens a
-/// connection to it and asks for the application's paths under it, so the value
-/// has to name an address this emulator answers on. One socket per environment is
-/// what makes a bare authority enough: the PORT says which environment a request
-/// is for, so the client states nothing else.
+/// One socket per environment is what makes a bare authority enough: the PORT says
+/// which environment a request is for, so the client states nothing else. What the
+/// environment PUBLISHES as its `EndpointURL` is the HOST of what answers that
+/// traffic ([`super::Environment::endpoint_url`]), and a request stating that host
+/// is served here too ([`serves_the_name`]).
 ///
 /// `None` when this engine vends no listeners (an emulator driven in process by a
-/// host that hands requests no IO driver), where the environment publishes the
-/// name its resources carry instead.
+/// host that hands requests no IO driver), where the environment is reached by the
+/// plane path under the endpoint this emulator is served on.
 pub async fn open_environment_address<Eng: Send + Sync + 'static>(
     engine: &Eng,
     ctx: &smithy_server_runtime::OperationContext<'_>,
@@ -421,9 +423,9 @@ pub async fn open_environment_address<Eng: Send + Sync + 'static>(
     store
         .environment_addresses
         .insert(environment_id.to_string(), opened);
-    // The record publishes what it is REACHED at, so the address is read off the
-    // environment like every other published value and no reporting call has to
-    // reach a socket to answer with one.
+    // The record carries what it is REACHED at, so the address is read off the
+    // environment like every published value and no reporting call has to reach a
+    // socket to answer with one.
     if let Some(environment) = store.environments.get_mut(environment_id) {
         environment.endpoint_authority = Some(authority.clone());
     }
@@ -597,9 +599,10 @@ fn relayed(
 /// relayed request carries must name an environment this service HOLDS and not
 /// merely a host shaped like one.
 ///
-/// Either published host answers it ([`published_host`]): the NAME an environment
-/// carries, the host of the load balancer in front of one, or the address of the
-/// instance running one.
+/// Either published host answers it: the NAME an environment carries, the host of
+/// the load balancer in front of one, or the address of the instance running one —
+/// the one reading of which environment answers for a host
+/// ([`super::environment_answering_published_host`]).
 ///
 /// A termination the clock has already completed is what makes a host stop being
 /// answered, and it was due whether or not anybody dialled, so the owed
@@ -608,30 +611,9 @@ fn serves_the_name(
     store: &::engine::ServiceState<ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState>,
     host: &str,
 ) -> bool {
-    let Some(addressed) = published_host(host) else {
-        return false;
-    };
     let mut held = store.lock();
     held.materialize_due_transitions();
-    match addressed {
-        PublishedHost::Name {
-            region,
-            cname_prefix,
-        } => environment_serving_cname_prefix(&held, region, cname_prefix).is_some(),
-        PublishedHost::LoadBalancer {
-            region,
-            load_balancer,
-        } => environment_behind_load_balancer(&held, region, load_balancer).is_some(),
-        // An address literal: the published NAME's address first, then the load
-        // balancer in front of an environment and the environment's own instance —
-        // the order the plane resolves one in
-        // (`crate::service::environment_plane`).
-        PublishedHost::Address { address } => {
-            environment_serving_published_cname(&held, address).is_some()
-                || environment_at_load_balancer_address(&held, address).is_some()
-                || environment_at_instance_address(&held, address).is_some()
-        }
-    }
+    super::environment_answering_published_host(&held, host).is_some()
 }
 
 /// One answer this socket renders itself, for a request it could not hand over at

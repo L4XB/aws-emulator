@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! That the verdict a registration's own checks make is REACHED, whatever cadence its target
-//! group's checks were configured at.
+//! That the verdict a registration's own checks make is REACHED, at the cadence its target
+//! group's checks were configured at — and, for a group no caller asked a cadence of, inside the
+//! span this emulator settles a transition of its own in.
 //!
 //! The rule asserted here: **the first check of a registration is owed at the instant this
 //! crate's own reading of the group's cadence says it is (`state::first_check_due_at` over
@@ -18,8 +19,12 @@
 //! that never settles.
 //!
 //! What this suite holds that [`crate::registration_health_check_schedule`] does not: that the
-//! verdict arrives for a group created at EVERY cadence the member admits with nothing called in
-//! between, read through the wire alone. The instants are read out of the ONE store the handlers
+//! verdict arrives with nothing called in between, read through the wire alone, for a group no
+//! caller asked a cadence of as well as for the configured ones. The rows are therefore the
+//! cadences whose first check falls inside the span one test may wait: the longer cadences the
+//! member admits are asserted on their stored SCHEDULE by that sibling suite, and the run of
+//! checks at every cadence is driven on stored instants by this crate's own
+//! `state::target_health` tests. The instants are read out of the ONE store the handlers
 //! write, against the crate's own reading of the group's cadence, so nothing here restates the
 //! handler's arithmetic; nothing asserts on elapsed time, and every wait polls its CONDITION.
 
@@ -35,7 +40,7 @@ use crate::provisioning_loop::{action, call, emulator, first_text, health_block,
 /// How long a leg waits for the finding a registration's own checks make, and how often it
 /// looks. Many times the longest cadence a row configures, because the deadline is only here so
 /// a failure is a failure rather than a hang: every wait looks for its CONDITION.
-const DEADLINE: Duration = Duration::from_secs(120);
+const DEADLINE: Duration = Duration::from_secs(90);
 const POLL: Duration = Duration::from_millis(50);
 
 /// The `TargetHealthStateEnum` value a registration a check has found passing is reported in.
@@ -53,40 +58,41 @@ struct Row {
     case: &'static str,
     /// What this row's resources are named after.
     slug: &'static str,
-    /// `HealthCheckIntervalSeconds` as the create asks for it.
-    interval: &'static str,
+    /// `HealthCheckIntervalSeconds` as the create asks for it, and `None` for a create that
+    /// asks for no cadence at all.
+    interval: Option<&'static str>,
     /// `(HealthyThresholdCount, UnhealthyThresholdCount)`, or `None` for a create that leaves
     /// both at their documented defaults.
     thresholds: Option<(&'static str, &'static str)>,
 }
 
-/// The rows span what the rule generalises over: each published end of the cadence range, a
-/// cadence inside it and the ten seconds a client watching a rollout configures, crossed with
-/// the runs the thresholds ask for (the fewest either admits, the most, the documented defaults
-/// written out, and neither member named at all).
+/// The rows span what the rule generalises over: a group no caller asked a cadence of, the
+/// shortest cadence the member admits and the ten seconds a client watching a rollout
+/// configures, crossed with the runs the thresholds ask for (the fewest either admits, the
+/// documented defaults written out, and neither member named at all).
 const ROWS: [Row; 4] = [
     Row {
-        case: "the shortest cadence the member admits, at the fewest consecutive checks",
-        slug: "soonest",
-        interval: "5",
-        thresholds: Some(("2", "2")),
-    },
-    Row {
-        case: "a cadence inside the range, at the documented default thresholds",
-        slug: "inside",
-        interval: "30",
+        case: "no cadence asked for at all, at the documented default thresholds",
+        slug: "unasked",
+        interval: None,
         thresholds: None,
     },
     Row {
-        case: "the longest cadence the member admits, at the most consecutive checks",
-        slug: "longest",
-        interval: "300",
-        thresholds: Some(("10", "10")),
+        case: "the shortest cadence the member admits, at the fewest consecutive checks",
+        slug: "soonest",
+        interval: Some("5"),
+        thresholds: Some(("2", "2")),
+    },
+    Row {
+        case: "the shortest cadence the member admits, at the documented default thresholds",
+        slug: "soonest-default",
+        interval: Some("5"),
+        thresholds: None,
     },
     Row {
         case: "a ten-second cadence at the documented default thresholds, written out",
         slug: "ten-seconds",
-        interval: "10",
+        interval: Some("10"),
         thresholds: Some(("5", "2")),
     },
 ];
@@ -99,7 +105,9 @@ async fn target_group(router: &MultiServiceRouter, row: &Row) -> String {
     form.push(p("Port", "80"));
     form.push(p("TargetType", "instance"));
     form.push(p("VpcId", VPC));
-    form.push(p("HealthCheckIntervalSeconds", row.interval));
+    if let Some(interval) = row.interval {
+        form.push(p("HealthCheckIntervalSeconds", interval));
+    }
     if let Some((healthy, unhealthy)) = row.thresholds {
         form.push(p("HealthyThresholdCount", healthy));
         form.push(p("UnhealthyThresholdCount", unhealthy));

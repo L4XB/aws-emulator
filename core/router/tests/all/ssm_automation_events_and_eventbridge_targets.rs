@@ -733,9 +733,10 @@ async fn every_automation_status_change_reaches_the_rules_that_name_it() {
     }
 }
 
-/// RULE 2: an automation-definition target is invoked AS the role it names, so a target
-/// carrying no `RoleArn` is refused where it is configured and the same target naming one is
-/// accepted.
+/// RULE 2: a Systems Manager target EventBridge invokes by CALLING Systems Manager — an
+/// automation definition it starts, a command document it sends to — is invoked AS the role it
+/// names, so a target carrying no `RoleArn` is refused where it is configured and the same
+/// target naming one is accepted.
 ///
 /// The rows differ along what the rule generalises over: which Systems Manager resource the
 /// target addresses, whether its ARN pins a document version, and whether it names a role.
@@ -765,7 +766,7 @@ async fn put_targets_requires_the_role_an_automation_target_is_invoked_as() {
     .await;
 
     // (the row, the target's ARN, the role it names, whether the call is accepted)
-    let rows: [(&str, String, Option<&str>, bool); 4] = [
+    let rows: [(&str, String, Option<&str>, bool); 5] = [
         (
             "a runbook target naming no role",
             ssm_arn("automation-definition/Role-Runbook"),
@@ -785,11 +786,18 @@ async fn put_targets_requires_the_role_an_automation_target_is_invoked_as() {
             true,
         ),
         (
-            // A COMMAND document target is accepted without one: `PutTargets` requires of
-            // such a target the criteria naming the nodes to send to, not a role.
+            // A COMMAND document target is sent to by an `ssm:SendCommand` EventBridge makes
+            // as the role the target hands it, so it names one too — the criteria naming the
+            // nodes to send to are what `PutTargets` requires BESIDE that role.
             "a command document target naming no role",
             ssm_arn("document/Role-Command"),
             None,
+            false,
+        ),
+        (
+            "the same command document target naming a role",
+            ssm_arn("document/Role-Command"),
+            Some(role.as_str()),
             true,
         ),
     ];

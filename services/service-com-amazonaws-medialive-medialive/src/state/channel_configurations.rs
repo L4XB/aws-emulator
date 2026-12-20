@@ -31,6 +31,16 @@
 //!   declares no ingest the channel could run; the input an attachment DOES name
 //!   is resolved beside this rule, as a fact about the request itself
 //!   ([`super::ComAmazonawsMedialiveMedialiveState::attached_input_refusal`]);
+//! * an output may only ask the packager for behaviour the destination it is
+//!   delivered to supports: `MediaPackageV2DestinationSettings` is "Optional
+//!   settings for MediaPackage V2 destinations", and a destination's
+//!   `MediaPackageSettings` entry names its channel either in the MediaPackage
+//!   V2 form (`ChannelGroup`/`ChannelName`, "Only use if you are sending CMAF
+//!   Ingest output to a CMAF ingest endpoint on a MediaPackage channel that uses
+//!   MediaPackage v2") or in the V1 form (`ChannelId`, "ID of the channel in
+//!   MediaPackage"), so V2 output settings over a V1 destination describe an
+//!   output nothing could deliver
+//!   ([`media_package_v2_output_problem`]);
 //! * a reference that is only reachable THROUGH another is resolved against the
 //!   resource that one names: a channel placement group is named by
 //!   (`ClusterId`, `ChannelPlacementGroupId`) together
@@ -50,7 +60,10 @@ use super::{
     not_found_message, required_channel_configuration_message, unknown_reference_message,
     validation_problem, ChannelRecord, ComAmazonawsMedialiveMedialiveState,
 };
-use crate::ops::types::{AnywhereSettings, EncoderSettings, InputAttachment, ValidationError};
+use crate::ops::types::{
+    AnywhereSettings, EncoderSettings, InputAttachment, MediaPackageOutputDestinationSettings,
+    Output, OutputDestination, ValidationError,
+};
 
 /// The channel configuration a write would leave on a channel.
 ///
@@ -346,4 +359,124 @@ impl ComAmazonawsMedialiveMedialiveState {
             ));
         }
     }
+}
+
+/// What a caller must fix about an output that asks for MediaPackage V2
+/// behaviour while the destination it is delivered to names its channel in the
+/// MediaPackage V1 form.
+///
+/// FIXED text: the two halves that cannot go together are both named, and
+/// nothing of the request is echoed — which output group and which output it was
+/// found at is the element path beside it.
+pub const MEDIA_PACKAGE_V2_OUTPUT_MESSAGE: &str =
+    "MediaPackage V2 output settings cannot be used with a MediaPackage V1 destination.";
+
+/// The element path an output's `OutputSettings` is reported at: the request's
+/// own output-group and output INDEX path, so the caller is told which output of
+/// which group to fix.
+fn output_settings_path(group: usize, output: usize) -> String {
+    format!("outputGroups[{group}].outputs[{output}].outputSettings")
+}
+
+/// Whether `member` carries a value at all, which is what makes a destination
+/// entry name a channel one way rather than the other.
+fn names_a_value(member: &Option<String>) -> bool {
+    member.as_deref().is_some_and(|value| !value.is_empty())
+}
+
+/// Whether a MediaPackage destination entry names its channel in the
+/// MediaPackage V1 form.
+///
+/// `ChannelId` is "ID of the channel in MediaPackage" — the V1 form — while
+/// `ChannelGroup`, `ChannelName`, `ChannelEndpointId` and
+/// `MediaPackageRegionName` are each documented "Only use if you are sending
+/// CMAF Ingest output to a CMAF ingest endpoint on a MediaPackage channel that
+/// uses MediaPackage v2", so an entry that names any of those addresses a V2
+/// channel and one that names only the channel id addresses a V1 one.
+fn names_a_v1_channel(entry: &MediaPackageOutputDestinationSettings) -> bool {
+    let v2_members = [
+        &entry.channel_group,
+        &entry.channel_name,
+        &entry.channel_endpoint_id,
+        &entry.media_package_region_name,
+    ];
+    names_a_value(&entry.channel_id) && !v2_members.into_iter().any(names_a_value)
+}
+
+/// Whether the destination `destination` delivers to a MediaPackage V1 channel:
+/// it carries MediaPackage destination settings ("Destination settings for a
+/// MediaPackage output") and every entry of them names its channel in the V1
+/// form.
+fn is_v1_media_package_destination(destination: &OutputDestination) -> bool {
+    let entries = destination.media_package_settings.as_deref().unwrap_or(&[]);
+    !entries.is_empty() && entries.iter().all(names_a_v1_channel)
+}
+
+/// Whether this output asks for MediaPackage V2 behaviour —
+/// `MediaPackageOutputSettings$MediaPackageV2DestinationSettings` is "Optional
+/// settings for MediaPackage V2 destinations", so an output that carries it is
+/// one only a MediaPackage V2 destination can serve.
+fn asks_for_media_package_v2(output: &Output) -> bool {
+    output
+        .output_settings
+        .media_package_output_settings
+        .as_ref()
+        .is_some_and(|settings| settings.media_package_v2_destination_settings.is_some())
+}
+
+/// The first problem the pairing of a channel's outputs with the destinations
+/// they are delivered to carries — `None` when every output asks only for
+/// behaviour its destination supports.
+///
+/// A MediaPackage output group names the destination it delivers to by reference
+/// (`MediaPackageGroupSettings$Destination` is the "MediaPackage channel
+/// destination", resolved against a `Destinations` entry's `Id`, "used in an
+/// output group or an output"), and that destination's `MediaPackageSettings`
+/// entry says whether the channel is a MediaPackage V2 one
+/// ([`names_a_v1_channel`]). An output of such a group that carries
+/// `MediaPackageV2DestinationSettings` — "Optional settings for MediaPackage V2
+/// destinations" — over a V1 channel describes an output the packager could not
+/// deliver, so the write is refused before anything is stored, naming the output
+/// group and the output the caller must fix.
+///
+/// ONE helper, so `CreateChannel` and `UpdateChannel` — which write the same two
+/// members — cannot judge the same pairing two ways. Every output group and
+/// every output is walked, in the order the request declares them, so the
+/// refusal names the FIRST pairing that cannot be served whichever position it
+/// sits at.
+pub fn media_package_v2_output_problem(
+    encoder_settings: Option<&EncoderSettings>,
+    destinations: &[OutputDestination],
+) -> Option<ValidationError> {
+    let output_groups = &encoder_settings?.output_groups;
+    output_groups
+        .iter()
+        .enumerate()
+        .find_map(|(group_index, group)| {
+            let settings = group
+                .output_group_settings
+                .media_package_group_settings
+                .as_ref()?;
+            let reference = settings
+                .destination
+                .destination_ref_id
+                .as_deref()
+                .filter(|id| !id.is_empty())?;
+            let destination = destinations
+                .iter()
+                .find(|destination| destination.id.as_deref() == Some(reference))?;
+            if !is_v1_media_package_destination(destination) {
+                return None;
+            }
+            group
+                .outputs
+                .iter()
+                .position(asks_for_media_package_v2)
+                .map(|output_index| {
+                    validation_problem(
+                        &output_settings_path(group_index, output_index),
+                        MEDIA_PACKAGE_V2_OUTPUT_MESSAGE,
+                    )
+                })
+        })
 }

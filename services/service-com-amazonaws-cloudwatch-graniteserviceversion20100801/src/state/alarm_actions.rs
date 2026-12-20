@@ -167,6 +167,67 @@ impl ConfiguredActions for crate::ops::types::PutLogAlarmInput {
     }
 }
 
+/// The `ActionConfiguration` one alarm writer's request carries.
+///
+/// Every writer of this service — `PutMetricAlarm`, `PutCompositeAlarm`, `PutLogAlarm` — takes an
+/// `ActionConfiguration`, and the member is the SAME shape on each
+/// (`smithy_query(query="shape",shape="ActionConfiguration")`), so every rule that judges those
+/// settings judges all three writers. Stated ONCE here, beside [`ConfiguredActions`], so a rule
+/// read off one writer's request cannot come to be read off only some of the others'.
+pub trait ConfiguredActionSettings {
+    /// This request's action configuration, absent when the request carries none.
+    fn action_settings(&self) -> Option<&crate::ops::types::ActionConfiguration>;
+}
+
+impl ConfiguredActionSettings for crate::ops::types::PutMetricAlarmInput {
+    fn action_settings(&self) -> Option<&crate::ops::types::ActionConfiguration> {
+        self.action_configuration.as_ref()
+    }
+}
+
+impl ConfiguredActionSettings for crate::ops::types::PutCompositeAlarmInput {
+    fn action_settings(&self) -> Option<&crate::ops::types::ActionConfiguration> {
+        self.action_configuration.as_ref()
+    }
+}
+
+impl ConfiguredActionSettings for crate::ops::types::PutLogAlarmInput {
+    fn action_settings(&self) -> Option<&crate::ops::types::ActionConfiguration> {
+        self.action_configuration.as_ref()
+    }
+}
+
+/// Why the tag propagation this request configures cannot hold together, or `None` when it can.
+///
+/// "To limit which tags are included, specify either `IncludedTagKeys` or `ExcludedTagKeys`. You
+/// can't specify both."
+/// (`smithy_query(query="doc",shape="AlarmTagsPropagation")`, repeated on each of the two
+/// members) — the two lists select the tags to propagate in OPPOSITE directions, an allow list
+/// and a deny list over the same keys, so a request carrying both names no one set of tags the
+/// alarm's notifications could carry. CloudWatch refuses the whole write rather than storing a
+/// propagation setting it could never apply, so nothing is created and an alarm the call would
+/// have replaced keeps the configuration it already had.
+///
+/// Wholly fixed text: it names the two members and the structure they are members of, and nothing
+/// of the request, so a caller branching on the message reads the same sentence whatever keys it
+/// listed.
+///
+/// Applied to every writer that takes an `ActionConfiguration` ([`ConfiguredActionSettings`]),
+/// whose member is the same shape on each.
+#[must_use]
+pub fn conflicting_tag_propagation_error(
+    configuration: Option<&crate::ops::types::ActionConfiguration>,
+) -> Option<String> {
+    let propagation = configuration?.alarm_tags_propagation.as_ref()?;
+    (propagation.included_tag_keys.is_some() && propagation.excluded_tag_keys.is_some())
+        .then(|| CONFLICTING_TAG_PROPAGATION.to_string())
+}
+
+/// How CloudWatch states that the two tag-key lists of one `AlarmTagsPropagation` were both
+/// specified.
+const CONFLICTING_TAG_PROPAGATION: &str =
+    "IncludedTagKeys and ExcludedTagKeys cannot be specified in the same AlarmTagsPropagation";
+
 /// Why one of the actions in `actions` is no Amazon Resource Name at all, or `None` when every
 /// one of them is written as one.
 ///

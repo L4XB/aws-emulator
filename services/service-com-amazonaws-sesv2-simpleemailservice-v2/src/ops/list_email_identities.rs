@@ -242,7 +242,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map(|(_, record)| IdentityInfo {
                 identity_type: Some(record.identity_kind.as_str().to_string()),
                 identity_name: Some(record.name.clone()),
-                sending_enabled: record.verified_for_sending,
+                // Whether this account may send from the identity: its own verification,
+                // or the verified domain identity above an address
+                // ([`crate::state::ComAmazonawsSesv2SimpleemailserviceV2State::verified_for_sending`]),
+                // so a listing and a read of one identity cannot disagree about it.
+                sending_enabled: store.verified_for_sending(record),
                 verification_status: Some(record.verification_status.as_str().to_string()),
             })
             .collect();

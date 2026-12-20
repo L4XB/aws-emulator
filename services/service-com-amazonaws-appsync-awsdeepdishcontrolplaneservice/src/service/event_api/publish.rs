@@ -254,6 +254,11 @@ pub enum PublishRefusal {
     /// which a channel whose namespace this API does not hold is as much as one presenting
     /// the wrong material.
     Unauthorized,
+    /// The API's Lambda AUTHORIZER DENIED the publish: it was judged and refused, which is a
+    /// decision about this caller rather than a pairing this plane would not take, so it
+    /// carries the sentence AppSync words an unauthorized call with
+    /// ([`super::UNAUTHORIZED_MESSAGE`]).
+    Denied,
     /// The namespace's `onPublish` handler VETOED the call: it answered an error of its own
     /// about the whole publish rather than about one event of it, so nothing of the batch was
     /// published and the publish is refused. The text is the sentence the handler stated.
@@ -264,6 +269,15 @@ pub enum PublishRefusal {
     /// protocol words a message it will not take in
     /// ([`super::realtime`]).
     BadRequest(BadPublish),
+    /// The API's Lambda authorizer could not be INVOKED, so nothing decided the publish: its
+    /// function's resource policy admits AppSync nothing, Lambda refused the invocation,
+    /// nothing served it, or it answered nothing ([`super::authorizer::Decided::Undecided`]).
+    ///
+    /// Told apart from a publish the authorizer DENIED, because the two are different answers:
+    /// a denial is a decision taken about the caller, while an authorizer AppSync cannot ask
+    /// leaves the call undecided — a fault of the API's own configuration, which is why it is
+    /// answered as a bad request and nothing of the batch is published.
+    Undecided,
 }
 
 /// A request that is no publish: what is wrong with it.
@@ -282,10 +296,14 @@ impl PublishRefusal {
     pub fn status(&self) -> u16 {
         match self {
             Self::Unauthorized => 401,
+            Self::Denied => 401,
             // A publish the application itself vetoed is FORBIDDEN: the call was authorized
             // and understood, and the namespace's handler refused it all the same.
             Self::Vetoed(_) => 403,
             Self::BadRequest(_) => 400,
+            // An authorizer AppSync could not invoke is a bad request: nothing of the call was
+            // judged, so it is neither served nor refused as unauthorized.
+            Self::Undecided => 400,
         }
     }
 
@@ -293,11 +311,13 @@ impl PublishRefusal {
     pub fn error_type(&self) -> &'static str {
         match self {
             Self::Unauthorized => super::UNAUTHORIZED_ERROR_TYPE,
+            Self::Denied => super::UNAUTHORIZED_ERROR_TYPE,
             // A publish the namespace's handler vetoed is refused under the class AppSync
             // reports an error a DEPLOYED HANDLER supplied by ([`HANDLER_VETO_ERROR_TYPE`]),
             // which is what tells it apart from a call this plane itself refused.
             Self::Vetoed(_) => HANDLER_VETO_ERROR_TYPE,
             Self::BadRequest(_) => BAD_REQUEST_ERROR_TYPE,
+            Self::Undecided => BAD_REQUEST_ERROR_TYPE,
         }
     }
 
@@ -310,6 +330,9 @@ impl PublishRefusal {
     pub fn message(&self) -> Option<String> {
         match self {
             Self::Unauthorized => None,
+            // A publish the authorizer DENIED states that sentence: the call was judged, and
+            // what it is told is what AppSync tells a caller it judged and refused.
+            Self::Denied => Some(super::UNAUTHORIZED_MESSAGE.to_string()),
             // A vetoed publish states the handler's OWN sentence: the application worded why
             // it refused the call, and that is the one thing the caller can act on.
             Self::Vetoed(sentence) => Some(sentence.clone()),
@@ -318,6 +341,10 @@ impl PublishRefusal {
                 Some(INVALID_CHANNEL_FORMAT.to_string())
             }
             Self::BadRequest(BadPublish::TooManyEvents) => Some(events_limit_message()),
+            // A publish whose authorizer could not be asked is worded with its class alone,
+            // for the reason an unauthorized one is: the answer discloses nothing of the API's
+            // own configuration to a client that cannot act on it.
+            Self::Undecided => None,
         }
     }
 }
@@ -348,7 +375,27 @@ pub async fn publish(
     if events.len() > MAX_EVENTS_PER_PUBLISH {
         return Err(PublishRefusal::BadRequest(BadPublish::TooManyEvents));
     }
-    // One pass of the store: the authorization decision, the namespace's handler code, the
+    // WHO is publishing, by the whole of this plane's decision: the providers the API set up
+    // for a publish on this namespace, and then — where it set up a Lambda authorizer for one —
+    // that authorizer's own decision about this very call, whose published context is what the
+    // namespace's handler reads as `ctx.identity` ([`super::decided_call`]).
+    let identity = match super::decided_call(
+        context,
+        super::PlaneCall::Publish,
+        &super::authorizer::Scoped {
+            namespace: Some(&namespace_name),
+            channel: Some(&path),
+        },
+        auth,
+    )
+    .await
+    {
+        super::CallDecision::Admitted { identity } => identity,
+        super::CallDecision::Unauthorized => return Err(PublishRefusal::Unauthorized),
+        super::CallDecision::Denied => return Err(PublishRefusal::Denied),
+        super::CallDecision::Undecided => return Err(PublishRefusal::Undecided),
+    };
+    // One pass of the store: the namespace's handler code, the
     // handler CONFIGURATION it publishes through — with the data source that configuration
     // names copied out of the API's own records ([`integration::Configured`]) — and an
     // identifier per event, all read together so a publish cannot be served from a namespace
@@ -356,16 +403,6 @@ pub async fn publish(
     // nothing of this service's state may be held across an await.
     let (code_handlers, handler_config, identifiers) = {
         let mut store = context.state.lock();
-        if !super::authorized(
-            &store,
-            &context.calls.engine,
-            &context.api_id,
-            super::PlaneCall::Publish,
-            Some(&namespace_name),
-            auth,
-        ) {
-            return Err(PublishRefusal::Unauthorized);
-        }
         // A channel namespace this API does not hold — or an API whose record is gone,
         // deleted while this socket was still draining — is the UNAUTHORIZED refusal too:
         // nothing authorizes a publish to a channel that is not there, and the answer
@@ -418,11 +455,13 @@ pub async fn publish(
     // by its own code alone; and one that carries neither publishes what it was given.
     let run = match (&handler_config, code_handlers.as_deref()) {
         (Some(configured), code) => {
-            let context_document = handler_context(&path, &namespace_name, &accepted);
+            let context_document =
+                handler_context(&path, &namespace_name, &accepted, identity.as_ref());
             integration::on_publish(context, configured, code, &context_document).await
         }
         (None, Some(code)) => {
-            let context_document = handler_context(&path, &namespace_name, &accepted);
+            let context_document =
+                handler_context(&path, &namespace_name, &accepted, identity.as_ref());
             handlers::evaluate(code.to_string(), handlers::ON_PUBLISH, context_document).await
         }
         (None, None) => handlers::HandlerRun::NotDeclared,
@@ -552,12 +591,22 @@ fn read_event(event: &Json) -> Option<Json> {
 /// this publish minted for it and the `payload` it carries, and `ctx.info`, which names the
 /// channel the publish addressed, its segments, the channel namespace it belongs to and the
 /// operation being handled.
-fn handler_context(path: &str, namespace: &str, accepted: &[(usize, String, Json)]) -> Json {
+///
+/// `identity` is what the API's Lambda authorizer published about this caller, where one
+/// decided the call ([`super::authorizer`]): it is carried as `ctx.identity`, which is where a
+/// handler reads what the authorizer published. A call no authorizer decided carries no
+/// identity at all.
+fn handler_context(
+    path: &str,
+    namespace: &str,
+    accepted: &[(usize, String, Json)],
+    identity: Option<&Json>,
+) -> Json {
     let events: Vec<Json> = accepted
         .iter()
         .map(|(_, identifier, payload)| json!({"id": identifier, "payload": payload}))
         .collect();
-    json!({
+    let mut document = json!({
         "events": events,
         "info": {
             "channel": {
@@ -568,7 +617,11 @@ fn handler_context(path: &str, namespace: &str, accepted: &[(usize, String, Json
             "operation": "PUBLISH",
         },
         "stash": {},
-    })
+    });
+    if let (Some(identity), Some(object)) = (identity, document.as_object_mut()) {
+        object.insert("identity".to_string(), identity.clone());
+    }
+    document
 }
 
 /// One event the namespace's handler refused: which event it was, and the sentence the

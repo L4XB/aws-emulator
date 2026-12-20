@@ -19,18 +19,31 @@
 //!    ([`crate::state::job_not_found_message`]) — a job that was never queued, one whose
 //!    action has finished, and one whose pipeline is gone are the same fact to a caller.
 //!
-//! The one thing this call writes is the drop of a job whose action is no longer waiting
-//! for a worker (abandoned by a stop, or finished), and the release of the artifact-store
-//! credentials the clock has ended: both were already owed when the clock passed them, so
-//! materialising them here is the sanctioned "a read may write only to materialise a
-//! change the clock already made due" case, and both are the sweeps `PollForJobs`
-//! performs — the two cannot disagree about which jobs exist or which credentials are
-//! still live.
+//! Two of the things this call writes were owed by the CLOCK: the drop of a job whose
+//! action is no longer waiting for a worker (abandoned by a stop, or finished), and the
+//! release of the artifact-store credentials whose life has ended — both were already owed
+//! when the clock passed them, so materialising them here is the sanctioned "a read may
+//! write only to materialise a change the clock already made due" case, and both are the
+//! sweeps `PollForJobs` performs, so the two cannot disagree about which jobs exist or
+//! which credentials are still live. The third is what the operation itself states it
+//! does: vending this job's worker the artifact-store credentials ("when this API is
+//! called, CodePipeline returns temporary credentials for the S3 bucket used to store
+//! artifacts for the pipeline"), which is the call minting a credential because its own
+//! contract says it does.
 //!
-//! `JobData$artifactCredentials` is the artifact-store credentials the job's DISPATCH
-//! vended (`state::jobs::mint_artifact_credentials`), reported as they were vended: this
-//! call mints none of its own, so a job no poll has handed out yet reports none, and the
-//! ones the clock has ended are released by the sweep above rather than reported.
+//! `JobData$artifactCredentials` is the artifact-store credentials the job's worker reads
+//! and writes its artifacts with, and SERVING the job is what vends them: "when this API
+//! is called, CodePipeline returns temporary credentials for the S3 bucket used to store
+//! artifacts for the pipeline, if the action requires access to that S3 bucket for input
+//! or output artifacts". So a job that touches an artifact and carries no session yet is
+//! vended one here (`state::vend_artifact_credentials`, the one path a poll takes too, so
+//! the two cannot hand one worker different sessions) — which is what serves the worker of
+//! a job this service dispatched to a handler of its own, a job no poll ever reported —
+//! and one that already carries a session is reported with the session it carries, rather
+//! than with a fresh one per read. A job whose action touches no artifact needs none and
+//! is vended none, and the sessions the clock has ended are released by the sweep above,
+//! so the next read of such a job vends it a working session again ("a long-running job
+//! can call GetJobDetails again to obtain new credentials").
 //!
 //! ## Shape of an operation
 //!
@@ -178,17 +191,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let _ = ctx.credential_store().delete(&access_key_id);
         }
 
-        let mut state = state.lock();
         // A job whose action is no longer waiting for a worker is not a job any more
         // (the same sweep `PollForJobs` performs), so it is not reported either.
-        state.retire_finished_jobs();
-        let job = state.job(&input.job_id).ok_or_else(|| {
+        state.lock().retire_finished_jobs();
+        let missing = || {
             GetJobDetailsError::from(GetJobDetailsErrorModeled::JobNotFoundException(
                 JobNotFoundException {
                     message: Some(crate::state::job_not_found_message(&input.job_id)),
                 },
             ))
-        })?;
+        };
+        // The execution whose artifact store this job's worker is to read and write, for
+        // a job that touches an artifact at all — the one this call vends the session of.
+        let serving = {
+            let store = state.lock();
+            let job = store.job(&input.job_id).ok_or_else(missing)?;
+            job.needs_artifact_credentials()
+                .then(|| job.pipeline_execution_id.clone())
+        };
+        // The artifact-store session this job's worker is served with (see the module
+        // docs). The state guard is not held while the credential store mints it.
+        if let Some(execution_id) = serving {
+            crate::state::vend_artifact_credentials(
+                &state,
+                ctx,
+                &execution_id,
+                ::std::time::SystemTime::now(),
+            );
+        }
+        let state = state.lock();
+        let job = state.job(&input.job_id).ok_or_else(missing)?;
         Ok(GetJobDetailsOutput {
             job_details: Some(job.to_details()),
         })

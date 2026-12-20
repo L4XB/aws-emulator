@@ -86,13 +86,14 @@ fn policy_document(types: &[&str]) -> String {
     .to_string()
 }
 
-/// The `Attributes` of one policy: an expiration names the instant it comes due, and a
-/// notification names how long before it fires.
+/// The `Attributes` of one policy: an expiration names the instant it comes due, a
+/// notification about one names how long BEFORE it fires, and a no-change notification names
+/// how long AFTER the last change it does.
 fn attributes(policy_type: &str) -> Value {
-    if policy_type == EXPIRATION {
-        json!({ "Timestamp": "2035-01-01T00:00:00.000Z" })
-    } else {
-        json!({ "Before": "7", "Unit": "Days" })
+    match policy_type {
+        EXPIRATION => json!({ "Timestamp": "2035-01-01T00:00:00.000Z" }),
+        NO_CHANGE_NOTIFICATION => json!({ "After": "7", "Unit": "Days" }),
+        _ => json!({ "Before": "7", "Unit": "Days" }),
     }
 }
 

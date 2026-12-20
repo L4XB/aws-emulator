@@ -44,7 +44,7 @@ use smithy_server_runtime::MultiServiceRouter;
 use super::ec2_query::{call, element, elements};
 
 /// The Region every call here is signed for.
-const REGION: &str = "us-east-1";
+pub const REGION: &str = "us-east-1";
 
 /// A Region of the same partition that is NOT the one these calls are signed for: a copy
 /// names the Region its source lives in, so one row reads that Region back off the event.
@@ -82,27 +82,27 @@ const MISSING_SOURCE_CAUSE: &str = "Source snapshot is not found";
 /// How long a poll keeps asking for an event, or for a snapshot to settle, before giving up.
 /// Generous: the publication is made once the outcome falls due, so this is many times the
 /// work a row does and still lets a broken case fail rather than hang.
-const DELIVERY_BUDGET: Duration = Duration::from_secs(60);
+pub const DELIVERY_BUDGET: Duration = Duration::from_secs(60);
 
 /// How long a poll waits between asks.
-const POLL_INTERVAL: Duration = Duration::from_millis(25);
+pub const POLL_INTERVAL: Duration = Duration::from_millis(25);
 
 /// How many `ReceiveMessage` rounds one drain makes: a receive answers at most ten messages,
 /// and this is well above the events the whole table publishes.
 const MAX_RECEIVE_ROUNDS: usize = 8;
 
 /// One request's form parameters, as the ec2Query harness takes them.
-type Params = Vec<(String, String)>;
+pub type Params = Vec<(String, String)>;
 
 /// A `(key, value)` request parameter.
-fn p(key: &str, value: impl Into<String>) -> (String, String) {
+pub fn p(key: &str, value: impl Into<String>) -> (String, String) {
     (key.to_string(), value.into())
 }
 
 /// Amazon EC2, EventBridge and Amazon SQS over ONE shared engine, exactly as the assembled
 /// router mounts them: the bus a snapshot's outcome is published onto and the queue a rule
 /// delivers that event to are each that service's own resource.
-fn emulator() -> MultiServiceRouter {
+pub fn emulator() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
@@ -153,7 +153,12 @@ async fn json_call(
 }
 
 /// One EventBridge call, which must be served.
-async fn events_ok(router: &MultiServiceRouter, case: &str, operation: &str, body: Value) -> Value {
+pub async fn events_ok(
+    router: &MultiServiceRouter,
+    case: &str,
+    operation: &str,
+    body: Value,
+) -> Value {
     let (status, payload) = json_call(router, "events", "AWSEvents", "1.1", operation, body).await;
     assert_eq!(
         status, 200,
@@ -173,7 +178,12 @@ async fn sqs_ok(router: &MultiServiceRouter, case: &str, operation: &str, body: 
 }
 
 /// One EC2 call over the wire this service speaks, which must be served.
-async fn ec2_ok(router: &MultiServiceRouter, case: &str, action: &str, params: &Params) -> String {
+pub async fn ec2_ok(
+    router: &MultiServiceRouter,
+    case: &str,
+    action: &str,
+    params: &Params,
+) -> String {
     let (status, body) = call(router, REGION, action, params).await;
     assert_eq!(
         status, 200,
@@ -185,7 +195,7 @@ async fn ec2_ok(router: &MultiServiceRouter, case: &str, action: &str, params: &
 /// A queue, created through Amazon SQS itself and carrying the grant a rule's target needs —
 /// EventBridge makes the target's `sqs:SendMessage` as its own service principal and relies
 /// on the queue's resource-based policy — answering its url and the ARN a rule names it by.
-async fn queue(router: &MultiServiceRouter, case: &str, name: &str) -> (String, String) {
+pub async fn queue(router: &MultiServiceRouter, case: &str, name: &str) -> (String, String) {
     let created = sqs_ok(router, case, "CreateQueue", json!({ "QueueName": name })).await;
     let url = created["QueueUrl"]
         .as_str()
@@ -255,7 +265,7 @@ async fn watched_queue(router: &MultiServiceRouter, case: &str, name: &str) -> S
 
 /// Every event waiting on `url` right now, taken off the queue so a later drain reports only
 /// what arrived after this one.
-async fn drain(router: &MultiServiceRouter, case: &str, url: &str) -> Vec<Value> {
+pub async fn drain(router: &MultiServiceRouter, case: &str, url: &str) -> Vec<Value> {
     let mut events = Vec::new();
     for _ in 0..MAX_RECEIVE_ROUNDS {
         let received = sqs_ok(
@@ -289,7 +299,7 @@ async fn drain(router: &MultiServiceRouter, case: &str, url: &str) -> Vec<Value>
 }
 
 /// Whether `event` names `snapshot_arn` among its `resources`.
-fn names_snapshot(event: &Value, snapshot_arn: &str) -> bool {
+pub fn names_snapshot(event: &Value, snapshot_arn: &str) -> bool {
     event["resources"].as_array().is_some_and(|resources| {
         resources
             .iter()
@@ -332,7 +342,7 @@ async fn delivered_for(
 
 /// The `status` `DescribeSnapshots` reports for `snapshot_id` once it has settled out of
 /// `pending`, polled until the deadline passes.
-async fn settled_state(router: &MultiServiceRouter, case: &str, snapshot_id: &str) -> String {
+pub async fn settled_state(router: &MultiServiceRouter, case: &str, snapshot_id: &str) -> String {
     let deadline = Instant::now() + DELIVERY_BUDGET;
     loop {
         let body = ec2_ok(
@@ -356,7 +366,11 @@ async fn settled_state(router: &MultiServiceRouter, case: &str, snapshot_id: &st
 
 /// One volume of `size` GiB in [`ZONE`], answering its id and the ARN a SNAPSHOT EVENT names
 /// it by — the ARN a snapshot of it reports as its source.
-async fn create_volume(router: &MultiServiceRouter, case: &str, size: i32) -> (String, String) {
+pub async fn create_volume(
+    router: &MultiServiceRouter,
+    case: &str,
+    size: i32,
+) -> (String, String) {
     let body = ec2_ok(
         router,
         case,
@@ -378,7 +392,7 @@ async fn create_volume(router: &MultiServiceRouter, case: &str, size: i32) -> (S
 /// these events carry the Region in the field an ARN carries the ACCOUNT in and leave the
 /// Region field empty — `arn:aws:ec2::<region>:snapshot/<id>` — which is not the form the API
 /// reports the same snapshot by.
-fn snapshot_arn(region: &str, snapshot_id: &str) -> String {
+pub fn snapshot_arn(region: &str, snapshot_id: &str) -> String {
     format!("arn:aws:ec2::{region}:snapshot/{snapshot_id}")
 }
 

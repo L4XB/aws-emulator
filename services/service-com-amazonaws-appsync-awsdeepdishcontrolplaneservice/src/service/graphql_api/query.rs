@@ -1080,6 +1080,10 @@ fn inspected_request(parts: &::http::request::Parts, body: &[u8]) -> waf_edge::I
         parts.uri.query().unwrap_or_default(),
         headers,
         body.to_vec(),
+        // The connection this endpoint accepted the request on. Its listener is a
+        // core-owned one on the loopback interface, so the request came from this machine
+        // rather than from any address a client claims in a forwarded-for header.
+        waf_edge::IN_PROCESS_CLIENT_IP,
     )
 }
 

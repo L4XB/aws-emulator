@@ -1,0 +1,95 @@
+{
+  "smithy": "2.0",
+  "shapes": {
+    "com.amazonaws.ram#ListPermissionsRequest": {
+      "type": "structure",
+      "members": {
+        "resourceType": {
+          "target": "com.amazonaws.ram#String"
+        },
+        "resourceOwner": {
+          "target": "com.amazonaws.ram#ResourceOwner"
+        },
+        "nextToken": {
+          "target": "com.amazonaws.ram#String"
+        },
+        "maxResults": {
+          "target": "com.amazonaws.ram#MaxResults"
+        },
+        "permissionType": {
+          "target": "com.amazonaws.ram#String"
+        },
+        "permissionStatus": {
+          "target": "com.amazonaws.ram#PermissionStatus"
+        }
+      },
+      "traits": {
+        "smithy.api#input": {}
+      }
+    },
+    "com.amazonaws.ram#PermissionStatus": {
+      "type": "enum",
+      "members": {
+        "ATTACHABLE": {
+          "target": "smithy.api#Unit",
+          "traits": {
+            "smithy.api#enumValue": "ATTACHABLE"
+          }
+        },
+        "DELETED": {
+          "target": "smithy.api#Unit",
+          "traits": {
+            "smithy.api#enumValue": "DELETED"
+          }
+        },
+        "DELETING": {
+          "target": "smithy.api#Unit",
+          "traits": {
+            "smithy.api#enumValue": "DELETING"
+          }
+        },
+        "DEPRECATED": {
+          "target": "smithy.api#Unit",
+          "traits": {
+            "smithy.api#enumValue": "DEPRECATED"
+          }
+        },
+        "UNATTACHABLE": {
+          "target": "smithy.api#Unit",
+          "traits": {
+            "smithy.api#enumValue": "UNATTACHABLE"
+          }
+        }
+      }
+    },
+    "com.amazonaws.ram#ResourceOwner": {
+      "type": "enum",
+      "members": {
+        "OTHER_ACCOUNTS": {
+          "target": "smithy.api#Unit",
+          "traits": {
+            "smithy.api#enumValue": "OTHER-ACCOUNTS"
+          }
+        },
+        "SELF": {
+          "target": "smithy.api#Unit",
+          "traits": {
+            "smithy.api#enumValue": "SELF"
+          }
+        }
+      }
+    },
+    "com.amazonaws.ram#MaxResults": {
+      "type": "integer",
+      "traits": {
+        "smithy.api#range": {
+          "min": 1,
+          "max": 500
+        }
+      }
+    },
+    "com.amazonaws.ram#String": {
+      "type": "string"
+    }
+  }
+}

@@ -305,11 +305,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> DeletePackageVers
         // different format or namespace addresses a DIFFERENT package, and that one is
         // not found — in the sentence the VERSION-addressing operations state for a package
         // absent from the addressed repository.
-        //
-        // The repository's own id is read out before the package is taken mutably out of
-        // the same record: it is what a per-version `NOT_FOUND` names the repository the
-        // version was looked for in.
-        let repository_id = repository.id();
         let key =
             crate::state::package_key(&input.format, input.namespace.as_deref(), &input.package);
         let Some(package) = repository.packages.get_mut(&key) else {
@@ -348,12 +343,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> DeletePackageVers
             }
             decided.push((
                 version.clone(),
-                decide(
-                    &input,
-                    &repository_id,
-                    package.versions.get(version),
-                    version,
-                ),
+                decide(&input, package.versions.get(version), version),
             ));
         }
 
@@ -370,11 +360,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> DeletePackageVers
             if stopped {
                 failed.insert(
                     version.clone(),
-                    crate::state::package_version_batch::skipped(
-                        &input.package,
-                        &version,
-                        crate::state::package_version_batch::WORK_DELETED,
-                    ),
+                    crate::state::package_version_batch::skipped(&version),
                 );
                 continue;
             }
@@ -434,9 +420,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> DeletePackageVers
     }
 }
 
-/// `PackageVersionErrorCode$NOT_FOUND`: the package holds no version of that name.
-const PACKAGE_VERSION_ERROR_NOT_FOUND: &str = "NOT_FOUND";
-
 /// `PackageVersionErrorCode$MISMATCHED_STATUS`: the version is not in the status the
 /// caller's `expectedStatus` pinned.
 const PACKAGE_VERSION_ERROR_MISMATCHED_STATUS: &str = "MISMATCHED_STATUS";
@@ -446,25 +429,14 @@ const PACKAGE_VERSION_ERROR_MISMATCHED_STATUS: &str = "MISMATCHED_STATUS";
 /// per-version failure it owes instead.
 ///
 /// `stored` is the record the addressed package holds for that version, `None` when it holds
-/// none; `repository_id` is the id of the repository it was looked for in, which the
-/// `NOT_FOUND` outcome names.
+/// none.
 fn decide(
     input: &DeletePackageVersionsInput,
-    repository_id: &str,
     stored: Option<&crate::state::PackageVersion>,
     version: &str,
 ) -> Result<(), PackageVersionError> {
     let Some(stored) = stored else {
-        return Err(version_error(
-            PACKAGE_VERSION_ERROR_NOT_FOUND,
-            crate::state::package_version_not_found_message(
-                repository_id,
-                &input.format,
-                input.namespace.as_deref(),
-                &input.package,
-                version,
-            ),
-        ));
+        return Err(crate::state::package_version_batch::not_found(version));
     };
 
     // `expectedStatus` is the caller's precondition on the version they are deleting: a

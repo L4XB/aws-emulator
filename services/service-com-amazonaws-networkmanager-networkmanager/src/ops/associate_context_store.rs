@@ -250,7 +250,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A transit gateway "can't be associated with more than one context store" (same
         // doc), so one another store already observes is the conflict this operation models —
         // "Updating or deleting the resource can cause an inconsistent state" — naming that
-        // store's own association rather than silently observing the gateway twice.
+        // store's own association rather than silently observing the gateway twice. The check
+        // is DEFENCE IN DEPTH as this service's resource tree now stands: a global network
+        // holds a single context store and a transit gateway is registered with a single
+        // global network, so the store that observes a gateway is the only store a request
+        // can address it through. It is kept because it is the modelled answer for the state
+        // it describes, whatever later widens the tree.
         if let Some(observer) =
             store.context_store_observing(&transit_gateway_arn, &input.context_store_id)
         {

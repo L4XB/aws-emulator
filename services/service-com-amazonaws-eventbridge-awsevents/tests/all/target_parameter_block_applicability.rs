@@ -326,7 +326,7 @@ async fn a_parameter_block_the_target_s_resource_has_no_use_for_is_refused() {
             block: json!({
                 "RunCommandTargets": [{ "Key": "InstanceIds", "Values": ["i-0123456789abcdef0"] }],
             }),
-            role: false,
+            role: true,
             preceding: 0,
             refusal: None,
         },
@@ -344,7 +344,7 @@ async fn a_parameter_block_the_target_s_resource_has_no_use_for_is_refused() {
             arn: job_queue,
             member: "BatchParameters",
             block: json!({ "JobDefinition": "orders", "JobName": "nightly" }),
-            role: false,
+            role: true,
             preceding: 0,
             refusal: None,
         },
@@ -353,7 +353,7 @@ async fn a_parameter_block_the_target_s_resource_has_no_use_for_is_refused() {
             arn: warehouse,
             member: "RedshiftDataParameters",
             block: json!({ "Database": "reports" }),
-            role: false,
+            role: true,
             preceding: 0,
             refusal: None,
         },
@@ -362,7 +362,7 @@ async fn a_parameter_block_the_target_s_resource_has_no_use_for_is_refused() {
             arn: pipeline,
             member: "SageMakerPipelineParameters",
             block: json!({ "PipelineParameterList": [{ "Name": "day", "Value": "monday" }] }),
-            role: false,
+            role: true,
             preceding: 0,
             refusal: None,
         },
@@ -664,6 +664,10 @@ async fn a_run_command_target_key_is_held_to_the_expression_the_service_publishe
         let target = json!({
             "Id": "command-target",
             "Arn": document,
+            // The role EventBridge sends the command AS: a Run Command document is
+            // reached by an `ssm:SendCommand` the account hands it a role for, so
+            // each row here differs from an accepted one in its criteria key alone.
+            "RoleArn": format!("arn:aws:iam::{}:role/events-invoke", account()),
             "RunCommandParameters": {
                 "RunCommandTargets": [{ "Key": key, "Values": ["i-0123456789abcdef0"] }],
             },

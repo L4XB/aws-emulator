@@ -727,6 +727,19 @@ fn refusals() -> Vec<Refusal> {
             code: "ValidationException",
             message: "Each portion must be an amount in the currency of the credit.".to_string(),
         },
+        Refusal {
+            // The widest amounts `DecimalAmountString` admits (`^[0-9]{1,25}(\.[0-9]{1,6})?$`,
+            // from `smithy_query(query="shape",shape="DecimalAmountString")`), as many of them
+            // as `SplitPortions` admits members: the portions are still added up exactly and
+            // still earn the documented sentence, rather than any other answer.
+            case: "portions at the widest amount the modelled scale admits",
+            stored: vec![credit_of("9", ACCOUNT_ID, "USD", "1000.00")],
+            requested_id: "9",
+            portions: vec![portion(&"9".repeat(25)); 99],
+            status: 400,
+            code: "ValidationException",
+            message: "The portions must add up to exactly the available balance.".to_string(),
+        },
     ]
 }
 

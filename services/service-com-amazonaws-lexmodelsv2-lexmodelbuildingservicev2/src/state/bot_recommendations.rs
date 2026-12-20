@@ -529,7 +529,7 @@ impl ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
     /// which matters because this runs under the state guard.
     pub fn mint_recommended_ids(&mut self, count: usize) -> Vec<String> {
         let mut taken: ::std::collections::HashSet<String> =
-            self.intents.keys().map(|(_, id)| id.clone()).collect();
+            self.intents.keys().map(|(.., id)| id.clone()).collect();
         taken.extend(self.slot_types.keys().map(|(_, id)| id.clone()));
         for recommendation in self.bot_recommendations.values() {
             taken.extend(
@@ -546,6 +546,9 @@ impl ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
             );
         }
         let mut minted: Vec<String> = Vec::new();
+        // The id the service reserves for the fallback intent of a locale names that one
+        // intent, so it is not one a recommendation's intent may be handed.
+        taken.insert(FALLBACK_INTENT_ID.to_string());
         while minted.len() < count {
             self.id_seq += 1;
             let candidate = render_id(self.id_seq);

@@ -1617,3 +1617,203 @@ async fn a_long_receiver_is_quoted_under_the_shared_ceiling() {
     );
 }
 
+/// Every value of the model's `AssetType` enum a source data set under test is created
+/// with. Source: `smithy_query(query="shape", shape="AssetType")`, mirrored by
+/// `dataexchange::ops::types::ASSET_TYPE_VALUES` — the rule is about the entitlement, so
+/// the rows span the catalog rather than naming the one type the recorded case used.
+const SOURCE_ASSET_TYPES: &[&str] = &[
+    "API_GATEWAY_API",
+    "LAKE_FORMATION_DATA_PERMISSION",
+    "REDSHIFT_DATA_SHARE",
+    "S3_DATA_ACCESS",
+    "S3_SNAPSHOT",
+];
+
+/// Read one data set back through `GetDataSet`, the single-data-set reader.
+async fn get_data_set(router: &MultiServiceRouter, data_set_id: &str) -> Answer {
+    call(router, "GET", &format!("/v1/data-sets/{data_set_id}"), None).await
+}
+
+/// The `ListDataGrants` entry for one grant, by its `Id`.
+async fn listed_grant(router: &MultiServiceRouter, grant_id: &str) -> Value {
+    let answer = call(router, "GET", "/v1/data-grants", None).await;
+    assert_eq!(
+        answer.status, 200,
+        "case ListDataGrants: expected 200, got {} body {:?}",
+        answer.status, answer.body
+    );
+    answer
+        .member("DataGrantSummaries")
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .find(|entry| entry["Id"].as_str() == Some(grant_id))
+        .unwrap_or_else(|| panic!("case {grant_id}: ListDataGrants does not report this grant"))
+}
+
+/// RULE: creating a data grant provisions the receiver's OWN data set over the source
+/// one, so the grant's `DataSetId` is a newly minted id of an `ENTITLED` data set whose
+/// `SourceId` names the owned data set the grant was created from — never that source id
+/// itself — and `GetDataGrant` and `ListDataGrants` both report it.
+#[tokio::test]
+async fn creating_a_grant_provisions_the_receivers_entitled_data_set() {
+    let router = emulator();
+    let mut entitled_ids: Vec<String> = Vec::new();
+
+    // The rows differ along what the rule generalises over: the `AssetType` of the data
+    // set being shared (the whole modelled catalog), the distribution scope, and how
+    // many grants have already been made over the same source — the second grant over
+    // one data set entitles its receiver to a data set of its own, not to the first
+    // receiver's.
+    let mut rows: Vec<(String, &str, &str)> = SOURCE_ASSET_TYPES
+        .iter()
+        .enumerate()
+        .map(|(index, asset_type)| {
+            (
+                format!("a {asset_type} data set"),
+                *asset_type,
+                GRANT_DISTRIBUTION_SCOPES[index % GRANT_DISTRIBUTION_SCOPES.len()],
+            )
+        })
+        .collect();
+    rows.push((
+        "a second grant over the same kind of source".to_string(),
+        "S3_SNAPSHOT",
+        "NONE",
+    ));
+
+    for (case, asset_type, scope) in rows {
+        let source = create_data_set(&router, &case, "shared with a receiver", asset_type, None)
+            .await;
+        assert_eq!(
+            source.status, 201,
+            "case {case}: expected 201 from CreateDataSet, got {} body {:?}",
+            source.status, source.body
+        );
+        let source_id = source.string("Id");
+
+        let created = create_data_grant(
+            &router,
+            json!({
+                "Name": case,
+                "GrantDistributionScope": scope,
+                "ReceiverPrincipal": ACCOUNT,
+                "SourceDataSetId": source_id,
+                "EndsAt": midnight_in_days(14),
+            }),
+        )
+        .await;
+        assert_eq!(
+            created.status, 201,
+            "case {case}: expected 201 from CreateDataGrant, got {} body {:?}",
+            created.status, created.body
+        );
+        let grant_id = created.string("Id");
+        let entitled_id = created.string("DataSetId");
+        assert_eq!(
+            created.string("SourceDataSetId"),
+            source_id,
+            "case {case}: expected SourceDataSetId to be the data set the grant was \
+             created over, got {:?}",
+            created.member("SourceDataSetId")
+        );
+        assert_ne!(
+            entitled_id, source_id,
+            "case {case}: expected the grant's DataSetId to be a data set of its own, got \
+             the source data set id {entitled_id:?}"
+        );
+        assert!(
+            is_modelled_id(&entitled_id),
+            "case {case}: expected DataSetId to be a modelled Id, got {entitled_id:?}"
+        );
+        assert!(
+            !entitled_ids.contains(&entitled_id),
+            "case {case}: expected a data set of this grant's own, got one already \
+             entitled by another grant: {entitled_id:?}"
+        );
+        entitled_ids.push(entitled_id.clone());
+
+        // The id resolves: the entitled data set is a data set this emulator holds, and
+        // it reports the entitlement it was minted by.
+        let entitled = get_data_set(&router, &entitled_id).await;
+        assert_eq!(
+            entitled.status, 200,
+            "case {case}: expected 200 from GetDataSet({entitled_id}), got {} body {:?}",
+            entitled.status, entitled.body
+        );
+        assert_eq!(
+            entitled.string("Origin"),
+            "ENTITLED",
+            "case {case}: expected the receiver's data set to be ENTITLED, got {:?}",
+            entitled.member("Origin")
+        );
+        assert_eq!(
+            entitled.string("SourceId"),
+            source_id,
+            "case {case}: expected SourceId to name the owned data set it is a view of, \
+             got {:?}",
+            entitled.member("SourceId")
+        );
+        assert_eq!(
+            entitled.string("AssetType"),
+            asset_type,
+            "case {case}: expected the entitled data set to publish the source's \
+             AssetType, got {:?}",
+            entitled.member("AssetType")
+        );
+        assert_eq!(
+            entitled.member("OriginDetails")["DataGrantId"].as_str(),
+            Some(grant_id.as_str()),
+            "case {case}: expected OriginDetails to name the grant that entitled it, got \
+             {:?}",
+            entitled.member("OriginDetails")
+        );
+
+        // The source stays the sender's OWNED data set: nothing about it changed.
+        let owned = get_data_set(&router, &source_id).await;
+        assert_eq!(
+            owned.string("Origin"),
+            "OWNED",
+            "case {case}: expected the source data set to stay OWNED, got {:?}",
+            owned.member("Origin")
+        );
+        assert_eq!(
+            owned.member("SourceId"),
+            &Value::Null,
+            "case {case}: expected the source data set to carry no SourceId, got {:?}",
+            owned.member("SourceId")
+        );
+
+        // Every reader of the grant agrees on both members.
+        let fetched = get_data_grant(&router, &grant_id).await;
+        let listed = listed_grant(&router, &grant_id).await;
+        for (reader, data_set, source_data_set) in [
+            (
+                "GetDataGrant",
+                fetched.string("DataSetId"),
+                fetched.string("SourceDataSetId"),
+            ),
+            (
+                "ListDataGrants",
+                listed["DataSetId"].as_str().unwrap_or_default().to_string(),
+                listed["SourceDataSetId"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string(),
+            ),
+        ] {
+            assert_eq!(
+                data_set, entitled_id,
+                "case {case}: expected {reader} to report the entitled data set, got \
+                 {data_set:?}"
+            );
+            assert_eq!(
+                source_data_set, source_id,
+                "case {case}: expected {reader} to report the source data set, got \
+                 {source_data_set:?}"
+            );
+        }
+    }
+}
+

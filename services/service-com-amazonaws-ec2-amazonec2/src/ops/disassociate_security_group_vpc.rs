@@ -200,15 +200,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the associated VPC are still associated with the security group"
         // (`DisassociateSecurityGroupVpc`): an interface in that VPC using the group still
         // depends on the association, so taking it down is refused with the association's own
-        // in-use code and the sentence that documented condition states. An association that
-        // is already down depends on nothing and takes nothing down, so the dependency is
-        // asked only of one that still joins its pair.
+        // in-use code and the sentence EC2 words for it, which names the very pair the request
+        // asked about. An association that is already down depends on nothing and takes
+        // nothing down, so the dependency is asked only of one that still joins its pair.
         if store.holds_security_group_vpc_association(&input.group_id, &input.vpc_id, now)
             && !store
                 .network_interfaces_in_vpc_with_security_group(&input.vpc_id, &input.group_id)
                 .is_empty()
         {
-            return Err(state::security_group_vpc_association_in_use());
+            return Err(state::security_group_vpc_association_in_use(
+                &input.group_id,
+                &input.vpc_id,
+            ));
         }
 
         // DryRun sits AFTER every id has been resolved and every refusal asked, and BEFORE

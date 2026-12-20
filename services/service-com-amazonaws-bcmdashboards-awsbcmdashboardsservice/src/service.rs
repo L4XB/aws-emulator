@@ -51,17 +51,16 @@
 //!   status, codes, the envelope, the member paths and every other requirement stay with the
 //!   framework. That choice lives in [`validation`].
 //!
-//! The media type this service's responses announce is NOT one value. Its own front door
-//! answers under `application/x-amz-json-1.1` — a success, and an error a handler raises
-//! about stored state — while a refusal that reports the REQUEST itself as invalid is the
-//! request validator's and keeps the `application/x-amz-json-1.0` the model's protocol trait
-//! implies, as do the resource-tagging operations throughout and every response rendered in
-//! front of the service entirely (an unroutable request, a transport-level failure, the
-//! authentication refusal). The pair, and which operations the front door fronts, are named
-//! once in [`response_media_type`] and the mechanism lives in
-//! [`service_common::response_media_type`]; the one seam below takes it.
-//! `tests/all/response_media_type.rs` pins both announcers across the layers that answer and
-//! `tests/all/shared_media_type_rule.rs` across the media type the REQUEST announced.
+//! The media type this service's responses announce is ONE value: the
+//! `application/x-amz-json-1.0` its `aws.protocols#awsJson1_0` model implies, which the
+//! framework's own renderers stamp. The recorded wire of this service shows it on what its
+//! handlers answer — a dashboard read and a dashboard listing alike — as on what the layers
+//! in front of them answer: the request validator's refusal, an unroutable request, a
+//! transport-level failure and the authentication refusal. So no seam re-announces anything;
+//! the value is named once in [`response_media_type`], and
+//! `tests/all/response_media_type.rs` pins it across the layers that answer
+//! while `tests/all/shared_media_type_rule.rs` pins it across the media type the REQUEST
+//! announced.
 //!
 //! One step that is NOT a seam lives here too: [`authorization`], the IAM decision every
 //! operation whose model declares `AccessDeniedException` takes before it reads or writes
@@ -72,13 +71,7 @@ pub mod authorization;
 pub mod response_media_type;
 pub mod validation;
 
-use response_media_type::{fronted_by_the_front_door, RESPONSE_MEDIA_TYPE};
-use service_common::response_media_type::{
-    not_an_input_validation_refusal, ResponseMediaTypeOperation,
-};
-use smithy_server_runtime::{
-    http, ErasedOperation, ErasedServiceDefinition, Refusal, Refused, Service,
-};
+use smithy_server_runtime::{http, ErasedServiceDefinition, Refusal, Refused, Service};
 use std::sync::Arc;
 
 /// The `com-amazonaws-bcmdashboards-awsbcmdashboardsservice` emulated service: the generated [`ServiceDefinition`] plus
@@ -88,13 +81,6 @@ use std::sync::Arc;
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
-    /// The wrapper every routable request is served through: the model's own codec keeps
-    /// stamping the protocol-implied media type, and the responses this service's own front
-    /// door produced are announced across the pair [`response_media_type`] states — which is
-    /// every response of the walk but the request validator's own refusal
-    /// ([`not_an_input_validation_refusal`]). Held in a field, built once, because
-    /// [`Service::override_operation`] hands back a borrow of it.
-    media_type: ResponseMediaTypeOperation,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -104,10 +90,6 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     pub fn new(engine: Arc<Eng>) -> Self {
         Self {
             entry: crate::ServiceDefinition::new(engine),
-            media_type: ResponseMediaTypeOperation::announcing(
-                RESPONSE_MEDIA_TYPE,
-                not_an_input_validation_refusal,
-            ),
         }
     }
 }
@@ -148,29 +130,5 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // the envelope, the member paths and every other requirement stay the framework's,
         // and the sentences stay in `service-common`.
         validation::refused(refusal)
-    }
-
-    fn override_operation(
-        &self,
-        req: &::aws_smithy_runtime_api::http::Request,
-    ) -> Option<&dyn ErasedOperation> {
-        // Every request the generated routing table can serve for an operation this
-        // service's own FRONT DOOR fronts is served through a wrapper that delegates to that
-        // same table entry and then announces what it answered the way that door announces
-        // it: the responses the door produced are re-announced and the request validator's
-        // own refusal is handed back exactly as the framework rendered it (see
-        // [`response_media_type`]). A request for the resource-tagging family is declined
-        // here, so it answers under the protocol-implied media type throughout, as is the
-        // routing of a key naming no modelled operation — the framework then answers it as
-        // the unroutable request it is, under the value its own renderer stamps.
-        if !service_common::response_media_type::routes(&self.entry, req) {
-            return None;
-        }
-        self.entry
-            .protocol()
-            .routing_key(req)
-            .ok()
-            .filter(|key| fronted_by_the_front_door(key))
-            .map(|_| &self.media_type as &dyn ErasedOperation)
     }
 }

@@ -266,6 +266,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let served = statement.map_err(SlotFailure::from).and_then(|statement| {
                 run_slot(
                     &*self.engine,
+                    ctx,
                     &mut store,
                     &caller,
                     &region,
@@ -531,6 +532,7 @@ impl Totals {
 #[allow(clippy::too_many_arguments)]
 fn run_slot<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
     engine: &Eng,
+    ctx: &smithy_server_runtime::OperationContext<'_>,
     store: &mut Store,
     caller: &crate::state::authorization::Caller,
     region: &str,
@@ -573,6 +575,13 @@ fn run_slot<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
         // the KMS fault and writes NOTHING
         // ([`crate::state::check_table_key_accessible`]).
         crate::state::check_table_key_accessible(engine, table).map_err(at_table(&name))?;
+        // Opening the table key of a CUSTOMER managed key is a `kms:Decrypt` this statement
+        // performs on that key as the caller, so a caller no authority on the key reaches
+        // that operation for has this slot report the KMS denial and write NOTHING
+        // ([`crate::state::table_key_use_denial`]).
+        if let Some(denial) = crate::state::table_key_use_denial(engine, ctx, table) {
+            return Err(SlotFailure::new(ACCESS_DENIED_CODE, denial).at(&name));
+        }
         // A source keyed by several `HASH` or several `RANGE` attributes is addressed by
         // no equality a statement's `WHERE` clause can pin, so this slot reports that
         // before the clause it states is judged at all

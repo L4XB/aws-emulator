@@ -2494,13 +2494,14 @@ pub struct Environment {
     /// is still running ([`Environment::published_cname`]).
     pub cname_prefix_stated: bool,
     /// The `host:port` THIS EMULATOR answers this environment's own traffic at:
-    /// the socket its launch opened for it
-    /// ([`open_environment_address`]), which is what it publishes as its
-    /// `EndpointURL` ([`Environment::endpoint_url`]).
+    /// the socket its launch opened for it ([`open_environment_address`]), which a
+    /// client holding only this emulator's authority reaches it at. What the
+    /// environment PUBLISHES as its `EndpointURL` is the HOST of what answers that
+    /// traffic ([`Environment::endpoint_url`]), which this socket serves as well.
     ///
     /// `None` for an environment of an engine that vends no listeners at all,
-    /// which has no address of this machine's to hand a client and publishes the
-    /// name of what its own inventory holds instead.
+    /// which has no socket of its own and is reached by the plane path under the
+    /// endpoint this emulator is served on.
     pub endpoint_authority: Option<String>,
     /// The `host:port` THIS EMULATOR answers the NAME this environment carries at:
     /// the socket opened for that name ([`open_environment_name_address`]), which

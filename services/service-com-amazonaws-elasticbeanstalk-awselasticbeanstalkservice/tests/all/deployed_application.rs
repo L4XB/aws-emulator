@@ -277,9 +277,9 @@ async fn deployed(emulator: &Emulator, case: &str, prefix: &str, bundle: Bundle)
         case,
         described.expect("Environments/member/CNAME", case),
     );
-    // The `EndpointURL` beside it addresses the ENVIRONMENT itself — what answers
-    // behind that name — so it is a second address of this emulator's, and never
-    // the name the prefix forms.
+    // The `EndpointURL` beside it names what answers the ENVIRONMENT itself —
+    // what sits behind that name — so it is the host of that, and never the name
+    // the prefix forms.
     let endpoint = described.expect("Environments/member/EndpointURL", case);
     assert_published_address(case, "EndpointURL", endpoint);
     assert!(

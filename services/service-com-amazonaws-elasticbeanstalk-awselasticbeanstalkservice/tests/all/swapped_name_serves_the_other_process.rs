@@ -189,19 +189,19 @@ async fn published_address(
     reported(emulator, case, environment_name, member.member()).await
 }
 
-/// The identity the process answering at `address` minted when it STARTED, read at
-/// the probe's `/boot` — a value a request can only see again if it reached the
-/// same process.
+/// The identity the process answering at the published value `address` of `member`
+/// minted when it STARTED, read at the probe's `/boot` — a value a request can only
+/// see again if it reached the same process.
 ///
-/// The address is dialled exactly as the API published it, with no credential, and
-/// looked at again until the APPLICATION has answered or [`ANSWER_DEADLINE`] has
-/// passed.
-async fn boot_at(emulator: &Emulator, case: &str, address: &str) -> String {
-    let _ = emulator;
+/// The value is reached exactly as the API published it
+/// ([`Emulator::dialled_published`]), with no credential, and looked at again until
+/// the APPLICATION has answered or [`ANSWER_DEADLINE`] has passed.
+async fn boot_at(emulator: &Emulator, case: &str, member: Member, address: &str) -> String {
     let deadline = Instant::now() + ANSWER_DEADLINE;
     loop {
-        let (status, body) =
-            crate::dialled_published_address::dialled_answer(case, address, "/boot").await;
+        let (status, body) = emulator
+            .dialled_published(case, member.member(), address, "/boot")
+            .await;
         if !NOT_THE_APPLICATIONS.contains(&status) || Instant::now() >= deadline {
             assert_eq!(
                 status, 200,
@@ -253,7 +253,7 @@ async fn assert_rows(
             .find(|(environment, _)| *environment == row.answered_by)
             .map(|(_, boot)| boot.clone())
             .unwrap_or_else(|| panic!("case {case:?}: no process identity for {}", row.answered_by));
-        let answering = boot_at(emulator, &case, &address).await;
+        let answering = boot_at(emulator, &case, row.member, &address).await;
         assert_eq!(
             answering, expected,
             "case {case:?}: expected {address} to be answered by the process of {}, got the \
@@ -344,7 +344,10 @@ async fn swapping_the_names_exchanges_which_process_answers_at_them() {
             .find(|((of, member), _)| *of == environment && *member == Member::Endpoint)
             .map(|(_, address)| address.clone())
             .expect("the own address read above");
-        booted.push((environment, boot_at(&emulator, case, &address).await));
+        booted.push((
+            environment,
+            boot_at(&emulator, case, Member::Endpoint, &address).await,
+        ));
     }
     assert_ne!(
         booted[0].1, booted[1].1,

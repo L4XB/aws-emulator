@@ -656,6 +656,30 @@ impl Appliance {
         )
     }
 
+    /// How many tags this appliance would hold once `requested` had been merged into its
+    /// stored tags: every key it holds now, plus every key the request names that it does
+    /// not hold yet — a key it already holds is overwritten rather than added.
+    #[must_use]
+    pub fn tag_count_after_merge(&self, requested: &BTreeMap<String, String>) -> usize {
+        self.tags.len()
+            + requested
+                .keys()
+                .filter(|key| !self.tags.contains_key(*key))
+                .count()
+    }
+
+    /// Add or update `requested` on this appliance: a key the request names takes the
+    /// request's value, and every stored key the request does not name keeps the value it
+    /// holds.
+    ///
+    /// A tag key identifies at most one tag, so merging by key is what makes a repeat of
+    /// the same `@idempotent` request leave the same tag set behind as the first call.
+    pub fn merge_tags(&mut self, requested: BTreeMap<String, String>) {
+        for (key, value) in requested {
+            self.tags.insert(key, value);
+        }
+    }
+
     /// This record as `GetAppliance`'s answer.
     #[must_use]
     pub fn get_output(&self) -> GetApplianceOutput {
@@ -756,8 +780,12 @@ impl ComAmazonawsBackupexternalBackupexternalState {
         Some(&self.appliance(region, arn)?.tags)
     }
 
-    /// The appliance `arn` names in `region`, with every transition the clock owes it
-    /// already materialised, or `None` when this emulator holds no such appliance there.
+    /// The appliance `arn` names in `region` for a caller that may change it, or `None` when
+    /// this emulator holds no such appliance there.
+    ///
+    /// The record comes back exactly as it is held: a caller that judges the request against
+    /// the appliance's management status materialises what the clock owes it first
+    /// ([`Appliance::settle`]), the way every operation of this service that reads one does.
     pub fn appliance_mut(&mut self, region: &str, arn: &str) -> Option<&mut Appliance> {
         if !arn_is_in_region(arn, region) {
             return None;

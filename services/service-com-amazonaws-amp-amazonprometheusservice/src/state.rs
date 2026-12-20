@@ -233,6 +233,11 @@ pub mod promql;
 /// one place this crate calls a peer service stays visible at the call site.
 pub mod ec2_subnets;
 
+/// The cluster a scraper's source names, resolved against the service that OWNS clusters.
+/// Named rather than re-exported for the same reason [`ec2_subnets`] is: the one place this
+/// crate calls a peer service stays visible at the call site.
+pub mod eks_clusters;
+
 /// The Prometheus rules file a rule groups namespace holds, read into the rule groups and
 /// rules it declares. Named rather than re-exported for the same reason [`promql`] is: the
 /// file format's own vocabulary stays beside it.

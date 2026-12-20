@@ -169,7 +169,7 @@ pub const DEFAULT_ROUTE_BLOCKS: [&str; 2] = ["0.0.0.0/0", "::/0"];
 
 /// How many SSE connects this account may hold here.
 ///
-/// CHOSEN, like [`MAX_CONTEXT_STORES_PER_GLOBAL_NETWORK`]: AWS publishes no number and the
+/// CHOSEN, like [`MAX_CONTEXT_VERSIONS_PER_STORE`]: AWS publishes no number and the
 /// model carries none, so this bound exists only so that repeated creates cannot grow the
 /// store without end. One connect per SSE provider is the documented rule
 /// ([`SseConnectRecord`]), but `SseVendor` is a free-form string of 1 to 64 characters

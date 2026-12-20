@@ -16,6 +16,11 @@
 //! That is also what makes the value a VALUE: text that would widen the statement's predicate
 //! if it were spliced into it never selects a row, because it is never statement text.
 //!
+//! The analysis judges HOW MANY values were bound as well: the statement that runs takes
+//! exactly as many values as it wrote placeholders, and a submission binding another number
+//! settles FAILED carrying the parameter-usage class, the locator of the submitted statement
+//! itself and the two counts.
+//!
 //! The rows of each table below differ along what the rule generalises over: how the value
 //! arrives (as `ExecutionParameters` of an `EXECUTE`, as an argument the submission wrote, as
 //! a value of a parameterized statement submitted on its own), which placeholder it binds to,
@@ -26,7 +31,7 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_athena_amazonathena::state::catalog_sql::{
-    ERROR_CATEGORY_USER, ERROR_TYPE_GENERIC_USER,
+    ERROR_CATEGORY_USER, ERROR_TYPE_GENERIC_USER, ERROR_TYPE_PARAMETER_USAGE,
 };
 use service_com_amazonaws_athena_amazonathena::state::{
     QUERY_STATE_FAILED, QUERY_STATE_SUCCEEDED,
@@ -338,6 +343,168 @@ async fn a_value_that_cannot_stand_at_its_placeholder_fails_the_execution() {
             message(&body),
             format!("Query did not finish successfully. Final query state: {QUERY_STATE_FAILED}"),
             "case {case:?}: unexpected wording in {body:?}"
+        );
+    }
+}
+
+/// One row of the parameter-count table: what the case is about, the `QueryStatement` of the
+/// prepared statement the submission runs (`None` for a submission that carries its own
+/// statement), the submitted text, the values bound, and the two counts the refusal must name
+/// (`None` where the submission binds the count the statement expects).
+type CountCase<'c> = (
+    &'c str,
+    Option<&'c str>,
+    &'c str,
+    Vec<&'c str>,
+    Option<(usize, usize)>,
+);
+
+/// A submission binds exactly as many values as the statement it runs wrote placeholders: one
+/// binding another number is ACCEPTED and the execution it minted settles FAILED with the
+/// analysis's own reason — the parameter-usage class, located where the submitted statement
+/// begins and naming the count the statement expects and the count the submission carried —
+/// carrying the class's own category and error type.
+#[tokio::test]
+async fn a_count_that_is_not_the_placeholder_count_fails_the_execution() {
+    let router = router();
+    let work_group = "bound-values-count";
+    create_work_group(&router, work_group).await;
+    let database = "bound_values_count";
+    seed(&router, work_group, database).await;
+
+    // The rows differ along how the values arrive (as `ExecutionParameters` of a parameterized
+    // statement, as the `USING` arguments of an `EXECUTE` naming a prepared statement), which
+    // side the count is short on, how many placeholders the statement wrote, and the counts
+    // that agree.
+    let cases: Vec<CountCase<'_>> = vec![
+        (
+            "fewer values than the submitted statement's placeholders",
+            None,
+            "SELECT ? AS a, ? AS b",
+            vec!["1"],
+            Some((2, 1)),
+        ),
+        (
+            "no values at all for a statement that wrote one placeholder",
+            None,
+            "SELECT ? AS a",
+            Vec::new(),
+            Some((1, 0)),
+        ),
+        (
+            "more values than the submitted statement's placeholders",
+            None,
+            "SELECT ? AS a",
+            vec!["1", "2", "3"],
+            Some((1, 3)),
+        ),
+        (
+            "fewer USING arguments than the prepared statement's placeholders",
+            Some("SELECT ? AS a, ? AS b"),
+            "EXECUTE {name} USING 1",
+            Vec::new(),
+            Some((2, 1)),
+        ),
+        (
+            "fewer execution parameters than the prepared statement's placeholders",
+            Some("SELECT ? AS a, ? AS b, ? AS c"),
+            "EXECUTE {name}",
+            vec!["1", "2"],
+            Some((3, 2)),
+        ),
+        (
+            "an EXECUTE that binds nothing to a statement with a placeholder",
+            Some("SELECT ? AS a"),
+            "EXECUTE {name}",
+            Vec::new(),
+            Some((1, 0)),
+        ),
+        (
+            "as many values as the submitted statement's placeholders",
+            None,
+            "SELECT ? AS a, ? AS b",
+            vec!["1", "2"],
+            None,
+        ),
+        (
+            "as many USING arguments as the prepared statement's placeholders",
+            Some("SELECT ? AS a"),
+            "EXECUTE {name} USING 7",
+            Vec::new(),
+            None,
+        ),
+    ];
+
+    // Every submission is made before any of them is read back: the completion is owed a span
+    // after the submit, so the table waits that span once rather than once per row.
+    let mut started: Vec<(usize, String, String)> = Vec::new();
+    for (index, (case, prepared, sql, parameters, _)) in cases.iter().enumerate() {
+        let name = format!("counted_{index}");
+        if let Some(query_statement) = prepared {
+            create_statement(&router, work_group, &name, query_statement).await;
+        }
+        let submitted = sql.replace("{name}", &name);
+        let (status, body) = call(
+            &router,
+            "StartQueryExecution",
+            &submission(&submitted, work_group, database, parameters),
+        )
+        .await;
+        // The SUBMISSION is accepted whatever the counts are: the values travel in a modelled
+        // member, and a count the analysis refuses is a failure of the execution.
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the submission must be accepted, got {status} with {body:?}"
+        );
+        let id = body["QueryExecutionId"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: expected an id, got {body:?}"))
+            .to_string();
+        started.push((index, id, submitted));
+    }
+
+    for (index, id, submitted) in &started {
+        let (case, _, _, parameters, counts) = &cases[*index];
+        let found = settled(&router, id).await;
+        let status = found["Status"].clone();
+        let Some((expected, bound)) = counts else {
+            assert_eq!(
+                status["State"].as_str(),
+                Some(QUERY_STATE_SUCCEEDED),
+                "case {case:?}: {submitted} with {parameters:?} binds the count the statement \
+                 expects and must succeed, got {found:?}"
+            );
+            continue;
+        };
+        assert_eq!(
+            status["State"].as_str(),
+            Some(QUERY_STATE_FAILED),
+            "case {case:?}: {submitted} with {parameters:?} must fail the analysis, got \
+             {found:?}"
+        );
+        let reported = status["StateChangeReason"].as_str().unwrap_or_default();
+        let expected_reason = format!(
+            "INVALID_PARAMETER_USAGE: line 1:1: Incorrect number of parameters: expected \
+             {expected} but found {bound}"
+        );
+        assert_eq!(
+            reported, expected_reason,
+            "case {case:?}: expected the reason {expected_reason:?}, got {reported:?}"
+        );
+        // The error the read reports carries the same sentence and the class's own category
+        // and type, which a client branches on instead of reading the message.
+        assert_eq!(
+            (
+                status["AthenaError"]["ErrorMessage"].as_str(),
+                status["AthenaError"]["ErrorCategory"].as_i64(),
+                status["AthenaError"]["ErrorType"].as_i64(),
+            ),
+            (
+                Some(expected_reason.as_str()),
+                Some(i64::from(ERROR_CATEGORY_USER)),
+                Some(i64::from(ERROR_TYPE_PARAMETER_USAGE)),
+            ),
+            "case {case:?}: expected the parameter-usage classification, got {found:?}"
         );
     }
 }

@@ -503,17 +503,14 @@ async fn a_traffic_source_attach_resolves_the_target_group_it_names() {
                  got {attached:?}"
             );
             // And through the reader whose own subject those attachments are: the state is
-            // the one the attachment of a group holding no instance is in — every one of its
-            // registrations (none) in place and no Elastic Load Balancing health check
-            // outstanding for it to wait on.
+            // the one an `Attach*` call's attachment of a group holding no instance is in —
+            // every one of its registrations (none) in place, and no instance of the group has
+            // passed an Elastic Load Balancing health check, which is what `InService`
+            // reports.
             let described = described_traffic_sources(&router, &name, None).await;
             assert_eq!(
                 described,
-                vec![(
-                    identifier.clone(),
-                    "elbv2".to_string(),
-                    "InService".to_string()
-                )],
+                vec![(identifier.clone(), "elbv2".to_string(), "Added".to_string())],
                 "case {case:?}: expected DescribeTrafficSources to report the attachment, got \
                  {described:?}"
             );

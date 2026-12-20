@@ -13,12 +13,13 @@
 //! 2. the key belongs to the INSTANCE: two reads of one instance answer the same key, both
 //!    formats of one read carry the same key material, and no two instances share one;
 //! 3. an instance whose type or AMI offers no NitroTPM holds no endorsement key, so such a
-//!    request is refused rather than answered, and so is an id the account holds no instance
-//!    under.
+//!    request is refused rather than answered, and so is every instance id this read cannot
+//!    resolve — one answer, `InvalidInstanceID.Malformed`, whatever the value's form and
+//!    whatever key type or format was asked for.
 //!
 //! The rows differ along what the rules generalise over: both published key types, both
-//! published formats, and the two ways an instance can lack a NitroTPM — so no row is one
-//! recorded request.
+//! published formats, the two ways an instance can lack a NitroTPM, and the forms an
+//! unresolvable id takes — so no row is one recorded request.
 
 use service_com_amazonaws_ec2_amazonec2 as ec2;
 use smithy_server_runtime::MultiServiceRouter;
@@ -254,11 +255,14 @@ async fn each_key_type_is_reported_in_each_published_format() {
     }
 }
 
-/// RULE 3: an instance with no NitroTPM, and an id the account holds no instance under, are
-/// refused rather than answered with key material.
+/// RULE 3: an instance with no NitroTPM, and an id this read cannot resolve, are refused
+/// rather than answered with key material.
 ///
 /// The rows are the two ways an instance can lack the device — an AMI that is not configured
-/// for NitroTPM support, and an instance type that offers none — and the unresolvable id.
+/// for NitroTPM support, and an instance type that offers none — and the forms an id this
+/// operation cannot resolve takes: a well-formed id the account holds no instance under, the
+/// all-zero placeholder, a short-form id, and free text. This operation draws no distinction
+/// between them: every id it cannot resolve is `InvalidInstanceID.Malformed`.
 #[tokio::test]
 async fn an_instance_without_a_nitro_tpm_is_refused() {
     let case = "no NitroTPM";
@@ -267,21 +271,36 @@ async fn an_instance_without_a_nitro_tpm_is_refused() {
     let without_support = launch(case, &router, &plain_image, TPM_INSTANCE_TYPE).await;
     let bare_metal = launch(case, &router, &tpm_image, BARE_METAL_INSTANCE_TYPE).await;
 
-    let cases: [(&str, &str, &str); 3] = [
+    let cases: [(&str, &str, &str); 6] = [
         (
             "an AMI that is not configured for NitroTPM support",
             without_support.as_str(),
             ec2::state::INVALID_PARAMETER_VALUE,
         ),
         (
-            "an instance type that offers no NitroTPM",
+            "an instance type that offers none",
             bare_metal.as_str(),
             ec2::state::INVALID_PARAMETER_VALUE,
         ),
         (
-            "an id the account holds no instance under",
+            "a well-formed id the account holds no instance under",
             "i-0123456789abcdef0",
-            "InvalidInstanceID.NotFound",
+            "InvalidInstanceID.Malformed",
+        ),
+        (
+            "the all-zero placeholder",
+            "i-00000000000000000",
+            "InvalidInstanceID.Malformed",
+        ),
+        (
+            "a short-form id nothing was issued under",
+            "i-1a2b3c4d",
+            "InvalidInstanceID.Malformed",
+        ),
+        (
+            "free text",
+            "i-not-a-valid-id",
+            "InvalidInstanceID.Malformed",
         ),
     ];
 
@@ -306,10 +325,70 @@ async fn an_instance_without_a_nitro_tpm_is_refused() {
             expected_code,
             "case {row:?}: expected {expected_code}, got {body}"
         );
+        if expected_code == "InvalidInstanceID.Malformed" {
+            assert_eq!(
+                super::ec2_query::error_message(&body),
+                format!("The instance ID '{instance_id}' is malformed"),
+                "case {row:?}: the refusal names the id the request carried, got {body}"
+            );
+        }
         assert!(
             element(&body, "keyValue").is_none(),
             "case {row:?}: a refusal reports no key material, got {body}"
         );
+    }
+}
+
+/// RULE 3: the verdict on an id this read cannot resolve does not depend on WHICH key type or
+/// format the request asked for, and is the same on a repeat.
+#[tokio::test]
+async fn an_unresolvable_id_is_refused_whatever_key_was_asked_for() {
+    let case = "an unresolvable id";
+    let (router, _engine) = super::ec2_query::emulator();
+    let instance_id = "i-0123456789abcdef0";
+    // Every published pair of the two catalogs, so no row is one recorded request
+    // (`GetInstanceTpmEkPubRequest$KeyType` / `$KeyFormat`).
+    let key_types = [
+        ec2::state::EK_PUB_KEY_TYPE_RSA_2048,
+        ec2::state::EK_PUB_KEY_TYPE_ECC_SEC_P384,
+    ];
+    let key_formats = [
+        ec2::state::EK_PUB_KEY_FORMAT_DER,
+        ec2::state::EK_PUB_KEY_FORMAT_TPMT,
+    ];
+    for key_type in key_types {
+        for key_format in key_formats {
+            // Twice, because the verdict is identical on a repeat: nothing is minted for an
+            // id that resolves to no instance.
+            for attempt in 1..=2 {
+                let row = format!("{case} / {key_type} / {key_format} / attempt {attempt}");
+                let (status, body) = call(
+                    &router,
+                    REGION,
+                    "GetInstanceTpmEkPub",
+                    &[
+                        param("InstanceId", instance_id),
+                        param("KeyType", key_type),
+                        param("KeyFormat", key_format),
+                    ],
+                )
+                .await;
+                assert_eq!(
+                    status, 400,
+                    "case {row:?}: expected HTTP 400, got {status} with body {body}"
+                );
+                assert_eq!(
+                    error_code(&body),
+                    "InvalidInstanceID.Malformed",
+                    "case {row:?}: expected InvalidInstanceID.Malformed, got {body}"
+                );
+                assert_eq!(
+                    super::ec2_query::error_message(&body),
+                    format!("The instance ID '{instance_id}' is malformed"),
+                    "case {row:?}: unexpected sentence, got {body}"
+                );
+            }
+        }
     }
 }
 

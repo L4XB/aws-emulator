@@ -2681,6 +2681,27 @@ pub const PROPAGATION_STATE_ENABLED: &str = "enabled";
 /// A propagation whose disable is being carried out: that enum's `disabling` member.
 pub const PROPAGATION_STATE_DISABLING: &str = "disabling";
 
+/// `TransitGatewayRouteTablePropagation.Duplicate` (HTTP 400): the (propagation route table,
+/// attachment) pair the request names already propagates, so there is no enable to perform.
+///
+/// This resource's OWN duplicate code, the one EC2 answers a repeat
+/// `EnableTransitGatewayRouteTablePropagation` with, rather than the generic state refusal
+/// [`INCORRECT_STATE`] — the same reading as a second association of one attachment, which is
+/// refused with the association's own [`resource_already_associated`] code.
+pub const TRANSIT_GATEWAY_ROUTE_TABLE_PROPAGATION_DUPLICATE: &str =
+    "TransitGatewayRouteTablePropagation.Duplicate";
+
+/// Refuse an enable of a pair that already propagates: HTTP 400
+/// [`TRANSIT_GATEWAY_ROUTE_TABLE_PROPAGATION_DUPLICATE`], `message` naming the pair the REQUEST
+/// named and the state the store holds it in.
+pub fn duplicate_transit_gateway_route_table_propagation<E>(message: String) -> Scaffolded<E> {
+    Scaffolded::service_error(
+        TRANSIT_GATEWAY_ROUTE_TABLE_PROPAGATION_DUPLICATE,
+        400,
+        message,
+    )
+}
+
 /// What the clock owes one stored route propagation next.
 ///
 /// The `disabled` member of `TransitGatewayPropagationState` is deliberately not a move:
@@ -2769,8 +2790,8 @@ impl TransitGatewayPropagationRecord {
 
     /// Put the propagation into `transient` now and owe it `to` [`TRANSITION_DELAY`] later.
     ///
-    /// The span is never zero, so a caller acting straight after the enabling or disabling
-    /// call still sees the transient state and the refusals that go with it.
+    /// The span is never zero, so a caller acting straight after the disabling call still sees
+    /// the transient state and the refusals that go with it.
     pub fn begin_move(&mut self, transient: &str, to: PropagationMove) {
         self.state = transient.to_string();
         self.pending = Some(PropagationTransition::starting_now(to));
@@ -2819,8 +2840,12 @@ pub struct PropagationRequest<'a> {
 ///   ([`INVALID_TRANSIT_GATEWAY_ATTACHMENT_ID_NOT_FOUND`]);
 /// * an enable needs a pair that does not propagate yet and a disable needs one that does,
 ///   so the other way round each is refused with `IncorrectState` and NOTHING is written;
-/// * the pair then moves into the TRANSIENT state of the move asked for, with the clock
-///   owing it the end of it ([`PropagationMove`]).
+/// * an ENABLE then puts the pair in force as far as the attachment it propagates from allows
+///   — settled `enabled` for an attachment already in service, the transient state with the
+///   clock owing it the rest for one still being made
+///   ([`ComAmazonawsEc2Amazonec2State::new_transit_gateway_propagation_state`]) — while a
+///   DISABLE puts it into the transient state of a disable, with the clock owing its removal
+///   ([`PropagationMove`]).
 ///
 /// The CALLER refuses a malformed id first, before its own `DryRun` arm, so nothing here
 /// depends on the request's form.
@@ -2892,9 +2917,12 @@ pub fn decide_transit_gateway_route_table_propagation<E>(
         PropagationDecision::Enable => {
             // A pair that already propagates, or is still finishing a disable, has no
             // enable to perform: the request is refused and nothing is written, which is
-            // how the first call's write is observable to a later one.
+            // how the first call's write is observable to a later one. The code is this
+            // resource's OWN duplicate code rather than the family's state refusal, exactly as
+            // a second association of one attachment is answered `Resource.AlreadyAssociated`
+            // rather than `IncorrectState`.
             if let Some(existing) = store.transit_gateway_propagations.get(&key) {
-                return Err(incorrect_state(format!(
+                return Err(duplicate_transit_gateway_route_table_propagation(format!(
                     "The attachment '{attachment_id}' already propagates routes to the \
                      transit gateway route table '{route_table_id}' in state '{state}'",
                     state = existing.state,
@@ -2914,6 +2942,8 @@ pub fn decide_transit_gateway_route_table_propagation<E>(
                     store.stored_bytes()
                 )));
             }
+            let (state, pending) =
+                store.new_transit_gateway_propagation_state(&attachment_id);
             let record = TransitGatewayPropagationRecord {
                 transit_gateway_route_table_id: route_table_id.to_string(),
                 transit_gateway_attachment_id: attachment_id,
@@ -2922,13 +2952,13 @@ pub fn decide_transit_gateway_route_table_propagation<E>(
                 transit_gateway_route_table_announcement_id: request
                     .announcement_id
                     .map(str::to_string),
-                // The TRANSIENT state of an enable, with the clock owing it `enabled`: the
-                // span is never zero, so a caller acting straight after this call still
-                // sees the pair enabling.
-                state: PROPAGATION_STATE_ENABLING.to_string(),
-                pending: Some(PropagationTransition::starting_now(
-                    PropagationMove::Enabled,
-                )),
+                // The state the pair stands in the moment it is written, from the ONE place
+                // that decision is made ([`ComAmazonawsEc2Amazonec2State::
+                // new_transit_gateway_propagation_state`]): an enable of an attachment already
+                // in service is in force at this call, so this answer carries the settled
+                // `enabled` rather than a transient word the caller would have to wait out.
+                state,
+                pending,
             };
             let view = record.view();
             store.add_stored_bytes(STORED_RECORD_OVERHEAD_BYTES);
@@ -2958,6 +2988,44 @@ impl ComAmazonawsEc2Amazonec2State {
     /// [`Self::has_transit_gateway_attachment_capacity`].
     pub fn has_transit_gateway_propagation_capacity(&self) -> bool {
         self.transit_gateway_propagations.len() < MAX_STORED_RECORDS_PER_STORE
+    }
+
+    /// The state a NEWLY written route propagation of `transit_gateway_attachment_id` stands
+    /// in, and the move — if any — the clock owes it.
+    ///
+    /// A propagation is in force as soon as the attachment whose routes it propagates carries
+    /// traffic: an attachment already in service has nothing left to wait for, so the
+    /// propagation is written settled in [`PROPAGATION_STATE_ENABLED`] and the enabling call's
+    /// own response reports that state. Only a propagation written for an attachment that is
+    /// still being made has a transient state to report — the routes cannot be in the table
+    /// before the attachment they come from is available, which is the very condition
+    /// [`Self::transit_gateway_route_set`] reads a propagated route under — so that one is
+    /// [`PROPAGATION_STATE_ENABLING`] with the clock owing it the end of the move when the
+    /// attachment itself is due in service ([`Self::transit_gateway_attachment_ready_in`]).
+    ///
+    /// The ONE place that decision is made, so the explicit enable
+    /// ([`decide_transit_gateway_route_table_propagation`]) and the gateway's own default
+    /// propagation ([`Self::associate_new_attachment_with_default_route_tables`]) cannot
+    /// disagree about the state one pair starts in.
+    pub fn new_transit_gateway_propagation_state(
+        &self,
+        transit_gateway_attachment_id: &str,
+    ) -> (String, Option<PropagationTransition>) {
+        let in_service = self
+            .transit_gateway_attachments
+            .get(transit_gateway_attachment_id)
+            .and_then(|record| record.view.state())
+            == Some(TRANSIT_GATEWAY_ATTACHMENT_STATE_AVAILABLE);
+        if in_service {
+            return (PROPAGATION_STATE_ENABLED.to_string(), None);
+        }
+        (
+            PROPAGATION_STATE_ENABLING.to_string(),
+            Some(PropagationTransition::due_in(
+                PropagationMove::Enabled,
+                self.transit_gateway_attachment_ready_in(transit_gateway_attachment_id),
+            )),
+        )
     }
 
     /// The route propagations of one transit gateway route table, in attachment-id order —
@@ -3310,6 +3378,8 @@ impl ComAmazonawsEc2Amazonec2State {
                 && self.has_transit_gateway_propagation_capacity()
                 && !self.would_exceed_stored_bytes(STORED_RECORD_OVERHEAD_BYTES)
         }) {
+            let (state, pending) =
+                self.new_transit_gateway_propagation_state(transit_gateway_attachment_id);
             let record = TransitGatewayPropagationRecord {
                 transit_gateway_route_table_id: route_table_id.clone(),
                 transit_gateway_attachment_id: transit_gateway_attachment_id.to_string(),
@@ -3317,11 +3387,11 @@ impl ComAmazonawsEc2Amazonec2State {
                 resource_type,
                 // No announcement asked for this propagation: the gateway's own default did.
                 transit_gateway_route_table_announcement_id: None,
-                state: PROPAGATION_STATE_ENABLING.to_string(),
-                pending: Some(PropagationTransition::due_in(
-                    PropagationMove::Enabled,
-                    ready_in,
-                )),
+                // The same decision the explicit enable is written by: an attachment still
+                // being made owes its propagation the end of the move, and one already in
+                // service has nothing left to wait for.
+                state,
+                pending,
             };
             self.add_stored_bytes(STORED_RECORD_OVERHEAD_BYTES);
             self.transit_gateway_propagations.insert(

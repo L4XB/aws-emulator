@@ -2365,13 +2365,15 @@ pub const FAST_LAUNCH_UNSUPPORTED_PLATFORM_REASON: &str =
 /// Refuse an image id a Windows fast launch request names that resolves to no image the calling
 /// account can see: [`fast_launch_refusal`] with the reason `Image ID: <id> is not valid.`
 ///
-/// The family folds image resolution into its OWN request validation: an id it cannot resolve
-/// makes the request one the feature does not serve, so it is refused in this class and this
-/// wording rather than delegated to EC2's shared AMI-lookup refusals
+/// The ENABLE and the REPORT fold image resolution into their OWN request validation: an id they
+/// cannot resolve makes the request one the feature does not serve, so it is refused in this class
+/// and this wording rather than delegated to EC2's shared AMI-lookup refusals
 /// ([`invalid_ami_id_not_found`]) — which a caller branching on the code reads as an image that
 /// may yet appear. The recorded refusals of the enable and of the report are worded this way,
-/// each naming its own call; the only variable part is the id the REQUEST sent, named through
-/// [`echoed_resource_id`] like every other refusal that quotes a caller's value.
+/// each naming its own call; the DISABLE's recorded refusal is EC2's shared one instead, so it
+/// resolves the image through [`require_visible_image`]. The only variable part here is the id the
+/// REQUEST sent, named through [`echoed_resource_id`] like every other refusal that quotes a
+/// caller's value.
 pub fn fast_launch_image_not_valid<E>(call: &str, image_id: &str) -> Scaffolded<E> {
     fast_launch_refusal(
         call,
@@ -2389,14 +2391,17 @@ pub fn fast_launch_image_not_valid<E>(call: &str, image_id: &str) -> Scaffolded<
 /// image here carrying an explicit launch permission — in the Region the request asked in, an
 /// AMI being a resource of ONE Region ([`account_can_see_image`]).
 ///
-/// BOTH refusals are this family's own ([`fast_launch_refusal`], `Can't <call>. <reason>`): an
-/// id that resolves to no image makes the request one the feature cannot serve just as a
-/// non-Windows AMI does, so neither is delegated to EC2's shared AMI-lookup refusals, and
-/// [`INVALID_REQUEST`] is the class of both — a client branching on the code must be able to
-/// tell a permanent refusal from a transient one, and an image that may yet appear is what
-/// [`invalid_ami_id_not_found`] would have told it. They are answered BEFORE anything about a
-/// stored configuration is read, because what the AMI is decides whether a configuration could
-/// exist at all.
+/// BOTH refusals are this family's own ([`fast_launch_refusal`], `Can't <call>. <reason>`) for
+/// the callers that fold image resolution into their own request validation — the enable and the
+/// report, whose recorded refusals are worded that way: an id that resolves to no image makes the
+/// request one the feature cannot serve just as a non-Windows AMI does, and [`INVALID_REQUEST`] is
+/// the class of both, because a client branching on the code must be able to tell a permanent
+/// refusal from a transient one and an image that may yet appear is what
+/// [`invalid_ami_id_not_found`] would have told it. A caller whose own recorded contract answers
+/// EC2's shared AMI-lookup refusal for an unresolvable id instead resolves the image AHEAD of this
+/// ([`require_visible_image`], as [`crate::ops::disable_fast_launch`] does), which leaves this with
+/// the PLATFORM question alone. They are answered BEFORE anything about a stored configuration is
+/// read, because what the AMI is decides whether a configuration could exist at all.
 ///
 /// `call` is the clause the asking operation names itself by ([`FAST_LAUNCH_CALL_ENABLE`] beside
 /// [`FAST_LAUNCH_CALL_DISABLE`]), which is the only part of either sentence that is the

@@ -39,7 +39,7 @@ use crate::certificate_lifecycle::{call, describe, error_code, error_message, ro
 const PRIVATE_KEY_MAX: usize = 8192;
 
 /// The sentence ACM answers for a `PrivateKey` body it cannot read as a PEM private key.
-const PRIVATE_KEY_NOT_PEM: &str = "The private key is not PEM-encoded or is not valid.";
+const PRIVATE_KEY_NOT_PEM: &str = "Passed PEM was not a private key.";
 
 /// The clause a `PrivateKey` past its modelled maximum is refused with: a blob member, so
 /// the position is stated with no value ([`crate::constraint_clause_value_forms`] is that

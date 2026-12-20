@@ -166,6 +166,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .listeners
             .retain(|listener| !ports.contains(&listener.load_balancer_port));
 
+        // A listener that is gone presents nothing, so the certificates this load balancer
+        // still presents are re-recorded under its ARN for the service that holds them: a
+        // reference it has given up stays accounted for until the teardown falls due.
+        crate::state::record_certificate_consumers(
+            &*self.engine,
+            &guard,
+            &region,
+            &input.load_balancer_name,
+            ::std::time::SystemTime::now(),
+        );
+
         // The model declares no output members: the answer is the empty
         // `DeleteLoadBalancerListenersResult` plus the envelope's `ResponseMetadata`.
         Ok(DeleteLoadBalancerListenersOutput::default())

@@ -322,10 +322,10 @@ fn calls_addressed_by_arn(arn: &str) -> Vec<Call> {
     ]
 }
 
-/// Assert `reply` is what a call that reached no function of the Region it acts in
-/// earns: the operation's own idempotent success where it has one, and otherwise the
-/// modelled `ResourceNotFoundException` naming the identifier the request used.
-fn assert_reached_nothing(case: &str, call: &Call, identifier: &str, reply: &Reply) {
+/// Assert `reply` is what a call signed for `region` that reached no function of that
+/// Region earns: the operation's own idempotent success where it has one, and otherwise
+/// the modelled `ResourceNotFoundException` naming the function by its ARN.
+fn assert_reached_nothing(case: &str, call: &Call, region: &str, identifier: &str, reply: &Reply) {
     assert_eq!(
         reply.status, call.absent_status,
         "case {case}: expected HTTP {}, got {} with {:?}",
@@ -346,7 +346,7 @@ fn assert_reached_nothing(case: &str, call: &Call, identifier: &str, reply: &Rep
         "case {case}: expected ResourceNotFoundException, got {:?}",
         reply.body
     );
-    let expected = absent_function_message(identifier);
+    let expected = absent_function_message(region, identifier);
     assert_eq!(
         reply.string("message").as_deref(),
         Some(expected.as_str()),
@@ -496,7 +496,7 @@ async fn a_call_signed_for_another_region_reaches_no_function_of_this_one() {
                     "{}, signed for {region}, addressed by {form} ({identifier})",
                     call.operation
                 );
-                assert_reached_nothing(&case, &call, &identifier, &reply);
+                assert_reached_nothing(&case, &call, region, &identifier, &reply);
             }
         }
         for call in calls_addressed_by_arn(&seeded.arn) {
@@ -507,7 +507,7 @@ async fn a_call_signed_for_another_region_reaches_no_function_of_this_one() {
                 "{}, signed for {region}, addressed by the ARN ({})",
                 call.operation, seeded.arn
             );
-            assert_reached_nothing(&case, &call, &seeded.arn, &reply);
+            assert_reached_nothing(&case, &call, region, &seeded.arn, &reply);
         }
 
         // After every call of that Region: the record its own Region holds is exactly
@@ -552,14 +552,14 @@ async fn an_arn_naming_another_region_or_account_reaches_no_function() {
                 .send(call.method, &call.path, HOME, call.body.clone())
                 .await;
             let case = format!("{}, addressed by {row} ({identifier})", call.operation);
-            assert_reached_nothing(&case, &call, identifier, &reply);
+            assert_reached_nothing(&case, &call, HOME, identifier, &reply);
         }
         for call in calls_addressed_by_arn(identifier) {
             let reply = emulator
                 .send(call.method, &call.path, HOME, call.body.clone())
                 .await;
             let case = format!("{}, addressed by {row} ({identifier})", call.operation);
-            assert_reached_nothing(&case, &call, identifier, &reply);
+            assert_reached_nothing(&case, &call, HOME, identifier, &reply);
         }
         assert_intact(
             &format!("after the calls carrying {row}"),

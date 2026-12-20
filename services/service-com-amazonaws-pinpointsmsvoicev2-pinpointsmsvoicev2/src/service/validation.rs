@@ -44,7 +44,6 @@
 //! member and the rule it broke, so a caller's own input never comes back inside it.
 
 use std::collections::HashMap;
-use std::marker::PhantomData;
 
 use smithy_server_runtime::{
     BoxFuture, ErasedOperation, Operation, OperationContext, ServerHttpProtocol, Service,
@@ -139,30 +138,54 @@ fn boundary_exception(violations: &[Violation]) -> Option<ValidationException> {
 /// `Fields` the model declares — rather than in the framework's refusal body, which
 /// carries an error code and a lowercase `message` and nothing else.
 ///
-/// Zero-sized: the wrapper holds no engine and no operation instance. It carries the
-/// operation TYPE, which is all it needs — the input shape to read the request into and
-/// the input `Schema` to read it against — and hands a request the model accepts to the one
-/// operation instance the generated routing table built from the shared engine. There is
-/// therefore no second instance of any operation and no second store.
+/// NOT generic in the operation: everything this wrapper needs from one is its NAME and the
+/// walk over its input — a name and a function pointer — so one copy of the body below
+/// serves every wrapped operation rather than one copy per operation in every binary that
+/// links this service. It holds no engine and no operation instance, and hands a request the
+/// model accepts to the one operation instance the generated routing table built from the
+/// shared engine. There is therefore no second instance of any operation and no second
+/// store.
 ///
 /// A request this wrapper does not refuse is READ TWICE, once here and once in the
 /// operation's own sequence, because the framework hands no already-built input to an
 /// operation. That cost is deliberate and bounded by the body limits the framework already
 /// enforces; it is what buys the refusal a shape only the handler side could otherwise
 /// have.
-struct ModelledValidation<Op> {
-    operation: PhantomData<fn() -> Op>,
+struct ModelledValidation {
+    /// The operation's own name: the key the generated routing table holds it under, and the
+    /// operation a refused request is recorded against.
+    operation: &'static str,
+    /// The framework's own two steps over this operation's input.
+    violations: ViolationWalk,
 }
 
-impl<Op> ModelledValidation<Op> {
-    const fn new() -> Self {
+/// How [`ModelledValidation`] collects one request's violations: the framework's own
+/// deserializer and constraint walk over ONE operation's input
+/// ([`refusing_violations_of`]), passed as a pointer so the body below is compiled once
+/// rather than once per operation.
+type ViolationWalk =
+    fn(&dyn ServerHttpProtocol, &aws_smithy_runtime_api::http::Request) -> Vec<Violation>;
+
+/// The framework's own boundary walk over ONE operation's input, as a function the wrapper
+/// can hold without being generic over that operation.
+fn refusing_violations_of<Op: Operation>(
+    protocol: &dyn ServerHttpProtocol,
+    req: &aws_smithy_runtime_api::http::Request,
+) -> Vec<Violation> {
+    ::service_common::validation::refusing_violations::<Op>(protocol, req)
+}
+
+impl ModelledValidation {
+    /// The wrapper for one modelled operation.
+    fn of<Op: Operation>() -> Self {
         Self {
-            operation: PhantomData,
+            operation: Op::NAME,
+            violations: refusing_violations_of::<Op>,
         }
     }
 }
 
-impl<Op: Operation> ErasedOperation for ModelledValidation<Op> {
+impl ErasedOperation for ModelledValidation {
     fn run<'r>(
         &'r self,
         svc: &'r dyn Service,
@@ -180,8 +203,7 @@ impl<Op: Operation> ErasedOperation for ModelledValidation<Op> {
                 // operation's input shape, then walk the constraint traits over what was
                 // read. A failure that is not a refusal — a body the codec cannot read at
                 // all — yields no violation and keeps the framework's own rendering.
-                let violations =
-                    ::service_common::validation::refusing_violations::<Op>(protocol, req);
+                let violations = (self.violations)(protocol, req);
                 match boundary_exception(&violations) {
                     Some(modelled) => match protocol.serialize_error(
                         &modelled,
@@ -196,7 +218,7 @@ impl<Op: Operation> ErasedOperation for ModelledValidation<Op> {
                         // passed over silently.
                         Err(error) => {
                             tracing::warn!(
-                                operation = Op::NAME,
+                                operation = self.operation,
                                 %error,
                                 "this service's modelled refusal would not serialize; it \
                                  falls back to the framework's own envelope"
@@ -210,7 +232,7 @@ impl<Op: Operation> ErasedOperation for ModelledValidation<Op> {
             if let Some(response) = refused {
                 // The row the framework sequence would have recorded for this request, so
                 // a refused one is not a hole in the telemetry series.
-                record_refusal::<Op>(ctx, started.elapsed());
+                record_refusal(ctx, self.operation, started.elapsed());
                 return response;
             }
             // Nothing to state: the request is served by the generated operation, which
@@ -218,7 +240,7 @@ impl<Op: Operation> ErasedOperation for ModelledValidation<Op> {
             // plus its telemetry over the same bytes. Reached through the routing table
             // rather than through `override_operation`, which would route straight back
             // here.
-            match svc.definition().routing_table().get(Op::NAME) {
+            match svc.definition().routing_table().get(self.operation) {
                 Some(operation) => operation.run(svc, req, ctx).await,
                 // Unreachable in practice: this wrapper is only reachable under the key the
                 // generated table registered. Answer the framework's own no-such-operation
@@ -242,12 +264,16 @@ impl<Op: Operation> ErasedOperation for ModelledValidation<Op> {
 /// folded handle (this service's signing name and the operation's own name), and the same
 /// already-sanitized request metadata. Everything is gated on a client collecting, exactly
 /// as the framework gates it.
-fn record_refusal<Op: Operation>(ctx: &OperationContext<'_>, latency: std::time::Duration) {
+fn record_refusal(
+    ctx: &OperationContext<'_>,
+    operation: &'static str,
+    latency: std::time::Duration,
+) {
     if !emulator_telemetry::recording_active() {
         return;
     }
     let handle =
-        emulator_telemetry::OperationHandle::folded(ctx.identity().signing_name_static(), Op::NAME);
+        emulator_telemetry::OperationHandle::folded(ctx.identity().signing_name_static(), operation);
     emulator_telemetry::record_generated_operation_with_handle(
         &handle,
         latency,
@@ -263,7 +289,7 @@ fn record_refusal<Op: Operation>(ctx: &OperationContext<'_>, latency: std::time:
 /// operation by, read off the operation itself so the table cannot be keyed by a
 /// hand-typed name that drifts from the model.
 fn register<Op: Operation>(refusals: &mut HashMap<&'static str, Box<dyn ErasedOperation>>) {
-    refusals.insert(Op::NAME, Box::new(ModelledValidation::<Op>::new()));
+    refusals.insert(Op::NAME, Box::new(ModelledValidation::of::<Op>()));
 }
 
 /// The modelled-refusal wrapper for EVERY operation this service serves.

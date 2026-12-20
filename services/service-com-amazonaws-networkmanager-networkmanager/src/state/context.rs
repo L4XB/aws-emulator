@@ -74,19 +74,20 @@ pub const CONTEXT_TYPE_ATTACHMENT: &str = "Attachment";
 /// See [`CONTEXT_TYPE_ATTACHMENT`].
 pub const CONTEXT_ATTACHMENT_TYPE_PEERING: &str = "PEERING";
 
-/// How many context stores one global network may hold here.
+/// How many context stores one global network may hold.
 ///
-/// CHOSEN, like [`MAX_SITES_PER_GLOBAL_NETWORK`]: no published number bounds it and the
-/// model carries none, so this bound exists only so that repeated creates cannot grow the
-/// store without end. `CreateContextStore` DOES model a `ServiceQuotaExceededException`
-/// (`smithy_query query="operation" operation="CreateContextStore"`), so reaching it is
-/// answered with that modelled error (HTTP 402) and stores nothing.
-pub const MAX_CONTEXT_STORES_PER_GLOBAL_NETWORK: usize = 100;
+/// The SERVICE's number, not a chosen bound: a global network holds a single context store,
+/// so while one exists a second `CreateContextStore` against the same global network is
+/// answered with that operation's modelled `ServiceQuotaExceededException` (HTTP 402,
+/// `smithy_query query="operation" operation="CreateContextStore"`) and stores nothing.
+/// Deleting the store frees the global network to hold another.
+pub const MAX_CONTEXT_STORES_PER_GLOBAL_NETWORK: usize = 1;
 
-/// How many transit gateways one context store may be associated with here. CHOSEN for the
-/// reason [`MAX_CONTEXT_STORES_PER_GLOBAL_NETWORK`] is; `AssociateContextStore` models no
-/// `ServiceQuotaExceededException`, so reaching it is refused with the modelled
-/// `ValidationException` (HTTP 400) naming the member that asked.
+/// How many transit gateways one context store may be associated with here. CHOSEN, like
+/// [`MAX_CONTEXT_VERSIONS_PER_STORE`]: no published number bounds it and the model carries
+/// none. `AssociateContextStore` models no `ServiceQuotaExceededException`, so reaching it
+/// is refused with the modelled `ValidationException` (HTTP 400) naming the member that
+/// asked.
 pub const MAX_ASSOCIATIONS_PER_CONTEXT_STORE: usize = 100;
 
 /// How many past versions of its context entries one context store keeps, so the history a

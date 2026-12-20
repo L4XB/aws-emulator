@@ -8,13 +8,15 @@
 //! environment") and the `EndpointURL` beside it ("for load-balanced, autoscaling
 //! environments, the URL to the LoadBalancer. For single-instance environments, the
 //! IP address of the instance"), both from
-//! `smithy_query(query="operation", operation="DescribeEnvironments")` — is an
-//! address this emulator answers for that environment, and a client that DIALS it
-//! as it stands is served the application the environment's deployed version runs —
+//! `smithy_query(query="operation", operation="DescribeEnvironments")` — is a value
+//! this emulator answers for that environment, and a client that REACHES it as it
+//! stands is served the application the environment's deployed version runs —
 //! which is the only published way to that application.
 //!
 //! The dial here is a REAL TCP connection, to the socket the published value
-//! names, stating that value as the request's `Host` and nothing else about the
+//! names where it carries one and to the socket this emulator serves the
+//! environment plane on for a published host a client resolved here, stating that
+//! value as the request's `Host` and nothing else about the
 //! environment: no plane path, no rewriting of the value. WHICH environment answers
 //! is decided by the published value alone.
 //!
@@ -225,14 +227,33 @@ async fn published(
 }
 
 /// The status and the body a client gets for `path` under the published value
-/// `value`, stated exactly as published: a connection to the socket that value
-/// names, with the value itself as the request's `Host`.
+/// `value` of `member`, stated exactly as published: a connection to the socket
+/// that value names where it carries one, and to the socket this emulator serves
+/// the plane on for a bare host the client resolved here, with the value itself as
+/// the request's `Host`.
 ///
 /// The dial itself is the one this binary already owns
 /// (`dialled_published_address::dialled_read`), so there is one statement of how a
 /// published value is reached and of which answers are the application's.
-async fn answered(case: &str, value: &str, path: &str) -> (u16, String) {
-    crate::dialled_published_address::dialled_read(case, value, path).await
+async fn answered(
+    emulator: &Emulator,
+    case: &str,
+    member: Member,
+    value: &str,
+    path: &str,
+) -> (u16, String) {
+    match member {
+        Member::Cname => crate::dialled_published_address::dialled_read(case, value, path).await,
+        Member::Endpoint => {
+            crate::dialled_published_address::dialled_read_at(
+                case,
+                &emulator.plane_authority(),
+                value,
+                path,
+            )
+            .await
+        }
+    }
 }
 
 /// RULE: a client holding nothing but a value this service published reaches the
@@ -280,7 +301,8 @@ async fn a_published_value_is_dialled_as_published_and_answered_by_the_applicati
             // The value names what answers for this environment, which is what the
             // dial below then holds it to for real.
             assert_published_address(&case, request.member.element(), &value);
-            let (status, body) = answered(&case, &value, request.path).await;
+            let (status, body) =
+                answered(&emulator, &case, request.member, &value, request.path).await;
             assert_eq!(
                 status, request.status,
                 "case {case:?}: expected {} from {value}{}, got {status} and body {body:?}",

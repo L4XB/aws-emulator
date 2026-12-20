@@ -5,7 +5,10 @@
 //! Reports the security configuration of ONE Data Catalog: the settings a
 //! `PutDataCatalogEncryptionSettings` stored for the catalog this request addresses, or
 //! each setting's own default for a catalog no write has configured. A pure read — it
-//! stores nothing, so two reads with no write between them answer the same.
+//! stores nothing, so two reads with no write between them answer the same. Nothing inside
+//! the catalog is resolved to answer it, so the `CatalogId` is held to no size of its own and
+//! an id of this account's Data Catalog is served whether or not a catalog was ever created
+//! under it.
 //!
 //! ## Shape of an operation
 //!
@@ -154,8 +157,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let catalog_id = crate::state::resolve_catalog_id(input.catalog_id.as_ref());
-        // An id that is no Data Catalog id at all is refused on its spelling, ahead of the
-        // authorization decision below (see `crate::state::invalid_data_catalog_id`).
+        // RECORDED: this read holds the `CatalogId` to no SIZE of its own — the member is off
+        // the centralized constraint walk (`skip_validation` on this operation's input shape
+        // in `src/ops/types/`) and no sentence of the catalog's replaces it, the way the reads
+        // that resolve an entity inside the catalog state one
+        // (`crate::state::catalog_id_size_refusal`). The settings are reported for the id the
+        // request named whatever that id's width, because nothing inside the catalog is
+        // resolved to answer this.
+        //
+        // An id that is no Data Catalog id at all is still refused on its spelling, ahead of
+        // the authorization decision below (see `crate::state::invalid_data_catalog_id`).
         if let Some(message) = crate::state::invalid_data_catalog_id(&catalog_id) {
             return Err(
                 GetDataCatalogEncryptionSettingsErrorModeled::InvalidInputException(
@@ -167,11 +178,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         }
-        // A `CatalogId` this emulator holds no Data Catalog under names another account's
-        // catalog, which is reachable only through that catalog's own resource policy:
-        // the caller holds no grant on it, so the read is refused as unauthorized before
-        // any settings are reported (see `crate::state::foreign_catalog_refusal`).
-        if let Some(message) = crate::state::foreign_catalog_refusal(
+        // A `CatalogId` naming the Data Catalog of ANOTHER account is reachable only through
+        // that catalog's own resource policy: the caller holds no grant on it, so the read is
+        // refused as unauthorized before any settings are reported. An id of the account this
+        // endpoint serves — its own number, or the path of a catalog inside its Data Catalog —
+        // is served: every account's Data Catalog reports a security configuration at all
+        // times (see `crate::state::cross_account_catalog_refusal`).
+        if let Some(message) = crate::state::cross_account_catalog_refusal(
             &catalog_id,
             &crate::state::request_region(ctx.parts()),
             Self::NAME,

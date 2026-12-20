@@ -32,7 +32,7 @@ use crate::attachment_lifecycle::{
 };
 use crate::core_network_lifecycle::create_core_network;
 use crate::direct_connect_gateway_attachment_lifecycle::gateway_arn;
-use crate::global_network_lifecycle::{Emulator, PAST_SETTLE};
+use crate::global_network_lifecycle::{poll_until, Emulator, PAST_SETTLE};
 use crate::resource_tagging::escape;
 use crate::site_to_site_vpn_attachment_lifecycle::vpn_arn;
 
@@ -266,9 +266,15 @@ fn assert_entry(case: &VpnCase, entry: &Value, core_network: &str, status: &str)
 async fn attaching_a_vpn_connection_registers_its_ipsec_session_with_the_global_network() {
     let emulator = Emulator::new();
     let cases = vpn_cases();
-    let regions: Vec<&str> = cases.iter().map(|case| case.region).collect();
     // One core network with an edge in every Region the table uses, so every row shares a
-    // global network and a registration that leaked between them would show up.
+    // global network and a registration that leaked between them would show up. A core
+    // network holds ONE edge per Region, so a Region several rows share is configured once.
+    let mut regions: Vec<&str> = Vec::new();
+    for case in &cases {
+        if !regions.contains(&case.region) {
+            regions.push(case.region);
+        }
+    }
     let (global_network, core_network) =
         core_network_at(&emulator, "vpn telemetry", &regions).await;
 
@@ -295,7 +301,17 @@ async fn attaching_a_vpn_connection_registers_its_ipsec_session_with_the_global_
         assert_entry(case, &entry, &core_network, DOWN);
     }
 
-    tokio::time::sleep(PAST_SETTLE).await;
+    // The sessions come UP when the attachments carrying them reach AVAILABLE, which is a
+    // transition the clock owes: the suite looks again until every registered session reports
+    // it rather than waiting a span, so a loaded or a faster host changes nothing here.
+    poll_until("every session comes up", || async {
+        let reported = telemetry(&emulator, "waiting for the sessions", &global_network, "").await;
+        reported.len() == cases.len()
+            && reported
+                .iter()
+                .all(|entry| entry["Health"]["Status"].as_str() == Some(UP))
+    })
+    .await;
 
     let settled = telemetry(&emulator, "after the settle span", &global_network, "").await;
     assert_eq!(

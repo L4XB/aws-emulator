@@ -42,6 +42,20 @@ pub const ENCRYPTION_TYPE_CUSTOMER_MANAGED: &str = "CUSTOMER_MANAGED_KMS_KEY";
 /// (`smithy_query(query="shape",shape="ConfigurationDetails")`).
 pub const CONFIGURATION_STATUS_HEALTHY: &str = "HEALTHY";
 
+/// `ConfigurationStatus`'s unhealthy member — "If either KMS key or KMS access role is
+/// `UNHEALTHY`, the return value will be `UNHEALTHY`"
+/// (`smithy_query(query="shape",shape="ConfigurationDetails")`).
+pub const CONFIGURATION_STATUS_UNHEALTHY: &str = "UNHEALTHY";
+
+/// The `errorCode` that reports the KMS KEY half as the unhealthy one
+/// (`ConfigurationDetails$errorCode`, "Valid values: `KMS_KEY_VALIDATION_ERROR` and
+/// `ROLE_VALIDATION_ERROR`").
+pub const ERROR_CODE_KMS_KEY_VALIDATION: &str = "KMS_KEY_VALIDATION_ERROR";
+
+/// The `errorCode` that reports the KMS ACCESS ROLE half as the unhealthy one
+/// (`ConfigurationDetails$errorCode`, same value list).
+pub const ERROR_CODE_ROLE_VALIDATION: &str = "ROLE_VALIDATION_ERROR";
+
 /// The account's encryption configuration, as this service persists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EncryptionConfiguration {
@@ -102,20 +116,80 @@ impl EncryptionConfiguration {
         };
     }
 
-    /// The `configurationDetails` every reader of this record reports: "the status
-    /// information of the KMS key and the KMS access role".
+    /// The `configurationDetails` a reader of this record reports — or `None` where the
+    /// record describes nothing such a block could report on.
     ///
-    /// A selection this service accepted is in force the moment it is stored, so the
-    /// configuration it describes is [`CONFIGURATION_STATUS_HEALTHY`] and the modelled
-    /// `errorCode` / `errorMessage` — which report WHY a key or a role is `UNHEALTHY` —
-    /// have nothing to report: nothing in this emulator makes a stored configuration
-    /// stop applying.
-    pub fn configuration_details(&self) -> ConfigurationDetails {
-        ConfigurationDetails {
-            configuration_status: Some(CONFIGURATION_STATUS_HEALTHY.to_string()),
-            error_code: None,
-            error_message: None,
+    /// The member is "the status information of the Key Management Service (KMS) key and
+    /// the KMS access role", whose `configurationStatus` is "the health status of KMS key
+    /// and KMS access role" and whose `errorCode` reports "either the KMS key or the KMS
+    /// access role" as the unhealthy one
+    /// (`smithy_query(query="shape",shape="ConfigurationDetails")`) — so the block is
+    /// ABOUT the customer managed key and the role this service reaches it through. A
+    /// configuration encrypted under the Amazon Web Services owned key holds neither, so
+    /// there is no key and no role whose health could be reported and the member is left
+    /// out rather than filled with a status for nothing.
+    ///
+    /// Where the block IS reported, its status is read off the key and the role the
+    /// record holds, against the same pairing every writer of the record is held to:
+    /// both halves present and each naming the resource its member documents is
+    /// [`CONFIGURATION_STATUS_HEALTHY`], and a half that is missing or names something
+    /// else is [`CONFIGURATION_STATUS_UNHEALTHY`] under the `errorCode` for that half.
+    pub fn configuration_details(&self) -> Option<ConfigurationDetails> {
+        if self.encryption_type != ENCRYPTION_TYPE_CUSTOMER_MANAGED {
+            return None;
         }
+        Some(match self.unhealthy_half() {
+            None => ConfigurationDetails {
+                configuration_status: Some(CONFIGURATION_STATUS_HEALTHY.to_string()),
+                error_code: None,
+                error_message: None,
+            },
+            Some((error_code, error_message)) => ConfigurationDetails {
+                configuration_status: Some(CONFIGURATION_STATUS_UNHEALTHY.to_string()),
+                error_code: Some(error_code.to_string()),
+                error_message: Some(error_message),
+            },
+        })
+    }
+
+    /// The half of the customer managed pairing this record does NOT hold — the
+    /// `errorCode` naming it and the message saying what is wrong with it — or `None`
+    /// when the record holds both halves.
+    ///
+    /// The key is read first: "if either KMS key or KMS access role is `UNHEALTHY`, the
+    /// return value will be `UNHEALTHY`", so one unhealthy half settles the status and
+    /// the code reports which half it was.
+    fn unhealthy_half(&self) -> Option<(&'static str, String)> {
+        let halves: [(&'static str, &'static str, &str, Option<&str>, bool); 2] = [
+            (
+                ERROR_CODE_KMS_KEY_VALIDATION,
+                "kmsKeyArn",
+                "the ARN of a customer managed KMS key",
+                supplied_arn(self.kms_key_arn.as_deref()),
+                supplied_arn(self.kms_key_arn.as_deref()).is_some_and(names_kms_key),
+            ),
+            (
+                ERROR_CODE_ROLE_VALIDATION,
+                "kmsAccessRoleArn",
+                "the ARN of an IAM role",
+                supplied_arn(self.kms_access_role_arn.as_deref()),
+                supplied_arn(self.kms_access_role_arn.as_deref())
+                    .is_some_and(|role| ::service_common::arn::IAM_ROLE.admits(role)),
+            ),
+        ];
+        halves
+            .into_iter()
+            .find(|(_, _, _, _, healthy)| !healthy)
+            .map(|(error_code, member, names, supplied, _)| {
+                let message = match supplied {
+                    Some(value) => format!("{member} is not {names}: {value}"),
+                    None => format!(
+                        "{member} is required when encryptionType is \
+                         {ENCRYPTION_TYPE_CUSTOMER_MANAGED}"
+                    ),
+                };
+                (error_code, message)
+            })
     }
 }
 
@@ -251,12 +325,13 @@ mod tests {
                 crate::ops::types::ENCRYPTION_TYPE_VALUES
             );
         }
-        assert!(
-            crate::ops::types::CONFIGURATION_STATUS_VALUES.contains(&CONFIGURATION_STATUS_HEALTHY),
-            "case {CONFIGURATION_STATUS_HEALTHY:?}: expected a modelled ConfigurationStatus, \
-             got {:?}",
-            crate::ops::types::CONFIGURATION_STATUS_VALUES
-        );
+        for status in [CONFIGURATION_STATUS_HEALTHY, CONFIGURATION_STATUS_UNHEALTHY] {
+            assert!(
+                crate::ops::types::CONFIGURATION_STATUS_VALUES.contains(&status),
+                "case {status:?}: expected a modelled ConfigurationStatus, got {:?}",
+                crate::ops::types::CONFIGURATION_STATUS_VALUES
+            );
+        }
     }
 
     /// An account nobody has configured is encrypted under the Amazon Web Services
@@ -330,6 +405,147 @@ mod tests {
             "case back to the AWS owned key: expected the key and role dropped, got \
              {configuration:?}"
         );
+    }
+
+    /// `configurationDetails` reports the health of the CUSTOMER MANAGED key and the
+    /// access role, so it is reported only by a record that holds them, and its status is
+    /// read off those two rather than fixed: over both encryption types, with the key and
+    /// the role present, absent, blank, and naming another kind of resource.
+    #[test]
+    fn the_details_report_the_health_of_the_configured_key_and_role() {
+        let key = a_key();
+        let role = a_role("iot-kms-access");
+        let user = format!(
+            "arn:aws:iam::{}:user/someone",
+            ::engine::emulator_account_id()
+        );
+        // One row: what the case is, the stored `encryptionType`, `kmsKeyArn` and
+        // `kmsAccessRoleArn`, and the `configurationStatus` / `errorCode` the details
+        // must carry — `None` for a record that reports no details at all.
+        type Row<'a> = (
+            &'a str,
+            &'a str,
+            Option<&'a str>,
+            Option<&'a str>,
+            Option<(&'a str, Option<&'a str>)>,
+        );
+        let cases: Vec<Row<'_>> = vec![
+            (
+                "the AWS owned key, which holds no key and no role",
+                ENCRYPTION_TYPE_AWS_OWNED,
+                None,
+                None,
+                None,
+            ),
+            (
+                "the AWS owned key with a key and a role somehow stored beside it",
+                ENCRYPTION_TYPE_AWS_OWNED,
+                Some(key.as_str()),
+                Some(role.as_str()),
+                None,
+            ),
+            (
+                "a customer managed key with its access role",
+                ENCRYPTION_TYPE_CUSTOMER_MANAGED,
+                Some(key.as_str()),
+                Some(role.as_str()),
+                Some((CONFIGURATION_STATUS_HEALTHY, None)),
+            ),
+            (
+                "a customer managed selection holding no key",
+                ENCRYPTION_TYPE_CUSTOMER_MANAGED,
+                None,
+                Some(role.as_str()),
+                Some((
+                    CONFIGURATION_STATUS_UNHEALTHY,
+                    Some(ERROR_CODE_KMS_KEY_VALIDATION),
+                )),
+            ),
+            (
+                "a customer managed selection holding a blank key, which holds none",
+                ENCRYPTION_TYPE_CUSTOMER_MANAGED,
+                Some("   "),
+                Some(role.as_str()),
+                Some((
+                    CONFIGURATION_STATUS_UNHEALTHY,
+                    Some(ERROR_CODE_KMS_KEY_VALIDATION),
+                )),
+            ),
+            (
+                "a customer managed selection under a value naming no key",
+                ENCRYPTION_TYPE_CUSTOMER_MANAGED,
+                Some("my-favourite-key"),
+                Some(role.as_str()),
+                Some((
+                    CONFIGURATION_STATUS_UNHEALTHY,
+                    Some(ERROR_CODE_KMS_KEY_VALIDATION),
+                )),
+            ),
+            (
+                "a customer managed selection holding no role",
+                ENCRYPTION_TYPE_CUSTOMER_MANAGED,
+                Some(key.as_str()),
+                None,
+                Some((
+                    CONFIGURATION_STATUS_UNHEALTHY,
+                    Some(ERROR_CODE_ROLE_VALIDATION),
+                )),
+            ),
+            (
+                "a customer managed selection whose role is an IAM user",
+                ENCRYPTION_TYPE_CUSTOMER_MANAGED,
+                Some(key.as_str()),
+                Some(user.as_str()),
+                Some((
+                    CONFIGURATION_STATUS_UNHEALTHY,
+                    Some(ERROR_CODE_ROLE_VALIDATION),
+                )),
+            ),
+        ];
+
+        for (case, encryption_type, stored_key, stored_role, expected) in cases {
+            let mut configuration = EncryptionConfiguration::default();
+            configuration.record(
+                encryption_type,
+                stored_key.map(str::to_string),
+                stored_role.map(str::to_string),
+                SystemTime::UNIX_EPOCH,
+            );
+            let details = configuration.configuration_details();
+            let reported = details.as_ref().map(|details| {
+                (
+                    details.configuration_status.as_deref().unwrap_or_default(),
+                    details.error_code.as_deref(),
+                )
+            });
+            assert_eq!(
+                reported, expected,
+                "case {case:?}: expected {expected:?}, got {details:?}"
+            );
+            // An unhealthy half says WHICH member it is, and a healthy one has nothing to
+            // report.
+            match details.as_ref().and_then(|details| {
+                details
+                    .configuration_status
+                    .as_deref()
+                    .filter(|status| *status == CONFIGURATION_STATUS_UNHEALTHY)
+                    .map(|_| details)
+            }) {
+                Some(details) => assert!(
+                    details
+                        .error_message
+                        .as_deref()
+                        .is_some_and(|message| !message.is_empty()),
+                    "case {case:?}: an unhealthy half must say what is wrong, got {details:?}"
+                ),
+                None => assert!(
+                    details
+                        .as_ref()
+                        .is_none_or(|details| details.error_message.is_none()),
+                    "case {case:?}: a configuration in force reports no error, got {details:?}"
+                ),
+            }
+        }
     }
 
     /// The pairing rule, over every combination of the two types with the key and the

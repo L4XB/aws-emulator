@@ -62,9 +62,9 @@ use ::std::time::SystemTime;
 // [`crate::service::repository_data_plane`]; only PyPI's own protocol is here.
 use crate::service::repository_data_plane::{
     authenticated_principal, bad_request, blocked_download, downloadable, endpoint_url, forbidden,
-    method_of, not_found, parsed_uri, percent_decoded, policy_refusal, presented_basic_or_bearer,
-    publish_blocked, record_created, rendered, resolve, Addressed, Coordinate, Resolved, Served,
-    BASIC_CHALLENGE, PUBLISH_ACTION, READ_ACTION,
+    group_publish_blocked, method_of, not_found, parsed_uri, percent_decoded,
+    presented_basic_or_bearer, policy_refusal, publish_blocked, record_created, rendered, resolve,
+    Addressed, Coordinate, Resolved, Served, BASIC_CHALLENGE, PUBLISH_ACTION, READ_ACTION,
 };
 use crate::state::{
     service_state, Asset, ComAmazonawsCodeartifactCodeartifactcontrolplaneserviceState as CaState,
@@ -707,10 +707,21 @@ fn store_upload(
         ));
     }
 
-    let Some(repository) = store
-        .domain_mut(&resolved.domain, Some(&resolved.domain_owner))
-        .and_then(|domain| domain.repositories.get_mut(&resolved.repository))
-    else {
+    let Some(domain) = store.domain_mut(&resolved.domain, Some(&resolved.domain_owner)) else {
+        return not_found("the repository endpoint was not found".to_string());
+    };
+    // The package GROUP associated with this package decides whether the domain accepts new
+    // versions of it at all, through the effective `PUBLISH` restriction it or an ancestor
+    // carries — the same control every publish path of this service honours. Read before the
+    // repository is taken mutably out of the same record.
+    if domain.package_group_blocks_publish(&crate::state::package_path(
+        PACKAGE_FORMAT_PYPI,
+        None,
+        &upload.project,
+    )) {
+        return group_publish_blocked();
+    }
+    let Some(repository) = domain.repositories.get_mut(&resolved.repository) else {
         return not_found("the repository endpoint was not found".to_string());
     };
     let repository_name = repository.name.clone();

@@ -146,7 +146,7 @@ pub fn custom_verification_sender_is_verified(
 ) -> bool {
     store
         .sending_identity_in(region, super::addr_spec(address))
-        .is_some_and(|identity| identity.verified_for_sending)
+        .is_some_and(|identity| store.verified_for_sending(identity))
 }
 
 /// How this service words `AlreadyExistsException` for a custom verification email template

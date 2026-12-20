@@ -21,6 +21,14 @@
 //! ([`minted_resource_ids_are_guids_distinct_per_resource`]), and a minted instant is
 //! reported at millisecond resolution by every operation that reports it
 //! ([`minted_timestamps_are_reported_at_millisecond_resolution`]).
+//!
+//! For the same reason the SURFACE of the whole service is pinned here: every operation the
+//! model binds is answered by this service
+//! ([`every_operation_the_model_binds_is_answered_by_this_service`]), and the operations that
+//! report a `RemoteAccessSession` answer the scaffold's 501 rather than a session nothing
+//! opened ([`remote_access_session_operations_answer_the_scaffold_501`]). Both are statements
+//! about the crate's rendered surface rather than about one resource, and both are driven
+//! through the harness this suite owns.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -1313,4 +1321,238 @@ async fn minted_timestamps_are_reported_at_millisecond_resolution() {
             "case {case:?}: expected the stored instant {expected}, got {value}"
         );
     }
+}
+
+/// Every operation this service's model binds, from
+/// `smithy_query(query="list_operations")` on
+/// `services/service-com-amazonaws-devicefarm-devicefarm-20150623/smithy-model/com-amazonaws-devicefarm-devicefarm-20150623.json`.
+///
+/// The census is the subject of the suite below, so it is written out here rather than asked
+/// of the implementation: an operation that leaves the model is a row that has to be removed
+/// from this list, and one that joins it is a row that has to be added.
+const OPERATIONS: [&str; 77] = [
+    "CreateDevicePool",
+    "CreateInstanceProfile",
+    "CreateNetworkProfile",
+    "CreateProject",
+    "CreateRemoteAccessSession",
+    "CreateTestGridProject",
+    "CreateTestGridUrl",
+    "CreateUpload",
+    "CreateVPCEConfiguration",
+    "DeleteDevicePool",
+    "DeleteInstanceProfile",
+    "DeleteNetworkProfile",
+    "DeleteProject",
+    "DeleteRemoteAccessSession",
+    "DeleteRun",
+    "DeleteTestGridProject",
+    "DeleteUpload",
+    "DeleteVPCEConfiguration",
+    "GetAccountSettings",
+    "GetDevice",
+    "GetDeviceInstance",
+    "GetDevicePool",
+    "GetDevicePoolCompatibility",
+    "GetInstanceProfile",
+    "GetJob",
+    "GetNetworkProfile",
+    "GetOfferingStatus",
+    "GetProject",
+    "GetRemoteAccessSession",
+    "GetRun",
+    "GetSuite",
+    "GetTest",
+    "GetTestGridProject",
+    "GetTestGridSession",
+    "GetUpload",
+    "GetVPCEConfiguration",
+    "InstallToRemoteAccessSession",
+    "ListArtifacts",
+    "ListDeviceInstances",
+    "ListDevicePools",
+    "ListDevices",
+    "ListInstanceProfiles",
+    "ListJobs",
+    "ListNetworkProfiles",
+    "ListOfferingPromotions",
+    "ListOfferingTransactions",
+    "ListOfferings",
+    "ListProjects",
+    "ListRemoteAccessSessions",
+    "ListRuns",
+    "ListSamples",
+    "ListSuites",
+    "ListTagsForResource",
+    "ListTestGridProjects",
+    "ListTestGridSessionActions",
+    "ListTestGridSessionArtifacts",
+    "ListTestGridSessions",
+    "ListTests",
+    "ListUniqueProblems",
+    "ListUploads",
+    "ListVPCEConfigurations",
+    "PurchaseOffering",
+    "RenewOffering",
+    "ScheduleRun",
+    "StopJob",
+    "StopRemoteAccessSession",
+    "StopRun",
+    "TagResource",
+    "UntagResource",
+    "UpdateDeviceInstance",
+    "UpdateDevicePool",
+    "UpdateInstanceProfile",
+    "UpdateNetworkProfile",
+    "UpdateProject",
+    "UpdateTestGridProject",
+    "UpdateUpload",
+    "UpdateVPCEConfiguration",
+];
+
+/// The ROUTER's own refusals, which belong to no service's model: no row of the census below
+/// may be answered with one.
+const ROUTER_REFUSALS: [&str; 2] = ["AmbiguousService", "UnknownService"];
+
+/// The wire error code of the scaffold's "generated but not written yet" signal.
+const NOT_IMPLEMENTED: &str = "NotImplemented";
+
+/// RULE: a service's wire surface is the one its OWN Smithy model declares, so every
+/// operation that model binds is answered by THIS service — its modelled success, its modelled
+/// error with that error's status and code, or the scaffold's `501` `NotImplemented` for an
+/// operation nobody has written yet — and never by a router-level refusal (`UnknownService`,
+/// `AmbiguousService`) or the framework's unknown-operation `404`, neither of which is a shape
+/// of any model.
+///
+/// The crate renders that surface from the model file it ships, so the surface is exactly what
+/// re-rendering the crate from a refreshed model can break: an operation the refresh renames
+/// or drops stops being answered at all, and the service's whole census is the only way to see
+/// it. Each row's input is EMPTY, so what each operation answers is its own: a success for one
+/// whose input needs nothing, its refusal of the missing members otherwise, or the scaffold's
+/// 501.
+#[tokio::test]
+async fn every_operation_the_model_binds_is_answered_by_this_service() {
+    let emu = Emulator::new();
+
+    for operation in OPERATIONS {
+        let (status, body) = emu.call(operation, REGION, &json!({})).await;
+        // An awsJson error code may be namespaced (`com.amazonaws.devicefarm#Argument…`); the
+        // code a client matches on is the last segment.
+        let reported = error_code(&body);
+        let code = reported.rsplit(['#', '/']).next().unwrap_or_default();
+        assert!(
+            !ROUTER_REFUSALS.contains(&code),
+            "case {operation:?}: expected this service's own answer, got the router's {code:?} \
+             with HTTP {status} and {body}"
+        );
+        assert_ne!(
+            status, 404,
+            "case {operation:?}: expected the target to resolve to this service, got HTTP 404 \
+             with {body}"
+        );
+        assert!(
+            matches!(status, 200 | 400 | 501),
+            "case {operation:?}: expected a modelled success, a modelled refusal or the \
+             scaffold's 501, got HTTP {status} with {body}"
+        );
+    }
+}
+
+/// RULE: every operation that reports a `RemoteAccessSession` answers the scaffold's 501 to a
+/// WELL-FORMED request and carries no session, because this emulator opens no remote access
+/// session and serves no endpoint for one — a scaffolded operation says so rather than
+/// answering an empty success a client cannot tell from a session that was really opened.
+///
+/// `RemoteAccessSession` is the shape the model refresh changed: its single `endpoint` is
+/// deprecated in favour of an `endpoints` structure naming the endpoint a client views the
+/// device through and the one a WebDriver client drives it through.
+///
+/// Each row is well formed: every required member is present and every ARN has the modelled
+/// form, so the answer is the handler's own and not the boundary validator's.
+#[tokio::test]
+async fn remote_access_session_operations_answer_the_scaffold_501() {
+    let emu = Emulator::new();
+
+    // The owning project really exists, so no row is answered 501 for want of a project.
+    let project_arn = arn_of(&emu.create(&json!({ "name": "remote-access-owner" })).await);
+    let session_arn = foreign_arn("session");
+    let device_arn = foreign_arn("device");
+    let upload_arn = foreign_arn("upload");
+
+    // (case, operation, well-formed input)
+    let rows: [(&str, &str, Value); 6] = [
+        (
+            "opening a session on a device of an existing project",
+            "CreateRemoteAccessSession",
+            json!({ "projectArn": project_arn, "deviceArn": device_arn }),
+        ),
+        (
+            "reading one session",
+            "GetRemoteAccessSession",
+            json!({ "arn": session_arn }),
+        ),
+        (
+            "listing the sessions of a project",
+            "ListRemoteAccessSessions",
+            json!({ "arn": project_arn }),
+        ),
+        (
+            "stopping one session",
+            "StopRemoteAccessSession",
+            json!({ "arn": session_arn }),
+        ),
+        (
+            "installing an app into one session",
+            "InstallToRemoteAccessSession",
+            json!({ "remoteAccessSessionArn": session_arn, "appArn": upload_arn }),
+        ),
+        (
+            "releasing one session",
+            "DeleteRemoteAccessSession",
+            json!({ "arn": session_arn }),
+        ),
+    ];
+
+    for (case, operation, input) in &rows {
+        let (status, body) = emu.call(operation, REGION, input).await;
+        assert_eq!(
+            status, 501,
+            "case {case:?} ({operation}): expected the scaffold's 501, got HTTP {status} with \
+             {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            NOT_IMPLEMENTED,
+            "case {case:?} ({operation}): expected the error code {NOT_IMPLEMENTED}, got {body}"
+        );
+        for member in ["remoteAccessSession", "remoteAccessSessions", "appUpload"] {
+            assert!(
+                body.get(member).is_none(),
+                "case {case:?} ({operation}): expected no {member} in a refusal, got {body}"
+            );
+        }
+    }
+
+    // The refused calls wrote nothing a later caller can see: the project they named is
+    // still read back, and the listing is still the scaffold's refusal.
+    let (status, body) = emu
+        .call("GetProject", REGION, &json!({ "arn": project_arn }))
+        .await;
+    assert_eq!(
+        status, 200,
+        "case the owning project after six refusals: expected 200, got HTTP {status} with \
+         {body}"
+    );
+    let (status, body) = emu
+        .call(
+            "ListRemoteAccessSessions",
+            REGION,
+            &json!({ "arn": project_arn }),
+        )
+        .await;
+    assert_eq!(
+        status, 501,
+        "case listing after six refusals: expected the scaffold's 501, got HTTP {status} with \
+         {body}"
+    );
 }

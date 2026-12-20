@@ -370,6 +370,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // is reported and NOTHING is written
             // ([`crate::state::check_table_key_accessible`]).
             crate::state::check_table_key_accessible(&*self.engine, table).map_err(lift)?;
+            // Opening the table key of a CUSTOMER managed key is a `kms:Decrypt` this
+            // statement performs on that key as the caller, so a caller no authority on the
+            // key reaches that operation for is answered the KMS denial and NOTHING is read
+            // or written ([`crate::state::table_key_use_denial`]).
+            if let Some(denial) = crate::state::table_key_use_denial(&*self.engine, ctx, table) {
+                return Err(crate::scaffolded::Scaffolded::access_denied(denial));
+            }
             // A source keyed by several `HASH` or several `RANGE` attributes is addressed
             // by no equality a statement's `WHERE` clause can pin, so the statement is
             // refused for its SOURCE before any clause of it is judged

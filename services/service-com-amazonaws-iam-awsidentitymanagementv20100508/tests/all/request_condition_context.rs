@@ -635,6 +635,78 @@ async fn a_date_clause_is_decided_against_the_instant_of_the_call() {
     }
 }
 
+/// RULE: the gate answers whether ANOTHER service made the call on the principal's behalf
+/// (`aws:ViaAWSService`), so a clause over that key is decided from the call rather than
+/// left undecided; every call a caller signs itself is a direct one, which the key carries
+/// as `false`.
+#[tokio::test]
+async fn the_via_service_clause_is_decided_against_a_direct_call() {
+    let router = router();
+    let caller = "ctx-via-service-caller";
+    create_user(&router, "the caller", caller, &[]).await;
+    let signing_key = access_key(&router, "the caller", caller).await;
+    // (case, the clause guarding the grant, whether the call is permitted). The rows differ
+    // along the operator reading the key (the boolean comparison, the existence test), which
+    // boolean the clause states, and how the value is written — a value naming no boolean
+    // at all names falsehood, which is the reading IAM's policy checks warn about.
+    let cases: &[(&str, &str, bool)] = &[
+        (
+            "the boolean a direct call carries",
+            r#"{"Bool":{"aws:ViaAWSService":"false"}}"#,
+            true,
+        ),
+        (
+            "the boolean only a service call carries",
+            r#"{"Bool":{"aws:ViaAWSService":"true"}}"#,
+            false,
+        ),
+        (
+            "an integer, which names no boolean and so names falsehood",
+            r#"{"Bool":{"aws:ViaAWSService":7}}"#,
+            true,
+        ),
+        (
+            "the IfExists spelling over the carried key",
+            r#"{"BoolIfExists":{"aws:ViaAWSService":"true"}}"#,
+            false,
+        ),
+        (
+            "an existence test asking whether the key is carried",
+            r#"{"Null":{"aws:ViaAWSService":"false"}}"#,
+            true,
+        ),
+        (
+            "an existence test asking whether the key is absent",
+            r#"{"Null":{"aws:ViaAWSService":"true"}}"#,
+            false,
+        ),
+    ];
+    for (case, condition, permitted) in cases {
+        put_policy(
+            &router,
+            case,
+            caller,
+            "via-service",
+            &format!(
+                r#"{{"Version":"2012-10-17","Statement":[{{"Effect":"Allow","Action":"iam:GetUser","Resource":"*","Condition":{condition}}}]}}"#
+            ),
+        )
+        .await;
+        let (status, body) = call_signed_by(
+            &router,
+            Some(&signing_key),
+            "GetUser",
+            &[("UserName", caller)],
+        )
+        .await;
+        let expected = if *permitted { 200 } else { 403 };
+        assert_eq!(
+            status, expected,
+            "case {case:?}: expected HTTP {expected}, got {status}: {body}"
+        );
+    }
+}
+
 /// The keys one simulation result reports as missing a value, in report order.
 ///
 /// `MissingContextValues` is a member list, so the shared leaf reader is taken over each

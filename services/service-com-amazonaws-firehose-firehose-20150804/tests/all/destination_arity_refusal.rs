@@ -17,8 +17,10 @@
 //!    `@deprecated` and the one that replaced it, so a request supplying both says one
 //!    destination twice; that is refused with the same code and a fixed sentence naming
 //!    those two members, and it is judged before the count of destinations because it is
-//!    the more specific exclusion. The member names come from the model and nothing else
-//!    in the sentence varies.
+//!    the more specific exclusion. The member names are the model's own pair for the
+//!    operation, spelled as that operation's refusal spells them — the create states them as
+//!    the model declares them, the update in the lower-camel form the wire gives a member —
+//!    and nothing else in the sentence varies.
 //!
 //! Either way the refused request changes nothing: a refused create stores no stream and a
 //! refused update leaves the destination and the version the stream had.
@@ -350,6 +352,12 @@ async fn describe(emulator: &Emulator, stream: &str) -> Value {
 /// naming the two members that exclude each other — the one the model marks `@deprecated`
 /// and the one that replaced it — with nothing taken from the request.
 ///
+/// The two names are passed in the spelling the refusal of THAT operation states them in,
+/// which is recorded per operation rather than one casing for the service: the create names
+/// its pair as the model declares it (`S3DestinationConfiguration`) and the update names its
+/// own in the lower-camel form the wire gives a member (`s3DestinationUpdate`). Only the
+/// sentence around them is shared, which is why it lives here once.
+///
 /// `pub(crate)` so the suite that owns this service's refusal wording asserts the same
 /// sentence rather than carrying a second copy of it.
 pub(crate) fn exclusive_members_refusal(deprecated: &str, replacement: &str) -> String {
@@ -502,7 +510,9 @@ async fn an_update_supplying_both_spellings_of_one_s3_destination_names_the_two_
     // The same pair of spellings on the update path
     // (`smithy_query(query="operation",operation="UpdateDestination")` marks
     // `S3DestinationUpdate` `@deprecated`), refused the same way and naming the update
-    // members: the rule is the pair, not one operation.
+    // members: the rule is the pair, not one operation. This refusal states the two names in
+    // the lower-camel form the wire gives a member, which is the casing recorded for the
+    // UPDATE — the create's own refusal above states its pair as the model declares it.
     let emulator = Emulator::new();
     emulator.create_stream("pair-update-stream", None).await;
     emulator.await_active("pair-update-stream").await;
@@ -518,7 +528,7 @@ async fn an_update_supplying_both_spellings_of_one_s3_destination_names_the_two_
         "expected a version and a destination id, got {described:?}"
     );
 
-    let expected = exclusive_members_refusal("S3DestinationUpdate", "ExtendedS3DestinationUpdate");
+    let expected = exclusive_members_refusal("s3DestinationUpdate", "extendedS3DestinationUpdate");
     let rows: Vec<(&str, Value)> = vec![
         (
             "the pair and nothing else",

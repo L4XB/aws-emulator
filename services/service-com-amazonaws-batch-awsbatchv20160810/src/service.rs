@@ -104,21 +104,22 @@ const TAGS_MEMBER: &str = "tags";
 /// optional member beside the resource being created — answers the `ClientException` its model
 /// declares. `TagResource` is the one operation of this set whose `tags` member is
 /// `@required`, which is why an empty map means something different on each side. How many
-/// user tags a resource ends up holding is the tag frontend's own rule on BOTH sides
-/// ([`tag_map_refusal`]).
+/// user tags a resource ends up holding is ONE rule with one sentence on both sides, answered
+/// under each side's own code ([`tag_map_refusal`]).
 pub(crate) const TAGGING_ENDPOINT_OPERATIONS: [&str; 3] =
     ["TagResource", "UntagResource", "ListTagsForResource"];
 
 /// Whether `violation` is about the tag map (the member itself, or a key or value inside
-/// it), which is what sends the refusal to the layer that owns the tag map on this call
+/// it), which is what sends the refusal through the tag map's own wording
 /// ([`tag_map_refusal`]).
 fn is_tag_violation(violation: &Violation) -> bool {
     violation.path == TAGS_MEMBER || violation.path.starts_with(&format!("{TAGS_MEMBER}."))
 }
 
 /// Whether `violation` is the tag map carrying MORE entries than its declared maximum — the
-/// one rule the tag frontend states in its own fixed sentence
-/// ([`crate::state::tag_set_limit_message`]) rather than as a constraint clause.
+/// one rule each layer states in a fixed sentence of its own
+/// ([`crate::state::tag_count_message`], [`crate::state::tag_set_limit_message`]) rather than
+/// as a constraint clause.
 ///
 /// It is the MEMBER's own length that fires this, so a key or a value inside the map is not
 /// one of these: those are bounds of the key and value shapes, which the layer reports as
@@ -142,34 +143,46 @@ fn on_tagging_endpoint() -> bool {
 
 /// How a refusal of the TAG MAP is answered.
 ///
-/// How many user tags a resource ends up holding is the TAG FRONTEND's rule, not an
-/// operation's: the layer that owns the tag map counts the resultant set ahead of whichever
-/// operation carried it, so a map past the ceiling is refused under that layer's own code
-/// ([`FRONTEND_REFUSAL_CODE`], HTTP 400) with its one fixed sentence
+/// Each LAYER answers the ceiling in its own error and its own words. The tagging endpoint bound
+/// to `/v1/tags/{resourceArn}` is a layer in front of Batch's own control plane: it owns the
+/// RESULTANT tag set of the resource, and refuses one past the ceiling under its own code
+/// ([`FRONTEND_REFUSAL_CODE`], HTTP 400) with its one fixed sentence about that set
 /// ([`crate::state::tag_set_limit_message`]) — bare, with nothing of the request and no
-/// envelope — whether the map arrived on the tagging endpoint's own write or beside the
-/// resource one of Batch's creates describes.
+/// envelope. An operation of Batch's OWN plane — where `tags` is an optional member beside the
+/// resource being created — validates the map THE REQUEST CARRIED in its own frontend, and so
+/// answers the `ClientException` (HTTP 400) its model declares, stating the count rule
+/// ([`crate::state::tag_count_message`]) inside that frontend's envelope
+/// ([`crate::state::client_exception_message`]). Recorded evidence:
+/// `CreateComputeEnvironment` carrying 51 tags answers `ClientException` with
+/// `Error executing request, Exception : Number of tags exceeds 50., RequestId: <id>`, where
+/// the tagging endpoint's own write of a map past the ceiling answers
+/// [`FRONTEND_REFUSAL_CODE`] with the resultant-set sentence. An SDK built from this model
+/// could not match the tag layer's shape on a create at all: that operation's error set does
+/// not declare it.
 ///
 /// Every other bound of the map is a bound of the KEY or the VALUE shape inside it, and keeps
 /// the clause the framework built from the request — it names the member and the bound it
-/// failed, which is what the caller has to fix — classified by the layer that was called: the
-/// tagging endpoint under its own code, an operation of Batch's own plane under the
-/// `ClientException` (HTTP 400) its model declares.
+/// failed, which is what the caller has to fix — classified by the layer that was called.
 fn tag_map_refusal(violations: &[Violation]) -> Refused {
-    if violations.iter().any(is_tag_count_violation) {
-        return Refused {
-            code: FRONTEND_REFUSAL_CODE.to_string(),
-            message: crate::state::tag_set_limit_message(),
-        };
-    }
-    let code = if on_tagging_endpoint() {
+    let on_the_tagging_endpoint = on_tagging_endpoint();
+    let code = if on_the_tagging_endpoint {
         FRONTEND_REFUSAL_CODE
     } else {
         REFUSAL_CODE
     };
+    let message = if !violations.iter().any(is_tag_count_violation) {
+        constraint_message(violations)
+    } else if on_the_tagging_endpoint {
+        crate::state::tag_set_limit_message()
+    } else {
+        crate::state::client_exception_message(
+            &crate::state::tag_count_message(),
+            &crate::state::new_request_id(),
+        )
+    };
     Refused {
         code: code.to_string(),
-        message: constraint_message(violations),
+        message,
     }
 }
 
@@ -347,9 +360,10 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // synthetic `ValidationException` is in no Batch operation's error set, so BOTH
         // the code and the message are replaced here:
         //
-        // * a refusal of the tag map belongs to the layer that owns it — the tag frontend's
-        //   own HTTP 400 `BadRequestException` for the count of the resultant tag set, and
-        //   for every other bound of the map the layer that was called ([`tag_map_refusal`]);
+        // * a refusal of the tag map is classified by the layer that was CALLED — the tag
+        //   frontend's own HTTP 400 `BadRequestException` on the tagging endpoint, and the
+        //   `ClientException` an operation of Batch's own plane declares — and worded by the
+        //   condition ([`tag_map_refusal`]);
         // * every other refusal is the `ClientException` (HTTP 400) the model declares.
         //
         // The MESSAGE is the service's own wherever Batch states the rule itself: a value

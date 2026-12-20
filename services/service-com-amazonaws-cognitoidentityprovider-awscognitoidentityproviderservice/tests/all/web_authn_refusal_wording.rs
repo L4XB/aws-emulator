@@ -517,10 +517,9 @@ const UNANSWERABLE: [(&str, ChallengeCase); 3] = [
 ];
 
 /// Every challenge that names no answerable registration is refused with the
-/// same sentence, so the refusal tells an expired challenge from an unknown one and
-/// from one held for somebody else in neither its code nor its message — while a
-/// challenge an answered registration still stands under, which the final step of this
-/// test presents again, is no such challenge at all.
+/// same sentence, so the refusal tells an expired challenge from an unknown one, from one
+/// held for somebody else and from one a response has already ANSWERED in neither its code
+/// nor its message — the last of which the final step of this test presents again.
 #[tokio::test]
 async fn every_unanswerable_challenge_is_reported_with_the_same_sentence() {
     let Emulator { engine, router } = emulator();
@@ -554,11 +553,11 @@ async fn every_unanswerable_challenge_is_reported_with_the_same_sentence() {
         );
     }
 
-    // A challenge the emulator DID hand out to this very user, and which an answered
-    // registration still stands under, is NOT one of them: the modelled refusal is for a
-    // challenge that has expired, so a later response presenting it registers the
-    // credential it carries just as the first one did.
-    let case = "a challenge an answered registration still stands under";
+    // The OTHER side of the rule, read where it is strongest: a challenge the emulator DID hand
+    // out to this very user earns the same refusal once a response has ANSWERED it — the
+    // ceremony it named is over, so the challenge names no answerable registration either, and
+    // the response that presents it again registers nothing.
+    let case = "a challenge an answered registration was spent on";
     let challenge = register(&router, &mine, CREDENTIAL_ID, case).await;
     let second_credential_id = "YS1zZWNvbmQtY3JlZGVudGlhbC1pZA";
     let (status, payload) = complete(
@@ -568,14 +567,23 @@ async fn every_unanswerable_challenge_is_reported_with_the_same_sentence() {
     )
     .await;
     assert_eq!(
-        status, 200,
-        "case {case:?}: the still-standing challenge is answered, got {status} with {payload}"
+        (status, error_code(&payload)),
+        (400, "WebAuthnChallengeNotFoundException"),
+        "case {case:?}: a spent challenge names no answerable registration, got {status} with \
+         {payload}"
+    );
+    assert_eq!(
+        error_message(&payload),
+        CHALLENGE_NOT_FOUND_MESSAGE,
+        "case {case:?}: the one sentence for an unanswerable challenge, got {:?}",
+        error_message(&payload)
     );
     let stored = stored_ids(&engine, &fixture.user_pool_id, "ana");
     assert_eq!(
         stored,
-        vec![CREDENTIAL_ID.to_string(), second_credential_id.to_string()],
-        "case {case:?}: the user holds the credential each response registered, got {stored:?}"
+        vec![CREDENTIAL_ID.to_string()],
+        "case {case:?}: the user holds only the credential the answered response registered, \
+         got {stored:?}"
     );
 }
 

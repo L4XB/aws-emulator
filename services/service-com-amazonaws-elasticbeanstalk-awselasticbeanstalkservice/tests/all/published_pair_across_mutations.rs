@@ -4,20 +4,22 @@
 //! CHANGE that environment.
 //!
 //! RULE under test: the two values an operation publishes for a client to reach an
-//! environment are the address of the NAME it holds and the address of the
-//! ENVIRONMENT itself, and no call that changes the environment moves either.
+//! environment are the address of the NAME it holds and the host of WHAT ANSWERS
+//! the environment itself, and no call that changes the environment re-mints
+//! either.
 //! `EnvironmentDescription$CNAME` ("the URL to the CNAME for this environment",
 //! target `DNSCname`, from `smithy_query(query="operation",
 //! operation="DescribeEnvironments")`) is the address of the name the
 //! environment's CNAME prefix holds — the environment's published identity, which
 //! only a call that moves the name itself may move — while `EndpointURL` ("for
 //! load-balanced, autoscaling environments, the URL to the LoadBalancer. For
-//! single-instance environments, the IP address of the instance") is the address of
+//! single-instance environments, the IP address of the instance") is the host of
 //! what ANSWERS behind it: the load balancer in front of the environment or the
-//! instance running the application, both of them served by this one process, so
-//! the value is keyed by the `EnvironmentId` and a call that "deletes and recreates
-//! all of the Amazon Web Services resources" moves the INVENTORY answering there
-//! — which the environment's own read reports — and not the address.
+//! instance running the application, read off the inventory the environment's own
+//! read reports. So a call that "deletes and recreates all of the Amazon Web
+//! Services resources" moves that inventory, and the published host moves with the
+//! resource the member names, while every call that leaves those resources in place
+//! leaves it where it was.
 //!
 //! Why it is worth asserting over a LIFETIME rather than at a launch: a client
 //! writes the published name into a health probe or a smoke test once and keeps
@@ -223,11 +225,22 @@ fn assert_endpoint_is_behind_the_inventory(
     );
 }
 
+/// WHICH resource of an environment's inventory answers its own traffic, and so
+/// which one the published `EndpointURL` names: the load balancer in front of it
+/// ("the URL to the LoadBalancer"), and otherwise the instance running its
+/// application ("the IP address of the instance"). `None` for an inventory with
+/// neither.
+fn answering_resource(load_balancer: Option<&str>, instances: &[String]) -> Option<String> {
+    load_balancer
+        .map(str::to_string)
+        .or_else(|| instances.first().cloned())
+}
+
 /// RULE: across every call that changes a running environment, the published CNAME
 /// stays the one name its prefix holds — the environment's identity — and the
-/// published `EndpointURL` stays the host of what answers for it, while what a call
-/// that RECREATES the environment's resources moves is the INVENTORY answering
-/// there, which is the move the inventory the environment's own read reports makes.
+/// published `EndpointURL` stays the host of what answers for it, following the
+/// INVENTORY the environment's own read reports: it moves exactly when the call
+/// RECREATES the resource it names, and stays where it is otherwise.
 #[tokio::test]
 async fn the_published_pair_follows_the_environment_and_not_the_emulator() {
     let emulator = Emulator::new();
@@ -280,6 +293,9 @@ async fn the_published_pair_follows_the_environment_and_not_the_emulator() {
         );
 
         let mut endpoint = endpoint;
+        // WHICH resource of the inventory the published endpoint names, so that a
+        // call which REPLACES it can be told from one that leaves it in place.
+        let mut answering = answering_resource(load_balancer.as_deref(), &instances);
         for mutation in mutations() {
             let case = format!("{}, {}", row.case, mutation.case);
             let mut params: Vec<(&str, &str)> = vec![("EnvironmentName", row.environment_name)];
@@ -339,16 +355,24 @@ async fn the_published_pair_follows_the_environment_and_not_the_emulator() {
                 load_balancer.as_deref(),
                 &reported,
             );
-            // And the `EndpointURL` is the address the ENVIRONMENT ITSELF is
-            // reached at, so it stays where it is while the inventory answering
-            // behind it is recreated: what a call that REPLACES those resources
-            // moves is which instances answer there, not where a client sends its
-            // traffic.
+            // And the `EndpointURL` goes on naming WHAT ANSWERS the environment's
+            // own traffic, read off the inventory the environment's own read
+            // reports: it moves exactly when the resource it names is replaced. A
+            // rebuild "deletes and recreates all of the Amazon Web Services
+            // resources (for example: the Auto Scaling group, load balancer, etc.)
+            // for a specified environment", so what comes back carries a name of its
+            // own, while a call that leaves those resources in place leaves the
+            // published host where it was.
+            let answers_now = answering_resource(load_balancer.as_deref(), &reported);
             assert_eq!(
-                moved, endpoint,
-                "case {case:?}: the environment is reached at its own address after {}",
+                moved == endpoint,
+                answers_now == answering,
+                "case {case:?}: the published EndpointURL names what answers the environment's \
+                 traffic after {}, got {moved:?} where it was {endpoint:?}, named by \
+                 {answers_now:?} where it was named by {answering:?}",
                 mutation.action
             );
+            answering = answers_now;
             // … and what a call that REPLACES those resources moves is which
             // instances answer for the environment: a rebuild "deletes and recreates
             // all of the Amazon Web Services resources … for a specified

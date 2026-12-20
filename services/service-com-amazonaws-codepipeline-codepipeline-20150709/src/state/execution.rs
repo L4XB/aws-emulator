@@ -1104,6 +1104,14 @@ pub enum Job {
         inputs: Vec<(String, ArtifactRef)>,
         /// The artifact locations the function is to write, by declared name.
         outputs: Vec<(String, ArtifactRef)>,
+        /// The artifact-store session the function reads and writes those artifacts
+        /// with, as the execution holds it
+        /// ([`super::PipelineExecutionRecord::artifact_credentials`]) — `None` for a job
+        /// that touches no artifact, and for one whose execution holds no session.
+        artifact_credentials: Option<crate::ops::types::AWSSessionCredentials>,
+        /// The customer managed key the artifact store declares, when it declares one:
+        /// what `JobData$encryptionKey` reports to the handler of the job.
+        encryption_key: Option<crate::ops::types::EncryptionKey>,
     },
     /// An S3 deploy action: read the input artifact, write the delivered object(s).
     S3Deploy {

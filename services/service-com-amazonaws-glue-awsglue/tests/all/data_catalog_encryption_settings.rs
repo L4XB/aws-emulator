@@ -9,8 +9,9 @@
 //! connection passwords returned as stored. A write that turns connection-password
 //! protection ON without naming a key is served by the service's AWS managed key, which the
 //! read then reports. A read reports, so it never changes what a
-//! later read sees, and a `CatalogId` this emulator holds no catalog under is refused by
-//! both operations rather than served or created.
+//! later read sees, and a `CatalogId` naming the Data Catalog of ANOTHER account is refused by
+//! both operations rather than served — which catalog of this account's own an id addresses is
+//! [`crate::data_catalog_encryption_settings_catalog_scope`].
 //!
 //! Each suite is a TABLE whose rows differ along what the rule generalises over: which
 //! of the two settings the write names, the encryption mode selected, whether a key or a
@@ -471,27 +472,25 @@ async fn the_named_catalog_id_and_the_default_address_one_catalog() {
     }
 }
 
-/// A `CatalogId` this emulator holds no Data Catalog under is refused by both operations
-/// with HTTP 400, and WHICH refusal follows the id's own spelling: an id spelled the way a
-/// catalog id is but naming a catalog that is not this account's own is `AccessDeniedException`
-/// naming the catalog ARN the request addressed, while an id that is no catalog id at all — one
-/// carrying a character no id is written with — is `InvalidInputException` stating the grammar,
-/// before any authorization decision. Either way the write leaves no catalog behind, so the
-/// default catalog's own settings are untouched.
+/// A `CatalogId` that addresses no Data Catalog of this account is refused by both operations
+/// with HTTP 400, and WHICH refusal follows the id's own spelling: an id naming the Data Catalog
+/// of ANOTHER account is `AccessDeniedException` naming the catalog ARN the request addressed,
+/// while an id that is no catalog id at all — one carrying a character no id is written with —
+/// is `InvalidInputException` stating the grammar, before any authorization decision. Either way
+/// the write leaves no catalog behind, so the default catalog's own settings are untouched.
 #[tokio::test]
 async fn a_catalog_id_this_account_does_not_hold_is_refused_by_both_operations() {
-    // The rows differ along the SHAPE of the id: another twelve-digit account, a catalog of
-    // another account, a digit run that is no account number, a name-shaped id carrying no
-    // account prefix at all, and one carrying a character no catalog id is written with. The
-    // first four are spelled the way a catalog id is, so this surface — which models no entity
-    // miss — can say only that the caller may not act on a catalog that is not its own; the
-    // last is no catalog id at all, which is the grammar verdict
-    // ([`crate::catalog_id_account_number_shape`], [`crate::data_catalog_id_grammar`]).
+    // The rows differ along the SHAPE of the id: another twelve-digit account, a catalog inside
+    // another account's Data Catalog, and an id carrying a character no catalog id is written
+    // with. The first two are spelled the way a catalog id is and name another ACCOUNT, so this
+    // surface — which models no entity miss — can say only that the caller may not act on a
+    // catalog that is not its own; the last is no catalog id at all, which is the grammar verdict
+    // ([`crate::catalog_id_account_number_shape`], [`crate::data_catalog_id_grammar`]). An id
+    // that resolves to this account's OWN Data Catalog is served
+    // ([`crate::data_catalog_encryption_settings_catalog_scope`]).
     let foreign_ids = [
         ("210987654321", "AccessDeniedException"),
         ("210987654321:other-catalog", "AccessDeniedException"),
-        ("1234", "AccessDeniedException"),
-        ("other-catalog", "AccessDeniedException"),
         ("other.catalog", "InvalidInputException"),
     ];
 

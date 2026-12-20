@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! Three rules of Amazon Textract's document-intelligence control plane, each asserted over
-//! a TABLE of inputs rather than one request:
+//! Rules of Amazon Textract's document-intelligence control plane, each asserted over a
+//! TABLE of inputs rather than one request:
 //!
 //! * a refusal for a resource that is not there names the KIND of resource the request
 //!   addressed — "The requested `<kind>` was not found." — whichever operation addressed it,
 //!   and a create refused because the name it asks for is taken says that a resource of that
 //!   kind with THE SAME name already exists;
+//! * a read pinned to a blueprint version that was never cut is refused for the blueprint it
+//!   addressed, while the delete of that version is refused for the version itself;
 //! * a `Schema` is checked against the Textract Blueprint schema rather than merely parsed:
-//!   a document outside that schema is refused with the modelled `ValidationException`, and
-//!   the refusal reports how many ways the SUBMITTED document breaks it;
+//!   a document outside that schema is refused with the modelled `ValidationException`,
+//!   reporting how many ways the SUBMITTED document breaks it and which kind of failure was
+//!   found — no JSON object at all, or an object incompatible with the Blueprint schema;
 //! * the blueprints Amazon Textract publishes are a real catalogue: `ListBlueprints` reports
 //!   them under `ResourceOwner` `SERVICE`, never mixed with the account's own, and every one
 //!   of them reads back through `GetBlueprint` carrying a schema that is itself valid.
@@ -270,6 +273,112 @@ async fn a_not_found_refusal_names_the_kind_of_resource_that_was_addressed() {
         let (status, body) = call(&router, operation, request).await;
         assert_refusal(case, status, &body, "ResourceNotFoundException", expected);
     }
+}
+
+/// RULE: a read that PINS a blueprint version the blueprint never had has no blueprint state
+/// to report, and Amazon Textract refuses it as the requested BLUEPRINT not being found — the
+/// read addresses one blueprint, of which the pin selects a cut — while the delete, which
+/// removes the named version itself, is refused as the requested blueprint VERSION not being
+/// found.
+#[tokio::test]
+async fn a_version_pin_that_resolves_to_nothing_is_refused_for_the_resource_addressed() {
+    let router = harness();
+    let (status, body) = call(
+        &router,
+        "CreateBlueprint",
+        &json!({
+            "BlueprintName": "version-pins",
+            "Schema": schema("Invoice", &["TOTAL"]),
+        }),
+    )
+    .await;
+    assert_eq!(status, 200, "the blueprint must be created, got {body}");
+    let blueprint = string_member(&body, "BlueprintArn");
+
+    // One version IS cut, so the refusals below are about the version asked for and not
+    // about a blueprint that has none: version numbers start at 1.
+    let (status, body) = call(
+        &router,
+        "CreateBlueprintVersion",
+        &json!({ "BlueprintArn": blueprint.clone() }),
+    )
+    .await;
+    assert_eq!(status, 200, "a version must be cut, got {body}");
+    let cut = string_member(&body, "BlueprintVersion");
+
+    // Rows span the version numbers `BlueprintVersion`'s modelled `^[0-9]*$` admits — below
+    // the first cut, the number that was cut, just past it, far past it, and a long number —
+    // over a blueprint that has a version and one that has none at all.
+    let (status, body) = call(
+        &router,
+        "CreateBlueprint",
+        &json!({
+            "BlueprintName": "never-versioned",
+            "Schema": schema("Receipt", &["TOTAL"]),
+        }),
+    )
+    .await;
+    assert_eq!(status, 200, "the second blueprint must be created, got {body}");
+    let never_versioned = string_member(&body, "BlueprintArn");
+
+    for (subject_name, subject) in [
+        ("a blueprint with one version cut", &blueprint),
+        ("a blueprint that was never versioned", &never_versioned),
+    ] {
+        for version in ["0", "1", "2", "7", "99", "1000000"] {
+            // The number that WAS cut resolves on the blueprint that has it, so that one pair
+            // is the positive control below rather than a refusal; every other pair, and the
+            // same number on the blueprint that was never versioned, resolves to nothing.
+            if subject == &never_versioned || version != cut {
+                let case = format!("{subject_name}, version {version}");
+                let (status, body) = call(
+                    &router,
+                    "GetBlueprint",
+                    &json!({ "BlueprintArn": subject, "BlueprintVersion": version }),
+                )
+                .await;
+                assert_refusal(
+                    &format!("GetBlueprint of {case}"),
+                    status,
+                    &body,
+                    "ResourceNotFoundException",
+                    intelligence::BLUEPRINT_NOT_FOUND_MESSAGE,
+                );
+                // The delete of that same version names the version instead.
+                let (status, body) = call(
+                    &router,
+                    "DeleteBlueprint",
+                    &json!({ "BlueprintArn": subject, "BlueprintVersion": version }),
+                )
+                .await;
+                assert_refusal(
+                    &format!("DeleteBlueprint of {case}"),
+                    status,
+                    &body,
+                    "ResourceNotFoundException",
+                    intelligence::BLUEPRINT_VERSION_NOT_FOUND_MESSAGE,
+                );
+            }
+        }
+    }
+
+    // The positive control: the version that WAS cut reads back through the same pin, so
+    // the refusals above are about the version asked for and not about pinning one.
+    let (status, body) = call(
+        &router,
+        "GetBlueprint",
+        &json!({ "BlueprintArn": blueprint.clone(), "BlueprintVersion": cut.clone() }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {cut:?}: the version that was cut must read back, got {status} with {body}"
+    );
+    assert_eq!(
+        string_member(&body, "BlueprintVersion"),
+        cut,
+        "case {cut:?}: the read must report the version it was pinned to, got {body}"
+    );
 }
 
 /// RULE: a create whose name is already another resource's of the same kind is refused with

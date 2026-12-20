@@ -148,33 +148,91 @@ fn bad_request(message: impl Into<String>) -> PutRowsError {
     .into()
 }
 
-/// The columns of the table a write is addressed to: the names of the fields its
-/// CURRENT schema declares, and `None` for a table that carries no schema at all
-/// (one created with no metadata), which has no columns for a row's fields to be
+/// The columns of the table a write is addressed to: the fields its CURRENT
+/// schema declares. `None` only for a table that carries no schema at all (one
+/// created with no metadata), which has no columns for a row's fields to be
 /// matched against.
-type Columns = Option<::std::collections::BTreeSet<String>>;
+struct Columns {
+    /// The NAMES the schema declares, which is what a row's fields are matched
+    /// against — whatever type each column holds.
+    names: ::std::collections::BTreeSet<String>,
+    /// The same columns as the leaves of a data object, in schema order, and
+    /// `None` when the schema declares a column that is no leaf of one
+    /// ([`crate::state::data_file_columns`]): such a table has no description
+    /// for its rows to be encoded under, which is a question about the data
+    /// FILE and not about whether a row's fields name columns.
+    writable: Option<Vec<crate::state::DataColumn>>,
+}
 
-/// Whether every field of a row names a column of the table, or the sentence the
-/// write is refused with.
-///
-/// "Each field of the writer schema must match a column of the table": the rule
-/// belongs to the ROW rather than to the encoding it arrived in, so both payload
-/// formats are judged by it. A table carrying no schema declares no column, so
-/// there is nothing for a field to disagree with and the rows are taken as they
-/// come.
-fn fields_match_columns<'a>(
-    fields: impl IntoIterator<Item = &'a str>,
-    columns: &Columns,
-) -> Result<(), String> {
-    let Some(columns) = columns else {
-        return Ok(());
-    };
-    for field in fields {
-        if !columns.contains(field) {
-            return Err(crate::state::unknown_column_message(field));
+impl Columns {
+    /// The table's columns, read off the schema it currently writes under.
+    fn of(schema: &crate::state::IcebergSchemaRecord) -> Self {
+        Self {
+            names: schema
+                .fields
+                .iter()
+                .map(|field| field.name.clone())
+                .collect(),
+            writable: crate::state::data_file_columns(schema),
         }
     }
-    Ok(())
+
+    /// The most rows a payload written to THIS table may carry: the published
+    /// row bound ([`crate::state::MAX_PUT_ROWS_ROWS`]), lowered so the VALUES
+    /// one request holds at once — one per column per row — stay bounded
+    /// whatever the table's column count is
+    /// ([`crate::state::MAX_PUT_ROWS_VALUES`]). Never zero: a table of very many
+    /// columns still takes a row.
+    fn max_rows(&self) -> u64 {
+        let per_row = self
+            .writable
+            .as_ref()
+            .map_or(0, |columns| columns.len() as u64);
+        if per_row == 0 {
+            return crate::state::MAX_PUT_ROWS_ROWS;
+        }
+        (crate::state::MAX_PUT_ROWS_VALUES / per_row)
+            .clamp(1, crate::state::MAX_PUT_ROWS_ROWS)
+    }
+
+    /// One row read against these columns: the value it carries for each
+    /// column, in schema order, and `None` for a table whose columns no data
+    /// object is written against — or the sentence the write is refused with.
+    ///
+    /// "Each field of the writer schema must match a column of the table": a
+    /// field naming no column is refused, whatever the table's columns hold, and
+    /// so is a value whose type the column it is written to does not hold. A
+    /// column the row names no value for holds none, which is not a failure.
+    fn row(
+        &self,
+        members: &::serde_json::Map<String, ::serde_json::Value>,
+    ) -> Result<Option<Vec<crate::state::Cell>>, String> {
+        for field in members.keys() {
+            if !self.names.contains(field) {
+                return Err(crate::state::unknown_column_message(field));
+            }
+        }
+        let Some(columns) = self.writable.as_ref() else {
+            return Ok(None);
+        };
+        let mut cells = Vec::with_capacity(columns.len());
+        for column in columns {
+            let value = members
+                .get(&column.name)
+                .unwrap_or(&::serde_json::Value::Null);
+            cells.push(crate::state::cell_of(column, value)?);
+        }
+        Ok(Some(cells))
+    }
+}
+
+/// What a write's payload holds, read against the table it is addressed to: how
+/// many rows it carries, and the cells of each row for the table's columns —
+/// empty for a table that declares none, which has nothing for the rows to be
+/// written into a data object under.
+struct DecodedPayload {
+    rows: u64,
+    cells: Vec<Vec<crate::state::Cell>>,
 }
 
 /// How often a decode loop yields to the runtime: every this many rows.
@@ -186,16 +244,33 @@ fn fields_match_columns<'a>(
 /// payload.
 const ROWS_PER_YIELD: u64 = 1_024;
 
-/// How many rows a newline-delimited JSON payload carries, or the sentence the
-/// write is refused with: "each row is one JSON object on its own line".
+/// The sentence a decode is refused with when it reaches `max_rows`: the
+/// published row bound where that is what it hit, and the bound on the values a
+/// request holds where the table's own columns lowered it
+/// ([`Columns::max_rows`]).
+fn beyond_the_row_bound(max_rows: u64) -> String {
+    if max_rows < crate::state::MAX_PUT_ROWS_ROWS {
+        crate::state::too_many_values_message()
+    } else {
+        crate::state::too_many_rows_message()
+    }
+}
+
+/// How many rows a newline-delimited JSON payload carries, and what each of them
+/// holds for the table's columns, or the sentence the write is refused with:
+/// "each row is one JSON object on its own line".
 ///
 /// A line carrying nothing but whitespace separates rows rather than being one,
-/// so the trailing newline of the last row does not add a row. The published row
-/// bound is checked INSIDE the loop, so a payload declaring more rows than this
-/// service takes stops the decode at the bound rather than after the whole
-/// payload is walked.
-async fn json_rows(payload: &[u8], columns: &Columns) -> Result<u64, String> {
-    let mut rows = 0u64;
+/// so the trailing newline of the last row does not add a row. The row bound is
+/// checked INSIDE the loop, so a payload declaring more rows than this service
+/// takes for this table stops the decode at the bound rather than after the
+/// whole payload is walked.
+async fn json_rows(payload: &[u8], columns: Option<&Columns>) -> Result<DecodedPayload, String> {
+    let max_rows = columns.map_or(crate::state::MAX_PUT_ROWS_ROWS, Columns::max_rows);
+    let mut decoded = DecodedPayload {
+        rows: 0,
+        cells: Vec::new(),
+    };
     for line in payload.split(|byte| *byte == b'\n') {
         let line = ::std::str::from_utf8(line)
             .map_err(|_| crate::state::MALFORMED_JSON_PAYLOAD_MESSAGE.to_string())?
@@ -203,25 +278,67 @@ async fn json_rows(payload: &[u8], columns: &Columns) -> Result<u64, String> {
         if line.is_empty() {
             continue;
         }
-        if rows >= crate::state::MAX_PUT_ROWS_ROWS {
-            return Err(crate::state::too_many_rows_message());
+        if decoded.rows >= max_rows {
+            return Err(beyond_the_row_bound(max_rows));
         }
         let row: ::serde_json::Value = ::serde_json::from_str(line)
             .map_err(|_| crate::state::MALFORMED_JSON_PAYLOAD_MESSAGE.to_string())?;
         let members = row
             .as_object()
             .ok_or_else(|| crate::state::MALFORMED_JSON_PAYLOAD_MESSAGE.to_string())?;
-        fields_match_columns(members.keys().map(String::as_str), columns)?;
-        rows = rows.saturating_add(1);
-        if rows.is_multiple_of(ROWS_PER_YIELD) {
+        if let Some(columns) = columns {
+            if let Some(cells) = columns.row(members)? {
+                decoded.cells.push(cells);
+            }
+        }
+        decoded.rows = decoded.rows.saturating_add(1);
+        if decoded.rows.is_multiple_of(ROWS_PER_YIELD) {
             ::tokio::task::yield_now().await;
         }
     }
-    Ok(rows)
+    Ok(decoded)
 }
 
-/// How many rows an Avro payload carries, or the sentence the write is refused
-/// with.
+/// One Avro value as the JSON value the table's columns are read from: the
+/// vocabulary of the two encodings is the same, so a row is judged by the ROW
+/// rule whichever it arrived in. A value the Avro reader hands back as a
+/// collection or a record is no value of a column of this table, which the
+/// caller is told about where the row is read.
+///
+/// Bytes travel as base64, which is how a blob travels on an AWS wire and how a
+/// JSON payload carries a value of a `binary` column.
+fn avro_json(value: &::apache_avro::types::Value) -> Option<::serde_json::Value> {
+    use ::apache_avro::types::Value as AvroValue;
+    use ::serde_json::Value;
+
+    match value {
+        AvroValue::Null => Some(Value::Null),
+        AvroValue::Boolean(held) => Some(Value::from(*held)),
+        AvroValue::Int(held) | AvroValue::Date(held) | AvroValue::TimeMillis(held) => {
+            Some(Value::from(*held))
+        }
+        AvroValue::Long(held)
+        | AvroValue::TimeMicros(held)
+        | AvroValue::TimestampMillis(held)
+        | AvroValue::TimestampMicros(held)
+        | AvroValue::TimestampNanos(held)
+        | AvroValue::LocalTimestampMillis(held)
+        | AvroValue::LocalTimestampMicros(held)
+        | AvroValue::LocalTimestampNanos(held) => Some(Value::from(*held)),
+        AvroValue::Float(held) => Some(Value::from(*held)),
+        AvroValue::Double(held) => Some(Value::from(*held)),
+        AvroValue::String(held) | AvroValue::Enum(_, held) => Some(Value::from(held.clone())),
+        AvroValue::Uuid(held) => Some(Value::from(held.to_string())),
+        AvroValue::Bytes(held) | AvroValue::Fixed(_, held) => {
+            Some(Value::from(::aws_smithy_types::base64::encode(held)))
+        }
+        AvroValue::Union(_, held) => avro_json(held),
+        _ => None,
+    }
+}
+
+/// How many rows an Avro payload carries, and what each of them holds for the
+/// table's columns, or the sentence the write is refused with.
 ///
 /// The payload is read by the Avro implementation itself — nothing here parses
 /// the container format — so a payload that is not "a single Apache Avro Object
@@ -236,9 +353,10 @@ async fn json_rows(payload: &[u8], columns: &Columns) -> Result<u64, String> {
 /// data too ("the data decoded from the payload is also limited to 50 MiB"). Both
 /// shapes are refused through the workspace's one reading of that question
 /// ([`::service_common::avro_container::bounded_read`]), the format's own
-/// allocation ceiling is asked for beside it, and the published row bound is
-/// checked inside the loop.
-async fn avro_rows(payload: &[u8], columns: &Columns) -> Result<u64, String> {
+/// allocation ceiling is asked for beside it, and the row bound is checked
+/// inside the loop.
+async fn avro_rows(payload: &[u8], columns: Option<&Columns>) -> Result<DecodedPayload, String> {
+    let max_rows = columns.map_or(crate::state::MAX_PUT_ROWS_ROWS, Columns::max_rows);
     ::service_common::avro_container::bounded_read(payload)
         .map_err(|unbounded| crate::state::unbounded_avro_payload_message(&unbounded))?;
     // The ceiling the format's own implementation allocates under while decoding
@@ -248,45 +366,60 @@ async fn avro_rows(payload: &[u8], columns: &Columns) -> Result<u64, String> {
     let _ceiling = ::apache_avro::max_allocation_bytes(crate::state::MAX_PUT_ROWS_PAYLOAD_BYTES);
     let reader = ::apache_avro::Reader::new(payload)
         .map_err(|_| crate::state::MALFORMED_AVRO_PAYLOAD_MESSAGE.to_string())?;
-    let mut rows = 0u64;
+    let mut decoded = DecodedPayload {
+        rows: 0,
+        cells: Vec::new(),
+    };
     for row in reader {
-        if rows >= crate::state::MAX_PUT_ROWS_ROWS {
-            return Err(crate::state::too_many_rows_message());
+        if decoded.rows >= max_rows {
+            return Err(beyond_the_row_bound(max_rows));
         }
         let row = row.map_err(|_| crate::state::MALFORMED_AVRO_PAYLOAD_MESSAGE.to_string())?;
         match row {
-            ::apache_avro::types::Value::Record(fields) => fields_match_columns(
-                fields.iter().map(|(name, _)| name.as_str()),
-                columns,
-            )?,
+            ::apache_avro::types::Value::Record(fields) => {
+                // The row, as the members the table's columns are read from:
+                // one Avro value per field of the writer schema, in the
+                // vocabulary both encodings share.
+                let mut members = ::serde_json::Map::new();
+                for (name, value) in &fields {
+                    let held = avro_json(value)
+                        .ok_or_else(|| crate::state::MALFORMED_AVRO_PAYLOAD_MESSAGE.to_string())?;
+                    members.insert(name.clone(), held);
+                }
+                if let Some(columns) = columns {
+                    if let Some(cells) = columns.row(&members)? {
+                        decoded.cells.push(cells);
+                    }
+                }
+            }
             // A row is a record of the table's columns; a container file of
             // anything else carries no rows this table can hold.
             _ => return Err(crate::state::MALFORMED_AVRO_PAYLOAD_MESSAGE.to_string()),
         }
-        rows = rows.saturating_add(1);
-        if rows.is_multiple_of(ROWS_PER_YIELD) {
+        decoded.rows = decoded.rows.saturating_add(1);
+        if decoded.rows.is_multiple_of(ROWS_PER_YIELD) {
             ::tokio::task::yield_now().await;
         }
     }
-    Ok(rows)
+    Ok(decoded)
 }
 
-/// How many rows `payload` carries in `format`, or the sentence the write is
-/// refused with. Every row is read before any of them is accepted, so a payload
-/// this service will not take whole changes nothing.
+/// What `payload` carries in `format`, read against the table's columns, or the
+/// sentence the write is refused with. Every row is read before any of them is
+/// accepted, so a payload this service will not take whole changes nothing.
 async fn payload_rows(
     payload: &[u8],
     format: crate::state::PayloadFormat,
-    columns: &Columns,
-) -> Result<u64, String> {
-    let rows = match format {
+    columns: Option<&Columns>,
+) -> Result<DecodedPayload, String> {
+    let decoded = match format {
         crate::state::PayloadFormat::Json => json_rows(payload, columns).await?,
         crate::state::PayloadFormat::Avro => avro_rows(payload, columns).await?,
     };
-    if rows == 0 {
+    if decoded.rows == 0 {
         return Err(crate::state::EMPTY_PAYLOAD_MESSAGE.to_string());
     }
-    Ok(rows)
+    Ok(decoded)
 }
 
 /// The `PutRows` operation.
@@ -356,7 +489,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The table the rows are written to, and the columns its current schema
         // declares: both read under this service's own guard, which is released
         // before the payload is decoded and before KMS is asked anything.
-        let columns = {
+        let (columns, table_name, warehouse_location) = {
             let store = state.lock();
             // A table whose migration is still open takes no write of its own:
             // the migration is filling it until `CompleteTableMigration` hands
@@ -376,26 +509,73 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     message: Some(crate::state::TABLE_NOT_FOUND_MESSAGE.to_string()),
                 })
             })?;
-            let columns: Columns = table
+            let columns = table
                 .iceberg
                 .as_ref()
                 .and_then(crate::state::IcebergTableMetadata::current_schema)
-                .map(|schema| {
-                    schema
-                        .fields
-                        .iter()
-                        .map(|field| field.name.clone())
-                        .collect()
-                });
-            columns
+                .map(Columns::of);
+            // The table's storage is BOUNDED
+            // ([`crate::state::COMMITTED_WAREHOUSE_BUDGET`]): a write the
+            // warehouses have no room for is refused BEFORE its payload is read
+            // and encoded, so no work is done for a write that cannot be stored.
+            // The claim is the payload's own size here and the object's exact
+            // size once it is encoded, which the store weighs again below.
+            let budget = crate::state::COMMITTED_WAREHOUSE_BUDGET;
+            if store.warehouse_objects_held() >= budget.objects
+                || store
+                    .warehouse_retained_bytes()
+                    .saturating_add(input.payload.len())
+                    > budget.bytes
+            {
+                return Err(PutRowsErrorModeled::ServiceUnavailableException(
+                    ServiceUnavailableException {
+                        message: Some(crate::state::TABLE_STORAGE_FULL_MESSAGE.to_string()),
+                    },
+                )
+                .into());
+            }
+            (
+                columns,
+                table.name.clone(),
+                table.warehouse_location.clone(),
+            )
         };
 
-        // What the payload holds, read by the decoder of the format it states.
-        // The whole payload is read before anything is written, so a payload
-        // this service refuses leaves the channel as it was.
-        let rows = payload_rows(&input.payload, format, &columns)
+        // What the payload holds, read by the decoder of the format it states
+        // against those columns. The whole payload is read before anything is
+        // written, so a payload this service refuses leaves the channel and the
+        // table's storage as they were.
+        let decoded = payload_rows(&input.payload, format, columns.as_ref())
             .await
             .map_err(bad_request)?;
+        let rows = decoded.rows;
+
+        // The rows, encoded as the data object they are committed from: a write
+        // PERSISTS the rows it accepted, and the commit of the channel is what
+        // makes that object part of the table ([`crate::state::channel_commit`]).
+        // A table whose schema declares a column that is no leaf of such an
+        // object has no description for its rows to be encoded under, so such a
+        // write buffers its count alone — its rows were still matched against the
+        // table's columns above.
+        let written = match columns.as_ref().and_then(|columns| columns.writable.as_ref()) {
+            None => None,
+            Some(declared) => {
+                let body =
+                    crate::state::data_file_body(&table_name, declared, &decoded.cells)
+                        .await
+                        .ok_or_else(|| {
+                            PutRowsErrorModeled::InternalServerErrorException(
+                                InternalServerErrorException {
+                                    message: Some(
+                                        "the rows could not be written to the table's storage"
+                                            .to_string(),
+                                    ),
+                                },
+                            )
+                        })?;
+                Some(body)
+            }
+        };
 
         // The commit the clock had already made due is carried out before the
         // new rows join the buffer, so rows that reached the table are not held
@@ -409,6 +589,64 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         crate::state::settle_due_channel_commit(&*self.engine, &region, &input.table_arn, now);
 
         let mut store = state.lock();
+        // The id of the data object this write stands in, minted before anything
+        // is stored because minting reads the store.
+        let data_file_id = match written {
+            Some(_) => store.mint_metadata_id(),
+            None => String::new(),
+        };
+        // The rows stand in the table's warehouse storage from the moment they
+        // are accepted — the same storage a client's own writes go to, weighed
+        // against the budget this service's commits write under — and the commit
+        // is what makes the object part of the table. A write the storage has no
+        // room for is refused as the temporary failure this operation models
+        // rather than accepted and then unable to hold its rows.
+        let pending = match written {
+            Some(body) => {
+                let key = crate::state::data_file_key(&data_file_id);
+                let location =
+                    crate::state::warehouse_object_location(&warehouse_location, &key);
+                let size_bytes = body.len() as u64;
+                let stored = store.put_warehouse_object(
+                    &warehouse_location,
+                    &key,
+                    crate::state::WarehouseObject {
+                        body,
+                        content_type: crate::state::DATA_FILE_CONTENT_TYPE.to_string(),
+                        written_at: now,
+                    },
+                    crate::state::COMMITTED_WAREHOUSE_BUDGET,
+                );
+                match stored {
+                    crate::state::WarehouseWrite::Stored => {}
+                    crate::state::WarehouseWrite::BudgetReached => {
+                        return Err(PutRowsErrorModeled::ServiceUnavailableException(
+                            ServiceUnavailableException {
+                                message: Some(
+                                    crate::state::TABLE_STORAGE_FULL_MESSAGE.to_string(),
+                                ),
+                            },
+                        )
+                        .into())
+                    }
+                    // The table went away between the two guards: its storage
+                    // went with it, so nothing was written and this write is
+                    // answered about the table it could not find.
+                    crate::state::WarehouseWrite::NoSuchStorage => {
+                        return Err(PutRowsErrorModeled::NotFoundException(NotFoundException {
+                            message: Some(crate::state::TABLE_NOT_FOUND_MESSAGE.to_string()),
+                        })
+                        .into())
+                    }
+                }
+                Some(crate::state::PendingDataFile {
+                    location,
+                    records: rows,
+                    size_bytes,
+                })
+            }
+            None => None,
+        };
         let table = store.table_by_arn_mut(&input.table_arn).ok_or_else(|| {
             PutRowsErrorModeled::NotFoundException(NotFoundException {
                 message: Some(crate::state::TABLE_NOT_FOUND_MESSAGE.to_string()),
@@ -419,7 +657,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let channel = table
             .channel
             .get_or_insert_with(|| Channel::opened(DEFAULT_CHANNEL_ID.to_string(), now));
-        channel.record_write(rows, now);
+        match pending {
+            Some(file) => channel.record_data_file(file, now),
+            None => channel.record_write(rows, now),
+        }
         let buffered_rows = channel.buffered_rows;
         // The lock covers the state change only; everything below is owned.
         drop(store);
@@ -443,5 +684,90 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // payload this service took is in the channel.
             accepted_rows: i64::try_from(rows).unwrap_or(i64::MAX),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A schema of `columns` columns, each of a type a data object has a leaf
+    /// for, as the table's metadata document declares one.
+    fn schema_of(columns: usize) -> crate::state::IcebergSchemaRecord {
+        crate::state::IcebergSchemaRecord {
+            schema_id: crate::state::INITIAL_SCHEMA_ID,
+            fields: (0..columns)
+                .map(|position| crate::state::IcebergField {
+                    id: i32::try_from(position + 1).unwrap_or(1),
+                    name: format!("column_{position}"),
+                    field_type: ::serde_json::Value::from("long"),
+                    required: false,
+                    doc: None,
+                })
+                .collect(),
+            identifier_field_ids: Vec::new(),
+        }
+    }
+
+    /// RULE: a payload is bounded by the VALUES it holds as well as by its rows
+    /// — the rows one write reads against a table's columns are capped so that
+    /// rows times columns stays under the published bound, whatever the table's
+    /// column count is — and the published row bound still applies to a table of
+    /// few columns.
+    ///
+    /// The rows span the column counts the rule generalises over: a table of one
+    /// column, one of just few enough columns for the published row bound to be
+    /// the binding one, one of more, and a very wide one.
+    #[test]
+    fn the_rows_one_write_reads_are_bounded_by_the_values_they_hold() {
+        let rows = crate::state::MAX_PUT_ROWS_ROWS;
+        let values = crate::state::MAX_PUT_ROWS_VALUES;
+        // (case, the table's column count, the most rows such a write may carry)
+        let cases: Vec<(&str, usize, u64)> = vec![
+            ("a table of one column", 1, rows),
+            (
+                "a table of as many columns as the published row bound allows",
+                (values / rows) as usize,
+                rows,
+            ),
+            (
+                "a table of ten columns",
+                10,
+                values / 10,
+            ),
+            ("a very wide table", 10_000, values / 10_000),
+        ];
+        for (case, columns, expected) in cases {
+            let held = Columns::of(&schema_of(columns)).max_rows();
+            assert_eq!(
+                held, expected,
+                "case {case:?}: expected a write to such a table to carry at most {expected} \
+                 rows, got {held}"
+            );
+            assert!(
+                held.saturating_mul(columns as u64) <= values.max(rows),
+                "case {case:?}: expected the values one write holds to stay under {values}, got \
+                 {held} rows of {columns} columns"
+            );
+        }
+        // A table carrying no column a data object is written against reads its
+        // rows against nothing, so only the published row bound applies.
+        let unwritable = crate::state::IcebergSchemaRecord {
+            schema_id: crate::state::INITIAL_SCHEMA_ID,
+            fields: vec![crate::state::IcebergField {
+                id: 1,
+                name: "amount".to_string(),
+                field_type: ::serde_json::Value::from("decimal(10, 2)"),
+                required: false,
+                doc: None,
+            }],
+            identifier_field_ids: Vec::new(),
+        };
+        let held = Columns::of(&unwritable).max_rows();
+        assert_eq!(
+            held, rows,
+            "case \"a table whose columns no data object is written against\": expected the \
+             published row bound {rows}, got {held}"
+        );
     }
 }

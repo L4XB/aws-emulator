@@ -215,6 +215,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let region = crate::state::request_region(ctx.parts());
 
+        // A create that carries `Tags` TAGS the channel it creates, which is its own
+        // action plus the tagging one — decided before anything of the request is
+        // validated. See [`crate::state::authorization::authorize_tag_on_create`].
+        crate::state::authorization::authorize_tag_on_create(
+            &*self.engine,
+            ctx,
+            &region,
+            crate::state::CHANNEL_RESOURCE_TYPE,
+            input.tags.as_ref(),
+        )?;
+
         // The shape of the reference itself depends on nothing in the registry, so
         // it is decided before the lock is taken: a value that is not a cluster ARN
         // names no cluster to resolve.

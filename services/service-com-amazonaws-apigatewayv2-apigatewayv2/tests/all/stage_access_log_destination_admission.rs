@@ -17,16 +17,22 @@
 //! > Logs does not hold is a resource the request named and nothing holds, which is HTTP 404
 //! > `NotFoundException` stating that logging cannot be enabled and NAMING the destination
 //! > group the request pointed at ([`crate::stage_absent_access_log_destination`] is the suite
-//! > about that sentence).
+//! > about that sentence). A destination naming the OTHER kind API Gateway delivers access
+//! > logs to — a Kinesis Data Firehose delivery stream — names one whose own name begins with
+//! > the prefix API Gateway publishes for that kind, and one outside it earns HTTP 400
+//! > `BadRequestException` stating that rule with the rejected ARN's own resource.
 //!
 //! Only a cross-service suite can pin the destination half: whether a log group exists is
 //! CloudWatch Logs' fact, not this service's, so every row's group is created (or not) through
 //! that service's OWN `CreateLogGroup` on one engine, as `core/router/src/lib.rs` mounts them.
 //!
 //! The rows differ along what the rule generalises over: the OPERATION that configures the
-//! settings, the FORM of the destination (a log group that exists, the published form naming
-//! everything under it, a bare name, an ARN of a group nothing created, and settings naming no
-//! destination at all), the Region the destination names, and WHICH identifier the format names.
+//! settings, the KIND of destination (a log group, a delivery stream), the FORM of the
+//! destination (a log group that exists, the published form naming everything under it, a bare
+//! name, an ARN of a group nothing created, and settings naming no destination at all), WHERE
+//! the published stream prefix stands in a delivery stream's name (at its start, as the whole
+//! name, in the middle, differing in case, absent), the Region the destination names, and WHICH
+//! identifier the format names.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -53,6 +59,30 @@ fn invalid_arn(value: &str) -> String {
 
 /// A format that identifies the request, for the rows that are about the DESTINATION.
 const FORMAT: &str = r#"{"rid":"$context.requestId"}"#;
+
+/// The prefix the NAME of a delivery stream a stage's access logs are delivered to has to
+/// begin with, stated here independently of the service's own constant so the assertions below
+/// hold the implementation to the published text rather than to itself.
+const STREAM_PREFIX: &str = "amazon-apigateway-";
+
+/// A delivery-stream destination naming `stream`, in the Region the harness signs in and the
+/// account the emulator answers for.
+fn delivery_stream_arn(stream: &str) -> String {
+    format!(
+        "arn:aws:firehose:{REGION}:{}:deliverystream/{stream}",
+        engine::emulator_account_id()
+    )
+}
+
+/// How API Gateway refuses a destination naming a delivery stream whose name is outside that
+/// prefix: fixed text stating the rule and the prefix it is about, then the rejected ARN's own
+/// resource between single quotes.
+fn outside_the_prefix(stream: &str) -> String {
+    format!(
+        "Kinesis Firehose delivery stream name must begin with the characters \
+         '{STREAM_PREFIX}': 'deliverystream/{stream}'"
+    )
+}
 
 /// The stage every row configures.
 const STAGE: &str = "prod";
@@ -245,6 +275,54 @@ fn rows() -> Vec<Row> {
                 "format": FORMAT,
             }),
             refused_with: Some((NOT_FOUND, absent_destination(HELD_GROUP))),
+        },
+        Row {
+            case: "a delivery stream inside the published prefix",
+            settings: json!({
+                "destinationArn": delivery_stream_arn("amazon-apigateway-access"),
+                "format": FORMAT,
+            }),
+            refused_with: None,
+        },
+        Row {
+            case: "a delivery stream named exactly that prefix",
+            settings: json!({
+                "destinationArn": delivery_stream_arn("amazon-apigateway-"),
+                "format": FORMAT,
+            }),
+            refused_with: None,
+        },
+        Row {
+            case: "a delivery stream outside the prefix",
+            settings: json!({
+                "destinationArn": delivery_stream_arn("orders"),
+                "format": FORMAT,
+            }),
+            refused_with: Some((BAD_REQUEST, outside_the_prefix("orders"))),
+        },
+        Row {
+            case: "a delivery stream carrying the prefix in the middle of its name",
+            settings: json!({
+                "destinationArn": delivery_stream_arn("logs-amazon-apigateway-1"),
+                "format": FORMAT,
+            }),
+            refused_with: Some((BAD_REQUEST, outside_the_prefix("logs-amazon-apigateway-1"))),
+        },
+        Row {
+            case: "a delivery stream whose name differs from the prefix in case",
+            settings: json!({
+                "destinationArn": delivery_stream_arn("AMAZON-APIGATEWAY-logs"),
+                "format": FORMAT,
+            }),
+            refused_with: Some((BAD_REQUEST, outside_the_prefix("AMAZON-APIGATEWAY-logs"))),
+        },
+        Row {
+            case: "a delivery stream named by no name at all",
+            settings: json!({
+                "destinationArn": delivery_stream_arn(""),
+                "format": FORMAT,
+            }),
+            refused_with: Some((BAD_REQUEST, outside_the_prefix(""))),
         },
         Row {
             case: "a format identifying no request",

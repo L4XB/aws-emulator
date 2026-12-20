@@ -21,6 +21,11 @@ pub use published_catalogue::*;
 mod step_details;
 pub use step_details::*;
 
+/// WHICH plugin or action a step of a caller-supplied body may name. Re-exported, so every
+/// name stays reachable as `crate::state::<name>`.
+mod step_plugins;
+pub use step_plugins::*;
+
 /// The `CloudProvider` a document version runs against when the call that minted it named
 /// none: "If you don't specify a value, the default is `AWS`"
 /// (`CreateDocumentRequest$CloudProviders`) — a value of the modelled `CloudProvider` enum
@@ -649,11 +654,9 @@ pub fn parse_document_content(
                         step_details::schema_version_position(content),
                     )));
                 }
-                return Err(ContentRejection::SchemaVersion(format!(
-                    "Document schema version '{declared}' isn't supported for a {document_type} \
-                     document; the supported schema versions are {}",
-                    supported.join(", ")
-                )));
+                return Err(ContentRejection::SchemaVersion(
+                    invalid_schema_version_for_type_message(declared, document_type),
+                ));
             }
             Some(_) => {}
         }
@@ -672,6 +675,22 @@ pub fn parse_document_content(
             .find(|member| mapping_get(map, member).is_some())
             .map(str::to_string),
     })
+}
+
+/// The `schemaVersion` `content` declares, read WITHOUT holding the body to any one document
+/// type, or `None` for content that declares none or that this service cannot read at all.
+///
+/// What a create has to know before it can decide whether the request had to state its
+/// `DocumentType` ([`super::document_type_required_for_schema`]): which generation the body is
+/// written in is a property of the CONTENT, so it is read with no type constraining it — the
+/// empty type name names no type with a Systems Manager schema
+/// ([`supported_schema_versions`]), so nothing about the version is judged here. Content this
+/// service cannot read is not this reading's to refuse: the create parses it against the type
+/// in force straight after and reports what that parse found.
+pub fn declared_schema_version(content: &str, format: &str) -> Option<String> {
+    parse_document_content(content, format, "")
+        .ok()?
+        .schema_version
 }
 
 /// What the content a CALL supplies declares, or why it is not a document body this service
@@ -751,6 +770,17 @@ fn supplied_body_structure(
         if let Some(why) = step_details::step_detail_rejection(content) {
             return Err(ContentRejection::Content(why));
         }
+    }
+    // A step names the work Systems Manager performs for it — the agent PLUGIN a command
+    // document's step runs, or the ACTION an automation runs — and both vocabularies are
+    // published and closed: a step naming one Systems Manager publishes nothing for names
+    // work nothing could ever perform, so the body is refused naming it
+    // ([`step_plugins::unpublished_step_action`]) rather than stored as a version no node and
+    // no automation can run.
+    if let Some(action) = step_plugins::unpublished_step_action(content) {
+        return Err(ContentRejection::Content(
+            step_plugins::unknown_plugin_message(&action),
+        ));
     }
     // A runbook's own steps are validated against the actions they declare: a loop asking
     // for more iterations than the `aws:loop` action runs is a step the service would never
@@ -1774,6 +1804,22 @@ pub fn update_not_allowed_message(document_type: &str, schema_version: &str) -> 
         "Update is not allowed for documentType: {document_type}, schemaVersion: \
          {schema_version}"
     )
+}
+
+/// How this service states that the schema version a body declares is no schema version its
+/// document TYPE is written in ([`supported_schema_versions`]).
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-create-document-schema-version-by-document-type` step `task#1`): the sentence is the
+/// schema version the body declared, the fixed text ` is not a valid schema version for `, the
+/// document type the request stated and the fixed word ` document type`. It lists no versions:
+/// what a caller is told is which pairing is not one, and both variable parts come from the
+/// request.
+pub fn invalid_schema_version_for_type_message(
+    schema_version: &str,
+    document_type: &str,
+) -> String {
+    format!("{schema_version} is not a valid schema version for {document_type} document type")
 }
 
 /// Why a document of `document_type` whose body declares `schema_version` may not be

@@ -229,16 +229,17 @@ fn store_unreachable() -> GetAccountBalanceError {
 
 /// A 400 `ValidationException`: `balanceType` carries a value this service cannot
 /// read as a balance type, so there is no balance to add up.
+///
+/// Unreachable through the generated walk — the service's own front gate refuses a
+/// value outside the declared set with this same refusal before the handler runs —
+/// but stated here all the same, because the alternative to refusing a value this
+/// build cannot read is answering 200 with an empty balance that reads as "you owe
+/// nothing".
 fn unreadable_balance_type() -> GetAccountBalanceError {
-    let requirement = refusals::unreadable_enum_member("balanceType", BalanceType::ALL);
-    GetAccountBalanceErrorModeled::ValidationException(ValidationException {
-        message: requirement.clone(),
-        reason: refusals::REASON_FIELD_VALIDATION_FAILED.to_string(),
-        field_list: Some(vec![ValidationExceptionField {
-            name: "balanceType".to_string(),
-            message: requirement,
-        }]),
-    })
+    GetAccountBalanceErrorModeled::ValidationException(refusals::field_validation_failed(&[(
+        "balanceType".to_string(),
+        refusals::enum_value_set(BalanceType::ALL),
+    )]))
     .into()
 }
 

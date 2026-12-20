@@ -145,8 +145,16 @@ const APPCONFIG_SCHEMA_JSON: &str = r#"{
 }"#;
 
 /// `CreateDocument` with `body`, returning `(status, body)`.
+///
+/// A body in a 2.x schema has to state the document's TYPE — the documented default is the
+/// legacy generation's — so a case that does not state one is served the type its content is
+/// written for, leaving each case to vary what it is about.
 async fn create(router: &MultiServiceRouter, body: &Value) -> (u16, Value) {
-    call(router, "CreateDocument", body).await
+    let mut body = body.clone();
+    if body.get("DocumentType").is_none() {
+        body["DocumentType"] = json!("Command");
+    }
+    call(router, "CreateDocument", &body).await
 }
 
 /// `CreateDocument`, asserting it succeeded, and returning its `DocumentDescription`.
@@ -213,7 +221,8 @@ fn parameter_names(description: &Value) -> Vec<String> {
 struct RoundTrip<'a> {
     case: &'a str,
     name: &'a str,
-    /// `None` leaves `DocumentType` to the service's default.
+    /// `None` leaves `DocumentType` to the type the shared helper states for a command body
+    /// ([`create`]).
     document_type: Option<&'a str>,
     /// `None` leaves `DocumentFormat` to the documented `JSON` default.
     format: Option<&'a str>,
@@ -772,8 +781,8 @@ async fn an_unsupported_schema_version_is_refused() {
     // another type, and the values no published schema answers to.
     type SchemaRow<'a> = (&'a str, &'a [&'a str], &'a [&'a str], &'a [&'a str]);
     let cases: &[SchemaRow<'_>] = &[
-        ("Command", &["1.2", "2.0", "2.2"], &["0.3", "1.0"], &["3.0"]),
-        ("Policy", &["1.0", "2.0"], &["2.2", "0.3"], &["9.9"]),
+        ("Command", &["1.0", "1.2", "2.0", "2.2"], &["0.3"], &["3.0"]),
+        ("Policy", &["2.0", "2.2"], &["1.0", "0.3"], &["9.9"]),
         ("Session", &["1.0"], &["2.2"], &[]),
         ("Package", &["2.0"], &["1.0"], &[]),
         ("Automation", &["0.3"], &["2.2"], &["0.4"]),

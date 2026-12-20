@@ -129,14 +129,39 @@ pub fn stated_refusal<Op: Operation>(
     // ONE read of the request answers both halves: the violations its own modelled
     // constraints found, and the values the request carried at each member — which the
     // Region rule needs for a member the walk found nothing wrong with at all.
+    //
+    // That read and the input schema below are the ONLY things about `Op` here; everything
+    // decided over them is [`stated_refusal_over`], which names no operation type, so this
+    // service's wording is compiled once rather than once per operation served through this
+    // layer.
     let (refusing, _collections, leaves) =
         refusing_violations_with_mapped_echoes_and_leaves::<Op>(svc.definition().protocol(), req);
+    stated_refusal_over(
+        svc,
+        req,
+        Op::INPUT_SCHEMA,
+        endpoint_region,
+        refusing,
+        &leaves,
+    )
+}
+
+/// [`stated_refusal`] over a request already READ, for an operation held as its input SCHEMA
+/// rather than as a type: the one body of this service's refusal wording.
+fn stated_refusal_over(
+    svc: &dyn Service,
+    req: &RtRequest,
+    input_schema: &Schema,
+    endpoint_region: &str,
+    refusing: Vec<(Violation, SubmittedEcho)>,
+    leaves: &[(String, String)],
+) -> Option<RtResponse> {
     if let Some(refusal) = malformed_resource_arn(&refusing) {
         if let Some(response) = modelled_refusal_response(svc, req, refusal) {
             return Some(response);
         }
     }
-    if let Some(refusal) = arn_outside_the_endpoint_region(&leaves, endpoint_region) {
+    if let Some(refusal) = arn_outside_the_endpoint_region(leaves, endpoint_region) {
         if let Some(response) = modelled_refusal_response(svc, req, refusal) {
             return Some(response);
         }
@@ -144,7 +169,7 @@ pub fn stated_refusal<Op: Operation>(
     if refusing.is_empty() {
         return None;
     }
-    constraint_refusal::<Op>(svc, req, refusing)
+    constraint_refusal(svc, req, input_schema, refusing)
 }
 
 /// The refusal an ARN addressing one of this service's resources in another Region earns, or
@@ -318,9 +343,10 @@ fn absent_configuration(input_schema: &Schema, violations: &[Violation]) -> Opti
 /// envelope over them is the framework's own, so nothing else about the report moves — the
 /// code stays the one that layer answers with, because this is that layer's refusal and not
 /// one of the service's own modelled failures.
-fn constraint_refusal<Op: Operation>(
+fn constraint_refusal(
     svc: &dyn Service,
     req: &RtRequest,
+    input_schema: &Schema,
     refusing: Vec<(Violation, SubmittedEcho)>,
 ) -> Option<RtResponse> {
     let stated: Vec<Violation> = refusing
@@ -329,7 +355,7 @@ fn constraint_refusal<Op: Operation>(
             quoting_the_submitted_collection(in_hashed_enum_order(&violation), echo)
         })
         .collect();
-    let message = match absent_configuration(Op::INPUT_SCHEMA, &stated) {
+    let message = match absent_configuration(input_schema, &stated) {
         Some(member) => must_specify(&member),
         None => envelope_over(&clauses_in_stated_order(&stated))?,
     };
@@ -369,9 +395,17 @@ fn modelled_refusal_response(
 ///
 /// It makes no routing decision and holds no state of its own: the operation it wraps is the
 /// one the generated routing table names for the same key, built from the SAME shared engine,
-/// and a request this wrapper does not refuse is handed to it untouched — so the framework
-/// still owns the whole deserialize -> validate -> handle -> serialize sequence and every
-/// status, shape and message it answers with.
+/// and a request this wrapper does not refuse is handed to the framework's own per-request
+/// sequence (`smithy_server_runtime::run_operation_http`) exactly as the generated
+/// per-operation shim hands it — so the framework still owns the whole deserialize ->
+/// validate -> handle -> serialize sequence and every status, shape and message it answers
+/// with.
+///
+/// What it wraps is the AUDITED operation ([`super::management_events::audited_table`]), with
+/// the audited call INSIDE: a record reports the operation's own input and outcome, so this
+/// wrapper cannot change the document a lookup reports — and a request it refuses before the
+/// handler ran is answered without the typed call a record is built from ever happening,
+/// which is the one class of answer event history does not hold.
 ///
 /// The cost is DELIBERATE: an accepted request's body is read twice, here and in the
 /// operation's own sequence, because the framework hands no already-built input to an
@@ -411,7 +445,16 @@ where
             {
                 return refused;
             }
-            self.operation.run(svc, req, ctx).await
+            // The envelope a FRAMEWORK-level failure of this operation renders in: the one
+            // of the protocol this request is served in, which this service's two framings
+            // (`smithy_query(query="service_info")` -> `awsJson1_1`, `rpcv2Cbor`) answer
+            // differently. Read off the definition here, where the borrow is released at
+            // the semicolon, and handed to the framework's own sequence exactly as the
+            // generated per-operation shim hands it — so wrapping an operation cannot move
+            // such a failure into the other framing's envelope.
+            let envelope = svc.definition().wire_protocol(req).envelope();
+            ::smithy_server_runtime::run_operation_http(&self.operation, svc, req, ctx, envelope)
+                .await
         })
     }
 

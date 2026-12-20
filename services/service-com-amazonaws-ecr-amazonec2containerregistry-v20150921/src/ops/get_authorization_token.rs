@@ -26,13 +26,20 @@
 //! WHICH registry the token speaks for is recorded with the issue, and a pull
 //! presenting it addresses that registry (`crate::state::registry_v2`).
 //!
-//! `registryIds` selects nothing. The model marks the member `@deprecated` with the
-//! reason spelled out — "This field is deprecated. The returned authorization token can
-//! be used to access any Amazon ECR registry that the IAM principal has access to,
-//! specifying a registry ID doesn't change the permissions scope of the authorization
-//! token." — so a value for it makes no difference to what is issued, and a request
-//! carrying one is therefore neither refused nor answered differently: every call
-//! reports exactly one `authorizationData`, for the one registry this emulator serves.
+//! `registryIds` decides HOW MANY objects are reported, and nothing about WHAT each one
+//! authorizes. The output member is documented as "A list of authorization token data
+//! objects that correspond to the registryIds values in the request"
+//! (`GetAuthorizationTokenResponse$authorizationData`), so the answer corresponds to the
+//! request list ENTRY BY ENTRY: a request naming N registry ids is answered with N objects
+//! in request order, and a request naming none with exactly one, for the default registry
+//! ("If you do not specify a registry, the default registry is assumed",
+//! `GetAuthorizationTokenRequest$registryIds`). What an entry's VALUE is changes nothing
+//! about the credential issued for it, because the member is `@deprecated` with the reason
+//! spelled out — "This field is deprecated. The returned authorization token can be used to
+//! access any Amazon ECR registry that the IAM principal has access to, specifying a
+//! registry ID doesn't change the permissions scope of the authorization token." — so every
+//! object reports a credential for the registry the CALLER's own principal reaches, at the
+//! one registry URL this emulator answers that caller at, whichever ids were named.
 //! The member's modelled `@length(1..10)` and the 12-digit shape of its entries are
 //! still refused centrally, before this handler runs.
 //!
@@ -183,8 +190,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // `registryIds` is `@deprecated` and selects nothing; see the module docs.
-        let _ = &input.registry_ids;
+        // How many authorization data objects this call is for: the response
+        // "correspond[s] to the registryIds values in the request" entry by entry, and a
+        // request naming no registry assumes the default one, which is exactly one object.
+        // The VALUES are `@deprecated` and change nothing about what is issued for an
+        // entry; see the module docs.
+        let requested = requested_authorization_data(input.registry_ids.as_deref());
 
         // The token authorizes `docker login` against the registry this store holds, so
         // an unreachable store means there is no registry to authorize access to. The
@@ -209,70 +220,134 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(denied);
         }
 
-        let Some(password) = mint_registry_password(ctx.credential_store()) else {
-            // The credential store minted no secret, and this operation will not invent
-            // one: a token nothing generated is not a credential.
-            return Err(server_error());
-        };
-        // The codec is `aws_smithy_types::base64`, the standard-alphabet encoder the
-        // wire serializer already uses for every Smithy blob, so the token carries the
-        // same alphabet a client's base64 decoder expects.
-        let token =
-            ::aws_smithy_types::base64::encode(format!("{AUTHORIZATION_TOKEN_USER}:{password}"));
-        let issued_at = ::std::time::SystemTime::now();
-        let expires_at = issued_at + AUTHORIZATION_TOKEN_LIFETIME;
-        // The ISSUE is recorded — never the password (see the module docs and
-        // `crate::state::registry_v2`) — because this registry's data plane has to
-        // recognise the credential when the pull arrives: a `docker pull` presents this
-        // very pair as Basic authorization, and a credential nothing recorded would reach
-        // no repository. The principal the token speaks for is recorded with it, so the
-        // pull time of an image pulled with it is withheld exactly when that principal is
-        // excluded from pull time recording.
+        // The principal every credential this call issues speaks for, recorded with each
+        // issue so the pull time of an image pulled with it is withheld exactly when that
+        // principal is excluded from pull time recording.
         let principal_arn = crate::state::authorization::caller(&*self.engine, ctx).arn;
-        // The token is for the registry of the Region the call was made against: an Amazon
-        // ECR registry is one account's in one Region, so a pull presenting this credential
-        // addresses that Region's registry.
+        // The tokens are for the registry of the Region the call was made against: an Amazon
+        // ECR registry is one account's in one Region, so a pull presenting one of these
+        // credentials addresses that Region's registry.
         let region = crate::state::request_region(ctx.parts());
-        state.lock().record_registry_credential(
-            &password,
-            &region,
-            issued_at,
-            expires_at,
-            &principal_arn,
-        );
         // The registry URL a `docker login` is pointed at: the endpoint this emulator answers
         // this caller's registry requests at, behind a scheme — an address dialled as it is
         // handed over, where this registry's own data plane answers (see the module docs).
+        // One registry URL for every object reported, because every object authorizes the
+        // same caller against the registry it reaches: an entry's `registryIds` value is
+        // `@deprecated` and moves no permissions scope.
         let proxy_endpoint =
             crate::state::registry_login_url(&crate::state::announced_registry_endpoint(ctx));
 
-        // Issuing a registry credential is the security-relevant event of this
-        // operation, so it is attributable in the emulator's log: which operation, the
-        // access key id the request presented, the endpoint and expiry of what was
-        // issued, and the outcome. Neither the token nor the password is logged — only
-        // the caller gets those.
-        ::tracing::info!(
-            operation = Self::NAME,
-            presented_access_key_id = %::engine::extract_akid(&ctx.parts().headers),
-            proxy_endpoint = %proxy_endpoint,
-            expires_at_unix_seconds = expires_at
-                .duration_since(::std::time::SystemTime::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs(),
-            outcome = "issued",
-            "issued a private registry authorization token"
-        );
+        // Every password this call needs, minted BEFORE any of them is recorded: a call
+        // that cannot mint one of the credentials it was asked for is answered with the
+        // modelled server fault, and then this registry must honour none of them — a
+        // credential recorded for a caller that was handed nothing would authorize a pull
+        // nobody can make and nobody asked for.
+        let mut minted = Vec::with_capacity(requested);
+        for _ in 0..requested {
+            let Some(password) = mint_registry_password(ctx.credential_store()) else {
+                // The credential store minted no secret, and this operation will not invent
+                // one: a token nothing generated is not a credential.
+                return Err(server_error());
+            };
+            minted.push(password);
+        }
+
+        let issued_at = ::std::time::SystemTime::now();
+        let expires_at = issued_at + AUTHORIZATION_TOKEN_LIFETIME;
+        // The ISSUES are recorded — never the passwords (see the module docs and
+        // `crate::state::registry_v2`) — because this registry's data plane has to recognise
+        // the credential when the pull arrives: a `docker pull` presents this very pair as
+        // Basic authorization, and a credential nothing recorded would reach no repository.
+        // Every object a call reports is a credential of its own, so each is recorded on its
+        // own and a client that zips the answer against the registry ids it sent holds a
+        // credential this registry honours for each of them.
+        {
+            let mut store = state.lock();
+            for password in &minted {
+                store.record_registry_credential(
+                    password,
+                    &region,
+                    issued_at,
+                    expires_at,
+                    &principal_arn,
+                );
+                // Issuing a registry credential is the security-relevant event of this
+                // operation, so each issue is attributable in the emulator's log: which
+                // operation, the access key id the request presented, the endpoint and
+                // expiry of what was issued, and the outcome. Neither the token nor the
+                // password is logged — only the caller gets those.
+                ::tracing::info!(
+                    operation = Self::NAME,
+                    presented_access_key_id = %::engine::extract_akid(&ctx.parts().headers),
+                    proxy_endpoint = %proxy_endpoint,
+                    expires_at_unix_seconds = expires_at
+                        .duration_since(::std::time::SystemTime::UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_secs(),
+                    outcome = "issued",
+                    "issued a private registry authorization token"
+                );
+            }
+        }
 
         Ok(GetAuthorizationTokenOutput {
-            // One object, for the one registry this emulator serves: `registryIds` is
-            // deprecated and selects nothing, so there is no other registry an entry
-            // could describe.
-            authorization_data: Some(vec![AuthorizationData {
-                authorization_token: Some(token),
-                expires_at: Some(crate::state::reported_instant(expires_at)),
-                proxy_endpoint: Some(proxy_endpoint),
-            }]),
+            // One object per registry id the request named, in request order, and one for
+            // the default registry when it named none; see the module docs.
+            authorization_data: Some(
+                minted
+                    .iter()
+                    .map(|password| authorization_data(password, expires_at, &proxy_endpoint))
+                    .collect(),
+            ),
         })
+    }
+}
+
+/// How many `authorizationData` objects a call naming `registry_ids` is answered with: one
+/// per entry of the list, and exactly one when the request names no registry at all.
+///
+/// `GetAuthorizationTokenResponse$authorizationData` is "A list of authorization token data
+/// objects that correspond to the registryIds values in the request", so the answer
+/// corresponds to the request list entry by entry, and
+/// `GetAuthorizationTokenRequest$registryIds` states the case of a request naming none —
+/// "If you do not specify a registry, the default registry is assumed". A list with no
+/// entries is refused centrally against the member's modelled `@length(min: 1)` before this
+/// handler runs; were one to arrive it names no registry either, so it is the default
+/// registry's one object as well — never an empty answer.
+///
+/// The count is CLAMPED to [`MAX_AUTHORIZATION_DATA`] here as well: how many credentials one
+/// call mints is driven by a list a caller chooses the length of, so the ceiling the member's
+/// own `@length` states is applied where the minting happens and not only in the walk that
+/// refuses a longer list.
+fn requested_authorization_data(registry_ids: Option<&[String]>) -> usize {
+    registry_ids.map_or(1, |ids| ids.len().clamp(1, MAX_AUTHORIZATION_DATA))
+}
+
+/// The most `authorizationData` objects one call is answered with, which is the most
+/// registry ids one may name: `GetAuthorizationTokenRegistryIdList` is modelled
+/// `@length(min: 1, max: 10)`
+/// (`smithy_query(query="shape",shape="GetAuthorizationTokenRegistryIdList")`), so a request
+/// past it is refused rather than answered and no call mints more credentials than this.
+const MAX_AUTHORIZATION_DATA: usize = 10;
+
+/// ONE `docker login` credential as the registry reports it: the `AuthorizationData` for
+/// the password `password`, issued until `expires_at` and reported beside
+/// `proxy_endpoint`.
+///
+/// The token is the base64 of `user:password`
+/// (`AuthorizationData$authorizationToken`). The codec is `aws_smithy_types::base64`, the
+/// standard-alphabet encoder the wire serializer already uses for every Smithy blob, so the
+/// token carries the same alphabet a client's base64 decoder expects.
+fn authorization_data(
+    password: &str,
+    expires_at: ::std::time::SystemTime,
+    proxy_endpoint: &str,
+) -> AuthorizationData {
+    let token = ::aws_smithy_types::base64::encode(format!("{AUTHORIZATION_TOKEN_USER}:{password}"));
+    AuthorizationData {
+        authorization_token: Some(token),
+        expires_at: Some(crate::state::reported_instant(expires_at)),
+        proxy_endpoint: Some(proxy_endpoint.to_string()),
     }
 }
 
@@ -327,4 +402,52 @@ fn server_error() -> GetAuthorizationTokenError {
         message: Some("The ECR emulator could not issue an authorization token.".to_string()),
     })
     .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// How many objects a call is answered with, over the whole class of `registryIds`
+    /// values: the member absent, each count the modelled `@length(min: 1, max: 10)` admits
+    /// — both bounds included — and the counts on either side of those bounds, which the
+    /// walk refuses before this handler runs and which are clamped here regardless.
+    #[test]
+    fn the_count_reported_is_the_count_requested() {
+        let ids: Vec<String> = (0..12)
+            .map(|n| format!("{:012}", 900_000_000_000u64 + n))
+            .collect();
+
+        // (case, the registryIds the request carried, the objects it is answered with)
+        let mut rows: Vec<(String, Option<&[String]>, usize)> = vec![
+            (
+                "no registryIds: the default registry".to_string(),
+                None,
+                1,
+            ),
+            (
+                "the empty list, one below the modelled minimum".to_string(),
+                Some(&ids[..0]),
+                1,
+            ),
+        ];
+        for count in 1..=MAX_AUTHORIZATION_DATA {
+            rows.push((format!("{count} registry ids"), Some(&ids[..count]), count));
+        }
+        for past in [MAX_AUTHORIZATION_DATA + 1, ids.len()] {
+            rows.push((
+                format!("{past} registry ids, past the modelled maximum"),
+                Some(&ids[..past]),
+                MAX_AUTHORIZATION_DATA,
+            ));
+        }
+
+        for (case, registry_ids, expected) in rows {
+            let reported = requested_authorization_data(registry_ids);
+            assert_eq!(
+                reported, expected,
+                "case {case:?}: expected {expected} authorizationData objects, got {reported}"
+            );
+        }
+    }
 }

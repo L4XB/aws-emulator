@@ -89,7 +89,11 @@ async fn write_two_versions(router: &MultiServiceRouter) {
     let (status, response) = call(
         router,
         "CreateDocument",
-        &json!({ "Name": WRITTEN, "Content": command_json("version one") }),
+        &json!({
+            "Name": WRITTEN,
+            "Content": command_json("version one"),
+            "DocumentType": "Command",
+        }),
     )
     .await;
     assert_eq!(

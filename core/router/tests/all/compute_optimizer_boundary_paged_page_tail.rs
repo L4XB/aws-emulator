@@ -981,6 +981,9 @@ pub(crate) fn register_auto_scaling_groups(
                 availability_zone_ids: None,
                 load_balancer_names: None,
                 target_group_arns: None,
+                // Attached to nothing, so the group's create made no attachment that the
+                // Elastic Load Balancing health check is waived for.
+                attached_at_create: std::collections::BTreeSet::new(),
                 health_check_type: autoscaling::state::DEFAULT_HEALTH_CHECK_TYPE.to_string(),
                 health_check_grace_period: None,
                 placement_group: None,

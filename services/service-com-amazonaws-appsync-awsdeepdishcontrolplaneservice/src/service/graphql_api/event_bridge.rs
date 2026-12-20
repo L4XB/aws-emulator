@@ -40,6 +40,14 @@
 //! data source configured with no bus, an `operation` this data source does not serve, a
 //! request stating no `events` list, more events than one publication carries, an event that is
 //! not a JSON object, and `resources` or `time` of a form no entry can carry them in.
+//!
+//! An event's `time` is read as the RFC 3339 timestamp it is — EVERY form RFC 3339 admits, `Z`
+//! and a numeric UTC offset alike (`2031-01-02T03:04:05+02:00`, which is what a date library
+//! writes by default, so a real client sends it) — and the INSTANT it names is what is
+//! published, so the envelope EventBridge delivers carries that same instant in UTC. Only text
+//! that is no RFC 3339 timestamp in any of those forms is refused, and the reading is the
+//! tree's one reading of a `date-time` string (`service_common::date_time_json::date_time_of`)
+//! rather than a second one of this crate's own.
 
 use ::serde_json::{json, Map as JsonMap, Value as Json};
 
@@ -295,21 +303,15 @@ fn read_entry(index: usize, event: &Json) -> Result<Entry, String> {
             ))
         }
     };
+    // Every form RFC 3339 admits names an instant, so every one of them is read: the shared
+    // reading takes the `Z` form and the numeric UTC offset alike and answers the instant,
+    // which is what gets published. Text that names no instant at all is what is refused.
     let time = match members.get(TIME_MEMBER) {
         None | Some(Json::Null) => None,
         Some(Json::String(at)) => Some(
-            ::aws_smithy_types::DateTime::from_str(
-                at,
-                ::aws_smithy_types::date_time::Format::DateTime,
-            )
-            .map_err(|_| format!("{A_TIME_IS_RFC3339} {}.", member_path(index, TIME_MEMBER)))?,
+            ::service_common::date_time_json::date_time_of(at).ok_or_else(|| no_time_format(index))?,
         ),
-        Some(_) => {
-            return Err(format!(
-                "{A_TIME_IS_RFC3339} {}.",
-                member_path(index, TIME_MEMBER)
-            ))
-        }
+        Some(_) => return Err(no_time_format(index)),
     };
     Ok(Entry {
         source,
@@ -320,10 +322,21 @@ fn read_entry(index: usize, event: &Json) -> Result<Entry, String> {
     })
 }
 
+/// The sentence a `time` naming no instant at all is refused with: AWS's own wording for a
+/// timestamp it could not read, closing on the request path of the value a client has to
+/// correct ([`member_path`]).
+fn no_time_format(index: usize) -> String {
+    format!(
+        "{NOT_IN_TIME_FORMAT_FOR}{}{USE_RFC3339_FORMAT}",
+        member_path(index, TIME_MEMBER)
+    )
+}
+
 /// Where one event of the request sits, as a refusal locates it: the member path of that
-/// event within the request the step's definition produced.
+/// event within the request the step's definition produced, from that request's own root
+/// (`$`).
 fn event_path(index: usize) -> String {
-    format!("[{EVENTS_MEMBER}][{index}]")
+    format!("$[{EVENTS_MEMBER}][{index}]")
 }
 
 /// Where one MEMBER of one event sits, the same way.
@@ -392,11 +405,13 @@ const MAX_ENTRIES: usize = 10;
 
 /// The sentences a step that did not publish states.
 ///
-/// AppSync publishes no wording for a request its own data source cannot act on, so these are
-/// this emulator's own sentences. What each of them owes the client is the same: it names the
-/// rule the request broke, and every one that is about a VALUE of the request ends in the
-/// member path of that value ([`member_path`]), so a client reads which value to correct out of
-/// the sentence. Nothing of one request's own values is written into them.
+/// Where AppSync publishes a wording of its own for the refusal, that wording is what is
+/// stated — the refusal of a `time` it could not read is one ([`NOT_IN_TIME_FORMAT_FOR`]).
+/// For the rest it publishes none, so those are this emulator's own sentences. What each of
+/// them owes the client is the same: it names the rule the request broke, and every one that
+/// is about a VALUE of the request carries the member path of that value ([`member_path`]), so
+/// a client reads which value to correct out of the sentence. Nothing of one request's own
+/// values is written into them.
 const NO_EVENT_BUS: &str = "No event bus is configured for the AMAZON_EVENTBRIDGE data source";
 const ONE_OPERATION: &str = "An AMAZON_EVENTBRIDGE data source serves the operation";
 const NO_EVENTS: &str = "An AMAZON_EVENTBRIDGE request states the events to publish in";
@@ -409,8 +424,10 @@ const A_RESOURCE_IS_AN_ARN: &str =
     "A resource of an event is named by its ARN, which is not what is carried at";
 const RESOURCES_ARE_A_LIST: &str =
     "The resources of an event are a list of ARNs, which is not what is carried at";
-const A_TIME_IS_RFC3339: &str =
-    "The time of an event is a timestamp per RFC 3339, which is not what is carried at";
+/// The one sentence here AWS itself publishes: what a `time` that is no RFC 3339 timestamp is
+/// refused with, as a fixed opening, the request path of the offending value and a fixed close.
+const NOT_IN_TIME_FORMAT_FOR: &str = "The time value is not in correct time format for ";
+const USE_RFC3339_FORMAT: &str = ". Please use RFC3339 timestamp format";
 const NOT_PUBLISHED: &str = "The events of this field were not published.";
 const UNKNOWN_ERROR_CODE: &str = "Unknown";
 
@@ -619,6 +636,186 @@ mod tests {
             assert!(
                 refused.contains(located),
                 "case {case:?}: expected the refusal to locate {located}, got {refused:?}"
+            );
+        }
+    }
+
+    /// One well-formed event, which the rows below vary the `time` of.
+    fn timed(at: Json) -> Json {
+        let mut event = json!({"source": "com.demo", "detailType": "Ok", "detail": {"n": 1}});
+        if let Some(members) = event.as_object_mut() {
+            members.insert(TIME_MEMBER.to_string(), at);
+        }
+        event
+    }
+
+    /// The bus the entry of a row is published onto, which only has to be a name.
+    const A_BUS: &str = "default";
+
+    /// RULE: an event's `time` is read as the RFC 3339 timestamp it is — in EVERY form that
+    /// standard admits, the `Z` form and a numeric UTC offset alike — and what is published is
+    /// the INSTANT the text names, so two texts naming one instant publish one instant.
+    ///
+    /// The rows differ along what the rule generalises over: which of the four zone forms the
+    /// text closes with, the sign and the magnitude of the offset, whether the shift crosses a
+    /// date boundary, and whether the civil part carries a fractional second. Each row's
+    /// expectation is stated in the `Z` form, read by the library's own reader, so the
+    /// assertion compares this reading against an independent one.
+    #[test]
+    fn every_rfc3339_zone_form_of_a_time_publishes_the_instant_it_names() {
+        // (case, the `time` the event states, the same instant in the `Z` form)
+        let rows: [(&str, &str, &str); 9] = [
+            (
+                "a UTC instant closed by Z",
+                "2031-01-02T03:04:05Z",
+                "2031-01-02T03:04:05Z",
+            ),
+            (
+                "a positive numeric offset in the hh:mm form",
+                "2031-01-02T05:04:05+02:00",
+                "2031-01-02T03:04:05Z",
+            ),
+            (
+                "a negative numeric offset in the hh:mm form",
+                "2031-01-01T19:04:05-08:00",
+                "2031-01-02T03:04:05Z",
+            ),
+            (
+                "a zero numeric offset",
+                "2031-01-02T03:04:05+00:00",
+                "2031-01-02T03:04:05Z",
+            ),
+            (
+                "an offset in the hhmm form",
+                "2031-01-02T05:34:05+0230",
+                "2031-01-02T03:04:05Z",
+            ),
+            (
+                "an offset in the hh form",
+                "2031-01-02T04:04:05+01",
+                "2031-01-02T03:04:05Z",
+            ),
+            (
+                "an offset that moves the instant onto the previous day",
+                "2031-01-02T02:04:05+05:30",
+                "2031-01-01T20:34:05Z",
+            ),
+            (
+                "the largest offset the hours field admits",
+                "2031-01-03T02:03:05+23:59",
+                "2031-01-02T02:04:05Z",
+            ),
+            (
+                "an offset beside a fractional second",
+                "2031-01-02T05:04:05.250+02:00",
+                "2031-01-02T03:04:05.250Z",
+            ),
+        ];
+        for (case, stated, named) in rows {
+            let read = read_entries(&json!({
+                "operation": PUT_EVENTS_OPERATION,
+                "events": [timed(json!(stated))],
+            }));
+            let entries = read.unwrap_or_else(|refused| {
+                panic!("case {case:?}: expected {stated:?} to be accepted, got {refused:?}")
+            });
+            let expected = ::aws_smithy_types::DateTime::from_str(
+                named,
+                ::aws_smithy_types::date_time::Format::DateTime,
+            )
+            .unwrap_or_else(|error| panic!("case {case:?}: {named:?} is the Z form ({error})"));
+            let at = entries[0]
+                .time
+                .unwrap_or_else(|| panic!("case {case:?}: expected {stated:?} to name an instant"));
+            assert_eq!(
+                at, expected,
+                "case {case:?}: expected {stated:?} to name the instant {named:?}, got {:?}",
+                ::service_common::date_time_json::date_time_text(&at)
+            );
+            // And that instant is what EventBridge is handed, so the envelope it delivers
+            // carries the same instant rather than the text's own local reading.
+            let published = entries[0].published(A_BUS);
+            assert_eq!(
+                published.time(),
+                Some(&expected),
+                "case {case:?}: expected the published entry to carry {named:?}, got {:?}",
+                published.time()
+            );
+        }
+        // An event stating no time at all publishes none, which leaves the instant to the bus.
+        for (case, stated) in [("no time member", None), ("a null time", Some(Json::Null))] {
+            let mut event = json!({"source": "com.demo", "detailType": "Ok", "detail": {"n": 1}});
+            if let (Some(members), Some(value)) = (event.as_object_mut(), stated) {
+                members.insert(TIME_MEMBER.to_string(), value);
+            }
+            let entries =
+                read_entries(&json!({"operation": PUT_EVENTS_OPERATION, "events": [event]}))
+                    .unwrap_or_else(|refused| panic!("case {case:?}: expected it read, {refused:?}"));
+            assert!(
+                entries[0].time.is_none(),
+                "case {case:?}: expected no instant to be published, got {:?}",
+                entries[0].time
+            );
+        }
+    }
+
+    /// RULE: a `time` that names no instant in ANY form RFC 3339 admits is refused with the
+    /// sentence AWS words that refusal in — the fixed text, the path of the offending value
+    /// from the request's own root, and the fixed close — and nothing else.
+    ///
+    /// The rows differ along the way the value fails to name an instant: text of another
+    /// shape entirely, a partial timestamp, a zone field out of range, a JSON type that is no
+    /// string at all, and which event of the request carries it.
+    #[test]
+    fn a_time_naming_no_instant_is_refused_in_the_words_aws_states() {
+        let good = json!({"source": "com.demo", "detailType": "Ok", "detail": {"n": 1}});
+        // (case, the events of the request, the index the refusal names)
+        let rows: Vec<(&str, Vec<Json>, usize)> = vec![
+            ("text that is no timestamp at all", vec![timed(json!("half past two"))], 0),
+            ("an empty string", vec![timed(json!(""))], 0),
+            ("a date with no time part", vec![timed(json!("2031-01-02"))], 0),
+            ("epoch seconds as text", vec![timed(json!("1767225600"))], 0),
+            (
+                "an offset whose hours field is past the range",
+                vec![timed(json!("2031-01-02T03:04:05+24:00"))],
+                0,
+            ),
+            (
+                "an offset whose minutes field is past the range",
+                vec![timed(json!("2031-01-02T03:04:05+01:60"))],
+                0,
+            ),
+            ("a time that is a number", vec![timed(json!(1_767_225_600_u64))], 0),
+            ("a time that is a boolean", vec![timed(json!(true))], 0),
+            (
+                "a time that is an object",
+                vec![timed(json!({"at": "2031-01-02T03:04:05Z"}))],
+                0,
+            ),
+            (
+                "the time of the second event of the request",
+                vec![good.clone(), timed(json!("half past two"))],
+                1,
+            ),
+            (
+                "the time of the third event of the request",
+                vec![good.clone(), good.clone(), timed(json!("yesterday"))],
+                2,
+            ),
+        ];
+        for (case, events, index) in rows {
+            let refused = read_entries(&json!({
+                "operation": PUT_EVENTS_OPERATION,
+                "events": events,
+            }))
+            .expect_err("a time naming no instant is refused");
+            let expected = format!(
+                "The time value is not in correct time format for $[events][{index}][time]. \
+                 Please use RFC3339 timestamp format"
+            );
+            assert_eq!(
+                refused, expected,
+                "case {case:?}: expected {expected:?}, got {refused:?}"
             );
         }
     }

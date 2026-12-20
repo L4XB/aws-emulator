@@ -417,6 +417,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(unprocessable(problems));
         }
 
+        // An output may only ask the packager for behaviour the destination it
+        // is delivered to supports: MediaPackage V2 output settings over a
+        // destination that names its MediaPackage channel in the V1 form
+        // describe an output nothing could deliver, so the request is refused
+        // with the operation's modelled 422 naming the output group and the
+        // output to fix, before anything is stored. The same rule
+        // `UpdateChannel` writes the same two members under.
+        if let Some(problem) = crate::state::media_package_v2_output_problem(
+            input.encoder_settings.as_ref(),
+            input.destinations.as_deref().unwrap_or_default(),
+        ) {
+            return Err(unprocessable_problem(problem));
+        }
+
         // An input is attached to at most ONE channel at a time, so a request
         // whose `InputAttachments` names an input another channel already
         // attaches would double-book that input: it is refused with this

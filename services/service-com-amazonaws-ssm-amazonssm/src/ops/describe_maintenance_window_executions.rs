@@ -169,11 +169,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let filters = input.filters.as_deref().unwrap_or_default();
         for (position, filter) in filters.iter().enumerate() {
+            // A filter that states NO key narrows nothing — the member is optional — so it is
+            // neither a key outside the set nor a value to read
+            // ([`crate::state::maintenance_windows::stated_filter`]). The POSITION a refusal
+            // names is the filter's own place in the list the request carried, so a filter
+            // passed over here moves nothing.
+            let Some((key, values)) = crate::state::maintenance_windows::stated_filter(filter)
+            else {
+                continue;
+            };
             // A key outside the documented set names no property of a run, so the filter
             // cannot be served at all: every filter is validated — and the request refused,
             // naming what it refused — before anything is asked about the window. This
             // operation models no filter error, so it is a 400 `ValidationException`.
-            let key = filter.key.as_deref().unwrap_or_default();
             if !is_execution_filter_key(key) {
                 return Err(crate::scaffolded::Scaffolded::validation(format!(
                     "Filter key '{key}' isn't one of the keys this operation narrows \
@@ -183,13 +191,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
             // Both documented keys select by an instant, so a value naming none narrows
             // nothing: it is refused rather than selecting no run in silence.
-            for (index, value) in filter
-                .values
-                .as_deref()
-                .unwrap_or_default()
-                .iter()
-                .enumerate()
-            {
+            for (index, value) in values.iter().enumerate() {
                 if let Some(rejection) =
                     execution_filter_value_rejection(position + 1, index + 1, value)
                 {
@@ -240,12 +242,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .maintenance_window_executions_newest_first(&region, &input.window_id)
             .into_iter()
             .filter(|execution| {
-                filters.iter().all(|filter| {
-                    execution.matches_filter(
-                        filter.key.as_deref().unwrap_or_default(),
-                        filter.values.as_deref().unwrap_or_default(),
-                    )
-                })
+                crate::state::maintenance_windows::stated_filters(filters)
+                    .all(|(key, values)| execution.matches_filter(key, values))
             })
             .collect();
         let start = match resume_from {

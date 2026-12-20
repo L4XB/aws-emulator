@@ -221,6 +221,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
+        // The version that selects one of the guardrail's revisions, read the way every
+        // surface of this service reads one (`crate::state::guardrail_reference`): a value
+        // that is no version reference at all addresses no revision in any form, so it is
+        // refused in the service's own words for an input it cannot read rather than
+        // reported as a revision the account never cut.
+        if crate::state::guardrail_reference::read_version(&input.guardrail_version)
+            == crate::state::guardrail_reference::VersionReading::Unreadable
+        {
+            return Err(validation(crate::state::INVALID_REQUEST_MESSAGE.to_string()));
+        }
+
         // The revision this request applies, out of what the control plane published:
         // a guardrail this account does not hold, or a version it never cut, is a
         // resource this call cannot apply.

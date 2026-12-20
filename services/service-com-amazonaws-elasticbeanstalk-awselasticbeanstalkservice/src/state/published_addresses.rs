@@ -7,21 +7,22 @@
 //! and `EndpointURL` is "for load-balanced, autoscaling environments, the URL to
 //! the LoadBalancer. For single-instance environments, the IP address of the
 //! instance" (`smithy_query(query="operation", operation="DescribeEnvironments")`).
-//! Both are values a client READS and then DIALS — the only published way to an
-//! environment's application — so each is published as the `host:port` THIS
-//! EMULATOR answers that traffic at ([`super::open_environment_address`],
-//! [`super::open_environment_name_address`]): one socket per thing published, so
-//! the address alone says which environment, or which name, a request is for and
-//! the client states nothing else. A value in Amazon Web Services' own namespace
-//! resolves nowhere near this process, or worse at genuine infrastructure, so a
-//! client handed one reaches no environment at all.
 //!
-//! Where this engine vends no listener at all, each falls back to the ADDRESS this
-//! emulator answers that thing at by composition — derived from the prefix in its
-//! Region ([`published_cname_address`]), from the load balancer in front of the
-//! environment ([`published_load_balancer_address`]) or from the instance running
-//! its application ([`instance_address`]) — an address of this machine either way,
-//! which the plane resolves for a request stating it.
+//! The `EndpointURL` is a bare HOST, carrying no port: the host of the load
+//! balancer in front of the environment ([`load_balancer_host`]), or the address of
+//! the instance running its application where it has none ([`instance_address`]) —
+//! what the member is documented to name, read off the environment's own inventory
+//! ([`Environment::endpoint_url`]). A client concatenates a scheme and that value
+//! into a request URL, resolves it, writes it into a `Host` header or points a
+//! health check at it, so an authority carrying a port of its own breaks every one
+//! of those readings — the port such a client appends or assumes is the protocol's.
+//!
+//! The `CNAME` is the `host:port` THIS EMULATOR answers the name an environment
+//! carries at ([`super::open_environment_name_address`]): one socket per name, so
+//! the address alone says which name a request is for and the client states nothing
+//! else; where this engine vends no listener at all it falls back to the address
+//! composed over that name ([`published_cname_address`]), an address of this machine
+//! either way, which the plane resolves for a request stating it.
 //!
 //! ONE value per thing published, minted in ONE place, because the same value is
 //! reported by more than one path: what the environment holding a prefix publishes
@@ -39,11 +40,12 @@
 //!   prefix in that Region — what a launch refused for a held prefix is quoted, and
 //!   what a `SwapEnvironmentCNAMEs` moves between two environments, together with
 //!   the address that name is answered at, which is what a CNAME cut-over is;
-//! * what ANSWERS an environment's OWN traffic, which its inventory holds: the load
-//!   balancer in front of it ([`load_balancer_host`] names it in Elastic Load
-//!   Balancing's own zone, which is read rather than published), or the instance
-//!   running its application where it has none. No swap moves it: the NAMES trade
-//!   places and what answers behind each stays where it is.
+//! * what ANSWERS an environment's OWN traffic, which its inventory holds and the
+//!   `EndpointURL` publishes ([`Environment::endpoint_url`]): the load balancer in
+//!   front of it ([`load_balancer_host`] names it in Elastic Load Balancing's own
+//!   zone), or the instance running its application where it has none
+//!   ([`instance_address`]). No swap moves it: the NAMES trade places and what
+//!   answers behind each stays where it is.
 //!
 //! A client that dials one of those addresses, or states one of those names as the
 //! `Host` of a request to this emulator, is served the environment it belongs to:
@@ -239,10 +241,12 @@ pub const LOAD_BALANCER_ZONE: &str = "amazonaws.com";
 /// balancer's own name as one DNS label ([`addressing::dns_label`]), then the
 /// Region and the load-balancing service's label under `zone`.
 ///
-/// It is a host of Amazon Web Services's and so names no address of this
-/// machine: what a load-balanced environment PUBLISHES as its `EndpointURL` is the
-/// address this emulator answers that load balancer at
-/// ([`published_load_balancer_address`]).
+/// What a LOAD-BALANCED environment PUBLISHES as its `EndpointURL`, "the URL to
+/// the LoadBalancer" ([`Environment::endpoint_url`]): the host the load balancer
+/// in front of it is named by, carrying no port, which a client resolves and then
+/// dials. Beside it, [`published_load_balancer_address`] is the ADDRESS this
+/// emulator also answers that load balancer at, for a client that resolves this
+/// host to a literal of its own.
 pub fn load_balancer_host(zone: &str, region: &str, load_balancer_name: &str) -> String {
     format!(
         "{}.{}.{LOAD_BALANCER_SEGMENT}.{zone}",
@@ -251,9 +255,9 @@ pub fn load_balancer_host(zone: &str, region: &str, load_balancer_name: &str) ->
     )
 }
 
-/// The ADDRESS this emulator answers the load balancer `load_balancer_name` of an
-/// environment in `region` at — what a LOAD-BALANCED environment publishes as its
-/// `EndpointURL`, "the URL to the LoadBalancer" ([`Environment::endpoint_url`]).
+/// The ADDRESS this emulator also answers the load balancer `load_balancer_name`
+/// of an environment in `region` at, beside the HOST that load balancer is
+/// published under ([`load_balancer_host`], what the `EndpointURL` carries).
 ///
 /// The load balancer runs in THIS PROCESS, in front of the instances this emulator
 /// runs the environment's application on, so the address it answers at is an
@@ -580,27 +584,27 @@ impl Environment {
     /// environments, the URL to the LoadBalancer. For single-instance
     /// environments, the IP address of the instance".
     ///
-    /// WHERE this environment's own traffic is ANSWERED, which is what a client
-    /// does with the value: it reads it, dials it and asks the application for a
-    /// path under it. Against this emulator that address is an address of THIS
-    /// MACHINE's — the `host:port` of the socket the launch opened for this
-    /// environment ([`Environment::endpoint_authority`],
-    /// [`super::open_environment_address`]) — because an address no client of
-    /// this emulator can reach is no answer to "where do I send traffic?": a value
-    /// in Amazon Web Services' own namespace resolves nowhere near this process.
-    /// The PORT is the environment's own, so a client needs to state nothing
-    /// else — the socket serves the environment that port was opened for.
+    /// WHAT ANSWERS this environment's own traffic, named as the model splits the
+    /// member and read off this environment's own stored inventory: the HOST of
+    /// the load balancer in front of it ([`load_balancer_host`]) for an environment
+    /// that has one, and the ADDRESS of the instance running its application
+    /// ([`instance_address`]) for one that has none — so the value names a resource
+    /// this service really provisioned.
     ///
-    /// Where this engine vends no listener at all and no socket of this
-    /// environment's own could be opened, the value falls back to the address this
-    /// emulator answers WHAT the environment is made of at, as the model splits the
-    /// member: the load balancer in front of it
-    /// ([`published_load_balancer_address`]) for an environment that has one, and
-    /// otherwise the instance running its application ([`instance_address`]) — read
-    /// off this environment's own stored inventory, so the value names a resource
-    /// this service really provisioned, and a request stating either is served this
-    /// environment ([`environment_at_load_balancer_address`],
-    /// [`environment_at_instance_address`]).
+    /// A bare HOST and nothing else: no scheme, no PORT and no path. A client
+    /// concatenates a scheme and this value into a request URL, resolves it, writes
+    /// it into a `Host` header or points a health check at it, and an authority
+    /// carrying a port of its own breaks every one of those — the port such a
+    /// client then appends or assumes is the protocol's, not this member's.
+    ///
+    /// WHERE this emulator answers the traffic sent to that host is the listener's
+    /// question (see the module docs): a request stating either host — on any socket
+    /// of this plane, including the one opened for this environment itself
+    /// ([`Environment::endpoint_authority`], [`super::open_environment_address`]) —
+    /// is served this environment ([`super::environment_behind_load_balancer`] for
+    /// the load balancer, [`environment_at_instance_address`] for the instance), and
+    /// a client holding only this emulator's own authority reaches it by this
+    /// environment's plane path ([`super::environment_own_plane_path`]).
     ///
     /// It is the environment's OWN either way: no `SwapEnvironmentCNAMEs` moves it,
     /// because the NAMES trade places and what answers behind each stays where it
@@ -617,17 +621,9 @@ impl Environment {
             return None;
         }
         let resources = self.resources.as_ref()?;
-        // WHERE this emulator answers this environment's own traffic, which is
-        // what a client does with the value: it reads it, dials it and asks for
-        // the application's paths under it. So the `host:port` the socket opened
-        // for this environment is reached at is the value
-        // ([`Environment::endpoint_authority`]) — an address of this machine's,
-        // and the port alone says which environment a request is for.
-        if let Some(authority) = self.endpoint_authority.as_deref() {
-            return Some(authority.to_string());
-        }
         match resources.load_balancer.as_deref() {
-            Some(load_balancer) => Some(published_load_balancer_address(
+            Some(load_balancer) => Some(load_balancer_host(
+                LOAD_BALANCER_ZONE,
                 &self.region,
                 load_balancer,
             )),
@@ -640,21 +636,21 @@ impl Environment {
 }
 
 /// The live environment in `store` whose LOAD BALANCER answers at the address
-/// `address` — the one a request stating a load-balanced environment's published
-/// `EndpointURL` is served by ([`published_load_balancer_address`]).
+/// `address` — the one a request stating the address this emulator answers a
+/// load-balanced environment's own traffic at is served by.
 ///
 /// The environment's own address, not a name: a `SwapEnvironmentCNAMEs` moves the
 /// NAMES and moves neither environment, so a load balancer goes on answering for
 /// the environment it fronts — the same question
 /// [`super::environment_behind_load_balancer`] answers for a request naming that
-/// Compared against what such an environment PUBLISHES as its `EndpointURL`
-/// ([`Environment::endpoint_url`]) — the `host:port` of the socket opened for the
-/// environment where there is one ([`Environment::endpoint_authority`]), and the
-/// address its own stored inventory mints for the load balancer where there is not
-/// ([`published_load_balancer_address`]) — so the address a client was handed is
-/// the address it is served at. Nothing but a load balancer this service
-/// provisioned answers here, and an address literal names no Region, so every live
-/// environment of the store is asked.
+/// load balancer's published HOST, which is what the `EndpointURL` carries
+/// ([`Environment::endpoint_url`]). Asked by an ADDRESS instead: the `host:port` of
+/// the socket opened for the environment where there is one
+/// ([`Environment::endpoint_authority`]), and the address its own stored inventory
+/// mints for the load balancer ([`published_load_balancer_address`]) — so a client
+/// that reached either is served the environment it belongs to. Nothing but a load
+/// balancer this service provisioned answers here, and an address literal names no
+/// Region, so every live environment of the store is asked.
 pub fn environment_at_load_balancer_address<'store>(
     store: &'store ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState,
     address: &str,
@@ -715,11 +711,10 @@ pub fn environment_serving_published_cname<'store>(
 /// The environment's own address, not a name: a `SwapEnvironmentCNAMEs` moves the
 /// NAMES and moves neither environment, so an instance goes on answering for the
 /// environment running it — the same question [`super::environment_behind_load_balancer`]
-/// answers for a load balancer's host. Compared against what such an environment
-/// PUBLISHES as its `EndpointURL` ([`Environment::endpoint_url`]) — the
-/// `host:port` of the socket opened for the environment where there is one
-/// ([`Environment::endpoint_authority`]), and the address of an instance its own
-/// stored inventory holds where there is not ([`instance_address`]) — so the
+/// answers for a load balancer's host. Compared against the address of an instance
+/// its own stored inventory holds ([`instance_address`], what such an environment
+/// PUBLISHES as its `EndpointURL`) and the `host:port` of the socket opened for the
+/// environment where there is one ([`Environment::endpoint_authority`]) — so the
 /// address a client was handed is the address it is served at. Nothing but an
 /// instance this service provisioned answers here, and an address literal names no
 /// Region, so every live environment of the store is asked.
@@ -741,6 +736,59 @@ pub fn environment_at_instance_address<'store>(
                                 .any(|instance| instance_address(instance) == address))
                 })
     })
+}
+
+/// The live environment in `store` that answers for the published host `host`, and
+/// `None` for a host that is no published host of this service or that no live
+/// environment of this store answers for.
+///
+/// THE ONE READING of "which environment is a request stating this host served
+/// by", asked wherever that question comes up: the front door's claim and the
+/// serving beside it (`crate::service::environment_plane`), and the socket an
+/// environment's address is served on, which hands over only a request naming an
+/// environment this service HOLDS. One reading, so the claim, the relay and the
+/// answer cannot disagree about who answers where.
+///
+/// What the host NAMES decides it ([`environment_at_published_host`]), read off
+/// the host's own labels ([`published_host`]).
+pub fn environment_answering_published_host<'store>(
+    store: &'store ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState,
+    host: &str,
+) -> Option<&'store Environment> {
+    environment_at_published_host(store, published_host(host)?)
+}
+
+/// The live environment in `store` that answers for what a published host NAMES
+/// ([`PublishedHost`]).
+///
+/// The three readings are three questions. A NAME is answered by whichever
+/// environment CARRIES it now — the point of `SwapEnvironmentCNAMEs`, where the
+/// names move and the environments do not
+/// ([`super::environment_serving_cname_prefix`]); a load balancer's host by the
+/// environment it fronts ([`super::environment_behind_load_balancer`]); and an
+/// address LITERAL by the environment this emulator answers that address for,
+/// which the store alone can say, since the value carries no label to read it off
+/// — the published NAME's address first ([`environment_serving_published_cname`]),
+/// because a swap moves it with the name, then the load balancer in front of an
+/// environment ([`environment_at_load_balancer_address`]) and the instance running
+/// one ([`environment_at_instance_address`]), neither of which a swap moves.
+pub fn environment_at_published_host<'store>(
+    store: &'store ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState,
+    host: PublishedHost<'_>,
+) -> Option<&'store Environment> {
+    match host {
+        PublishedHost::Name {
+            region,
+            cname_prefix,
+        } => environment_serving_cname_prefix(store, region, cname_prefix),
+        PublishedHost::LoadBalancer {
+            region,
+            load_balancer,
+        } => environment_behind_load_balancer(store, region, load_balancer),
+        PublishedHost::Address { address } => environment_serving_published_cname(store, address)
+            .or_else(|| environment_at_load_balancer_address(store, address))
+            .or_else(|| environment_at_instance_address(store, address)),
+    }
 }
 
 #[cfg(test)]
@@ -941,29 +989,74 @@ mod tests {
         }
     }
 
-    /// RULE: `EnvironmentDescription$EndpointURL` is WHAT ANSWERS the
+    /// One inventory the published endpoint is read off, and the socket the launch
+    /// opened for the environment itself where it opened one.
+    struct EndpointRow {
+        case: &'static str,
+        /// The load balancer in front of the environment, or `None` for one with
+        /// none.
+        load_balancer: Option<&'static str>,
+        /// The instances running its application.
+        instances: &'static [&'static str],
+        /// The `host:port` of the socket this emulator answers the environment on
+        /// ([`Environment::endpoint_authority`]), which the published value is NOT.
+        socket: Option<&'static str>,
+    }
+
+    /// RULE: `EnvironmentDescription$EndpointURL` is the HOST of WHAT ANSWERS the
     /// environment's own traffic — "for load-balanced, autoscaling environments,
     /// the URL to the LoadBalancer. For single-instance environments, the IP
-    /// address of the instance" — read off the environment's own inventory, as an
-    /// address of the machine this emulator answers that traffic on, carrying no
-    /// port and no path; an environment with neither provisioned publishes none.
+    /// address of the instance" — read off the environment's own inventory and
+    /// carrying no scheme, no PORT and no path, whatever socket this emulator
+    /// answers that environment on; an environment with neither provisioned
+    /// publishes none.
     #[test]
     fn an_endpoint_names_what_answers_the_environments_traffic() {
-        // The rows span the two halves the member is documented in, and the
-        // inventories that answer at neither: nothing provisioned at all, and a
-        // record whose resources were released.
-        let rows: &[(&str, Option<&str>, &[&str])] = &[
-            (
-                "a load-balanced environment",
-                Some("awseb-e-abcdef-stack-AWSEBLoadBalancer-XYZ"),
-                &["i-0123456789abcdef0", "i-0123456789abcdef1"],
-            ),
-            ("a single-instance environment", None, &["i-0123456789abcdef0"]),
-            ("an environment with nothing provisioned", None, &[]),
+        // The rows span the two halves the member is documented in, whether the
+        // launch opened a socket of this environment's own, and the inventory that
+        // answers at neither half: nothing provisioned at all.
+        let rows: &[EndpointRow] = &[
+            EndpointRow {
+                case: "a load-balanced environment",
+                load_balancer: Some("awseb-e-abcdef-stack-AWSEBLoadBalancer-XYZ"),
+                instances: &["i-0123456789abcdef0", "i-0123456789abcdef1"],
+                socket: None,
+            },
+            EndpointRow {
+                case: "a load-balanced environment with a socket of its own",
+                load_balancer: Some("awseb-e-abcdef-stack-AWSEBLoadBalancer-XYZ"),
+                instances: &["i-0123456789abcdef0"],
+                socket: Some("127.0.0.1:36101"),
+            },
+            EndpointRow {
+                case: "a single-instance environment",
+                load_balancer: None,
+                instances: &["i-0123456789abcdef0"],
+                socket: None,
+            },
+            EndpointRow {
+                case: "a single-instance environment with a socket of its own",
+                load_balancer: None,
+                instances: &["i-0123456789abcdef0"],
+                socket: Some("127.0.0.1:36102"),
+            },
+            EndpointRow {
+                case: "an environment with nothing provisioned",
+                load_balancer: None,
+                instances: &[],
+                socket: None,
+            },
         ];
-        for (case, load_balancer, instances) in rows {
+        for EndpointRow {
+            case,
+            load_balancer,
+            instances,
+            socket,
+        } in rows
+        {
             let mut environment = launched_for("us-west-2", "published-name", true);
             environment.status = STATUS_READY.to_string();
+            environment.endpoint_authority = socket.map(str::to_string);
             environment.resources = Some(EnvironmentResources {
                 auto_scaling_group: "awseb-e-abcdef-stack-AWSEBAutoScalingGroup".to_string(),
                 launch_template_id: "lt-abcdef1234567890".to_string(),
@@ -974,38 +1067,72 @@ mod tests {
             });
             let published = environment.endpoint_url();
             let expected = match (load_balancer, instances.first()) {
-                (Some(name), _) => Some(published_load_balancer_address("us-west-2", name)),
+                // "The URL to the LoadBalancer": the host that load balancer is
+                // published under, as Amazon Web Services names one.
+                (Some(name), _) => Some(load_balancer_host(LOAD_BALANCER_ZONE, "us-west-2", name)),
+                // "The IP address of the instance", which is an address of the
+                // machine this emulator runs that instance on.
                 (None, Some(instance)) => Some(instance_address(instance)),
                 (None, None) => None,
             };
             assert_eq!(
                 published, expected,
-                "case {case:?}: expected the address what answers this environment's traffic is \
-                 reached at"
+                "case {case:?}: expected the host of what answers this environment's traffic"
             );
             let Some(published) = published else {
                 continue;
             };
             assert!(
-                !published.contains(':') && !published.contains('/'),
-                "case {case:?}: an endpoint carries no port and no path, got {published:?}"
+                !published.contains(':')
+                    && !published.contains('/')
+                    && !published.contains("://"),
+                "case {case:?}: an endpoint is a bare host, so it carries no scheme, no port and \
+                 no path, got {published:?}"
             );
-            // It is an address of THIS MACHINE: the load balancer and the instances
-            // behind it both run in this process.
-            let parsed: ::std::net::IpAddr = published.parse().unwrap_or_else(|_| {
-                panic!("case {case:?}: expected an address of this machine, got {published:?}")
-            });
-            assert!(
-                parsed.is_loopback(),
-                "case {case:?}: expected an address of this machine, got {published:?}"
+            // The socket this emulator answers the environment on is not the value:
+            // a client concatenates a scheme and this host, resolves it or writes
+            // it into a `Host` header, and an authority with a port breaks all
+            // three.
+            assert_ne!(
+                Some(published.as_str()),
+                *socket,
+                "case {case:?}: the published endpoint is not the authority of the socket this \
+                 emulator answers the environment on, got {published:?}"
             );
-            // And a request stating it is served THIS environment, which is what
-            // makes the published value reachable at all.
-            assert!(
-                published_host(&published).is_some(),
-                "case {case:?}: expected a host this service's plane reads, got {published:?}"
-            );
-            // The published address differs from the one the NAME this environment
+            match load_balancer {
+                // The load balancer's host reads back as that load balancer in
+                // that Region, which is how a request stating it is served this
+                // environment ([`super::environment_behind_load_balancer`]).
+                Some(name) => assert_eq!(
+                    published_host(&published),
+                    Some(PublishedHost::LoadBalancer {
+                        region: "us-west-2",
+                        load_balancer: &addressing::dns_label(name),
+                    }),
+                    "case {case:?}: expected {published:?} to read back as this load balancer"
+                ),
+                // And the instance's address as that address, which this store
+                // resolves to the environment running it
+                // ([`environment_at_instance_address`]).
+                None => {
+                    let parsed: ::std::net::IpAddr = published.parse().unwrap_or_else(|_| {
+                        panic!("case {case:?}: expected the instance's IP address, got {published:?}")
+                    });
+                    assert!(
+                        parsed.is_loopback(),
+                        "case {case:?}: expected an address of the machine this emulator runs the \
+                         instance on, got {published:?}"
+                    );
+                    assert_eq!(
+                        published_host(&published),
+                        Some(PublishedHost::Address {
+                            address: published.as_str(),
+                        }),
+                        "case {case:?}: expected {published:?} to read back as that address"
+                    );
+                }
+            }
+            // The published host differs from the one the NAME this environment
             // carries is answered at: a swap moves the name and leaves what answers
             // behind it where it is, so the two can never be one value.
             assert_ne!(
@@ -1013,6 +1140,11 @@ mod tests {
                 environment.published_cname_address().as_ref(),
                 "case {case:?}: the environment's own address is not the address its name is \
                  answered at"
+            );
+            assert_ne!(
+                Some(&published),
+                environment.published_cname().as_ref(),
+                "case {case:?}: the environment's own address is not the name it carries"
             );
         }
     }
@@ -1302,16 +1434,14 @@ mod tests {
         }
     }
 
-    /// RULE: every address an environment PUBLISHES is one THIS STORE answers for
+    /// RULE: every value an environment PUBLISHES is one THIS STORE answers for
     /// exactly that environment — the `CNAME` for the environment carrying the
     /// name the address belongs to ([`environment_serving_published_cname`]), the
-    /// `EndpointURL` for what answers the environment's own traffic
-    /// ([`environment_at_load_balancer_address`],
-    /// [`environment_at_instance_address`]) — whichever of the two forms the value
-    /// takes: the `host:port` of a socket the launch opened for it, and the
-    /// address composed over what it names where this engine vends no listener to
-    /// open one on. A store that published neither answers at neither, and so does
-    /// an environment the clock has terminated.
+    /// `EndpointURL` for the environment whose load balancer or instance that host
+    /// names ([`super::environment_behind_load_balancer`],
+    /// [`environment_at_instance_address`]) — whether or not the launch opened a
+    /// socket of its own for either. A store that published neither answers at
+    /// neither, and so does an environment the clock has terminated.
     #[test]
     fn a_published_address_is_answered_for_the_environment_that_published_it() {
         // The rows span what the rule generalises over: which half of the
@@ -1374,18 +1504,9 @@ mod tests {
                 );
             }
 
-            // The EndpointURL is answered for the environment ITSELF, by the
-            // reading its own inventory decides.
-            let (answering, not_answering) = match *load_balanced {
-                true => (
-                    environment_at_load_balancer_address(&published.store, endpoint),
-                    environment_at_instance_address(&published.store, endpoint),
-                ),
-                false => (
-                    environment_at_instance_address(&published.store, endpoint),
-                    environment_at_load_balancer_address(&published.store, endpoint),
-                ),
-            };
+            // The EndpointURL is answered for the environment ITSELF, read as the
+            // plane reads the host a request states.
+            let answering = environment_answering_host(&published.store, endpoint);
             assert_eq!(
                 answering.map(|environment| environment.environment_id.as_str()),
                 Some(environment_id),
@@ -1395,6 +1516,10 @@ mod tests {
             // The other half of the member answers for nobody: an environment
             // behind a load balancer is not reached as a bare instance, and one
             // with no load balancer is not reached as a load-balanced one.
+            let not_answering = match *load_balanced {
+                true => environment_at_instance_address(&published.store, endpoint),
+                false => environment_at_load_balancer_address(&published.store, endpoint),
+            };
             assert!(
                 not_answering.is_none(),
                 "case {case:?}: the published EndpointURL {endpoint:?} is answered by what this \
@@ -1434,6 +1559,16 @@ mod tests {
         }
     }
 
+    /// The live environment of `store` a request stating the published host `host`
+    /// is served, through the ONE reading every path asks
+    /// ([`environment_answering_published_host`]).
+    fn environment_answering_host<'store>(
+        store: &'store ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState,
+        host: &str,
+    ) -> Option<&'store Environment> {
+        environment_answering_published_host(store, host)
+    }
+
     /// A store holding ONE launched environment, with the pair that environment
     /// publishes read off it.
     struct PublishingStore {
@@ -1453,8 +1588,9 @@ mod tests {
     /// and of the one opened for the environment ITSELF
     /// ([`super::open_environment_name_address`],
     /// [`super::open_environment_address`]), and `None` stands for an engine that
-    /// vends no listener to open either on, where both members are composed over
-    /// what they name instead.
+    /// vends no listener to open either on. The `CNAME` is the name's socket where
+    /// there is one; the `EndpointURL` is the host of what answers the
+    /// environment's traffic either way.
     fn publishing_store(
         cname_prefix: &str,
         environment_id: &str,
@@ -1516,6 +1652,10 @@ mod tests {
     ) {
         for (member, value) in [("CNAME", cname), ("EndpointURL", endpoint)] {
             for (reading, resolved) in [
+                (
+                    "the host it states",
+                    environment_answering_host(store, value),
+                ),
                 (
                     "the name it names",
                     environment_serving_published_cname(store, value),

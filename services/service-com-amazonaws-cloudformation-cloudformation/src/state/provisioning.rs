@@ -513,6 +513,12 @@ mod secretsmanager_rotation_schedule;
 /// `AWS::SecretsManager::Secret`: the secret a stack declares, created in AWS Secrets
 /// Manager itself ([`secretsmanager_secret`]).
 mod secretsmanager_secret;
+/// `AWS::SecretsManager::SecretTargetAttachment`: the connection details of the database a
+/// stack attaches to a secret, written into that secret in AWS Secrets Manager itself
+/// ([`secretsmanager_secret_target_attachment`]). Visible to the rest of this service's state
+/// because the one attribute the type publishes lives here, beside the arm that writes it (the
+/// return-value rules name what each type publishes).
+pub(in crate::state) mod secretsmanager_secret_target_attachment;
 /// `AWS::SSM::PatchBaseline`: the patch baseline a stack declares and the patch groups it
 /// registers that baseline for, created in AWS Systems Manager itself
 /// ([`ssm_patch_baseline`]). Visible to the rest of this service's state because the type's

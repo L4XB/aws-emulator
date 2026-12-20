@@ -152,7 +152,7 @@
 #[allow(unused_imports)]
 use super::types::*;
 
-use crate::state::ConfiguredActions;
+use crate::state::{ConfiguredActionSettings, ConfiguredActions};
 
 /// The most query results a log alarm may evaluate: "Valid range is 1 through 100."
 /// (`PutLogAlarmInput$QueryResultsToEvaluate`) — the model bounds the member below at 1 and
@@ -305,6 +305,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // carried out and is refused here too, before the store is touched.
         if let Some(message) =
             crate::state::unknown_action_relative_id_error(input.action_lists())
+        {
+            return Err(crate::scaffolded::Scaffolded::validation_error(message));
+        }
+
+        // The two tag-key lists of one tag propagation select the tags to propagate in opposing
+        // directions, so a request naming both names no one set of tags the alarm's notifications
+        // could carry: refused here too, before the store is touched.
+        if let Some(message) =
+            crate::state::conflicting_tag_propagation_error(input.action_settings())
         {
             return Err(crate::scaffolded::Scaffolded::validation_error(message));
         }

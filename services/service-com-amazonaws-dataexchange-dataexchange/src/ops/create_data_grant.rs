@@ -2,8 +2,9 @@
 
 //! @op CreateDataGrant
 //! Creates a data grant: a share of one of this account's data sets with another
-//! account, which that account has to accept before the grant takes effect. This is the
-//! ONLY file to touch for this operation.
+//! account, which that account has to accept before the grant takes effect. The create
+//! also provisions the receiver's own ENTITLED data set over the source one and records
+//! its id as the grant's `DataSetId`. This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -237,13 +238,58 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
             // A grant shares a data set, so there has to be one to share: an id that
             // addresses none is the modelled 404.
-            if !store.data_sets.contains_key(&input.source_data_set_id) {
+            let Some(source) = store.data_sets.get(&input.source_data_set_id) else {
                 return Err(CreateDataGrantErrorModeled::ResourceNotFoundException(
                     crate::state::data_set_not_found(&input.source_data_set_id),
                 )
                 .into());
+            };
+            // Creating the grant PROVISIONS the receiver's own data set over the source
+            // one, so the store has to have room for it as well.
+            if store.data_sets.len() >= crate::state::MAX_DATA_SETS {
+                return Err(CreateDataGrantErrorModeled::ServiceLimitExceededException(
+                    crate::state::data_set_limit_exceeded(),
+                )
+                .into());
             }
+            let source_name = source.name.clone();
+            let source_description = source.description.clone();
+            let source_asset_type = source.asset_type.clone();
             let id = crate::state::mint_id();
+            // The data set ASSOCIATED to the grant is the receiver's view of the source
+            // one, not the source itself: a grant entitles its receiver to a data set of
+            // its own, whose `Origin` is that entitlement and whose `SourceId` names the
+            // owned data set it is a view of. It is minted here, with the grant, so the
+            // id the grant reports addresses a data set every reader of this store can
+            // resolve.
+            let entitled_id = crate::state::mint_id();
+            let entitled = crate::state::DataSet {
+                arn: crate::state::data_set_arn(&region, &entitled_id),
+                id: entitled_id.clone(),
+                // The entitled data set is a view OF the source, so it carries what that
+                // data set publishes about itself.
+                name: source_name,
+                description: source_description,
+                asset_type: source_asset_type,
+                origin: crate::state::ORIGIN_ENTITLED.to_string(),
+                // What this data set was entitled by, which is this grant.
+                origin_details: Some(OriginDetails {
+                    product_id: None,
+                    data_grant_id: Some(id.clone()),
+                }),
+                source_id: Some(input.source_data_set_id.clone()),
+                // The receiver's data set carries no tags of the sender's: tagging is
+                // per resource and nothing has tagged this one.
+                tags: ::std::collections::HashMap::new(),
+                created_at,
+                updated_at: created_at,
+                // The revisions of the source data set are published to the receiver by
+                // the sender, so a freshly entitled data set holds none yet.
+                revisions: ::std::collections::HashMap::new(),
+                revision_order: ::std::vec::Vec::new(),
+                // Nothing has been notified about a data set this call just minted.
+                notifications: ::std::vec::Vec::new(),
+            };
             let record = crate::state::DataGrant {
                 arn: crate::state::data_grant_arn(&region, &id),
                 id: id.clone(),
@@ -259,13 +305,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 accepted_at: None,
                 ends_at: input.ends_at,
                 grant_distribution_scope: input.grant_distribution_scope,
-                data_set_id: input.source_data_set_id.clone(),
+                data_set_id: entitled_id.clone(),
                 source_data_set_id: input.source_data_set_id,
                 tags: input.tags.unwrap_or_default(),
                 created_at,
                 updated_at: created_at,
             };
             let stored = record.clone();
+            store.data_set_order.push(entitled_id.clone());
+            store.data_sets.insert(entitled_id, entitled);
             store.data_grant_order.push(id.clone());
             store.data_grants.insert(id, record);
             stored

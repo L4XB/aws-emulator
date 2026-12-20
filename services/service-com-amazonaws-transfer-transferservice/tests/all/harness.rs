@@ -174,6 +174,11 @@ pub(crate) enum Peer {
     /// reached through: `CreateServer` / `UpdateServer` / `DeleteServer` create and delete
     /// it there over the in-process callback.
     Ec2,
+    /// AWS IAM, which MINTS the role a user's `Role` names: a suite that drives the chain a
+    /// client really walks — create the role, then create the user on the ARN that create
+    /// answered — needs the role to be the one that service minted rather than a string the
+    /// suite formatted.
+    Iam,
 }
 
 /// One HTTP answer, decoded.
@@ -291,6 +296,13 @@ impl Emulator {
         Self::mounting(&[Peer::SecretsManager, Peer::S3, Peer::Lambda])
     }
 
+    /// One emulator that also mounts AWS IAM: a suite that walks the chain a client really
+    /// walks — `CreateRole`, then `CreateUser` on the ARN that create answered — needs the
+    /// role ARN to be one IAM itself minted.
+    pub(crate) fn with_iam() -> Self {
+        Self::mounting(&[Peer::Iam])
+    }
+
     /// One emulator SERVED at `base` — the base URL a handler reads from
     /// `ctx.endpoint()`, in place of [`EMULATOR_BASE`] — for a suite that asserts an
     /// address this service announces is an address of the emulator ANSWERING the call.
@@ -358,6 +370,16 @@ impl Emulator {
                         service_com_amazonaws_ec2_amazonec2::EmulatedService::new(Arc::clone(
                             &engine,
                         )),
+                    );
+                }
+                Peer::Iam => {
+                    // Through the crate's own `emulated_service`, which is compiled once in
+                    // that crate: mounting it that way links that one copy instead of
+                    // instantiating IAM's whole operation set into this test binary again.
+                    router.register_service(
+                        service_com_amazonaws_iam_awsidentitymanagementv20100508::service::emulated_service(
+                            Arc::clone(&engine),
+                        ),
                     );
                 }
             }
@@ -650,6 +672,71 @@ impl Emulator {
             })
         };
         Answer { status, body }
+    }
+
+    /// Dispatch one `awsQuery` call to a mounted peer that speaks that wire — `Action`
+    /// plus `Version` plus form parameters in a `POST /` body — answered with the status
+    /// and the XML text, which is what such a service renders.
+    ///
+    /// Here rather than in a suite because a request's text is the harness's business: a
+    /// suite that writes its own form body escapes a value slightly differently from the
+    /// next one. Each component is percent-encoded by the `percent-encoding` crate, as the
+    /// form encoding an SDK sends is.
+    pub(crate) async fn call_query(
+        &self,
+        signing_name: &str,
+        action: &str,
+        version: &str,
+        params: &[(&str, &str)],
+    ) -> (u16, String) {
+        /// `application/x-www-form-urlencoded` leaves only RFC 3986's unreserved
+        /// characters literal.
+        const UNRESERVED: &::percent_encoding::AsciiSet = &::percent_encoding::NON_ALPHANUMERIC
+            .remove(b'-')
+            .remove(b'.')
+            .remove(b'_')
+            .remove(b'~');
+
+        let encode = |value: &str| ::percent_encoding::utf8_percent_encode(value, UNRESERVED).to_string();
+        let mut body = format!("Action={}&Version={}", encode(action), encode(version));
+        for (name, value) in params {
+            body.push('&');
+            body.push_str(&encode(name));
+            body.push('=');
+            body.push_str(&encode(value));
+        }
+        let request = http::Request::builder()
+            .method("POST")
+            .uri("/")
+            .header("content-type", "application/x-www-form-urlencoded")
+            .header(
+                "authorization",
+                format!(
+                    "AWS4-HMAC-SHA256 Credential={ACCESS_KEY_ID}/20240101/{REGION}/{signing_name}/\
+                     aws4_request, SignedHeaders=host, Signature=0123456789abcdef"
+                ),
+            )
+            .body(bytes::Bytes::from(body))
+            .expect("a well-formed test request");
+
+        let response = self.router.dispatch(request).await;
+        let status = response.status().as_u16();
+        let text = String::from_utf8(response.into_body().to_vec())
+            .expect("the response body is UTF-8 XML");
+        (status, text)
+    }
+
+    /// The text of the first `<name>…</name>` element of such an answer, or `None` when it
+    /// carries no such element.
+    ///
+    /// A reader, not an XML parser, and only for documents this emulator itself produced:
+    /// machine-generated element trees with no comments, no CDATA and no same-name nesting.
+    pub(crate) fn xml_element(body: &str, name: &str) -> Option<String> {
+        let open = format!("<{name}>");
+        let close = format!("</{name}>");
+        let start = body.find(&open)? + open.len();
+        let end = body[start..].find(&close)? + start;
+        Some(body[start..end].to_string())
     }
 
     /// Create a server from `request` and return its `ServerId`.

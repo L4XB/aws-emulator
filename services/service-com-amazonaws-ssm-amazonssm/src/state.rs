@@ -666,6 +666,18 @@ pub mod published_command_documents;
 /// The bodies of the Automation runbooks the published catalogue carries
 /// ([`PUBLISHED_DOCUMENTS`]).
 pub mod published_automation_runbooks;
+/// What a document WRITE has to state for a document to be registered at all, in
+/// `state/document_admission.rs`: the `DocumentFormat`/`DocumentType` pairings that hold
+/// together, the type a body past the legacy schema has to name, and the document an AppConfig
+/// configuration is validated against. Re-exported, so every name stays reachable as
+/// `crate::state::<name>`.
+mod document_admission;
+pub use document_admission::*;
+
+/// What a `Policies` document's own attributes have to state, in `state/policy_attributes.rs`.
+/// Re-exported, so every name stays reachable as `crate::state::<name>`.
+mod policy_attributes;
+pub use policy_attributes::*;
 
 use service_settings::ServiceSettingRecord;
 
@@ -1423,6 +1435,15 @@ pub fn reserved_name_denial_message(name: &str) -> String {
         canonical_name(name)
     )
 }
+
+/// What a call whose `BaselineId` names no patch baseline reachable at this endpoint is
+/// refused with, where the operation models no not-found error of its own.
+///
+/// RECORDED BEHAVIOUR: the sentence is wholly fixed text and interpolates nothing of the
+/// request — not the value it carried and not the patch group it named. A baseline is
+/// addressed by a reference Patch Manager resolves to the baseline's ARN, so a reference no
+/// baseline stands behind is stated as the ARN problem it is.
+pub const INVALID_BASELINE_ARN: &str = "One or more request parameters are invalid. Invalid ARN.";
 
 /// What a name that ENDS in the hierarchy separator is refused with.
 ///
@@ -2354,17 +2375,27 @@ pub const DOCUMENT_REVIEW_STATUS_NOT_REVIEWED: &str = "NOT_REVIEWED";
 /// deprecated `Sha1` member is left unset.
 pub const DOCUMENT_HASH_TYPE: &str = "Sha256";
 
+/// The document-name prefixes Systems Manager keeps for the documents it publishes itself.
+///
 /// "You can't use the following strings as document name prefixes. These are reserved
 /// by Amazon Web Services for use as document name prefixes: aws amazon amzn AWSEC2
 /// AWSConfigRemediation AWSSupport" (`CreateDocument`'s `Name` doc). Compared
 /// case-insensitively, the way Systems Manager reserves the `aws` family.
+///
+/// Each entry is the exact string a reserved name BEGINS WITH, which is narrower than the
+/// words that doc lists: the service's own documents are named `<family>-<document>`, so what
+/// is kept is each family up to and including the separator that follows it, while `amazon`
+/// and `amzn` are kept as the words themselves. RECORDED BEHAVIOUR: a create of a name that
+/// merely OPENS with one of those families and carries on with other characters before the
+/// separator (`awsx-…`, `AWSEC2x-…`) is SERVED — it is a customer document name — while one
+/// that begins with a family and its separator is refused.
 pub const RESERVED_DOCUMENT_NAME_PREFIXES: &[&str] = &[
-    "aws",
+    "aws-",
     "amazon",
     "amzn",
-    "AWSEC2",
-    "AWSConfigRemediation",
-    "AWSSupport",
+    "AWSEC2-",
+    "AWSConfigRemediation-",
+    "AWSSupport-",
 ];
 
 /// How deep a document's content may nest, and how many flow openers (`[`, `{`) and
@@ -2389,16 +2420,23 @@ const MAX_DOCUMENT_INDENT: usize = 256;
 /// configuration, a CloudFormation template, a Change Calendar entry).
 ///
 /// From the schema-version rules Systems Manager publishes per document type
-/// ("Systems Manager document schemas and features" in the User Guide): Command
-/// documents support 1.2, 2.0 and 2.2, Policy documents 1.0 and 2.0, Session documents
-/// 1.0, Package documents 2.0, and Automation documents and change templates 0.3.
-/// A content declaring anything else for one of those types is what
+/// ("Systems Manager document schemas and features" in the User Guide) and the pairings the
+/// live service admits: a COMMAND document is written in any generation of the command schema,
+/// including the two legacy ones (1.0 and 1.2), Policy documents in the 2.x generations,
+/// Session documents in 1.0, Package documents in 2.0, and Automation documents and change
+/// templates in 0.3. A content declaring anything else for one of those types is what
 /// `InvalidDocumentSchemaVersion` ("The version of the document schema isn't
-/// supported") reports.
+/// supported") reports ([`invalid_schema_version_for_type_message`]).
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-create-document-schema-version-by-document-type`): a `Policy` document declaring schema
+/// version 1.0 is refused (step `task#1`) while one declaring 2.2 is served (step `task#3`) and
+/// a `Command` document declaring 1.0 is served (step `task#5`) — so the 1.0 generation is the
+/// command and session schema's rather than the policy one's.
 pub fn supported_schema_versions(document_type: &str) -> &'static [&'static str] {
     match document_type {
-        "Command" => &["1.2", "2.0", "2.2"],
-        "Policy" => &["1.0", "2.0"],
+        "Command" => &["1.0", "1.2", "2.0", "2.2"],
+        "Policy" => &["2.0", "2.2"],
         "Session" => &["1.0"],
         "Package" => &["2.0"],
         "Automation" | "Automation.ChangeTemplate" => &["0.3"],

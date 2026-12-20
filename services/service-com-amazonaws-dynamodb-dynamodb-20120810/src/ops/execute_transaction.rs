@@ -397,6 +397,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if reads == parsed.len() {
             return read_transaction(
                 &*self.engine,
+                ctx,
                 &mut store,
                 &caller,
                 &region,
@@ -407,6 +408,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         let answered = write_transaction(
             &*self.engine,
+            ctx,
             &mut store,
             &caller,
             &region,
@@ -534,8 +536,13 @@ fn canonical_statements(entries: &[ParameterizedStatement]) -> String {
 
 /// A READ transaction: each `SELECT` reports the ONE item it addresses, and the store is
 /// not written at all.
+// One parameter per piece of request context the transaction is served against, as the write
+// path beside it takes them; grouping them would only move the same list behind a struct
+// built at the one call site.
+#[allow(clippy::too_many_arguments)]
 fn read_transaction<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
     engine: &Eng,
+    ctx: &smithy_server_runtime::OperationContext<'_>,
     store: &mut Store,
     caller: &crate::state::authorization::Caller,
     region: &str,
@@ -589,6 +596,13 @@ fn read_transaction<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
         // not use leaves nothing this statement could decrypt — and a transaction is
         // served whole or not at all ([`crate::state::check_table_key_accessible`]).
         crate::state::check_table_key_accessible(engine, table).map_err(lift)?;
+        // Opening the table key of a CUSTOMER managed key is a `kms:Decrypt` this statement
+        // performs on that key as the caller, so a caller no authority on the key reaches
+        // that operation for is answered the KMS denial rather than the item, and the whole
+        // transaction is refused ([`crate::state::table_key_use_denial`]).
+        if let Some(denial) = crate::state::table_key_use_denial(engine, ctx, table) {
+            return Err(crate::scaffolded::Scaffolded::access_denied(denial));
+        }
         // Every refusal from here on is about THIS statement, so each is stated behind
         // the slot the request sent it in ([`in_slot`]).
         let refused = |message: &str| {
@@ -723,6 +737,7 @@ fn read_transaction<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
 #[allow(clippy::too_many_arguments)]
 fn write_transaction<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
     engine: &Eng,
+    ctx: &smithy_server_runtime::OperationContext<'_>,
     store: &mut Store,
     caller: &crate::state::authorization::Caller,
     region: &str,
@@ -797,6 +812,14 @@ fn write_transaction<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
             // transaction is served whole or not at all, so NOTHING is written
             // ([`crate::state::check_table_key_accessible`]).
             crate::state::check_table_key_accessible(engine, table).map_err(lift)?;
+            // Opening the table key of a CUSTOMER managed key is a `kms:Decrypt` this
+            // statement performs on that key as the caller, so a caller no authority on the
+            // key reaches that operation for is answered the KMS denial and the whole
+            // transaction is refused, with NOTHING written
+            // ([`crate::state::table_key_use_denial`]).
+            if let Some(denial) = crate::state::table_key_use_denial(engine, ctx, table) {
+                return Err(crate::scaffolded::Scaffolded::access_denied(denial));
+            }
         }
         let prepared = match statement {
             // Guarded by the read/write split above; stated so this match names every

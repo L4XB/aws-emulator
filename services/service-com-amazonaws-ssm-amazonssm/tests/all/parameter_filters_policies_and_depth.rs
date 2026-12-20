@@ -101,16 +101,29 @@ fn name_of_segments(prefix: &str, segments: usize) -> String {
 }
 
 /// A `Policies` document carrying one policy per type in `types`.
+///
+/// Each policy carries the attributes ITS type is read by — the instant an expiration comes
+/// due, and the period and unit a notification is raised at — because a policy that states
+/// none of them configures nothing and the write is refused for the attribute it is missing.
 fn policy_document(types: &[&str]) -> String {
     json!(types
         .iter()
         .map(|policy_type| json!({
             "Type": policy_type,
             "Version": "1.0",
-            "Attributes": { "Timestamp": "2035-01-01T00:00:00.000Z" }
+            "Attributes": policy_attributes(policy_type),
         }))
         .collect::<Vec<Value>>())
     .to_string()
+}
+
+/// The attributes a policy of `policy_type` is read by (see [`policy_document`]).
+fn policy_attributes(policy_type: &str) -> Value {
+    match policy_type {
+        "ExpirationNotification" => json!({ "Before": "1", "Unit": "Days" }),
+        "NoChangeNotification" => json!({ "After": "2", "Unit": "Days" }),
+        _ => json!({ "Timestamp": "2035-01-01T00:00:00.000Z" }),
+    }
 }
 
 /// The `PolicyType` of every policy a describe reports for `name`, and the `KeyId` it

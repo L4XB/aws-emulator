@@ -21,8 +21,8 @@
 //!
 //! The sibling suites pin the same chain elsewhere: `lambda_sqs_mapping_enabled_gate_on_a_started_emulator`
 //! drives the `Enabled` gate on a started emulator with the handler writing to Amazon S3, and
-//! `lambda_sqs_mapping_delete_stops_polling_on_an_authenticating_router` tables what the DELETE
-//! leaves behind on a router assembled in the test process. What is reached only HERE is the
+//! the Lambda crate's own `tests/all/sqs_event_source_delete_stops_polling.rs` tables what the
+//! DELETE leaves behind. What is reached only HERE is the
 //! configuration a client gets when it states none of it: a function created with the DEFAULT
 //! `Timeout` and queues created with their DEFAULT attributes, with the relay landing on a
 //! second QUEUE that is drained by a LONG POLL, which is how a client watches for it.

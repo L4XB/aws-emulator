@@ -48,6 +48,16 @@ pub(crate) const SUBSCRIPTION_NAME_MEMBER: &str = "SubscriptionName";
 /// operation="DeleteEventSubscription")`), which is what an awsQuery client branches on.
 const SUBSCRIPTION_NOT_FOUND: &str = "SubscriptionNotFound";
 
+/// The error code Amazon RDS answers for an event CATEGORY the declared source type publishes
+/// none of: `SubscriptionCategoryNotFoundFault`'s own `awsQueryError` code
+/// (`smithy_query(query="operation", operation="CreateEventSubscription")`), which is what an
+/// awsQuery client branches on.
+///
+/// Read by [`super::Provisioner::handler_error_class`] too: it is the one exception of this
+/// create the `AWS::RDS::EventSubscription` provider has no mapping for, so the class it is
+/// reported under is the plugin's own rather than the class the code falls in.
+pub(super) const SUBSCRIPTION_CATEGORY_NOT_FOUND: &str = "SubscriptionCategoryNotFound";
+
 /// The property the type carries its own tag list in, which travels as the merged set this arm
 /// pushes rather than as a member of the walk.
 const TAGS_PROPERTY: &str = "Tags";

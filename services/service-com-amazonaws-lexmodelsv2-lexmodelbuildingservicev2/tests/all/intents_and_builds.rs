@@ -1059,9 +1059,12 @@ async fn every_summary_reports_the_stored_definition_of_an_intent_of_the_listed_
         .intersection(&listed_ids(&other_listed))
         .cloned()
         .collect();
-    assert!(
-        shared.is_empty(),
-        "an intent of another bot must not be listed, shared ids {shared:?}"
+    assert_eq!(
+        shared,
+        vec![state::FALLBACK_INTENT_ID.to_string()],
+        "only the id the service reserves for the fallback intent of a locale names an \
+         intent of both bots; an authored intent of another bot must not be listed, shared \
+         ids {shared:?}"
     );
 }
 

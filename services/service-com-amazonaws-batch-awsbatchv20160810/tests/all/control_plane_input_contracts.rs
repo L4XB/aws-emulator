@@ -54,11 +54,6 @@ use crate::resource_tags::listed;
 /// response one of them can produce.
 const CLIENT_EXCEPTION: &str = "ClientException";
 
-/// The code the layer that owns the TAG MAP refuses a resultant tag set past its ceiling
-/// under, written out as the literal a client sees: that layer is in front of this service's
-/// operations, so the code is none of the two the model declares.
-const TAG_LAYER_BAD_REQUEST: &str = "BadRequestException";
-
 /// The only `ServiceEnvironmentType` the model declares
 /// (`smithy_query(query="shape", shape="ServiceEnvironmentType")`).
 const ENVIRONMENT_TYPE: &str = "SAGEMAKER_TRAINING";
@@ -202,17 +197,17 @@ async fn an_empty_tag_map_creates_a_resource_with_no_tags() {
     );
 }
 
-/// RULE: a `tags` map past the maximum `TagrisTagsMap` declares is refused by the layer that
-/// owns the tag map — under that layer's own code, in its one fixed sentence naming the
-/// maximum and nothing of the request — and nothing is created; a map AT that maximum is
-/// accepted and round-trips on both surfaces.
+/// RULE: a `tags` map past the maximum `TagrisTagsMap` declares is refused with the modelled
+/// `ClientException` the operation carrying it declares, stating the count rule Batch's own
+/// frontend words inside that frontend's envelope — and nothing is created; a map AT that
+/// maximum is accepted and round-trips on both surfaces.
 ///
 /// The rows differ along how far past the maximum the request goes and, at the bound, along
 /// nothing but the count — which is what the rule is about.
 #[tokio::test]
 async fn a_tag_map_past_the_maximum_is_refused_and_creates_nothing() {
     let batch = Batch::new();
-    let sentence = state::tag_set_limit_message();
+    let sentence = state::tag_count_message();
 
     for count in [
         limits::MAX_TAGS_PER_RESOURCE + 1,
@@ -239,14 +234,14 @@ async fn a_tag_map_past_the_maximum_is_refused_and_creates_nothing() {
         );
         assert_eq!(
             error_code(&refused),
-            TAG_LAYER_BAD_REQUEST,
-            "case {case:?}: expected the tag layer's {TAG_LAYER_BAD_REQUEST}, got {refused}"
+            CLIENT_EXCEPTION,
+            "case {case:?}: expected the modelled {CLIENT_EXCEPTION}, got {refused}"
         );
+        let stated = error_message(&refused);
+        let (detail, _request_id) = enveloped(&case, &stated);
         assert_eq!(
-            error_message(&refused),
-            sentence,
-            "case {case:?}: expected the bare sentence {sentence:?}, got {:?}",
-            error_message(&refused)
+            detail, sentence,
+            "case {case:?}: expected the envelope to state {sentence:?}, got {stated:?}"
         );
         assert!(
             described_environment(&batch, &name).await.is_none(),

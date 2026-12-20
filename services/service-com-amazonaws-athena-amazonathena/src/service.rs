@@ -97,6 +97,11 @@ pub(crate) mod notebook_editor;
 /// answered. See the module docs of that file.
 pub(crate) mod published_address;
 
+/// The one operation whose constraint refusal quotes the value the request carried, and how a
+/// refusal rendered there is still answered in this service's own body. See the module docs of
+/// that file.
+pub(crate) mod quoted_values;
+
 /// The unit rows for the readings and the answer [`published_address`] holds for every address
 /// this service publishes. Test-only: the module declares no behaviour of its own.
 mod route_bytes;
@@ -146,6 +151,11 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// whatever that wrapper answered names the request it answered. Held, not built per
     /// request: `override_operation` returns a reference to it.
     refusal_body: RequestIdReportingOperation<RestatedRefusalOperation>,
+    /// Serves the ONE operation whose constraint refusal quotes the value the request carried
+    /// ([`quoted_values`]), composed inside the same request-id report every other answer of
+    /// this service passes through. Held, not built per request, for the reason
+    /// [`Self::refusal_body`] is.
+    quoted_values: RequestIdReportingOperation<quoted_values::StatedQuotedRefusals>,
     /// Serves the signed addresses `CreatePresignedNotebookUrl` hands out for a session's
     /// notebook. Claimed through [`Service::override_operation`], which hands it the
     /// requests it claims (see [`notebook_editor`]).
@@ -175,6 +185,18 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
                 ),
             ),
             refusal_body: RequestIdReportingOperation::header(input_validation::REFUSAL_BODY),
+            quoted_values: RequestIdReportingOperation::header(
+                quoted_values::StatedQuotedRefusals::new(
+                    ::service_common::quoted_refusals::QuotedRefusals::quoting_up_to::<
+                        { quoted_values::LARGEST_QUOTED_VALUE_BYTES },
+                        _,
+                    >(
+                        crate::ops::start_calculation_execution::StartCalculationExecution::new(
+                            Arc::clone(&engine),
+                        ),
+                    ),
+                ),
+            ),
             notebook_editor: notebook_editor::NotebookEditorRoute::new(Arc::clone(&engine)),
             session_connection: session_connection::SessionConnectionRoute::new(engine),
         }
@@ -226,6 +248,15 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         //
         // That wrapper is served INSIDE the shared request-id report, so no operation can
         // answer without naming the request it answered (see the module docs).
+        // The ONE operation whose constraint refusal quotes the value the request carried is
+        // served behind its own wrapper ([`quoted_values`]), which holds that operation and
+        // applies the same refusal-body restatement afterwards, so a refusal it renders
+        // itself is answered in this service's own body. Resolved ahead of the table-wide
+        // wrapper below, which would otherwise claim it.
+        if quoted_values::claims(self.definition(), req) {
+            return Some(&self.quoted_values);
+        }
+
         if service_common::restated_refusal::routes(self.definition(), req) {
             return Some(&self.refusal_body);
         }

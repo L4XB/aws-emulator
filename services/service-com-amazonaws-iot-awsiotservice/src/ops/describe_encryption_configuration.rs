@@ -168,7 +168,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             encryption_type: Some(configuration.encryption_type.clone()),
             kms_key_arn: configuration.kms_key_arn.clone(),
             kms_access_role_arn: configuration.kms_access_role_arn.clone(),
-            configuration_details: Some(configuration.configuration_details()),
+            // "The encryption configuration details that include the status information
+            // of the KMS key and the KMS access role" — a block ABOUT the customer
+            // managed key and the role this service reaches it through, so a
+            // configuration encrypted under the Amazon Web Services owned key, which
+            // holds neither, reports no such member at all rather than a status for
+            // nothing (`crate::state::EncryptionConfiguration::configuration_details`).
+            configuration_details: configuration.configuration_details(),
             // The date the configuration last became what it is, which an account that
             // has never changed it has too: it has held one since its record came into
             // being.

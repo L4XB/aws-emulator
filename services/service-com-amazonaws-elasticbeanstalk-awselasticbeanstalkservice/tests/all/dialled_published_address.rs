@@ -5,14 +5,16 @@
 //!
 //! The rule under test: every value this service publishes for a client to reach
 //! an environment — `EnvironmentDescription$CNAME` ("the URL to the CNAME for this
-//! environment") and the `EndpointURL` beside it — is an ADDRESS a client dials as
-//! it stands: a client that knows nothing but that value opens a connection to the
-//! socket it names, states it, asks for a path, and is answered by the application
-//! of the environment that address names NOW — the instance that application runs
-//! on carrying everything the deployment applied to it from the bundle's
-//! `.ebextensions/*.config`. `SwapEnvironmentCNAMEs` exchanges the addresses the
-//! two names are answered at and with them which application answers at each,
-//! while each environment's own `EndpointURL` goes on reaching its own.
+//! environment") and the `EndpointURL` beside it — is reached exactly as it
+//! stands: a client that knows nothing but that value opens a connection to the
+//! socket it names (the `CNAME`, which carries one) or to the socket this emulator
+//! serves the environment plane on, having resolved the host there (the
+//! `EndpointURL`, a bare host), states the value, asks for a path, and is answered
+//! by the application of the environment that value names NOW — the instance that
+//! application runs on carrying everything the deployment applied to it from the
+//! bundle's `.ebextensions/*.config`. `SwapEnvironmentCNAMEs` exchanges the
+//! addresses the two names are answered at and with them which application answers
+//! at each, while each environment's own `EndpointURL` goes on reaching its own.
 //!
 //! Every assertion here is made over a REAL connection to the address the API
 //! published, with no credential of any kind, so a published address no
@@ -289,13 +291,14 @@ async fn published_address(
 /// One answer a client gets by dialling the published address `address` and asking
 /// for `request_path` under it: the status it carries and its body.
 ///
-/// The connection goes to the socket that address NAMES — the `host:port` the
-/// published value itself carries — and the request states that authority and asks
-/// for `request_path`; nothing else about this emulator is known to the client,
-/// which is what makes the published value an address it can be reached at. Tried
-/// again until the APPLICATION has answered (a request this emulator had no run
-/// slot for is its own answer, not the application's) or [`ANSWER_DEADLINE`] has
-/// passed.
+/// For a value that carries its own port — the `CNAME`: the connection goes to the
+/// socket that address NAMES and the request states that authority and asks for
+/// `request_path`; nothing else about this emulator is known to the client, which
+/// is what makes the published value an address it can be reached at.
+/// [`dialled_read_at`] is the same dial for the `EndpointURL`, a bare host.
+/// Tried again until the APPLICATION has answered (a request this emulator had no
+/// run slot for is its own answer, not the application's) or [`ANSWER_DEADLINE`]
+/// has passed.
 ///
 /// `pub(crate)` for the same reason as [`NOT_THE_APPLICATIONS`]: the sibling suite
 /// that dials the published addresses of its own launches reads them back through
@@ -305,13 +308,28 @@ pub(crate) async fn dialled_read(
     address: &str,
     request_path: &str,
 ) -> (u16, String) {
+    dialled_read_at(case, address, address, request_path).await
+}
+
+/// [`dialled_read`] for a published value that carries NO port of its own — the
+/// `EndpointURL`, the bare host of what answers the environment's traffic: the
+/// connection goes to `socket`, the `host:port` this emulator serves the
+/// environment plane on ([`crate::lifecycle::Emulator::plane_authority`]), and the
+/// request states `host` exactly as published, which is a client that RESOLVED
+/// that host to this emulator and knows nothing else about it.
+pub(crate) async fn dialled_read_at(
+    case: &str,
+    socket: &str,
+    host: &str,
+    request_path: &str,
+) -> (u16, String) {
     let deadline = Instant::now() + ANSWER_DEADLINE;
     loop {
-        let (status, body) = dialled_answer(case, address, request_path).await;
+        let (status, body) = dialled_answer_at(case, socket, host, request_path).await;
         if !NOT_THE_APPLICATIONS.contains(&status) || Instant::now() >= deadline {
             assert!(
                 !NOT_THE_APPLICATIONS.contains(&status),
-                "case {case:?}: expected {address}{request_path} to be answered by the deployed \
+                "case {case:?}: expected {host}{request_path} to be answered by the deployed \
                  application, got {status} and body {body:?}"
             );
             return (status, body);
@@ -323,15 +341,29 @@ pub(crate) async fn dialled_read(
 /// ONE answer the published address `address` gives for `request_path`, whatever it
 /// is: the status and the body read off a real connection to the socket that
 /// address names, with no retry and no expectation of whose answer it is.
+/// [`dialled_answer_at`] is the same for a published host carrying no port.
 ///
 /// `pub(crate)` for the suites that assert what a published address answers
 /// BEFORE any application runs behind it — this emulator's own answer for an
 /// environment that deploys none — which is an answer of the plane's rather than
 /// one to wait for.
 pub(crate) async fn dialled_answer(case: &str, address: &str, request_path: &str) -> (u16, String) {
-    let (authority, port) = crate::lifecycle::dialled_authority(case, "address", address);
-    let answered = one_request(case, port, &authority, request_path).await;
-    (status_of(case, &answered, address), body_of(&answered))
+    let (authority, _port) = crate::lifecycle::dialled_authority(case, "address", address);
+    dialled_answer_at(case, &authority, address, request_path).await
+}
+
+/// [`dialled_answer`] for a published value that carries no port of its own: the
+/// connection goes to the socket `socket` and the request states `host` as
+/// published (see [`dialled_read_at`]).
+pub(crate) async fn dialled_answer_at(
+    case: &str,
+    socket: &str,
+    host: &str,
+    request_path: &str,
+) -> (u16, String) {
+    let port = crate::lifecycle::dialled_port(case, socket);
+    let answered = one_request(case, port, host, request_path).await;
+    (status_of(case, &answered, host), body_of(&answered))
 }
 
 /// One request written on a fresh connection to `port`, stating `authority` and
@@ -374,10 +406,13 @@ fn body_of(answered: &str) -> String {
 }
 
 /// Hold one table to the rule, at the addresses `addresses` names per environment
-/// and member, dialled on the port those addresses carry.
+/// and member: the `CNAME` dialled on the port it carries, the `EndpointURL` on
+/// the socket this emulator serves the plane on (`plane`), stating the published
+/// host — the client that resolved it here.
 async fn assert_rows(
     rows: &[ReadRow],
     addresses: &[((&str, Member), String)],
+    plane: &str,
     phase: &str,
 ) {
     for row in rows {
@@ -387,8 +422,11 @@ async fn assert_rows(
             .find(|((environment, member), _)| *environment == row.of && *member == row.member)
             .map(|(_, address)| address.clone())
             .unwrap_or_else(|| panic!("case {case:?}: no published address for {}", row.of));
-        let (status, body) =
-            dialled_read(&case, &address, &format!("/file?{}", row.path)).await;
+        let request_path = format!("/file?{}", row.path);
+        let (status, body) = match row.member {
+            Member::Cname => dialled_read(&case, &address, &request_path).await,
+            Member::Endpoint => dialled_read_at(&case, plane, &address, &request_path).await,
+        };
         assert_eq!(
             status, row.status,
             "case {case:?}: expected {} reading {} at {address}, got {status} and body {body:?}",
@@ -460,7 +498,12 @@ async fn a_published_address_is_answered_by_the_environment_it_names_now() {
         );
     }
 
-    assert_rows(BEFORE_ROWS, &addresses, "before the swap").await;
+    // The socket this emulator serves the environment plane on, which is where a
+    // client that RESOLVED a published host opens its connection; the `CNAME`
+    // carries a socket of its own.
+    let plane = emulator.plane_authority();
+
+    assert_rows(BEFORE_ROWS, &addresses, &plane, "before the swap").await;
 
     let swapped = emulator
         .call(
@@ -504,5 +547,5 @@ async fn a_published_address_is_answered_by_the_environment_it_names_now() {
 
     // … and the bytes follow: the hosts are the SAME strings as before, so
     // what changed is only which application answers at each of them.
-    assert_rows(AFTER_ROWS, &addresses, "after the swap").await;
+    assert_rows(AFTER_ROWS, &addresses, &plane, "after the swap").await;
 }

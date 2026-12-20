@@ -1258,6 +1258,16 @@ pub(super) enum Provisioner {
     /// cluster joins a global database by naming it, so a stack declaring one has to create it
     /// for real.
     NeptuneGlobalCluster,
+    /// `AWS::Neptune::EventSubscription`: the event notification subscription that publishes
+    /// this control plane's events to an Amazon SNS topic, whose declaration is the same
+    /// document `AWS::RDS::EventSubscription`'s is against the same `CreateEventSubscription` on
+    /// the one front door that serves both — so it is created, read and removed through that
+    /// type's arm ([`rds_event_subscriptions`]), under this type's own name and SDK service.
+    /// The topic the subscription publishes to is resolved by that service against Amazon SNS,
+    /// the `SourceType` against the source types it accepts a subscription on and each declared
+    /// category against the ones it publishes for that source type, so a declaration it refuses
+    /// fails the resource rather than publishing a subscription nothing holds.
+    NeptuneEventSubscription,
     /// `AWS::RDS::DBProxy`: an RDS proxy, which `CreateDBProxy` creates under the name the
     /// template states and `DeleteDBProxy` deletes. The create answers the proxy
     /// `creating`, so its creation is held open until Amazon RDS reports it `available`.
@@ -3236,7 +3246,8 @@ pub(in crate::state) mod rds_global_clusters;
 /// the type's own NAME lives here, beside the arms that provision it, and the catalogue of
 /// declarable types and the naming rules key their entries for it by that name.
 pub(in crate::state) mod rds_event_subscriptions;
-/// The Amazon Neptune RELATIONAL arms: the two parameter-group levels, the subnet group and
+/// The Amazon Neptune RELATIONAL arms: the two parameter-group levels, the subnet group, the
+/// event notification subscription and
 /// the global database an `AWS::Neptune::*` type declares, each registered against the arm the
 /// Amazon RDS type of the same document has — one front door serves both control planes.
 /// Visible to the rest of this service's state because the types' own NAMES live here, beside

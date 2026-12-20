@@ -45,6 +45,51 @@ use smithy_server_runtime::{
 };
 use std::sync::Arc;
 
+/// Every INPUT shape of this service, as the generated schema statics.
+///
+/// What they are read for: a constraint broken by the ELEMENTS of a collection member is
+/// stated at that member with the element shape's WHOLE declared constraint set, and that
+/// set is a property of the model rather than of the request — a refusal carries only the
+/// constraints a value actually broke. Codegen attaches a collection member's element
+/// constraints to that member's schema, so the sets are read off these shapes.
+///
+/// ALL of them, not the ones one refusal happens to name: the rule holds for every
+/// constrained collection of every operation. `grep -h 'const INPUT_SCHEMA' src/ops/*.rs`
+/// names exactly these statics.
+const INPUT_SCHEMAS: &[&::aws_smithy_schema::Schema] = &[
+    crate::ops::types::ASSOCIATE_DISK_INPUT_SCHEMA,
+    crate::ops::types::CREATE_APPLIANCE_INPUT_SCHEMA,
+    crate::ops::types::CREATE_RESOURCE_PROVIDER_INPUT_SCHEMA,
+    crate::ops::types::DELETE_APPLIANCE_INPUT_SCHEMA,
+    crate::ops::types::DELETE_NODE_INPUT_SCHEMA,
+    crate::ops::types::DELETE_RESOURCE_PROVIDER_INPUT_SCHEMA,
+    crate::ops::types::DELETE_RESOURCE_TARGET_INPUT_SCHEMA,
+    crate::ops::types::GET_ACTIVATION_CREDENTIALS_INPUT_SCHEMA,
+    crate::ops::types::GET_AGENT_DOWNLOAD_INPUT_SCHEMA,
+    crate::ops::types::GET_AGENT_UPGRADE_SETTINGS_INPUT_SCHEMA,
+    crate::ops::types::GET_APPLIANCE_INPUT_SCHEMA,
+    crate::ops::types::GET_APPLIANCE_SIZING_RECOMMENDATION_INPUT_SCHEMA,
+    crate::ops::types::GET_NODE_INPUT_SCHEMA,
+    crate::ops::types::GET_RESOURCE_PROVIDER_INPUT_SCHEMA,
+    crate::ops::types::GET_RESOURCE_TARGET_INPUT_SCHEMA,
+    crate::ops::types::LIST_APPLIANCES_INPUT_SCHEMA,
+    crate::ops::types::LIST_DISKS_INPUT_SCHEMA,
+    crate::ops::types::LIST_NODES_INPUT_SCHEMA,
+    crate::ops::types::LIST_RESOURCE_PROVIDERS_INPUT_SCHEMA,
+    crate::ops::types::LIST_RESOURCE_TARGETS_INPUT_SCHEMA,
+    crate::ops::types::LIST_TAGS_INPUT_SCHEMA,
+    crate::ops::types::PUT_AGENT_UPGRADE_SETTINGS_INPUT_SCHEMA,
+    crate::ops::types::START_RESOURCE_PROVIDER_AGENT_UPGRADE_INPUT_SCHEMA,
+    crate::ops::types::START_RESOURCE_PROVIDER_MIGRATION_INPUT_SCHEMA,
+    crate::ops::types::START_RESOURCE_PROVIDER_SYNC_INPUT_SCHEMA,
+    crate::ops::types::TAG_RESOURCE_INPUT_SCHEMA,
+    crate::ops::types::UNTAG_RESOURCE_INPUT_SCHEMA,
+    crate::ops::types::UPDATE_APPLIANCE_INPUT_SCHEMA,
+    crate::ops::types::UPDATE_RESOURCE_PROVIDER_INPUT_SCHEMA,
+    crate::ops::types::UPDATE_RESOURCE_TARGET_INPUT_SCHEMA,
+    crate::ops::types::VERIFY_NODES_INPUT_SCHEMA,
+];
+
 /// The `com-amazonaws-backupexternal-backupexternal` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
 ///
@@ -122,13 +167,28 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // is about a value that was sent, and an absent member sent none.
         //
         // The value is dropped for every CLASS rather than for a set of members, which is why
-        // the decision is read off the violation
-        // (`service_common::validation_message::aws_validation_refusal_withholding_violations`).
+        // the decision is read off the violation.
         // One value this matters about beyond the wording: `ClientToken` is the caller's own
         // identifier for its request, and a refusal that echoed it would put it in an error
         // body.
-        ::service_common::validation_message::aws_validation_refusal_withholding_violations(
+        //
+        // A constraint broken by the ELEMENTS of a collection is stated at that MEMBER, with
+        // every requirement the element shape declares nested inside
+        // `Member must satisfy constraint: [ … ]` ([`INPUT_SCHEMAS`] is where those sets are
+        // read off), rather than at the one element that offended: a caller is told what every
+        // element of the member has to satisfy, so two offending elements — and two broken
+        // requirements of one element — are ONE validation error about one member. That is the
+        // same grouping the walk already reports a MAP's keys with.
+        //
+        // Both halves are the shared home's
+        // (`service_common::validation_message::aws_validation_refusal_over_elements_quoting_withholding_violations`),
+        // so neither the envelope, the member paths, the requirements nor the error code can
+        // drift from the other services answering this wording.
+        ::service_common::validation_message::aws_validation_refusal_over_elements_quoting_withholding_violations(
             refusal,
+            INPUT_SCHEMAS,
+            ::service_common::validation::unanchored,
+            |_| None,
             |violation| violation.value.is_some(),
         )
     }

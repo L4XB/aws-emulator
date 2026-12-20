@@ -283,6 +283,10 @@ pub struct Job {
     /// The upload the URL this job's creation handed out names, for a job that takes
     /// its content from one; `None` for a job that minted no URL.
     pub upload: Option<JobUpload>,
+    /// The download the URL this job PUBLISHED names, for an export whose execution
+    /// published one; `None` for a job that has published none yet. See
+    /// [`JobDownload`].
+    pub download: Option<JobDownload>,
     pub created_at: DateTime,
     pub updated_at: DateTime,
 }
@@ -326,6 +330,44 @@ pub struct JobUpload {
     pub content: Option<Vec<u8>>,
 }
 
+/// The download the URL a finished export PUBLISHED names: until when it serves the
+/// exported copy, and the authenticator a request following it has to present.
+///
+/// An export to a signed URL hands its caller a presigned URL to GET the exported copy
+/// from, so the record exists from the moment that URL is announced — it is what the
+/// data plane serving that path resolves the GET against
+/// ([`ComAmazonawsDataexchangeDataexchangeState::exported_asset`]). As with an upload,
+/// what AUTHORIZES the read is holding the URL: the authenticator below is the
+/// signature the published URL carries, and the path alone is never authority to read.
+#[derive(Debug, Clone)]
+pub struct JobDownload {
+    /// The instant the published URL stops verifying, as the signer fixed it — which is
+    /// also the instant announced beside it in
+    /// `ExportAssetToSignedUrlResponseDetails.SignedUrlExpiresAt`, so a caller is never
+    /// pointed past the life of the signature it holds.
+    pub expires_at: DateTime,
+    /// The authenticator the published URL carries ([`upload_authenticator`]).
+    ///
+    /// NEVER EMPTY: the publication is built only from a URL that carries one, and
+    /// [`authenticates`] refuses an empty one anyway, so a record built another way
+    /// admits nothing rather than everything.
+    pub authenticator: String,
+}
+
+/// The address one export PUBLISHES when its execution finishes: the URL the completed
+/// job's own details announce, and the download record that URL admits requests by.
+///
+/// The two are one fact, written together by the settlement that publishes them: the
+/// URL a caller is handed is exactly the one the data plane then serves.
+#[derive(Debug, Clone)]
+pub struct PublishedDownload {
+    /// The presigned URL, as `ExportAssetToSignedUrlResponseDetails.SignedUrl` carries
+    /// it.
+    pub url: String,
+    /// What a request following that URL is resolved against.
+    pub download: JobDownload,
+}
+
 /// The terminal state a started job's execution reaches, and the instant it comes
 /// due.
 ///
@@ -346,6 +388,12 @@ pub struct JobSettlement {
     /// The assets the execution puts into the revision it names when it finishes, one
     /// per source its details name; empty for an execution that adds none.
     pub imports: Vec<PendingImport>,
+    /// The address the execution publishes the content it exported at, for an export to
+    /// a signed URL; `None` for an execution that publishes none. The URL is minted by
+    /// the call that starts the job (it is the request that can sign one) and announced
+    /// when the execution finishes, because what it serves is the copy that export
+    /// produced.
+    pub published_download: Option<PublishedDownload>,
 }
 
 /// The asset an execution adds to the revision its details name — the one an import
@@ -413,6 +461,15 @@ impl Job {
         };
         self.state = settlement.state;
         self.errors = settlement.errors;
+        // An export that finished publishes the address its copy is served at, which
+        // the job's own details then announce: the two sides of one publication.
+        if let Some(published) = settlement.published_download {
+            if let Some(detail) = self.details.export_asset_to_signed_url.as_mut() {
+                detail.signed_url = Some(published.url);
+                detail.signed_url_expires_at = Some(published.download.expires_at);
+            }
+            self.download = Some(published.download);
+        }
         if settlement.due_at.as_secs_f64() > self.updated_at.as_secs_f64() {
             self.updated_at = settlement.due_at;
         }
@@ -440,6 +497,35 @@ impl Job {
     /// start or a cancel is admitted, as both operations' documentation says.
     pub fn is_waiting(&self) -> bool {
         self.state == JOB_STATE_WAITING
+    }
+
+    /// Whether this job's work is still outstanding: a job that has not been started
+    /// yet, and one whose execution is running, are both jobs whose outcome is still to
+    /// come, so neither has finished with the revision its details name.
+    pub fn is_outstanding(&self) -> bool {
+        self.state == JOB_STATE_WAITING || self.state == JOB_STATE_IN_PROGRESS
+    }
+
+    /// Whether this job's own `Details` name `revision_id` of `data_set_id` — the
+    /// revision its work reads or writes.
+    pub fn names_revision(&self, data_set_id: &str, revision_id: &str) -> bool {
+        if self.data_set_id != data_set_id {
+            return false;
+        }
+        if self.revision_id.as_deref() == Some(revision_id) {
+            return true;
+        }
+        // One job type's details name MANY revisions, so none of them is the single
+        // revision lifted out of them and the details themselves are read.
+        self.details
+            .export_revisions_to_s3
+            .as_ref()
+            .is_some_and(|detail| {
+                detail
+                    .revision_destinations
+                    .iter()
+                    .any(|destination| destination.revision_id == revision_id)
+            })
     }
 }
 
@@ -486,11 +572,11 @@ pub struct DataGrant {
     /// One of the model's `GrantDistributionScope` values, enumerated by
     /// `crate::ops::types::GRANT_DISTRIBUTION_SCOPE_VALUES`.
     pub grant_distribution_scope: String,
-    /// The data set the grant gives access to. This emulator mints no second,
-    /// entitled copy of the data set the grant was created from, so the data set
-    /// associated to the grant IS that source data set and both members report it;
-    /// `source_data_set_id` is kept beside it because the two are distinct members of
-    /// every data-grant response.
+    /// The data set the grant gives access to: the receiver's own ENTITLED data set,
+    /// which the create provisions over the source one
+    /// (`crate::ops::create_data_grant`), so this is a data set of its own and not the
+    /// one the grant was created from. `source_data_set_id` names that source, which is
+    /// what makes the two distinct members of every data-grant response.
     pub data_set_id: String,
     pub source_data_set_id: String,
     pub tags: HashMap<String, String>,
@@ -672,6 +758,65 @@ impl ComAmazonawsDataexchangeDataexchangeState {
         }
         upload.content = Some(body);
         UploadOutcome::Stored
+    }
+
+    /// The exported copy one GET to a published download URL asks for.
+    ///
+    /// `presented` is the authenticator the REQUEST carries
+    /// ([`upload_authenticator`]), and it is read first: a published URL is a presigned
+    /// URL, so what authorizes the read is holding the URL the export published, and a
+    /// request presenting anything else — or nothing — has presented no authority to
+    /// read here. It is answered exactly as a path naming no download is, so an
+    /// unauthorized GET is not distinguishable from one to a download that does not
+    /// exist.
+    ///
+    /// What is served is the content of the asset the job's own details name, read out
+    /// of the revision that holds it: the exported copy IS that asset's content, so
+    /// there is one copy of those bytes in this store rather than two that could
+    /// disagree. An asset the revision no longer holds is no longer there to serve.
+    pub fn exported_asset(
+        &self,
+        job_id: &str,
+        presented: &str,
+        now: DateTime,
+    ) -> DownloadOutcome {
+        let Some(job) = self.jobs.get(job_id) else {
+            return DownloadOutcome::NoSuchDownload;
+        };
+        let Some(download) = job.download.as_ref() else {
+            return DownloadOutcome::NoSuchDownload;
+        };
+        if !authenticates(presented, &download.authenticator) {
+            return DownloadOutcome::NoSuchDownload;
+        }
+        if download.expires_at.as_secs_f64() <= now.as_secs_f64() {
+            return DownloadOutcome::Expired;
+        }
+        let Some(detail) = job.details.export_asset_to_signed_url.as_ref() else {
+            return DownloadOutcome::NoSuchDownload;
+        };
+        let Some(asset) = self
+            .revision(&detail.data_set_id, &detail.revision_id)
+            .ok()
+            .and_then(|revision| revision.asset(&detail.asset_id))
+        else {
+            return DownloadOutcome::NoSuchDownload;
+        };
+        DownloadOutcome::Served(ExportedObject {
+            content: asset.content.clone(),
+            content_type: asset.content_type.clone(),
+        })
+    }
+
+    /// Whether any job this store holds still has work outstanding on `revision_id` of
+    /// `data_set_id` — one that has been created and not started, and one whose
+    /// execution is running.
+    ///
+    /// The scan is bounded by the store, which holds at most [`MAX_JOBS`] jobs.
+    pub fn revision_has_outstanding_jobs(&self, data_set_id: &str, revision_id: &str) -> bool {
+        self.jobs
+            .values()
+            .any(|job| job.is_outstanding() && job.names_revision(data_set_id, revision_id))
     }
 
     /// How many content bytes this store is holding: every upload staged against a job
@@ -935,6 +1080,10 @@ pub const JOB_ERROR_CODE_VALIDATION: &str = "VALIDATION_EXCEPTION";
 /// take more of a quota than is left, from the same `Code` value set.
 pub const JOB_ERROR_CODE_SERVICE_QUOTA_EXCEEDED: &str = "SERVICE_QUOTA_EXCEEDED_EXCEPTION";
 
+/// The `Code` of the job error an execution reports when the SERVICE itself could not
+/// carry the work out, from the same `Code` value set.
+pub const JOB_ERROR_CODE_INTERNAL_SERVER: &str = "INTERNAL_SERVER_EXCEPTION";
+
 /// The `LimitName` of the quota on how large an asset's content may be: a value of the
 /// model's `JobErrorLimitName` enum (`smithy_query(query="shape",
 /// shape="JobErrorLimitName")` reports it alongside "Assets per revision"), and the one
@@ -1031,6 +1180,13 @@ pub const REVISION_ACTION_REFUSED_MESSAGE: &str = "Cannot take action on a Final
 pub const REVISION_NOT_SHARED_MESSAGE: &str =
     "Can only revoke a Revision that is included in a data product or data grant.";
 
+/// The sentence the finalize of a revision whose jobs are still running is refused
+/// with. Fixed text, for the reason [`REVISION_ACTION_REFUSED_MESSAGE`] states: the
+/// revision the refusal is about travels in the exception's own `ResourceId` and
+/// `ResourceType`.
+pub const REVISION_HAS_RUNNING_JOBS_MESSAGE: &str =
+    "Cannot set Finalized to true for a Revision with running Jobs.";
+
 /// How long a started job's execution runs before the clock owes it a terminal
 /// `State`, in seconds.
 ///
@@ -1061,6 +1217,20 @@ pub const UPLOAD_LEAF_ASSET: &str = "asset";
 /// `ImportAssetFromApiGatewayApiResponseDetails.ApiSpecificationUploadUrl` announces.
 pub const UPLOAD_LEAF_API_SPECIFICATION: &str = "api-specification";
 
+/// The leaf of the URL one job's EXPORTED asset content is served at — the target
+/// `ExportAssetToSignedUrlResponseDetails.SignedUrl` announces once the export has
+/// produced that copy.
+pub const DOWNLOAD_LEAF_EXPORTED_ASSET: &str = "exported-asset";
+
+/// How long a presigned URL this service hands out stays valid, in seconds.
+///
+/// This model publishes no validity for any URL member, so the window is this
+/// emulator's choice: long enough that a client can follow the URL within it, short
+/// enough that the expiry is a real deadline rather than a formality. Both planes
+/// refuse a request past the instant announced with the URL, so this is the window a
+/// client actually has.
+pub const SIGNED_URL_VALIDITY_SECONDS: u64 = 3600;
+
 /// Every upload leaf this service publishes, which is the whole of the path space the
 /// upload plane claims.
 const UPLOAD_LEAVES: &[&str] = &[UPLOAD_LEAF_ASSET, UPLOAD_LEAF_API_SPECIFICATION];
@@ -1075,6 +1245,24 @@ const UPLOAD_LEAVES: &[&str] = &[UPLOAD_LEAF_ASSET, UPLOAD_LEAF_API_SPECIFICATIO
 /// and read here so they cannot drift.
 pub fn upload_path(job_id: &str, leaf: &str) -> String {
     format!("{UPLOAD_PATH_ROOT}{job_id}/{leaf}")
+}
+
+/// The path the exported copy of one job's asset is served at, built and read back the
+/// same way [`upload_path`] and [`parse_upload_path`] are: `StartJob` SIGNS this to
+/// publish the download, and the plane that serves it reads the job id back out
+/// ([`parse_download_path`]).
+pub fn download_path(job_id: &str) -> String {
+    upload_path(job_id, DOWNLOAD_LEAF_EXPORTED_ASSET)
+}
+
+/// The job whose exported copy a request's path addresses, or `None` for a path that is
+/// not the download URL [`download_path`] builds.
+///
+/// As with an upload, the job id has to be a modelled `Id`, so a path a client assembled
+/// itself addresses no download.
+pub fn parse_download_path(path: &str) -> Option<String> {
+    let (job_id, leaf) = path.strip_prefix(UPLOAD_PATH_ROOT)?.split_once('/')?;
+    (leaf == DOWNLOAD_LEAF_EXPORTED_ASSET && is_modelled_id(job_id)).then(|| job_id.to_string())
 }
 
 /// The query field a presigned URL carries its signature in — the one unguessable part
@@ -1168,6 +1356,27 @@ pub enum UploadOutcome {
     DigestMismatch,
     /// Retaining the bytes would push the store past [`MAX_CONTENT_BYTES`].
     StoreFull,
+}
+
+/// What one GET to a published download URL asks for
+/// ([`ComAmazonawsDataexchangeDataexchangeState::exported_asset`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DownloadOutcome {
+    /// The exported copy, to be answered as the body of the read.
+    Served(ExportedObject),
+    /// The path addresses no download this service published, or the request presented
+    /// no authority to read it.
+    NoSuchDownload,
+    /// The window announced with the published URL has closed.
+    Expired,
+}
+
+/// The exported copy a published download URL serves: the asset's content, and the
+/// media type it was imported declaring where it declared one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExportedObject {
+    pub content: Vec<u8>,
+    pub content_type: Option<String>,
 }
 
 /// The most bytes one upload to a published URL retains.

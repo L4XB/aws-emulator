@@ -222,14 +222,18 @@ fn table_uuid_of(table_arn: &str) -> String {
 ///
 /// Held here, where the first commit of a table's data was written, and shared
 /// with the other commit of it ([`super::channel_commit`]): both name the
-/// manifest list of a snapshot the same way.
+/// manifest list of a snapshot the same way, which is the one key
+/// ([`manifest_list_key`]) under the table's warehouse.
 #[must_use]
 pub fn manifest_list_location(
     warehouse_location: &str,
     snapshot_id: i64,
     manifest_id: &str,
 ) -> String {
-    format!("{warehouse_location}/metadata/snap-{snapshot_id}-1-{manifest_id}.avro")
+    warehouse_object_location(
+        warehouse_location,
+        &manifest_list_key(snapshot_id, manifest_id),
+    )
 }
 
 #[cfg(test)]

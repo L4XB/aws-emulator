@@ -517,6 +517,18 @@ impl Provisioner {
                 )
                 .await
             }
+            // The subscription is addressed by the name it was created under, which is this
+            // resource's physical id, through the arm of the type of the same document
+            // ([`rds_event_subscriptions`]).
+            Self::NeptuneEventSubscription => {
+                rds_event_subscriptions::delete_subscription(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                    neptune_relational::NEPTUNE_SDK_SERVICE,
+                )
+                .await
+            }
             // Each Amazon DocumentDB resource is addressed by the identifier or name it was
             // created under, which is this resource's physical id, through the same front
             // door its create rode ([`docdb_resources`]). The cluster's and the instance's

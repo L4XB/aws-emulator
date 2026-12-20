@@ -230,11 +230,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if requested.len() > crate::state::MAX_UPSTREAMS_PER_REPOSITORY {
                 return Err(UpdateRepositoryErrorModeled::ServiceQuotaExceededException(
                     ServiceQuotaExceededException {
-                        message: format!(
-                            "Cannot update repository {}: upstreams has {} entries, more than the maximum of {}.",
-                            input.repository,
+                        message: crate::state::direct_upstream_quota_message(
+                            &input.repository,
                             requested.len(),
-                            crate::state::MAX_UPSTREAMS_PER_REPOSITORY
                         ),
                         resource_id: Some(input.repository.clone()),
                         resource_type: Some("repository".to_string()),

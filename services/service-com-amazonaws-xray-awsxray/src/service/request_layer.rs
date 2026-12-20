@@ -472,7 +472,14 @@ fn probe<O: Operation>(
         }
         return found.into_inner().map(PreDispatchRefusal::Unreadable);
     };
-    let violations = constraints::validate(&input, O::INPUT_SCHEMA);
+    // The walk's own violations, less the requirements this service does not
+    // apply on the wire ([`crate::service::unenforced_lengths`]): a request whose
+    // only fault is one of those is not refused here at all, and is served past
+    // the walk behind this layer.
+    let violations = crate::service::unenforced_lengths::applied(&constraints::validate(
+        &input,
+        O::INPUT_SCHEMA,
+    ));
     // The other half of the model's own `@pattern` requirements: an expression
     // whose class the engine that walk validates with reads MORE WIDELY than the
     // validator in front of this service does is applied as the class it states
@@ -721,7 +728,7 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for ConstraintRefusal<Eng> {
                 .as_ref()
                 .map(|refused| refused.violations.clone())
                 .unwrap_or_default();
-            let chosen = refused.as_ref().and_then(stated_refusal);
+            let chosen = refused.as_ref().and_then(|refused| stated_refusal(refused, req));
             svc.definition()
                 .refusal_response(ProtocolError::Invalid(violations), chosen, req)
         })
@@ -734,7 +741,8 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for ConstraintRefusal<Eng> {
 /// collection member, quoting the collection the request carried and listing
 /// every requirement the element shape declares, rather than one clause per
 /// offending element at a `<position>.member` path naming only the bound that
-/// element broke.
+/// element broke — and the same grouping for a constraint broken by one of a
+/// MAP's VALUES, stated at the map member ([`super::map_value_clauses`]).
 ///
 /// Everything else is `service_common`'s and the framework's: the same
 /// `@pattern` rendering `Service::override_refusal` delegates to
@@ -742,12 +750,26 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for ConstraintRefusal<Eng> {
 /// member paths, the same requirements and the same code. The grouping is made
 /// HERE rather than at that seam because it needs the operation's input schema
 /// and the request, neither of which reaches a seam handed the violations alone.
-fn stated_refusal(refused: &RefusedValues) -> Option<Refused> {
-    service_common::validation_message::aws_validation_refusal_over_elements_quoting(
+fn stated_refusal(refused: &RefusedValues, req: &RtRequest) -> Option<Refused> {
+    // A constraint one of a MAP's VALUES broke is the other collection grouping,
+    // and the only one this service's maps need stated for a NESTED member
+    // ([`super::map_value_clauses`]).
+    let map_value_clauses = super::map_value_clauses::clauses(
+        &refused.violations,
+        req,
+        &[
+            refused.input_schema,
+            crate::ops::types::SAMPLING_RULE_SCHEMA,
+            crate::ops::types::SAMPLING_RULE_UPDATE_SCHEMA,
+        ],
+        in_this_services_entry_order,
+    );
+    service_common::validation_message::aws_validation_refusal_over_collections_quoting(
         &crate::service::in_stated_value_order(&Refusal::Invalid(refused.violations.clone())),
         std::slice::from_ref(&refused.input_schema),
         service_common::validation::unanchored,
         |member| refused.submitted_lists.get(member).cloned(),
+        |path| map_value_clauses.get(path).cloned(),
     )
 }
 

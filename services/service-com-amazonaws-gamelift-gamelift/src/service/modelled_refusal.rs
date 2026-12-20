@@ -48,7 +48,6 @@
 //! with no modelled operation to read the request against — from the SAME helper
 //! ([`refused_for`]), so the two paths cannot state one request two ways.
 
-use std::marker::PhantomData;
 
 use ::aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
 use ::service_common::validation::refusing_violations;
@@ -83,7 +82,7 @@ macro_rules! refuse_operations {
             $table.add_operation(
                 <crate::ops::$module::$operation<Eng> as Operation>::NAME,
                 ::std::boxed::Box::new(
-                    ConstraintRefusal::<crate::ops::$module::$operation<Eng>>::new(),
+                    ConstraintRefusal::of::<crate::ops::$module::$operation<Eng>>(),
                 ) as ::std::boxed::Box<dyn ErasedOperation>,
             );
         )+
@@ -285,29 +284,40 @@ fn modelled_refusal<Op: Operation>(
 /// answered in this service's own `InvalidRequestException` rather than in the framework's
 /// generic envelope.
 ///
-/// Zero-sized: it holds no operation instance and no engine. It carries the operation TYPE,
-/// which is all the check needs (the input shape to read the request into and the input
-/// `Schema` to validate it against), and delegates a request it does not refuse to the one
-/// instance the generated routing table built from the shared engine — so there is no second
-/// instance of any operation and no second store.
+/// NOT generic in the operation: everything the body below needs from one is its NAME and the
+/// refusal its own input earns — a name and a function pointer — so one copy of that body
+/// serves every wrapped operation rather than one copy per operation in every binary that
+/// links this service. It holds no operation instance and no engine, and delegates a request
+/// it does not refuse to the one instance the generated routing table built from the shared
+/// engine — so there is no second instance of any operation and no second store.
 ///
 /// The cost is DELIBERATE: a request this wrapper does not refuse is read twice, once here and
 /// once in the operation's own sequence, because the framework hands no already-built input to
 /// an operation.
-struct ConstraintRefusal<Op> {
-    operation: PhantomData<fn() -> Op>,
+struct ConstraintRefusal {
+    /// The operation's own name: the key the generated routing table holds it under, and the
+    /// operation a refused request is recorded against.
+    operation: &'static str,
+    /// The refusal this operation's own input earns ([`modelled_refusal`]).
+    refusal: ModelledRefusalOf,
 }
 
-impl<Op> ConstraintRefusal<Op> {
-    /// The wrapper for one operation type. `const` because it holds nothing.
-    const fn new() -> Self {
+/// How [`ConstraintRefusal`] asks what one request's input earns: [`modelled_refusal`] for ONE
+/// operation, passed as a pointer so the body below is compiled once rather than once per
+/// operation.
+type ModelledRefusalOf = fn(&dyn ServerHttpProtocol, &RtRequest) -> Option<InvalidRequestException>;
+
+impl ConstraintRefusal {
+    /// The wrapper for one operation type.
+    fn of<Op: Operation>() -> Self {
         Self {
-            operation: PhantomData,
+            operation: Op::NAME,
+            refusal: modelled_refusal::<Op>,
         }
     }
 }
 
-impl<Op: Operation> ErasedOperation for ConstraintRefusal<Op> {
+impl ErasedOperation for ConstraintRefusal {
     fn run<'r>(
         &'r self,
         svc: &'r dyn Service,
@@ -333,7 +343,7 @@ impl<Op: Operation> ErasedOperation for ConstraintRefusal<Op> {
                     None
                 } else {
                     let protocol = wire.protocol();
-                    modelled_refusal::<Op>(protocol, req).and_then(|exception| {
+                    (self.refusal)(protocol, req).and_then(|exception| {
                         // Serialized through the protocol of the request, exactly as a
                         // handler-returned `InvalidRequestException` is: the same body member
                         // (`Message`), the same `__type`, and the status the model declares.
@@ -350,7 +360,7 @@ impl<Op: Operation> ErasedOperation for ConstraintRefusal<Op> {
                                 // — the very divergence this wrapper removes, so it is logged
                                 // rather than passed over silently.
                                 ::tracing::warn!(
-                                    operation = Op::NAME,
+                                    operation = self.operation,
                                     %error,
                                     "the modelled InvalidRequestException would not \
                                      serialize; this refusal falls back to the framework's \
@@ -364,14 +374,14 @@ impl<Op: Operation> ErasedOperation for ConstraintRefusal<Op> {
             if let Some(response) = refused {
                 // The row the framework's own sequence would have recorded for this request,
                 // so a refusal answered here is not a hole in the telemetry series.
-                record_refusal::<Op>(ctx, started.elapsed());
+                record_refusal(ctx, self.operation, started.elapsed());
                 return response;
             }
             // Nothing to state: the request is served by the generated operation, which runs
             // the whole framework sequence (deserialize, validate, handle, serialize) plus its
             // telemetry over the same bytes. Reached through the routing table rather than
             // through `override_operation`, which would route straight back here.
-            let served = svc.definition().routing_table().get(Op::NAME);
+            let served = svc.definition().routing_table().get(self.operation);
             match served {
                 Some(operation) => operation.run(svc, req, ctx).await,
                 // Unreachable in practice: this wrapper is only reachable under the key the
@@ -395,13 +405,17 @@ impl<Op: Operation> ErasedOperation for ConstraintRefusal<Op> {
 /// the same folded handle (this service's signing name and the operation's own name), and the
 /// same already-sanitized request metadata. Gated on a client collecting, exactly as the
 /// framework gates it.
-fn record_refusal<Op: Operation>(ctx: &OperationContext<'_>, latency: std::time::Duration) {
+fn record_refusal(
+    ctx: &OperationContext<'_>,
+    operation: &'static str,
+    latency: std::time::Duration,
+) {
     if !::emulator_telemetry::recording_active() {
         return;
     }
     let handle = ::emulator_telemetry::OperationHandle::folded(
         ctx.identity().signing_name_static(),
-        Op::NAME,
+        operation,
     );
     ::emulator_telemetry::record_generated_operation_with_handle(
         &handle,

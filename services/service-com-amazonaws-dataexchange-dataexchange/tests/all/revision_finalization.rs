@@ -8,7 +8,7 @@
 //! The harness (`emulator`, `harness`, `call`, `create_data_set`, `seconds`) is the
 //! one `data_sets.rs` already uses.
 //!
-//! Two rules are under test.
+//! Three rules are under test.
 //!
 //! 1. `UpdateRevision` applies the `Comment` and `Finalized` the request carries to
 //!    the stored revision and answers the record as it now stands; an absent
@@ -20,10 +20,14 @@
 //!    least one asset succeeds, whatever else the revision carries. An id naming no
 //!    data set, or no revision of it, is the modelled `ResourceNotFoundException`
 //!    (404).
+//! 3. Finalizing makes the revision read-only, so it is refused with the modelled
+//!    `ConflictException` (409) while any job whose details name that revision still has
+//!    work outstanding, and admitted once every such job is in a terminal state.
 //!
 //! The rows span what the rules generalise over: how many assets the revision holds
 //! (zero, one, several), whether the request carries a comment and whether that
-//! comment is a change, and which named resource is absent.
+//! comment is a change, which named resource is absent, and which `Type` of job is
+//! outstanding on the revision in which state.
 
 use std::sync::Arc;
 
@@ -32,6 +36,8 @@ use service_com_amazonaws_dataexchange_dataexchange as dataexchange;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::data_sets::{call, create_data_set, emulator, harness, seconds, Answer, REGION};
+use crate::job_lifecycle::{cancel_job, settle_past_the_execution_span, start_job};
+use crate::jobs::{create_job, ABSENT_ID};
 use crate::revisions::create_revision;
 
 /// Well-formed per the modelled `Id` pattern `^[a-zA-Z0-9]{30,40}$` (32 characters)
@@ -550,6 +556,184 @@ async fn a_malformed_id_is_a_400() {
                 Some("ValidationException"),
                 "case {case}: expected ValidationException for {id:?}, got {:?}",
                 answer.error
+            );
+        }
+    }
+}
+
+/// The refusal AWS answers a finalize of a revision whose jobs are still running with,
+/// stated by `crate::state::REVISION_HAS_RUNNING_JOBS_MESSAGE`.
+const RUNNING_JOBS: &str = "Cannot set Finalized to true for a Revision with running Jobs.";
+
+/// A value satisfying the model's `Md5Hash` constraint (`@length(min: 24, max: 24)` plus
+/// the base64 pattern): the base64 MD5 of no bytes.
+const MD5_OF_NO_BYTES: &str = "1B2M2Y8AsgTpgAmY7PhCfg==";
+
+/// How far one row of [`finalizing_a_revision_with_outstanding_jobs_is_refused`] drives
+/// the job it created before the finalize is attempted.
+#[derive(Clone, Copy, Debug)]
+enum DrivenTo {
+    /// Created and not started: the job is `WAITING`, its work still to come.
+    Waiting,
+    /// Started, with its execution span not yet elapsed: `IN_PROGRESS`.
+    Running,
+    /// Started and settled past the execution span: a terminal state.
+    Settled,
+    /// Cancelled before it ever ran: the other terminal state a waiting job reaches.
+    Cancelled,
+}
+
+/// RULE: finalizing puts a revision into the read-only state, so `Finalized=true` is
+/// refused with the modelled `ConflictException` (409) while ANY job whose details name
+/// that revision still has work outstanding — one created and not started, and one whose
+/// execution is running — and the revision is left exactly as it was; once every such job
+/// has reached a terminal state, the finalize is admitted.
+#[tokio::test]
+async fn finalizing_a_revision_with_outstanding_jobs_is_refused() {
+    let (router, engine) = harness();
+
+    // The rows differ along what the rule generalises over: WHICH `Type` of job is
+    // outstanding, including the one whose details name many revisions rather than one;
+    // how far that job has got, over every state a job can be in; and whether the job
+    // names the revision being finalized at all.
+    let rows: [(&str, &str, DrivenTo, bool, bool); 8] = [
+        ("a waiting import", "IMPORT_ASSET_FROM_SIGNED_URL", DrivenTo::Waiting, true, true),
+        ("a running import", "IMPORT_ASSET_FROM_SIGNED_URL", DrivenTo::Running, true, true),
+        ("a settled import", "IMPORT_ASSET_FROM_SIGNED_URL", DrivenTo::Settled, true, false),
+        ("a cancelled import", "IMPORT_ASSET_FROM_SIGNED_URL", DrivenTo::Cancelled, true, false),
+        ("a waiting export of named assets", "EXPORT_ASSETS_TO_S3", DrivenTo::Waiting, true, true),
+        ("a waiting export of whole revisions", "EXPORT_REVISIONS_TO_S3", DrivenTo::Waiting, true, true),
+        ("a settled export of whole revisions", "EXPORT_REVISIONS_TO_S3", DrivenTo::Settled, true, false),
+        ("a waiting import of ANOTHER revision", "IMPORT_ASSET_FROM_SIGNED_URL", DrivenTo::Waiting, false, false),
+    ];
+
+    for (case, job_type, driven, names_this_revision, refused) in rows {
+        let data_set_id = create_data_set(&router, case, "f", "S3_SNAPSHOT", None)
+            .await
+            .string("Id");
+        let revision_id = create_revision(&router, &data_set_id, Some("first cut"), None, case)
+            .await
+            .string("Id");
+        // The revision holds an asset, so the finalize is judged on the outstanding work
+        // rather than on the emptiness the other guard refuses.
+        import_assets(&engine, &data_set_id, &revision_id, 1);
+        // The row that names another revision needs one to name: a second revision of
+        // the same data set, which the finalize below is NOT about.
+        let job_revision_id = if names_this_revision {
+            revision_id.clone()
+        } else {
+            create_revision(&router, &data_set_id, Some("second cut"), None, case)
+                .await
+                .string("Id")
+        };
+
+        let details = match job_type {
+            "IMPORT_ASSET_FROM_SIGNED_URL" => json!({ "ImportAssetFromSignedUrl": {
+                "AssetName": "feed.csv",
+                "DataSetId": data_set_id,
+                "Md5Hash": MD5_OF_NO_BYTES,
+                "RevisionId": job_revision_id,
+            }}),
+            "EXPORT_ASSETS_TO_S3" => json!({ "ExportAssetsToS3": {
+                "AssetDestinations": [
+                    { "AssetId": ABSENT_ID, "Bucket": "destination-bucket", "Key": "out.csv" },
+                ],
+                "DataSetId": data_set_id,
+                "RevisionId": job_revision_id,
+            }}),
+            _ => json!({ "ExportRevisionsToS3": {
+                "DataSetId": data_set_id,
+                "RevisionDestinations": [
+                    { "Bucket": "destination-bucket", "RevisionId": job_revision_id },
+                ],
+            }}),
+        };
+        let created = create_job(&router, job_type, details, None).await;
+        assert_eq!(
+            created.status, 201,
+            "case {case}: expected 201 from CreateJob, got {} body {:?}",
+            created.status, created.body
+        );
+        let job_id = created.string("Id");
+
+        match driven {
+            DrivenTo::Waiting => {}
+            DrivenTo::Running | DrivenTo::Settled => {
+                let started = start_job(&router, &job_id).await;
+                assert_eq!(
+                    started.status, 202,
+                    "case {case}: expected 202 from StartJob, got {} body {:?}",
+                    started.status, started.body
+                );
+                if matches!(driven, DrivenTo::Settled) {
+                    // The clock, not a wait: the one transition a started job is owed is
+                    // materialised at an instant past the execution span.
+                    settle_past_the_execution_span(&engine);
+                }
+            }
+            DrivenTo::Cancelled => {
+                let cancelled = cancel_job(&router, &job_id).await;
+                assert_eq!(
+                    cancelled.status, 204,
+                    "case {case}: expected 204 from CancelJob, got {} body {:?}",
+                    cancelled.status, cancelled.body
+                );
+            }
+        }
+
+        let answer =
+            update_revision(&router, &data_set_id, &revision_id, json!({ "Finalized": true })).await;
+        if refused {
+            assert_eq!(
+                answer.status, 409,
+                "case {case}: expected 409 while the job is outstanding, got {} body {:?}",
+                answer.status, answer.body
+            );
+            assert_eq!(
+                answer.error.as_deref(),
+                Some("ConflictException"),
+                "case {case}: expected ConflictException, got {:?}",
+                answer.error
+            );
+            assert_eq!(
+                message(&answer),
+                RUNNING_JOBS,
+                "case {case}: expected the running-jobs wording, got {:?}",
+                message(&answer)
+            );
+            assert_eq!(
+                (answer.member("ResourceId"), answer.member("ResourceType")),
+                (&json!(revision_id.clone()), &json!("REVISION")),
+                "case {case}: expected the refusal to name the revision it is about, got \
+                 {:?} / {:?}",
+                answer.member("ResourceId"),
+                answer.member("ResourceType")
+            );
+            // Nothing was written: the revision is still open, as every reader sees.
+            let fetched = get_revision(&router, &data_set_id, &revision_id).await;
+            assert_eq!(
+                fetched.member("Finalized"),
+                &json!(false),
+                "case {case}: expected the revision to stay open, got {:?}",
+                fetched.member("Finalized")
+            );
+            assert_eq!(
+                stored_revision(&engine, &data_set_id, &revision_id),
+                Some((false, Some("first cut".to_string()))),
+                "case {case}: expected the stored revision to be untouched, got {:?}",
+                stored_revision(&engine, &data_set_id, &revision_id)
+            );
+        } else {
+            assert_eq!(
+                answer.status, 200,
+                "case {case}: expected the finalize to be admitted, got {} body {:?}",
+                answer.status, answer.body
+            );
+            assert_eq!(
+                answer.member("Finalized"),
+                &json!(true),
+                "case {case}: expected the revision to be finalized, got {:?}",
+                answer.member("Finalized")
             );
         }
     }

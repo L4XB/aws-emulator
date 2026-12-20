@@ -162,7 +162,7 @@ impl From<CreateWebFunctionRevisionErrorModeled> for CreateWebFunctionRevisionEr
 /// Refuse a create addressed at a web function this store does not hold in the Region the
 /// call was signed for. `key` is the identity the request's `functionName` resolved to;
 /// `identifier` is the value the request addressed the function by, which the refusal names
-/// verbatim.
+/// by its ARN ([`crate::state::function_not_found_message`]).
 ///
 /// Taken twice: once before the two reads out of the handler, so a request that is going to be
 /// refused neither fetches a deployment package nor asks KMS about a key, and once under the
@@ -178,7 +178,7 @@ fn refuse_if_absent(
     Err(
         CreateWebFunctionRevisionErrorModeled::ResourceNotFoundException(
             ResourceNotFoundException {
-                message: crate::state::function_not_found_message(identifier),
+                message: crate::state::function_not_found_message(&key.region, identifier),
                 resource_id: None,
                 resource_type: None,
             },
@@ -259,7 +259,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(
                 CreateWebFunctionRevisionErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
-                        message: crate::state::function_not_found_message(&input.function_name),
+                        message: crate::state::function_not_found_message(
+                            &region,
+                            &input.function_name,
+                        ),
                         resource_id: None,
                         resource_type: None,
                     },

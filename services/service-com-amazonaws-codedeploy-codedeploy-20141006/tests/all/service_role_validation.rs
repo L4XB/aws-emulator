@@ -390,12 +390,13 @@ async fn the_role_is_judged_before_the_other_members_and_after_the_application()
         ),
         (
             // The role is one the service accepts, so the member refusal is the
-            // only one left and it stands exactly as the framework words it.
+            // only one left: the tag the filter type belongs to is what it names,
+            // through that member's own modelled error.
             "an off-enum member beside a role CodeDeploy can assume",
             &application,
             &trusted,
             json!({"ec2TagFilters": off_enum_filters}),
-            "ValidationException",
+            "InvalidEC2TagException",
         ),
         (
             // An application the account does not hold is answered first, whether

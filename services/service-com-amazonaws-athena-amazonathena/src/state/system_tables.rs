@@ -236,12 +236,16 @@ pub const SYSTEM_TABLE_CONFIGURATION_EXISTS: &str =
      UpdateSystemTableConfiguration to update it.";
 
 /// The message a read or an update addressed to an account that holds no system table
-/// configuration answers with.
+/// configuration answers with, for the table type `table_name` the request named.
 ///
-/// Fixed text for the same reason: what is missing is the account's one configuration, not a
-/// resource some name in the request addressed.
-pub const SYSTEM_TABLE_CONFIGURATION_NOT_FOUND: &str =
-    "No system table configuration exists for this account.";
+/// What is missing is a CONFIGURATION for the table type the request addressed, so the
+/// sentence names that type: fixed text either side of the `SystemTableName` the request
+/// carried, which is the one variable part. A client that asked for a type it knows the
+/// account has no configuration for is told which type the answer is about rather than being
+/// told the account has none at all.
+pub fn system_table_configuration_not_found(table_name: &str) -> String {
+    format!("No configuration exists for table type {table_name}.")
+}
 
 /// The cursor a `ListSystemTableStatuses` page hands back: the catalog it is paging — the
 /// account's, the operation modelling no member that narrows it — and the position to resume

@@ -405,6 +405,21 @@ pub const FALLBACK_INTENT_NAME: &str = "FallbackIntent";
 /// determine another intent to invoke".
 pub const FALLBACK_INTENT_SIGNATURE: &str = "AMAZON.FallbackIntent";
 
+/// The `intentId` the intent Amazon Lex adds to every locale carries.
+///
+/// It is RESERVED rather than minted: Amazon Lex gives the fallback intent of every locale
+/// this one identifier, which is how a client addresses it without searching the listing
+/// first. It satisfies the modelled `Id` shape (len 10..10, pattern `^[0-9a-zA-Z]+$`,
+/// `smithy_query(query="shape",shape="Id")`), so it names the intent in every read the
+/// same way a minted id does — which is why [`FALLBACK_INTENT_ID`] is kept out of the
+/// minted space ([`ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State::mint_intent_id`]).
+pub const FALLBACK_INTENT_ID: &str = "FALLBCKINT";
+
+/// The `description` the intent Amazon Lex adds to every locale carries: the one sentence
+/// the service itself writes on it, which is what tells a reader of a listing which of the
+/// intents is the one the bot falls back to.
+pub const FALLBACK_INTENT_DESCRIPTION: &str = "Default intent when no other intent matches";
+
 /// How many bots one account may hold: the published AWS Lex V2 service quota "Bots
 /// per account per Region" (default 100, adjustable on request).
 ///
@@ -899,6 +914,28 @@ pub type VersionedResourceKey = (String, String);
 /// The [`VersionedResourceKey`] for one resource of one bot version.
 pub fn versioned_key(bot_version: &str, resource_id: &str) -> VersionedResourceKey {
     (bot_version.to_string(), resource_id.to_string())
+}
+
+/// How an INTENT is keyed: the locale it is defined in and its own id.
+///
+/// An intent id names one intent of one locale, and the service RESERVES one id for the
+/// fallback intent it adds to every locale ([`FALLBACK_INTENT_ID`]), so the id alone — or
+/// the id with the bot version, the way [`VersionedResourceKey`] keys a slot type — does
+/// not identify the record: the locale it belongs to is part of its key. The locale is
+/// carried as the scope half of that same key rather than as a wider tuple of its own,
+/// which keys every resource of a bot version through one map type.
+pub fn intent_key(
+    bot_id: &str,
+    bot_version: &str,
+    locale_id: &str,
+    intent_id: &str,
+) -> VersionedResourceKey {
+    // Neither a bot id, a bot version nor a locale id can contain `/` (their modelled
+    // patterns admit alphanumerics and `_` only), so the three compose unambiguously.
+    (
+        format!("{bot_id}/{bot_version}/{locale_id}"),
+        intent_id.to_string(),
+    )
 }
 
 /// A version of a bot, as `CreateBotVersion` stored it and `DescribeBotVersion` reads it
@@ -1608,7 +1645,10 @@ pub struct Slot {
     pub multiple_values_setting: Option<MultipleValuesSetting>,
     pub sub_slot_setting: Option<SubSlotSetting>,
     pub creation_date_time: SystemTime,
-    pub last_updated_date_time: SystemTime,
+    /// When this slot was last UPDATED, and `None` for a slot that has only been created:
+    /// the member is "the timestamp of the last date and time that the slot was updated",
+    /// so there is one to report only once an update has been applied.
+    pub last_updated_date_time: Option<SystemTime>,
 }
 
 impl Slot {
@@ -1647,8 +1687,15 @@ impl Slot {
                 .value_elicitation_setting
                 .prompt_specification
                 .clone(),
-            last_updated_date_time: Some(to_date_time(self.last_updated_date_time)),
+            last_updated_date_time: self.last_updated_date_time.map(to_date_time),
         }
+    }
+
+    /// When this slot's definition last CHANGED, which is the instant of its last update
+    /// and, for a slot that has only been created, the instant it was created at. What the
+    /// listing orders by when the request sorts on that attribute.
+    pub fn last_changed(&self) -> SystemTime {
+        self.last_updated_date_time.unwrap_or(self.creation_date_time)
     }
 }
 
@@ -1669,7 +1716,7 @@ pub struct ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
     /// map is bounded the way [`Self::bot_locales`] is, times
     /// [`SLOT_TYPES_PER_LOCALE_QUOTA`]: a caller cannot grow it past that.
     pub slot_types: HashMap<VersionedResourceKey, SlotType>,
-    /// Every intent this emulator holds, keyed by [`versioned_key`]. The record carries
+    /// Every intent this emulator holds, keyed by [`intent_key`]. The record carries
     /// the bot, bot version and locale it was created in, which is what scopes every read
     /// of it. An intent belongs to one locale of one bot version, so this map is bounded
     /// the way [`Self::bot_locales`] is, times [`INTENTS_PER_LOCALE_QUOTA`]: a caller
@@ -1805,11 +1852,15 @@ impl ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
     /// Mint an unused `intentId`, from the same counter and in the same
     /// `[0-9A-Z]{10}` space [`mint_bot_id`] draws from, and checked against the
     /// stored intents before it is handed out.
+    ///
+    /// The id the service reserves for the fallback intent of a locale
+    /// ([`FALLBACK_INTENT_ID`]) is never minted for an authored intent: it names that one
+    /// intent in every locale, so it is not in the space a create draws from.
     pub fn mint_intent_id(&mut self) -> String {
         loop {
             self.id_seq += 1;
             let candidate = render_id(self.id_seq);
-            if !self.holds_intent_id(&candidate) {
+            if candidate != FALLBACK_INTENT_ID && !self.holds_intent_id(&candidate) {
                 return candidate;
             }
         }
@@ -1817,7 +1868,7 @@ impl ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
 
     /// Does any bot version hold an intent under this id? See [`Self::holds_slot_type_id`].
     fn holds_intent_id(&self, intent_id: &str) -> bool {
-        self.intents.keys().any(|(_, id)| id == intent_id)
+        self.intents.keys().any(|(.., id)| id == intent_id)
     }
 
     /// Mint an unused `slotId`, from the same counter and in the same `[0-9A-Z]{10}`
@@ -2081,8 +2132,10 @@ impl ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
             .collect();
         for mut intent in intents {
             intent.bot_version = target_version.to_string();
-            self.intents
-                .insert(versioned_key(target_version, &intent.intent_id), intent);
+            self.intents.insert(
+                intent_key(bot_id, target_version, locale_id, &intent.intent_id),
+                intent,
+            );
         }
 
         let slot_types: Vec<SlotType> = self
@@ -2248,8 +2301,7 @@ impl ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
         intent_id: &str,
     ) -> Option<&Intent> {
         self.intents
-            .get(&versioned_key(bot_version, intent_id))
-            .filter(|intent| intent.is_in_locale(bot_id, bot_version, locale_id))
+            .get(&intent_key(bot_id, bot_version, locale_id, intent_id))
     }
 
     /// The stored intent the id names, mutably, but only when it is defined in the locale
@@ -2262,12 +2314,16 @@ impl ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
         intent_id: &str,
     ) -> Option<&mut Intent> {
         self.intents
-            .get_mut(&versioned_key(bot_version, intent_id))
-            .filter(|intent| intent.is_in_locale(bot_id, bot_version, locale_id))
+            .get_mut(&intent_key(bot_id, bot_version, locale_id, intent_id))
     }
 
     /// Store the intent Amazon Lex adds to a locale as it creates it
-    /// ([`FALLBACK_INTENT_NAME`]), and answer the id it was minted under.
+    /// ([`FALLBACK_INTENT_NAME`]), and answer the id it carries.
+    ///
+    /// The id and the description are the service's own ([`FALLBACK_INTENT_ID`],
+    /// [`FALLBACK_INTENT_DESCRIPTION`]) rather than a minted id and no description: this
+    /// intent is one the service writes, so what it carries is what the service states for
+    /// it, in every locale.
     pub fn add_fallback_intent(
         &mut self,
         bot_id: &str,
@@ -2275,7 +2331,7 @@ impl ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
         locale_id: &str,
         now: SystemTime,
     ) -> String {
-        let intent_id = self.mint_intent_id();
+        let intent_id = FALLBACK_INTENT_ID.to_string();
         let intent = Intent {
             intent_id: intent_id.clone(),
             intent_name: FALLBACK_INTENT_NAME.to_string(),
@@ -2283,7 +2339,7 @@ impl ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
             bot_version: bot_version.to_string(),
             locale_id: locale_id.to_string(),
             intent_display_name: None,
-            description: None,
+            description: Some(FALLBACK_INTENT_DESCRIPTION.to_string()),
             parent_intent_signature: Some(FALLBACK_INTENT_SIGNATURE.to_string()),
             sample_utterances: None,
             slot_priorities: None,
@@ -2300,7 +2356,10 @@ impl ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
             creation_date_time: now,
             last_updated_date_time: now,
         };
-        self.intents.insert(versioned_key(bot_version, &intent_id), intent);
+        self.intents.insert(
+            intent_key(bot_id, bot_version, locale_id, &intent_id),
+            intent,
+        );
         intent_id
     }
 
@@ -2317,8 +2376,10 @@ impl ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
         locale_id: &str,
         intent_id: &str,
     ) -> Option<Intent> {
-        self.intent(bot_id, bot_version, locale_id, intent_id)?;
-        let removed = self.intents.remove(&versioned_key(bot_version, intent_id));
+        let removed = self
+            .intents
+            .remove(&intent_key(bot_id, bot_version, locale_id, intent_id));
+        removed.as_ref()?;
         self.slots.retain(|_, slot| {
             !(slot.is_in_locale(bot_id, bot_version, locale_id) && slot.intent_id == intent_id)
         });

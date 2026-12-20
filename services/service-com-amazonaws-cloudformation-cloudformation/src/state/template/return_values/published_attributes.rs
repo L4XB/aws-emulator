@@ -300,6 +300,15 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
             crate::state::provisioner::neptune_relational::NEPTUNE_DB_INSTANCE_ATTRIBUTES
         }
         SECRETSMANAGER_SECRET => &["Id"],
+        // Source: `AWS::SecretsManager::SecretTargetAttachment`'s own "Return values" section —
+        // "Id", which is the ARN of the secret the target was attached to, the same value its
+        // `Ref` returns. Publishing it is what lets an output read it: an attribute a type
+        // publishes always resolves, where a read of one no resource of the type answers
+        // resolves to nothing and leaves the output with no value
+        // ([`crate::state::provisioning::secretsmanager_secret_target_attachment`] writes it).
+        SECRETSMANAGER_SECRET_TARGET_ATTACHMENT => {
+            &[crate::state::provisioning::secretsmanager_secret_target_attachment::ID_ATTRIBUTE]
+        }
         EC2_VPC => &["VpcId"],
         EC2_SUBNET => &["SubnetId"],
         EC2_SECURITY_GROUP => &["GroupId"],

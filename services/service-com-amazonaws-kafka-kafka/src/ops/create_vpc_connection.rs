@@ -230,6 +230,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = crate::state::request_region(ctx.parts());
         let now = std::time::SystemTime::now();
 
+        // A create that carries `Tags` TAGS the VPC connection it creates, which is
+        // its own action plus the tagging one — decided before anything of the
+        // request is validated. The tagging action is granted by the caller's own
+        // identity-based policies alone, a cluster's document governing only the
+        // published set ([`crate::state::authorization::CLUSTER_POLICY_ACTIONS`]).
+        // See [`crate::state::authorization::authorize_tag_on_create`].
+        crate::state::authorization::authorize_tag_on_create(
+            &*self.engine,
+            ctx,
+            &region,
+            crate::state::VPC_CONNECTION_RESOURCE_TYPE,
+            input.tags.as_ref(),
+        )?;
+
         // A value that is not shaped like an MSK cluster ARN names no cluster at
         // all, so it is a request this service cannot read rather than a resource
         // that is not there: the line every cluster-scoped operation of this

@@ -38,7 +38,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::channel_lifecycle::wait_for_the_clock;
 use crate::engine_version_catalog::{install, shifted};
-use crate::support::{attachable_input, resolved_channel_body};
+use crate::support::{pushed_to_attachable_input, resolved_channel_body};
 use crate::wire::{call, error_code, error_message, medialive, medialive_with_engine, Medialive};
 
 /// The channel collection URI
@@ -299,7 +299,7 @@ async fn a_pin_the_account_is_not_offered_is_refused_by_both_writers() {
 async fn the_version_gate_runs_ahead_of_the_input_attachment_rules() {
     let case = "an unoffered version and a double-booked input";
     let router = router_with_catalogue();
-    let input = attachable_input(&router, "shared-ingest").await;
+    let input = pushed_to_attachable_input(&router, "shared-ingest").await;
     let attachments = json!([{ "inputAttachmentName": "ingest", "inputId": input }]);
 
     let (status, held) = create_channel(

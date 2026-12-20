@@ -154,7 +154,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::maintenance_windows::{
-            is_maintenance_window_id, is_window_filter_key, window_page_size, WINDOW_FILTER_KEYS,
+            is_maintenance_window_id, is_window_filter_key, stated_filters, window_page_size,
+            WINDOW_FILTER_KEYS,
         };
         use crate::state::{invalid_filter_key_message, INVALID_NEXT_TOKEN};
 
@@ -167,15 +168,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         let filters = input.filters.as_deref().unwrap_or_default();
-        for filter in filters {
+        for (key, _) in stated_filters(filters) {
             // A key outside the documented set names no property of a window, so the filter
             // cannot be served at all: the key is validated — and the request refused,
             // naming it — before anything is asked about the windows. The refusal is worded
             // through the crate's one wording of this class
             // ([`crate::state::invalid_filter_key_message`]), so every filter-key refusal
             // this service states reads the same way. This operation models no filter error,
-            // so it is a 400 `ValidationException`.
-            let key = filter.key.as_deref().unwrap_or_default();
+            // so it is a 400 `ValidationException`. A filter that states NO key narrows
+            // nothing and is no such key
+            // ([`crate::state::maintenance_windows::stated_filter`]).
             if !is_window_filter_key(key) {
                 return Err(crate::scaffolded::Scaffolded::validation(
                     invalid_filter_key_message(key, WINDOW_FILTER_KEYS),
@@ -209,12 +211,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .maintenance_windows_in(&region)
             .into_iter()
             .filter(|window| {
-                filters.iter().all(|filter| {
-                    window.matches_filter(
-                        filter.key.as_deref().unwrap_or_default(),
-                        filter.values.as_deref().unwrap_or_default(),
-                    )
-                })
+                stated_filters(filters)
+                    .all(|(key, values)| window.matches_filter(key, values))
             })
             .collect();
 

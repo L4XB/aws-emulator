@@ -1013,6 +1013,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // resource-based policy only once `PutTablePolicy` attaches one.
             policy: None,
             tags,
+            // No manifest reaches the table's data yet: the create writes the
+            // table's first metadata document, and the data objects and the
+            // manifests that reach them arrive with the first commit of the
+            // table's channel.
+            manifests: Vec::new(),
         };
 
         let namespace = store

@@ -212,6 +212,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // will not use leaves nothing this call could encrypt its writes with
             // ([`crate::state::check_table_key_accessible`]).
             crate::state::check_table_key_accessible(&*self.engine, table).map_err(lift)?;
+            // Opening the table key of a CUSTOMER managed key is a `kms:Decrypt` this call
+            // performs on that key as the caller, so a caller no authority on the key
+            // reaches that operation for is answered the KMS denial and NOTHING is written
+            // ([`crate::state::table_key_use_denial`]).
+            if let Some(denial) = crate::state::table_key_use_denial(&*self.engine, ctx, table) {
+                return Err(crate::scaffolded::Scaffolded::access_denied(denial));
+            }
             // The attribute types the TABLE declares, which is what a column of a
             // record that carries no type of its own is read as.
             let declared_types = table

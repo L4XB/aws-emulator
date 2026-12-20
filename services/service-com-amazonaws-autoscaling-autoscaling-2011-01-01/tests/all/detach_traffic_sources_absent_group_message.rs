@@ -56,16 +56,13 @@ const TYPE_ELB: &str = "elb";
 const TYPE_ELBV2: &str = "elbv2";
 const TYPE_VPC_LATTICE: &str = "vpc-lattice";
 
-/// The two states an attachment of a group owing no registration is reported in, from the
-/// member's own catalog
-/// (`smithy_query(query="doc",shape="TrafficSourceState",member="State")`): `InService` for an
-/// association the owning service HOLDS — every instance of the group is registered with it
-/// (there are none) and no Elastic Load Balancing health check is outstanding for it to wait
-/// on — and `Added` for one whose registrations cannot be read at all, which is the Classic
-/// Load Balancer no Elastic Load Balancing record of this account answers to and the VPC
-/// Lattice target group no emulated service holds targets in.
+/// The state an attachment an `Attach*` call made on a group owing no registration is reported
+/// in, from the member's own catalog
+/// (`smithy_query(query="doc",shape="TrafficSourceState",member="State")`): `Added`, because
+/// every instance of the group is registered with the source (there are none) and `InService`
+/// is "at least one Auto Scaling instance passed an `ELB` health check", which no instance of a
+/// group holding none has.
 const STATE_ADDED: &str = "Added";
-const STATE_IN_SERVICE: &str = "InService";
 
 /// The port the target group of this suite listens on.
 const TARGET_GROUP_PORT: i32 = 80;
@@ -305,19 +302,14 @@ async fn reported_sources(
 }
 
 /// What the group must report for the sources it still holds: each one once, under the type it
-/// is held as, in attachment order, in the state an attachment owing no registration is in —
-/// which is `InService` for an association the owning service holds and `Added` for one whose
-/// registrations cannot be read at all ([`STATE_ADDED`]).
+/// is held as, in attachment order, in the state an attachment an `Attach*` call made on a
+/// group owing no registration is in — `Added` ([`STATE_ADDED`]).
 fn expected_sources(held: &[(&str, &str)]) -> Vec<ReportedSource> {
     held.iter()
         .map(|(identifier, source_type)| ReportedSource {
             identifier: (*identifier).to_string(),
             source_type: (*source_type).to_string(),
-            state: if *source_type == TYPE_ELBV2 {
-                STATE_IN_SERVICE.to_string()
-            } else {
-                STATE_ADDED.to_string()
-            },
+            state: STATE_ADDED.to_string(),
         })
         .collect()
 }

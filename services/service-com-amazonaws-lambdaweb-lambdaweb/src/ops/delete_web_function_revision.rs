@@ -249,12 +249,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let key = crate::state::addressed_function_key(&region, &input.function_name)
             .ok_or_else(|| {
                 not_found(crate::state::function_not_found_message(
+                    &region,
                     &input.function_name,
                 ))
             })?;
 
         let function = state.functions.get(&key).ok_or_else(|| {
             not_found(crate::state::function_not_found_message(
+                &region,
                 &input.function_name,
             ))
         })?;

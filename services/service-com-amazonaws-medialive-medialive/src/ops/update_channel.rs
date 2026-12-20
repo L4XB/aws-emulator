@@ -429,6 +429,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(unprocessable(problems));
         }
 
+        // The same pairing rule `CreateChannel` validates a new channel's
+        // outputs against: MediaPackage V2 output settings over a destination
+        // that names its MediaPackage channel in the V1 form describe an output
+        // nothing could deliver, judged over the two members as this update
+        // would leave them and refused before anything is written.
+        if let Some(problem) = crate::state::media_package_v2_output_problem(
+            encoder_settings,
+            input.destinations.as_deref().unwrap_or(&stored.destinations),
+        ) {
+            return Err(unprocessable_problem(problem));
+        }
+
         // The same rule `CreateChannel` applies to a new channel's attachments:
         // an input is attached to at most ONE channel at a time, so an update
         // whose `InputAttachments` would attach an input ANOTHER channel already
@@ -570,6 +582,19 @@ fn unprocessable(problems: Vec<ValidationError>) -> UpdateChannelError {
     UpdateChannelErrorModeled::UnprocessableEntityException(UnprocessableEntityException {
         message: Some(crate::state::CHANNEL_CONTAINS_ERRORS_MESSAGE.to_string()),
         validation_errors: Some(problems),
+    })
+    .into()
+}
+
+/// The refusal ONE problem with a member of the request itself earns: the same
+/// modelled 422, carrying that one `ValidationErrors` entry, with the `message`
+/// read out of it ([`crate::state::problem_message`]) — the element path, then
+/// what to fix — so the message and the entry cannot say two different things,
+/// exactly as `CreateChannel` answers one such problem.
+fn unprocessable_problem(problem: ValidationError) -> UpdateChannelError {
+    UpdateChannelErrorModeled::UnprocessableEntityException(UnprocessableEntityException {
+        message: Some(crate::state::problem_message(&problem)),
+        validation_errors: Some(vec![problem]),
     })
     .into()
 }

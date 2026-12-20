@@ -1461,11 +1461,17 @@ pub fn matches_filter(view: SecretView<'_>, filter: &Filter) -> bool {
 /// case-sensitive, and `all` "breaks the filter value string into words and then
 /// searches all attributes for matches", not case-sensitive.
 ///
-/// The two keys that search TEXT — `description` and `all` — match a prefix of
-/// any WORD of what they search ([`words`]), not of the whole attribute alone: a
-/// description is a sentence, and the word is the unit a search of one selects by.
-/// `all` searches the words of every attribute, and — "breaks the filter value
-/// string into words" — all of the words of its own value have to be found.
+/// The two keys that search TEXT — `description` and `all` — read the VALUE as
+/// words ([`words`]), since `all` is documented to break it into them, and search
+/// for each of those words: a value whose separators join two words names those two
+/// words, and all of them have to be found for the secret to be selected.
+///
+/// What finding one word is differs with the key, as their documented wording does.
+/// `description` is a "Prefix match" and so matches a word that a word of the
+/// description starts with ([`matches_text`]) — a description is a sentence, and
+/// the word is the unit a prefix search of one selects by. `all` states no prefix:
+/// it "searches all attributes for matches", so a word is found wherever it occurs
+/// inside one of them ([`contains_ignoring_case`]).
 ///
 /// Every key matches against the attribute as this service REPORTS it, and an
 /// attribute a secret has no value for matches no value of its key: a filter
@@ -1502,10 +1508,18 @@ fn matches_filter_value(view: SecretView<'_>, key: &str, value: &str) -> bool {
             .is_some_and(|owner| owner.starts_with(value)),
         "all" => {
             let attributes = searchable_attributes(view);
-            value.split_whitespace().all(|word| {
+            let searched: Vec<&str> = words(value).collect();
+            // A value holding no word at all — every character of it a separator —
+            // is searched for as it was sent.
+            let searched = if searched.is_empty() {
+                vec![value]
+            } else {
+                searched
+            };
+            searched.iter().all(|word| {
                 attributes
                     .iter()
-                    .any(|attribute| matches_text(attribute, word))
+                    .any(|attribute| contains_ignoring_case(attribute, word))
             })
         }
         // A key the model does not name matches nothing.
@@ -1513,11 +1527,27 @@ fn matches_filter_value(view: SecretView<'_>, key: &str, value: &str) -> bool {
     }
 }
 
-/// Whether `value` is a prefix of `text` or of any word of it, ignoring case —
-/// what the filter keys that search text match by.
+/// Whether `value` selects `text` — what the filter key that searches a secret's
+/// description matches by.
+///
+/// Both sides are read as WORDS, their maximal runs of alphanumeric characters
+/// ([`words`]): `value` selects `text` when it is a prefix of the whole of it, or
+/// when every word of `value` is a prefix of some word of `text`. Case is ignored.
+///
+/// A search value is a sentence as much as the attribute it searches is — a caller
+/// searching for `beta-gamma` names the two words that separator joins — so the
+/// separators inside the value are not characters the attribute has to carry in the
+/// same places: a value whose every word is found selects the secret, and one
+/// carrying a word the attribute does not have selects nothing.
 fn matches_text(text: &str, value: &str) -> bool {
-    starts_with_ignoring_case(text, value)
-        || words(text).any(|word| starts_with_ignoring_case(word, value))
+    if starts_with_ignoring_case(text, value) {
+        return true;
+    }
+    let searched: Vec<&str> = words(value).collect();
+    !searched.is_empty()
+        && searched
+            .iter()
+            .all(|word| words(text).any(|held| starts_with_ignoring_case(held, word)))
 }
 
 /// The words of a searchable attribute: its maximal runs of alphanumeric
@@ -1551,6 +1581,17 @@ fn searchable_attributes(view: SecretView<'_>) -> Vec<&str> {
 fn starts_with_ignoring_case(haystack: &str, prefix: &str) -> bool {
     let (haystack, prefix) = (haystack.as_bytes(), prefix.as_bytes());
     haystack.len() >= prefix.len() && haystack[..prefix.len()].eq_ignore_ascii_case(prefix)
+}
+
+/// Whether `needle` occurs anywhere in `haystack`, ignoring ASCII case — the same
+/// byte comparison [`starts_with_ignoring_case`] makes, at every offset.
+fn contains_ignoring_case(haystack: &str, needle: &str) -> bool {
+    let (haystack, needle) = (haystack.as_bytes(), needle.as_bytes());
+    if needle.len() > haystack.len() {
+        return false;
+    }
+    (0..=haystack.len() - needle.len())
+        .any(|start| haystack[start..start + needle.len()].eq_ignore_ascii_case(needle))
 }
 
 /// The wildcard a policy statement names when it grants access to every
@@ -3848,6 +3889,16 @@ impl ComAmazonawsSecretsmanagerSecretsmanagerState {
     /// Resolution never leaves `region`: a request is addressed to one Region's
     /// endpoint, and the secret it names is the one that Region holds — an ARN
     /// naming another Region's secret names nothing here.
+    ///
+    /// An identifier that already ends in a hyphen and six of the characters the
+    /// service mints an ARN's trailing characters from ([`ends_in_minted_suffix`])
+    /// is read as a COMPLETE ARN and so matches only an ARN this store holds: the
+    /// partial form is the complete one WITHOUT those characters, so an identifier
+    /// carrying them is not that form, whatever a secret's name happens to end in.
+    /// It is why "Do not end your secret name with a hyphen followed by six
+    /// characters" (`CreateSecretRequest$Name`, this service's Smithy model) —
+    /// the partial ARN of a secret named that way cannot be told from a complete
+    /// one, and names nothing.
     pub fn resolve(&self, region: &str, secret_id: &str) -> Option<SecretKey> {
         let by_name = SecretKey::new(region, secret_id);
         if self.secrets.contains_key(&by_name) {
@@ -3855,6 +3906,9 @@ impl ComAmazonawsSecretsmanagerSecretsmanagerState {
         }
         if let Some(key) = self.arn_index.get(secret_id) {
             return (key.region == region).then(|| key.clone());
+        }
+        if ends_in_minted_suffix(secret_id) {
+            return None;
         }
         // The partial-ARN scan walks the name-ordered map, not the ARN hash
         // map, so the match it picks does not depend on hash iteration order.
@@ -3988,6 +4042,29 @@ fn partial_arn(arn: &str) -> &str {
     }
 }
 
+/// Whether `text` ends the way the ARN the service MINTS ends: a hyphen followed by
+/// the six characters it draws from letters and digits
+/// ([`ARN_SUFFIX_LEN`]).
+///
+/// This is what tells a complete ARN from the partial form a caller builds: an
+/// identifier already ending that way carries the trailing characters of an ARN of
+/// this service's own making, so it is read as a complete one. "Do not end your
+/// secret name with a hyphen followed by six characters. If you do so, you risk
+/// confusion and unexpected results when searching for a secret by partial ARN."
+/// (`CreateSecretRequest$Name`, this service's Smithy model.)
+#[must_use]
+fn ends_in_minted_suffix(text: &str) -> bool {
+    match text.len().checked_sub(ARN_SUFFIX_LEN + 1) {
+        Some(cut) => {
+            text.as_bytes()[cut] == b'-'
+                && text.as_bytes()[cut + 1..]
+                    .iter()
+                    .all(u8::is_ascii_alphanumeric)
+        }
+        None => false,
+    }
+}
+
 /// The secret NAME a `SecretId` spells: "the ARN or name of the secret"
 /// (`DeleteSecretRequest$SecretId`, this service's Smithy model), so an id that is
 /// an ARN spells the name in its resource field — without the hyphen and six
@@ -4006,16 +4083,11 @@ pub fn secret_name_in(secret_id: &str) -> &str {
     else {
         return secret_id;
     };
-    let stripped = partial_arn(resource);
     // Only a suffix of the six characters the service draws from letters and
     // digits is one of its own; a name that ends in a hyphen and six other
     // characters keeps them.
-    if stripped.len() < resource.len()
-        && resource[stripped.len() + 1..]
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric())
-    {
-        return stripped;
+    if ends_in_minted_suffix(resource) {
+        return partial_arn(resource);
     }
     resource
 }

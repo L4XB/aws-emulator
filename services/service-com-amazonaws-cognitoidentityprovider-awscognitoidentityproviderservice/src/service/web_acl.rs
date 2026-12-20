@@ -266,8 +266,17 @@ fn addressed_pool_arn(store: &PoolStore, submitted: &serde_json::Value) -> Optio
 fn inspected_request(req: &RtRequest, body: Vec<u8>) -> waf_edge::InspectedRequest {
     let (uri_path, query_string) = split_uri(req.uri());
     // The one reading of an inbound request as WAF inspects it, which every protected
-    // resource's own service shares.
-    waf_edge::InspectedRequest::of_http(req, uri_path, query_string, body)
+    // resource's own service shares. A request this plane serves arrived through the
+    // emulator's front door, so the connection it came from is this machine's
+    // (`waf_edge::IN_PROCESS_CLIENT_IP`) rather than any address the client claims in a
+    // forwarded-for header of its own.
+    waf_edge::InspectedRequest::of_http(
+        req,
+        uri_path,
+        query_string,
+        body,
+        waf_edge::IN_PROCESS_CLIENT_IP,
+    )
 }
 
 /// The path and the query string of `uri`, the two components

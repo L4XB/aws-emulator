@@ -1589,6 +1589,12 @@ pub fn identity_is_service_assigned(resource_type: &str) -> bool {
         // `PutResourcePolicy` answered it, and no naming rule here can compute the six
         // characters that ARN ends in ([`SECRETSMANAGER_RESOURCE_POLICY`]).
         || resource_type == SECRETSMANAGER_RESOURCE_POLICY
+        // So is the ATTACHMENT of a target to a secret, for the same reason: the resource is
+        // the connection details of a database carried in a secret, the identifier it is known
+        // by is that secret's ARN as Secrets Manager answered it, and no naming rule here can
+        // compute the six characters that ARN ends in
+        // ([`SECRETSMANAGER_SECRET_TARGET_ATTACHMENT`]).
+        || resource_type == SECRETSMANAGER_SECRET_TARGET_ATTACHMENT
         // A NESTED STACK is one more, and the clearest case of it: "Ref returns the stack
         // ID" of the stack CloudFormation created for the resource, which carries the unique
         // id that service minted for it — the name the naming rules compute is only what the
@@ -2888,6 +2894,18 @@ pub const SECRETSMANAGER_ROTATION_SCHEDULE: &str = "AWS::SecretsManager::Rotatio
 /// declaration is applied to the policy that exists rather than read as a different
 /// resource.
 pub const SECRETSMANAGER_RESOURCE_POLICY: &str = "AWS::SecretsManager::ResourcePolicy";
+
+/// The ATTACHMENT between an AWS Secrets Manager secret and the database whose connection
+/// details it carries, as a resource type of its own. This is a type `super::provisioning`
+/// writes into the secret in Secrets Manager itself, and the resource is the details of the
+/// target the declaration's `TargetId` names carried in the secret its `SecretId` names — so the
+/// identifier it is known by is that secret's ARN, whose six trailing characters that service
+/// drew per secret. That is why [`identity_is_service_assigned`] names the type: the identifier
+/// in force is one no naming rule here can compute, so a re-deploy carries the one in force
+/// forward and the declaration is applied to the attachment that exists rather than read as a
+/// different resource.
+pub const SECRETSMANAGER_SECRET_TARGET_ATTACHMENT: &str =
+    "AWS::SecretsManager::SecretTargetAttachment";
 
 /// A Systems Manager Parameter Store parameter's resource type (the SSM model:
 /// `cloudFormationName: SSM`). This is a type `super::provisioning` creates in Systems

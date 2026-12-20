@@ -25,6 +25,9 @@
 //! value arrived at can. Every member targeting a listed type is listed, so one type is
 //! enumerated alike in every operation that carries it rather than only in the one a report
 //! happened to cite.
+//!
+//! THE ORDER the values are listed in is a second, separate input, and it belongs to EVERY
+//! enumerated type of this model rather than to a listed one: see [`enumerated`].
 
 use std::collections::HashMap;
 use std::sync::LazyLock;
@@ -34,6 +37,46 @@ use aws_smithy_schema_server::constraints::{self, EnumTrait, Violation, Violatio
 
 use super::constraint_trait;
 
+/// `violation` with an enumerated type's values as this endpoint ENUMERATES them: the
+/// values the model declares, in the order this endpoint's own table of them is walked, and
+/// then the set it publishes for the type where it publishes one ([`restated`]).
+///
+/// THE ORDER is NOT the order the model declares an enum's members in, and it is a property
+/// of the TYPE rather than of a member or an operation: this endpoint holds a type's
+/// admissible values in a hash table keyed on each value's own text and enumerates the
+/// table, so a clause lists them by ascending bucket, a bucket holding two values reading
+/// the later-declared one first
+/// (`service_common::validation_message::in_hashed_enum_order`, the tree's one derivation of
+/// that walk — nothing here re-derives it).
+///
+/// Attested by the recorded refusals of four different types of this endpoint, no two of
+/// which the model declares in the order the refusal lists:
+///
+/// * `SecretSourceType`, declared `[MANAGED, EXTERNAL]` and listed `[EXTERNAL, MANAGED]`;
+/// * `PaymentCredentialProviderVendorType`, whose published three vendors
+///   ([`crate::state::PUBLISHED_PAYMENT_VENDORS`]) are listed `[Stripe, CoinbaseCDP,
+///   StripePrivy]` where the model declares `CoinbaseCDP` ahead of `Stripe`;
+/// * `PaymentsAuthorizerType`, declared `[CUSTOM_JWT, AWS_IAM]` and listed `[AWS_IAM,
+///   CUSTOM_JWT]`;
+/// * `DatasetSchemaType`, declared `[AGENTCORE_EVALUATION_PREDEFINED_V1,
+///   AGENTCORE_EVALUATION_SIMULATED_V1, THIRD_PARTY_EVALUATION_V1]` and listed with the
+///   SIMULATED schema first.
+///
+/// The order is taken over the values the MODEL declares and the published set stated after
+/// it: a published family states the values its own constant lists, in that constant's order
+/// ([`restated`]). Those two inputs cannot disagree —
+/// [`tests::every_published_set_is_listed_in_this_endpoints_own_order`] pins each published
+/// constant as the values this same table walk reaches over the type's DECLARED values,
+/// narrowed to the ones the endpoint publishes, which is how a published set of three of five
+/// vendors comes to be listed with the later-declared of two values that share a bucket
+/// first. Only the sentence is touched either way: which values a member ADMITS is still the
+/// model's, walked by the framework.
+pub(super) fn enumerated(violation: &Violation) -> Violation {
+    restated(&service_common::validation_message::in_hashed_enum_order(
+        violation,
+    ))
+}
+
 /// `violation` with an enumerated type's value set listed as this endpoint publishes it,
 /// and every other violation — and every enum this module publishes no set for — returned
 /// unchanged.
@@ -41,7 +84,7 @@ use super::constraint_trait;
 /// The CLAUSE stays [`super`]'s: only the values that go into it move, so the member path,
 /// the echoed value and the requirement's wording keep coming from the one place that
 /// writes them.
-pub(super) fn restated(violation: &Violation) -> Violation {
+fn restated(violation: &Violation) -> Violation {
     let mut restated = violation.clone();
     if matches!(violation.kind, ViolationKind::EnumValue(_)) {
         if let Some(published) = PUBLISHED.get(violation.path.as_str()) {
@@ -235,6 +278,109 @@ mod tests {
             assert_eq!(
                 moved, violation,
                 "case {case:?}: expected the violation passed through unchanged, got {moved:?}"
+            );
+        }
+    }
+
+    /// RULE 7's ORDER: an enumerated type's values reach a clause in the order this endpoint
+    /// enumerates them — its own table of those values, walked by ascending bucket — rather
+    /// than in the order the shipped model declares them, and a type this endpoint publishes
+    /// a set for is enumerated as that set publishes it.
+    ///
+    /// The rows are the four types of this endpoint whose enumerations are attested (see
+    /// [`super::enumerated`]), and they span what the order generalises over: a set of two
+    /// values and two of three, a published subset of a larger declaration, and values that
+    /// share a long prefix (the two AgentCore evaluation schemas).
+    #[test]
+    fn an_enumerated_type_is_enumerated_in_this_endpoints_own_order() {
+        // (case, the member path the walk reports, the values the MODEL declares there, the
+        // values a clause enumerates). Sources: `smithy_query(query="shape",
+        // shape="SecretSourceType,PaymentCredentialProviderVendorType,\
+        // PaymentsAuthorizerType,DatasetSchemaType")`.
+        let rows: [(&str, &str, &[&str], &[&str]); 4] = [
+            (
+                "an API key provider's secret source",
+                "apiKeySecretSource",
+                &["MANAGED", "EXTERNAL"],
+                &["EXTERNAL", "MANAGED"],
+            ),
+            (
+                "a payment provider's vendor, whose published set is three of the five \
+                 declared",
+                "credentialProviderVendor",
+                &[
+                    "CoinbaseCDP",
+                    "StripePrivy",
+                    "Stripe",
+                    "PayPal",
+                    "AmazonPay",
+                ],
+                &["Stripe", "CoinbaseCDP", "StripePrivy"],
+            ),
+            (
+                "a payment manager's authorizer type",
+                "authorizerType",
+                &["CUSTOM_JWT", "AWS_IAM"],
+                &["AWS_IAM", "CUSTOM_JWT"],
+            ),
+            (
+                "a dataset's schema type",
+                "schemaType",
+                &[
+                    "AGENTCORE_EVALUATION_PREDEFINED_V1",
+                    "AGENTCORE_EVALUATION_SIMULATED_V1",
+                    "THIRD_PARTY_EVALUATION_V1",
+                ],
+                &[
+                    "AGENTCORE_EVALUATION_SIMULATED_V1",
+                    "AGENTCORE_EVALUATION_PREDEFINED_V1",
+                    "THIRD_PARTY_EVALUATION_V1",
+                ],
+            ),
+        ];
+        for (case, path, declared, expected) in rows {
+            let reported = enum_violation(path, declared);
+            let enumerated = super::enumerated(&reported);
+            let actual = listed(&enumerated);
+            let expected: Vec<String> = expected.iter().map(|value| (*value).to_string()).collect();
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected the values enumerated as {expected:?}, got {actual:?}"
+            );
+            assert_eq!(
+                (enumerated.path.as_str(), enumerated.value.as_deref()),
+                (reported.path.as_str(), reported.value.as_deref()),
+                "case {case:?}: the member and the echoed value must be kept, got \
+                 {enumerated:?}"
+            );
+        }
+    }
+
+    /// The two inputs rule 7 composes agree: each PUBLISHED set is the values this
+    /// endpoint's own table reaches over the type's DECLARED values, narrowed to the ones the
+    /// endpoint publishes — so a published set is stated in the order that table walks it
+    /// rather than in an order of its own, and the collision case is a published set's own
+    /// (`Stripe` and `CoinbaseCDP` share a bucket, which is read from the later-declared
+    /// value).
+    ///
+    /// Read off the model and the published constants rather than off a request: the order
+    /// itself is `service_common::validation_message::hashed_enum_order`'s, and this pins
+    /// that the constants are written in it.
+    #[test]
+    fn every_published_set_is_listed_in_this_endpoints_own_order() {
+        for (schema, member_name, published) in PUBLISHED_MEMBERS {
+            let declared = declared_values(schema, member_name)
+                .expect("the model declares the member and its value set");
+            let walked: Vec<&str> =
+                service_common::validation_message::hashed_enum_order(declared)
+                    .into_iter()
+                    .filter(|value| published.contains(value))
+                    .collect();
+            assert_eq!(
+                walked,
+                *published,
+                "case {member_name:?}: the published set must be written in the order this \
+                 endpoint's table walks {declared:?}, which is {walked:?}"
             );
         }
     }

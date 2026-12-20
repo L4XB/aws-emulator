@@ -283,6 +283,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(bad_request(&message));
         }
 
+        // The same pairing rule the other writers of a channel's destinations
+        // apply: an output that carries MediaPackage V2 destination settings
+        // over a destination naming a MediaPackage V1 channel describes an
+        // output nothing could deliver, so the destinations this request would
+        // leave are judged against the outputs the channel already has and the
+        // request is refused before anything is written.
+        if let Some(problem) = crate::state::media_package_v2_output_problem(
+            channel.encoder_settings.as_ref(),
+            input.destinations.as_deref().unwrap_or(&channel.destinations),
+        ) {
+            return Err(unprocessable_problem(problem));
+        }
+
         // The pipelines the new class gives the channel are what a stored pause
         // action's `PipelineId` resolves against, so the schedule is resolved
         // against the class this request would leave: an action the channel
@@ -354,6 +367,19 @@ fn unprocessable(problems: Vec<ValidationError>) -> UpdateChannelClassError {
     UpdateChannelClassErrorModeled::UnprocessableEntityException(UnprocessableEntityException {
         message: Some(crate::state::CHANNEL_CONTAINS_ERRORS_MESSAGE.to_string()),
         validation_errors: Some(problems),
+    })
+    .into()
+}
+
+/// The refusal ONE problem with the configuration this request would leave
+/// earns: the same modelled 422, carrying that one `ValidationErrors` entry,
+/// with the `message` read out of it ([`crate::state::problem_message`]) — the
+/// element path, then what to fix — exactly as the other writers of a channel's
+/// destinations answer one such problem.
+fn unprocessable_problem(problem: ValidationError) -> UpdateChannelClassError {
+    UpdateChannelClassErrorModeled::UnprocessableEntityException(UnprocessableEntityException {
+        message: Some(crate::state::problem_message(&problem)),
+        validation_errors: Some(vec![problem]),
     })
     .into()
 }

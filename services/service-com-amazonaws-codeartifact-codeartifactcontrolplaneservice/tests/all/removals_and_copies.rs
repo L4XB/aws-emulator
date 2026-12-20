@@ -1464,8 +1464,10 @@ async fn copy_refusals_report_the_version_code_and_materialize_nothing() {
         "the held version must copy on its own, got {answer:?}"
     );
 
-    // Copying it again without `allowOverwrite` is ALREADY_EXISTS, and the version the
-    // destination holds is untouched.
+    // Copying it again without `allowOverwrite` SUCCEEDS without rewriting anything: the
+    // destination already holds exactly the content the copy would write (the same revision),
+    // so the version is reported at its unchanged revision and the stored record is left
+    // alone.
     let held = describe_version(&router, &destination, "1.0.0").await;
     let answer = copy_versions(
         &router,
@@ -1476,15 +1478,60 @@ async fn copy_refusals_report_the_version_code_and_materialize_nothing() {
     .await;
     assert_eq!(
         failed(&answer),
-        rows(&[("1.0.0", "ALREADY_EXISTS")]),
-        "a second copy must be ALREADY_EXISTS, got {answer:?}"
+        Vec::<(String, String)>::new(),
+        "a re-copy of identical content must fail nothing, got {answer:?}"
+    );
+    assert_eq!(
+        successful(&answer),
+        rows(&[("1.0.0", PUBLISHED)]),
+        "a re-copy of identical content must succeed, got {answer:?}"
+    );
+    let after = describe_version(&router, &destination, "1.0.0").await;
+    assert_eq!(
+        after.body["packageVersion"], held.body["packageVersion"],
+        "a no-op copy must leave the held version alone, got {after:?}"
+    );
+
+    // DIFFERING content is the conflict `ALREADY_EXISTS` reports: a version the destination
+    // holds at another revision is refused unless the copy allows the overwrite, and the
+    // held version is untouched.
+    let answer = publish(
+        &router,
+        &destination,
+        "4.0.0",
+        "payload.bin",
+        &binary_content(96, 11),
+    )
+    .await;
+    assert_eq!(answer.status, 200, "publishing 4.0.0 into the destination: {answer:?}");
+    let answer = publish(
+        &router,
+        &source,
+        "4.0.0",
+        "payload.bin",
+        &binary_content(72, 13),
+    )
+    .await;
+    assert_eq!(answer.status, 200, "publishing 4.0.0 into the source: {answer:?}");
+    let held = describe_version(&router, &destination, "4.0.0").await;
+    let answer = copy_versions(
+        &router,
+        &source,
+        "release",
+        json!({ "versions": ["4.0.0"] }),
+    )
+    .await;
+    assert_eq!(
+        failed(&answer),
+        rows(&[("4.0.0", "ALREADY_EXISTS")]),
+        "a copy over differing content must be ALREADY_EXISTS, got {answer:?}"
     );
     assert_eq!(
         successful(&answer),
         Vec::<(String, String)>::new(),
         "a refused copy reports no success, got {answer:?}"
     );
-    let after = describe_version(&router, &destination, "1.0.0").await;
+    let after = describe_version(&router, &destination, "4.0.0").await;
     assert_eq!(
         after.body["packageVersion"], held.body["packageVersion"],
         "a refused copy must leave the held version alone, got {after:?}"
@@ -1524,12 +1571,14 @@ async fn copy_refusals_report_the_version_code_and_materialize_nothing() {
         "a mismatched revision must materialize nothing, got {described:?}"
     );
 
-    // Origin control on the destination package refuses a new version: NOT_ALLOWED.
+    // A package whose origin configuration blocks publishing and upstream ingestion still
+    // takes a COPY: those restrictions cover publishing into the package and ingesting it
+    // from an upstream source, and a copy between two repositories of the domain is neither.
     let configured = call(
         &router,
         "POST",
         &format!("/v1/package?{}", destination.query()),
-        Some(json!({ "restrictions": { "publish": "BLOCK", "upstream": "ALLOW" } })),
+        Some(json!({ "restrictions": { "publish": "BLOCK", "upstream": "BLOCK" } })),
     )
     .await;
     assert_eq!(
@@ -1545,13 +1594,18 @@ async fn copy_refusals_report_the_version_code_and_materialize_nothing() {
     .await;
     assert_eq!(
         failed(&answer),
-        rows(&[("2.0.0", "NOT_ALLOWED")]),
-        "a blocked destination package must be NOT_ALLOWED, got {answer:?}"
+        Vec::<(String, String)>::new(),
+        "origin controls must not refuse a copy, got {answer:?}"
+    );
+    assert_eq!(
+        successful(&answer),
+        rows(&[("2.0.0", PUBLISHED)]),
+        "a copy into a blocked package must land, got {answer:?}"
     );
     let described = describe_version(&router, &destination, "2.0.0").await;
     assert_eq!(
-        described.status, 404,
-        "a blocked copy must materialize nothing, got {described:?}"
+        described.status, 200,
+        "the copied version must be held by the destination, got {described:?}"
     );
 
     // RULE 5: the call itself is refused when it cannot hold together, or when it names a

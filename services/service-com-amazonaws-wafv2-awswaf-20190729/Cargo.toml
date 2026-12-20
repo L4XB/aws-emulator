@@ -22,9 +22,13 @@ http = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
 # SHA-256 over OS-seeded randomness, the clock and a counter, hex-rendered: the
-# UUIDv4-shaped `EntityId` and `LockToken` values WAFv2 mints (`state::new_uuid`).
+# UUIDv4-shaped `EntityId` and `LockToken` values WAFv2 mints (`state::new_uuid`), and
+# the `SHA256` text transformation's digest (`service::edge::transformations`).
 sha2 = { workspace = true }
 hex = { workspace = true }
+# The `MD5` text transformation's digest, from the maintained implementation in the same
+# family as the SHA-256 one above rather than a hand-written hash.
+md-5 = "0.10"
 # The regular expressions a `Regex$RegexString` carries, matched with the maintained
 # crate rather than a hand-written matcher: its automaton does not backtrack, so a
 # caller-stored pattern cannot blow up the time one request's evaluation takes.

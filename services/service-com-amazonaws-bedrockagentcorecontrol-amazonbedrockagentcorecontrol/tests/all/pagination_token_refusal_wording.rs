@@ -11,9 +11,10 @@
 //! outside that codec resumes nothing and is refused with the modelled
 //! `ValidationException` (HTTP 400) carrying the plane's ONE fixed sentence — the same
 //! sentence whichever collection was listed, carrying nothing of the request and nothing
-//! of the state — and that judgement of the request's own members happens before any
-//! resource the request names is resolved, so a stale cursor never reads as a missing
-//! parent resource.
+//! of the state. A listing NESTED under a parent resource resolves that parent first,
+//! because a cursor selects a position inside the parent's collection: a listing for a
+//! parent this account does not hold reports the parent (HTTP 404) whatever cursor the
+//! request carried, and the cursor's provenance is judged only for a parent that is there.
 //!
 //! The recorded wordings differ by plane: the listings whose cursor the model gives its
 //! own gateway token shapes (`GatewayNextToken`, `TargetNextToken`,
@@ -196,8 +197,10 @@ fn foreign_tokens() -> Vec<(String, String)> {
     ]
 }
 
-/// The listings under test, over a gateway this account holds and over parents it does
-/// not, so the order of the token check against the parent lookup is exercised both ways.
+/// The listings under test: every listing whose parent (where it has one) this account
+/// holds, so what each row shows is the WORDING its plane answers a foreign cursor with.
+/// The listings nested under a parent this account does NOT hold are the sibling test's,
+/// which pins the order of the parent lookup against the cursor check.
 fn listings(gateway: &str) -> Vec<Listing> {
     let mut rows = vec![
         Listing {
@@ -222,6 +225,10 @@ fn listings(gateway: &str) -> Vec<Listing> {
             expected: CONTROL_PLANE_SENTENCE,
         },
         Listing {
+            // This listing models no not-found and reports an absent runtime as an empty
+            // page (`src/ops/list_agent_runtime_endpoints.rs`), so there is no parent
+            // lookup for the cursor check to follow and a foreign cursor is still the
+            // request-side refusal.
             case: "ListAgentRuntimeEndpoints of a runtime this account does not hold"
                 .to_string(),
             method: "POST",
@@ -249,21 +256,14 @@ fn listings(gateway: &str) -> Vec<Listing> {
             body: None,
             expected: GATEWAY_SENTENCE,
         });
-        rows.push(Listing {
-            case: format!("the {collection} of a gateway this account does not hold"),
-            method: "GET",
-            path: format!("/gateways/{ABSENT_GATEWAY}/{path}"),
-            body: None,
-            expected: GATEWAY_SENTENCE,
-        });
     }
     rows
 }
 
 /// A `nextToken` this service did not issue is the modelled 400 `ValidationException`
 /// carrying that plane's one fixed sentence, whichever collection was listed and whatever
-/// form the foreign token takes — and whether or not the parent the request names exists,
-/// because the request's own members are judged before any resource it names is resolved.
+/// form the foreign token takes — for every listing whose parent, where it has one, this
+/// account holds.
 #[tokio::test]
 async fn an_unissued_pagination_token_is_refused_with_its_planes_fixed_sentence() {
     let router = router();
@@ -304,37 +304,52 @@ async fn an_unissued_pagination_token_is_refused_with_its_planes_fixed_sentence(
     }
 }
 
-/// Judging the cursor first does not swallow the not-found a nested listing owes: with no
-/// cursor at all, a listing of a parent this account does not hold is still the modelled
-/// 404, and one of a parent it holds is still the modelled success.
+/// RULE: a listing NESTED under a parent resolves that parent before it judges the cursor
+/// it was handed, so a listing for a parent this account does not hold is the modelled 404
+/// whatever cursor the request carried — with no cursor and with each form of cursor this
+/// service never issued — while the same listing of a parent
+/// it holds still answers the modelled success.
 #[tokio::test]
-async fn without_a_cursor_a_nested_listing_still_resolves_its_parent() {
+async fn a_nested_listing_resolves_its_parent_before_it_judges_the_cursor() {
     let router = router();
     let gateway = create_gateway(&router, "presentgateway").await;
+
+    // The cursors a row can carry: none at all, and each form of foreign token, which
+    // the listing of a parent that IS there refuses on its own terms.
+    let mut cursors: Vec<(String, Option<String>)> =
+        vec![("no cursor at all".to_string(), None)];
+    for (form, token) in foreign_tokens() {
+        cursors.push((form, Some(token)));
+    }
 
     for (collection, path) in [
         ("targets", "targets/"),
         ("rules", "rules"),
         ("rate limits", "rate-limits"),
     ] {
-        let (status, answered) = send(
-            &router,
-            "GET",
-            &format!("/gateways/{ABSENT_GATEWAY}/{path}"),
-            None,
-        )
-        .await;
-        assert_eq!(
-            status, 404,
-            "case {collection:?} of an absent gateway: expected HTTP 404, got {status} \
-             ({answered})"
-        );
-        assert_eq!(
-            error_code(&answered),
-            "ResourceNotFoundException",
-            "case {collection:?} of an absent gateway: expected the modelled \
-             ResourceNotFoundException, got {answered}"
-        );
+        for (form, cursor) in &cursors {
+            let query = cursor
+                .as_ref()
+                .map_or_else(String::new, |token| format!("?nextToken={token}"));
+            let case = format!("the {collection} of an absent gateway with {form}");
+            let (status, answered) = send(
+                &router,
+                "GET",
+                &format!("/gateways/{ABSENT_GATEWAY}/{path}{query}"),
+                None,
+            )
+            .await;
+            assert_eq!(
+                status, 404,
+                "case {case:?}: expected HTTP 404, got {status} ({answered})"
+            );
+            assert_eq!(
+                error_code(&answered),
+                "ResourceNotFoundException",
+                "case {case:?}: expected the modelled ResourceNotFoundException, got \
+                 {answered}"
+            );
+        }
 
         let (status, answered) =
             send(&router, "GET", &format!("/gateways/{gateway}/{path}"), None).await;

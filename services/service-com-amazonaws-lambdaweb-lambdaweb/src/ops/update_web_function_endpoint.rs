@@ -244,7 +244,8 @@ fn unavailable() -> UpdateWebFunctionEndpointError {
 
 /// The stored web function `key` names, or the modelled 404 for a function this store does
 /// not hold in the Region the call was signed for. `identifier` is what the request named it
-/// by, which is what the refusal quotes back.
+/// by, which the refusal reports by its ARN
+/// ([`crate::state::function_not_found_message`]).
 fn require_function<'store>(
     state: &'store crate::state::ComAmazonawsLambdawebLambdawebState,
     key: &crate::state::FunctionKey,
@@ -253,7 +254,7 @@ fn require_function<'store>(
     state
         .functions
         .get(key)
-        .ok_or_else(|| not_found(crate::state::function_not_found_message(identifier)))
+        .ok_or_else(|| not_found(crate::state::function_not_found_message(&key.region, identifier)))
 }
 
 /// The stored endpoint `endpoint_name` names on `function`, or the modelled 404 for an
@@ -412,7 +413,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // endpoint of a function of that Region and of no same-named function of another.
         let region = crate::state::request_region(ctx.parts());
         let key = crate::state::addressed_function_key(&region, &input.function_name)
-            .ok_or_else(|| not_found(crate::state::function_not_found_message(&input.function_name)))?;
+            .ok_or_else(|| {
+                not_found(crate::state::function_not_found_message(
+                    &region,
+                    &input.function_name,
+                ))
+            })?;
         // An `endpointName` in the ARN form names the Region, the account and the
         // FUNCTION of the endpoint it addresses, so it resolves only to an endpoint of
         // the function this request addresses: a value naming any other names no

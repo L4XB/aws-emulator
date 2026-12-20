@@ -70,14 +70,21 @@ const CONTAINER_BUILD_PUBLISHED_AT: f64 = 1_711_463_669.0;
 /// The lenses rule 1 names for the FORM of their description: AWS describes some of its
 /// lenses in the catalog's short form over the subject the `LensName` names, and others
 /// with the paragraph that lens's own documentation opens with. Both forms are row data, so
-/// a row of either kind reports exactly what its row holds.
+/// a row of either kind reports exactly what its row holds — and a row that holds no
+/// published text at all reports no `Description` member.
 ///
-/// (case, LensAlias, whether the row is in the catalog's short form)
-const DESCRIPTION_FORMS: [(&str, &str, bool); 4] = [
-    ("short-form", "connectedmobility", true),
-    ("published-paragraph", "dataanalytics", false),
-    ("published-paragraph-of-the-added-row", CONTAINER_BUILD_LENS, false),
-    ("published-paragraph-of-the-devops-lens", "devops", false),
+/// (case, LensAlias, whether the row is in the catalog's short form, `None` for a lens this
+/// catalog holds no published description of)
+const DESCRIPTION_FORMS: [(&str, &str, Option<bool>); 5] = [
+    ("short-form", "connectedmobility", Some(true)),
+    ("published-paragraph", "dataanalytics", Some(false)),
+    (
+        "published-paragraph-of-the-added-row",
+        CONTAINER_BUILD_LENS,
+        Some(false),
+    ),
+    ("published-paragraph-of-the-devops-lens", "devops", Some(false)),
+    ("no-published-description", "government", None),
 ];
 
 /// The published prose of three of the best practices the framework lens asks about under
@@ -338,21 +345,26 @@ async fn list_lenses_publishes_every_catalog_row_with_its_own_metadata() {
             .find(|summary| text(summary, "LensAlias") == alias)
             .cloned()
             .unwrap_or_else(|| panic!("case {case:?}: {alias:?} must be listed"));
-        let description = text(&summary, "Description");
+        let description = summary.get("Description").and_then(Value::as_str);
         assert_eq!(
             description, official.description,
             "case {case:?}: expected the row's own published description, got {summary:?}"
         );
-        let in_short_form = description
-            == format!(
-                "{}{}{}",
-                state::CATALOG_DESCRIPTION_PREFIX,
-                official.name.strip_suffix(state::LENS_NAME_SUFFIX).unwrap_or(official.name),
-                state::CATALOG_DESCRIPTION_SUFFIX
-            );
+        let in_short_form = description.map(|published| {
+            published
+                == format!(
+                    "{}{}{}",
+                    state::CATALOG_DESCRIPTION_PREFIX,
+                    official
+                        .name
+                        .strip_suffix(state::LENS_NAME_SUFFIX)
+                        .unwrap_or(official.name),
+                    state::CATALOG_DESCRIPTION_SUFFIX
+                )
+        });
         assert_eq!(
             in_short_form, short_form,
-            "case {case:?}: expected the catalog's short form: {short_form}, got \
+            "case {case:?}: expected the catalog's short form: {short_form:?}, got \
              {description:?}"
         );
     }

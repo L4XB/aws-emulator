@@ -407,8 +407,11 @@ async fn an_official_lens_is_read_from_the_shipped_catalog() {
                 official.version,
                 "case {alias:?}: expected the catalog entry's version, got {read:?}"
             );
+            // The description AWS's catalog publishes for the lens where the entry holds
+            // it, and NO `Description` member where it holds none: a read reports the
+            // published text or nothing, never text composed from another member.
             assert_eq!(
-                text(&read, "Description"),
+                read.get("Description").and_then(Value::as_str),
                 official.description,
                 "case {alias:?}: expected the catalog entry's description, got {read:?}"
             );

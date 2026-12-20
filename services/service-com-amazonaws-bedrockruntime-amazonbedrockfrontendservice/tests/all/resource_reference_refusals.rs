@@ -142,9 +142,9 @@ fn reference_rows() -> Vec<ReferenceRow> {
             message: version_constraint_envelope("0"),
         },
         ReferenceRow {
-            // A number past the digits the vocabulary admits still CARRIES an
-            // admissible version, so it names a revision — and no guardrail of this
-            // account holds one under it.
+            // A number past the digits the published expression admits IS a version
+            // number, and how many revisions were cut is a fact of the account, so it
+            // names a revision — and no guardrail of this account holds one under it.
             case: "a guardrail version past its published digits",
             body: Some(apply_guardrail_body()),
             path: "/guardrail/abcd1234efgh/version/123456789/apply".to_string(),
@@ -169,6 +169,23 @@ fn reference_rows() -> Vec<ReferenceRow> {
         path: format!("/guardrail/{}/version/DRAFT/apply", "a".repeat(2049)),
         message: state::GUARDRAIL_REFERENCE_FORMAT_MESSAGE.to_string(),
     });
+    // A version is read as the WHOLE value, so a value that merely CARRIES a number or a
+    // named revision inside it is no version reference at all and earns the service's own
+    // sentence for an input it cannot read — whichever way the value carries it.
+    for (case, version) in [
+        ("a guardrail version written with a separator", "1.0"),
+        ("a guardrail version written with a prefix", "v1"),
+        ("the draft revision with a number after it", "DRAFT2"),
+        ("a guardrail version with a letter after its digits", "1a"),
+        ("a guardrail version with a sign after its digits", "9-"),
+    ] {
+        rows.push(ReferenceRow {
+            case,
+            body: Some(apply_guardrail_body()),
+            path: format!("/guardrail/abcd1234efgh/version/{version}/apply"),
+            message: state::INVALID_REQUEST_MESSAGE.to_string(),
+        });
+    }
     rows
 }
 
@@ -182,9 +199,10 @@ fn message_of(call: &Call) -> String {
 
 /// RULE 1: a request whose guardrail reference this service cannot read is
 /// refused with `400 ValidationException` and the service's own sentence for that
-/// reference, and a submitted VERSION is reported by what it is — the revision
-/// lookup's answer for a value carrying an admissible version, the per-member
-/// envelope for a version number outside the published vocabulary, and the
+/// reference, and a submitted VERSION is reported by what the WHOLE value is — the
+/// revision lookup's answer for a value that IS a version number or a named
+/// revision, the per-member
+/// envelope for a version number written from zero, and the
 /// service's own sentence for a value that is no version reference at all.
 #[tokio::test]
 async fn an_unreadable_guardrail_reference_is_refused_in_the_services_own_words() {

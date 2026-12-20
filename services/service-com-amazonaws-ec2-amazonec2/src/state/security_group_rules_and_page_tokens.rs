@@ -2212,25 +2212,31 @@ pub const SECURITY_GROUP_VPC_ASSOCIATION_STATE_DISASSOCIATED: &str = "disassocia
 /// generic `DependencyViolation`.
 pub const SECURITY_GROUP_VPC_ASSOCIATION_IN_USE: &str = "SecurityGroupVpcAssociationInUse";
 
-/// The sentence EC2 answers beside [`SECURITY_GROUP_VPC_ASSOCIATION_IN_USE`]: the condition
-/// the operation's own documentation states — "you cannot disassociate the security group if
-/// any Elastic network interfaces in the associated VPC are still associated with the security
-/// group" (`DisassociateSecurityGroupVpc`).
+/// The sentence EC2 answers beside [`SECURITY_GROUP_VPC_ASSOCIATION_IN_USE`]: it names the
+/// association that is blocked — the security group and the VPC it joins — so a caller with a
+/// fan-out of associations can tell WHICH one is in use.
 ///
-/// FIXED text: it names neither the group nor the VPC, so nothing of the request is
-/// interpolated into it.
-pub const SECURITY_GROUP_VPC_ASSOCIATION_IN_USE_MESSAGE: &str =
-    "You cannot disassociate the security group if any Elastic network interfaces in the \
-     associated VPC are still associated with the security group";
+/// FIXED text: "The Security Group VPC association between Security Group '", "' and VPC '"
+/// and "' is in use."; the two variable parts are the `GroupId` and the `VpcId` the request
+/// carried, quoted back through the one echo this crate bounds a request value with
+/// ([`echoed_resource_id`]).
+pub fn security_group_vpc_association_in_use_message(group_id: &str, vpc_id: &str) -> String {
+    format!(
+        "The Security Group VPC association between Security Group '{group_id}' and VPC \
+         '{vpc_id}' is in use.",
+        group_id = echoed_resource_id(group_id),
+        vpc_id = echoed_resource_id(vpc_id),
+    )
+}
 
 /// Refuse a disassociate while an interface in that VPC is still using the group: HTTP 400
 /// [`SECURITY_GROUP_VPC_ASSOCIATION_IN_USE`] with
-/// [`SECURITY_GROUP_VPC_ASSOCIATION_IN_USE_MESSAGE`].
-pub fn security_group_vpc_association_in_use<E>() -> Scaffolded<E> {
+/// [`security_group_vpc_association_in_use_message`] for the pair the request named.
+pub fn security_group_vpc_association_in_use<E>(group_id: &str, vpc_id: &str) -> Scaffolded<E> {
     Scaffolded::service_error(
         SECURITY_GROUP_VPC_ASSOCIATION_IN_USE,
         400,
-        SECURITY_GROUP_VPC_ASSOCIATION_IN_USE_MESSAGE,
+        security_group_vpc_association_in_use_message(group_id, vpc_id),
     )
 }
 

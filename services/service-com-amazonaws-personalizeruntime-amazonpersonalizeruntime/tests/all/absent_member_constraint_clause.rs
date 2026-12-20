@@ -22,12 +22,14 @@
 //! be defined at all (`Promotion$name`, `Promotion$percentPromotedItems`,
 //! `Promotion$filterArn`: `smithy_query(query="shape",shape="Promotion")` marks none of
 //! them `@required`, so each arrives at the handler), over which of them the request leaves
-//! out, the values the others carry, and whatever else the request sends — and the
+//! out, the values the others carry, and whatever else the request sends — the
 //! personalization input the RESOLVED resource requires (`userId` / `itemId`, which
 //! `smithy_query(query="shape",shape="GetRecommendationsRequest,GetActionRecommendationsRequest")`
 //! leaves optional and `GetPersonalizedRankingRequest` marks `@required` with a `@length`
 //! from 0, so an empty one reaches the handler there too), over all three operations, both
-//! resource kinds and both forms such a member is not supplied in.
+//! resource kinds and both forms such a member is not supplied in — and the INFERENCE
+//! TARGET `GetActionRecommendations$campaignArn`, the one resource that operation can
+//! recommend from, which the model leaves optional and the handler requires.
 
 use serde_json::{json, Map, Value};
 
@@ -347,6 +349,121 @@ async fn one_promotion_member_is_named_by_one_path_whichever_requirement_it_brok
                  {message:?}"
             );
         }
+    }
+}
+
+/// The member `GetActionRecommendations` requires the request to carry beside the
+/// personalization input: its one inference target.
+/// `smithy_query(query="operation",operation="GetActionRecommendations")` marks no member of
+/// that request `@required`, so a request leaving it out reaches the handler, and the
+/// campaign is "the campaign to use for getting action recommendations" — the one resource
+/// the operation can recommend from, so the HANDLER is what requires it.
+const INFERENCE_TARGET: &str = "campaignArn";
+
+/// A value that satisfies the modelled `@pattern` on `Arn` — so the boundary admits it — and
+/// references no campaign: its resource type is another Personalize resource's. A request
+/// that SENT this is not a request that left the member out, which is why it earns the
+/// operation's invalid-reference sentence instead (`arn_resource_type.rs` owns that rule).
+const NOT_A_CAMPAIGN: &str = "arn:aws:personalize:us-east-1:000000000000:schema/not-a-campaign";
+
+/// How the operation words its refusal of a value the request SENT that references no
+/// campaign: with the member's own resource kind and the value, which is the sentence an
+/// absent member may NOT earn — it sent no value to report.
+fn invalid_campaign_arn(given: &str) -> String {
+    format!("The given campaign ARN is invalid: {given}")
+}
+
+/// Everything else a request can carry around the inference target it leaves out. Each one
+/// is well formed on its own terms — `numResults` inside the documented maximum ("The
+/// default is 5. The maximum is 100." per `GetActionRecommendationsRequest$numResults`), the
+/// filter members well formed — so nothing but the absent member can decide the refusal.
+fn requests_without_an_inference_target() -> Vec<(&'static str, Value)> {
+    vec![
+        ("nothing at all", json!({})),
+        ("the user this call personalizes for", json!({ "userId": "user-1" })),
+        (
+            "a user and a numResults",
+            json!({ "userId": "user-1", "numResults": 3 }),
+        ),
+        (
+            "a numResults at the documented maximum",
+            json!({ "userId": "user-1", "numResults": registry::MAX_NUM_ACTION_RESULTS }),
+        ),
+        (
+            "a filter and its values, and no user at all",
+            json!({ "filterArn": FILTER, "filterValues": { "CHANNEL": "App" } }),
+        ),
+        (
+            "the user sent empty as well, so neither member is supplied",
+            json!({ "userId": "" }),
+        ),
+        (
+            "every other member the operation models",
+            json!({
+                "userId": "user-1",
+                "numResults": 2,
+                "filterArn": FILTER,
+                "filterValues": { "CHANNEL": "App" },
+            }),
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn an_absent_inference_target_is_the_one_constraint_clause_naming_that_member() {
+    // `GetActionRecommendations$campaignArn` is a member the HANDLER requires and the model
+    // leaves optional, so it is the same class as the promotion members and the
+    // personalization input above: the clause names the member by its own path, states the
+    // absent-member requirement and reports NO value — a request that left the member out
+    // sent none, so the invalid-reference sentence (which reports the value) is not it.
+    let emulator = seeded_inference();
+    let expected = clause(INFERENCE_TARGET, ABSENT_MEMBER);
+
+    for (case, body) in requests_without_an_inference_target() {
+        let refusal = emulator.refusal(ACTION_RECOMMENDATIONS, body).await;
+        assert_eq!(
+            (
+                refusal.status,
+                refusal.code.as_str(),
+                refusal.errortype.as_str()
+            ),
+            (400, HANDLER_CODE, HANDLER_CODE),
+            "case {case}: expected 400 {HANDLER_CODE}, got {refusal:?}"
+        );
+        assert_eq!(
+            refusal.message, expected,
+            "case {case}: expected {expected:?}, got {:?}",
+            refusal.message
+        );
+        assert!(
+            !refusal.message.contains("The given") && !refusal.message.contains(QUOTED_VALUE),
+            "case {case}: the clause states no value, got {:?}",
+            refusal.message
+        );
+    }
+
+    // The complement, which is what keeps the rule to the class it is about: a value the
+    // request DID send that references no campaign is refused for what that value is, with
+    // the value in the sentence — the member was supplied, so nothing about it is absent.
+    for (case, sent) in [
+        ("another resource type", NOT_A_CAMPAIGN.to_string()),
+        (
+            "no resource named after the campaign type",
+            "arn:aws:personalize:us-east-1:000000000000:campaign/".to_string(),
+        ),
+    ] {
+        let refusal = emulator
+            .refusal(
+                ACTION_RECOMMENDATIONS,
+                json!({ "campaignArn": sent, "userId": "user-1" }),
+            )
+            .await;
+        let reported = invalid_campaign_arn(&sent);
+        assert_eq!(
+            refusal.message, reported,
+            "case {case}: expected {reported:?}, got {:?}",
+            refusal.message
+        );
     }
 }
 

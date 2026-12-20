@@ -854,10 +854,15 @@ impl<O: Operation, S: AuditedService> Operation for AuditedOperation<O, S> {
         // The input is rendered BEFORE the handler runs, because the handler consumes it;
         // the document is what the request carried, which is what a record reports — in the
         // form the serving service's own wire carried it
-        // ([`AuditedService::recorded_parameters`]).
-        let request_parameters = self.service.recorded_parameters(
+        // ([`AuditedService::recorded_parameters`]). The rendering itself names no operation
+        // type ([`recorded_parameters_of`]), so it is compiled once for this workspace
+        // rather than once per operation served audited.
+        let request_parameters = recorded_parameters_of(
+            &*self.service,
             O::NAME,
-            recorded_shape(&input, O::INPUT_SCHEMA, self.withheld()),
+            &input,
+            O::INPUT_SCHEMA,
+            self.withheld(),
         );
         let outcome = self.operation.handle(input, ctx).await;
         // What the handler reported about the call beside its parameters, taken here — in
@@ -871,6 +876,23 @@ impl<O: Operation, S: AuditedService> Operation for AuditedOperation<O, S> {
         }
         outcome
     }
+}
+
+/// The document a record carries as its `requestParameters`: the members the call carried,
+/// rendered against the input shape and then put in the form the serving service's own wire
+/// carried them ([`AuditedService::recorded_parameters`]).
+///
+/// It names no operation TYPE — the input arrives as the schema-driven walk's own trait
+/// object and the schema beside it — so one copy of this body serves every operation of
+/// every service in this workspace instead of one copy per operation.
+fn recorded_parameters_of(
+    service: &dyn AuditedService,
+    operation: &'static str,
+    input: &dyn ::aws_smithy_schema::serde::SerializableStruct,
+    schema: &'static ::aws_smithy_schema::Schema,
+    withheld: WithheldFromRecord<'_>,
+) -> serde_json::Value {
+    service.recorded_parameters(operation, recorded_shape(input, schema, withheld))
 }
 
 /// Hold the record of one served call for the reader its event CLASS belongs to.
@@ -903,9 +925,11 @@ impl<O: Operation, S: AuditedService> AuditedOperation<O, S> {
     /// parameters ([`report_additional_event_data`]), for the services whose records carry
     /// one.
     ///
-    /// Everything here is what only the operation's OWN types can answer — the typed
-    /// outcome's code, sentence, rendered output and refusal; the record itself is built by
-    /// [`served_api_call`], which names no operation type, so the one copy of that code
+    /// This body is the READ alone: it takes off the operation's own types the four things
+    /// only they can answer — whether the outcome answered a document and under which schema,
+    /// the code and sentence its error channel carried, and that channel's shape name and
+    /// status — and hands them over as plain data. Everything it then does is
+    /// [`served_api_call_of`], which names no operation type, so the one copy of that code
     /// serves every wrapped operation of every service instead of one copy per operation.
     fn served_call(
         &self,
@@ -921,49 +945,97 @@ impl<O: Operation, S: AuditedService> AuditedOperation<O, S> {
         }) {
             return None;
         }
-        // What this service's records do not carry the values of, taken once for the two
-        // walks below.
-        let withheld = self.withheld();
-        // The output document the record reports, rendered only where one asks for it: a
-        // closure, so the walk happens exactly where the body below asked for it before.
-        let answered = || match (self.kind, outcome.as_ref().ok()) {
-            (CallKind::Mutating, Some(output)) => {
-                Some(recorded_shape(output, O::OUTPUT_SCHEMA, withheld))
-            }
+        // The document the record reports for a mutating call that succeeded, as the walk
+        // that renders it takes it: the output itself and its schema, rendered where the
+        // body below asked for it rather than here.
+        let answered = match (self.kind, outcome.as_ref().ok()) {
+            (CallKind::Mutating, Some(output)) => Some((
+                output as &dyn ::aws_smithy_schema::serde::SerializableStruct,
+                O::OUTPUT_SCHEMA,
+            )),
             _ => None,
         };
         // The code and the sentence the CALLER was answered with, which is what the
         // service's own answer reports ([`AuditedService::recorded_answer`]) — the record's
         // own classification of them is taken below.
         let (answered_code, answered_message) = recorded_failure(outcome);
-        // What the fault shape carries beside its text, for the services whose records
-        // report it — rendered only if one asks ([`RecordedFailure::detail`]).
-        let detail = move || {
-            refused.map_or_else(serde_json::Map::new, |error| {
-                recorded_detail(error, withheld)
-            })
-        };
-        Some(
+        Some(served_api_call_of(
             ServedCall {
                 service: &*self.service,
                 operation: O::NAME,
                 kind: self.kind,
                 recorded_as: self.recorded_as,
-            }
-            .record(
-                request_parameters,
-                additional_event_data,
-                ctx,
-                Answered {
-                    answered: &answered,
-                    answered_code,
-                    answered_message,
-                    refused: refused.map(|error| (error.shape_name(), error.http_status())),
-                    detail: &detail,
-                },
-            ),
-        )
+            },
+            self.withheld(),
+            request_parameters,
+            additional_event_data,
+            ctx,
+            answered,
+            ReadRefusal {
+                answered_code,
+                answered_message,
+                refused: refused.map(|error| (error.shape_name(), error.http_status())),
+                detail: refused.map(|error| (error.as_serializable(), error.variant_schema())),
+            },
+        ))
     }
+}
+
+/// What a refused call's own error channel carried, read off the operation's types and
+/// handed to [`served_api_call_of`] as plain data: the code and sentence the caller was
+/// answered with, the fault shape's name and status, and the shape itself with its schema so
+/// the detail can be rendered where the record asks for it.
+///
+/// Every field is `None` for a call that was served.
+struct ReadRefusal<'a> {
+    answered_code: Option<String>,
+    answered_message: Option<String>,
+    refused: Option<(&'a str, u16)>,
+    detail: Option<(
+        &'a dyn ::aws_smithy_schema::serde::SerializableStruct,
+        &'a ::aws_smithy_schema::Schema,
+    )>,
+}
+
+/// The record of one served call, built from what the operation's own types already answered.
+///
+/// It names no operation TYPE: the two documents a record may carry arrive as the
+/// schema-driven walk's own trait object plus the schema beside it, and the renderers the
+/// assembling body asks for are built HERE, so both they and this body are compiled once for
+/// this workspace rather than once per operation served audited.
+fn served_api_call_of(
+    call: ServedCall<'_>,
+    withheld: WithheldFromRecord<'_>,
+    request_parameters: &serde_json::Value,
+    additional_event_data: Option<serde_json::Value>,
+    ctx: &OperationContext<'_>,
+    answered: Option<(
+        &dyn ::aws_smithy_schema::serde::SerializableStruct,
+        &::aws_smithy_schema::Schema,
+    )>,
+    read: ReadRefusal<'_>,
+) -> ServedApiCall {
+    // Both documents are rendered only where the assembling body asks for them, exactly as
+    // before: the walk happens inside these closures and nowhere else.
+    let answered_document =
+        move || answered.map(|(output, schema)| recorded_shape(output, schema, withheld));
+    let detail = move || {
+        read.detail.map_or_else(serde_json::Map::new, |(refusal, schema)| {
+            recorded_detail_of(refusal, schema, withheld)
+        })
+    };
+    call.record(
+        request_parameters,
+        additional_event_data,
+        ctx,
+        Answered {
+            answered: &answered_document,
+            answered_code: read.answered_code,
+            answered_message: read.answered_message,
+            refused: read.refused,
+            detail: &detail,
+        },
+    )
 }
 
 /// One served call, as far as the body that assembles its record is concerned: the service

@@ -23,7 +23,9 @@
 //! states it, each direction of each setting, and the kinds and directions it does not cover:
 //! a refused update answers `InvalidArgumentException` and leaves the destination
 //! configuration and the stream's `VersionId` exactly as they were, while an update that only
-//! restates a setting, or widens the backup, is applied and moves the version on.
+//! restates a setting, or widens the backup, is applied and moves the version on. A narrowed
+//! backup is refused with ONE sentence whichever kind holds it and whichever pair of modes the
+//! update walked between, because the fault is the narrowing itself.
 
 use serde_json::{json, Value};
 
@@ -57,15 +59,10 @@ struct Case {
 const DYNAMIC_PARTITIONING: &str =
     "Enabling or disabling Dynamic Partitioning is not supported at the moment";
 
-/// The refusal a switched-off Amazon S3 backup earns, for the destination kinds whose
-/// narrowest mode performs no backup at all. Wholly fixed text.
+/// The refusal a NARROWED Amazon S3 backup earns — switched off, or moved to a mode that
+/// backs up fewer records. One sentence for every destination kind and every pair of modes:
+/// the fault is the narrowing itself, so the sentence names neither the kind nor a mode.
 const DISABLED_BACKUP: &str = "Disabling S3 backup is not currently supported.";
-
-/// The refusal a NARROWED Amazon S3 backup earns, for the kinds whose modes select which
-/// records are backed up: the mode in force and the mode asked for.
-fn narrowed_backup(in_force: &str, requested: &str) -> String {
-    format!("Changing S3BackupMode from {in_force} to {requested} is not currently supported.")
-}
 
 /// An extended Amazon S3 destination that partitions what it delivers dynamically, with
 /// `enabled` as its `DynamicPartitioningConfiguration.Enabled` (or none at all for `None`).
@@ -266,7 +263,7 @@ fn cases() -> Vec<Case> {
             }),
             update_member: "SplunkDestinationUpdate",
             update: json!({ "S3BackupMode": "FailedEventsOnly" }),
-            refused_with: Some(narrowed_backup("AllEvents", "FailedEventsOnly")),
+            refused_with: Some(DISABLED_BACKUP.to_string()),
             description_member: "SplunkDestinationDescription",
             reported: vec![("S3BackupMode", json!("AllEvents"))],
         },
@@ -303,7 +300,7 @@ fn cases() -> Vec<Case> {
             }),
             update_member: "SnowflakeDestinationUpdate",
             update: json!({ "S3BackupMode": "FailedDataOnly" }),
-            refused_with: Some(narrowed_backup("AllData", "FailedDataOnly")),
+            refused_with: Some(DISABLED_BACKUP.to_string()),
             description_member: "SnowflakeDestinationDescription",
             reported: vec![("S3BackupMode", json!("AllData"))],
         },

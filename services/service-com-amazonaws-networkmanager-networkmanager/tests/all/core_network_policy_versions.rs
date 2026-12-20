@@ -349,12 +349,12 @@ async fn policy_version_history_round_trips_through_stored_state() {
         "the version in force keeps the LIVE alias, got {latest}"
     );
 
-    // A version id is never reused: the history is append-only, so the next put takes 3
-    // even though 2 is free again.
+    // The id the delete freed was the newest in the history, so the next put takes it
+    // again: an id the history no longer holds names no version.
     let (status, reput) = put_policy(
         &emulator,
         &core_network_id,
-        json!({ "PolicyDocument": document_of_version(3) }),
+        json!({ "PolicyDocument": document_of_version(2) }),
     )
     .await;
     assert_eq!(
@@ -363,8 +363,8 @@ async fn policy_version_history_round_trips_through_stored_state() {
     );
     assert_eq!(
         policy(&reput)["PolicyVersionId"],
-        json!(3),
-        "a deleted version id must not be reused, got {reput}"
+        json!(2),
+        "the freed version id must be allocated again, got {reput}"
     );
     assert_eq!(
         policy(&reput)["Description"],
@@ -957,8 +957,8 @@ async fn the_policy_version_history_is_capped_and_a_delete_frees_room_but_never_
         "the refused put must append nothing, got {latest}"
     );
 
-    // Deleting a version frees room for another put — but never its version id, which the
-    // next put takes one past the highest ever minted.
+    // Deleting a version frees room for another put. The id the put takes is one past the
+    // highest the history STILL holds, so deleting a version below that one frees no id.
     let (status, deleted) = delete_version(&emulator, &core_network_id, 2).await;
     assert_eq!(
         status, 200,
@@ -977,7 +977,7 @@ async fn the_policy_version_history_is_capped_and_a_delete_frees_room_but_never_
     assert_eq!(
         policy(&accepted)["PolicyVersionId"],
         json!(MAX_POLICY_VERSIONS + 1),
-        "the freed version id must not be reused, got {accepted}"
+        "a version below the newest frees no id, got {accepted}"
     );
 }
 
@@ -1125,12 +1125,12 @@ async fn a_put_guard_refuses_every_version_id_that_is_not_the_stored_latest() {
     );
     assert_eq!(
         policy(&after_delete)["PolicyVersionId"],
-        json!(5),
-        "case {:?}: the accepted put must append the next version, got {after_delete}",
+        json!(4),
+        "case {:?}: the accepted put must take the id the delete freed, got {after_delete}",
         "the latest after a delete"
     );
     // Round-tripped through the reader: the accepted put stored the document it carried.
-    let (status, read_back) = get_policy(&emulator, &core_network_id, "?policyVersionId=5").await;
+    let (status, read_back) = get_policy(&emulator, &core_network_id, "?policyVersionId=4").await;
     assert_eq!(
         (status, &policy(&read_back)["PolicyDocument"]),
         (200, &json!(document_of_version(5))),
@@ -1193,4 +1193,296 @@ async fn a_put_guard_refuses_every_version_id_that_is_not_the_stored_latest() {
         "case {:?}: the first put must mint version 1, got {first}",
         "no guard on an empty history"
     );
+}
+
+/// `ListCoreNetworkPolicyVersions` of `core_network_id`: the version ids it reports, oldest
+/// first.
+async fn listed_versions(emulator: &Emulator, case: &str, core_network_id: &str) -> Vec<i64> {
+    let (status, body) = emulator
+        .get(&format!(
+            "/core-networks/{core_network_id}/core-network-policy-versions"
+        ))
+        .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: ListCoreNetworkPolicyVersions expected 200, got {status} with {body}"
+    );
+    body["CoreNetworkPolicyVersions"]
+        .as_array()
+        .map(|versions| {
+            versions
+                .iter()
+                .filter_map(|version| version["PolicyVersionId"].as_i64())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// A policy version id is allocated from the versions the history STILL HOLDS, so the id of
+/// the newest version is free again once that version is deleted.
+///
+/// The rows span what the rule generalises over — how long the history is and how many
+/// versions are discarded from its end — and each row then asserts the whole invariant: the
+/// put after the deletes takes the lowest id no stored version holds above the survivors,
+/// `LATEST` resolves to it, and a read of that id answers the document just submitted.
+#[tokio::test]
+async fn a_put_allocates_the_version_id_the_history_no_longer_holds() {
+    let emulator = Emulator::new();
+
+    // (case, versions appended on top of the live version 1, how many of the newest are
+    // deleted again).
+    for (case, appended, discarded) in [
+        ("one appended version discarded", 1, 1),
+        ("the newest of three discarded", 3, 1),
+        ("the newest two of three discarded", 3, 2),
+        ("every appended version of a long history discarded", 6, 6),
+    ] {
+        let live_document = policy_document(&["live"], &["us-west-2"]);
+        let core_network_id = core_network_with_policy(&emulator, case, &live_document).await;
+        let minted = append_versions(&emulator, case, &core_network_id, appended).await;
+        assert_eq!(
+            minted,
+            (2..=appended + 1).collect::<Vec<i32>>(),
+            "case {case:?}: a put must append consecutive version ids, got {minted:?}"
+        );
+
+        // Discard the newest versions, youngest first: each delete frees the id it held,
+        // because nothing the history still holds carries a higher one.
+        let survivors: Vec<i64> = (1..=i64::from(appended + 1 - discarded)).collect();
+        for target in ((appended + 2 - discarded)..=(appended + 1)).rev() {
+            let (status, deleted) = delete_version(&emulator, &core_network_id, target).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: deleting version {target} expected 200, got {status} with {deleted}"
+            );
+        }
+        assert_eq!(
+            listed_versions(&emulator, case, &core_network_id).await,
+            survivors,
+            "case {case:?}: the deletes must leave exactly the surviving versions"
+        );
+
+        // The next put takes the id the youngest survivor frees, naming that survivor as the
+        // version it asserts the history ends at.
+        let successor = survivors
+            .last()
+            .copied()
+            .unwrap_or_default()
+            .saturating_add(1);
+        let document = policy_document(&["after-the-delete"], &["eu-west-1"]);
+        let (status, reput) = put_policy(
+            &emulator,
+            &core_network_id,
+            json!({
+                "PolicyDocument": document,
+                "LatestVersionId": survivors.last().copied().unwrap_or_default(),
+            }),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the put after the deletes expected 200, got {status} with {reput}"
+        );
+        assert_eq!(
+            policy(&reput)["PolicyVersionId"].as_i64(),
+            Some(successor),
+            "case {case:?}: the put must take the freed id {successor}, got {reput}"
+        );
+
+        // The id addresses the document just submitted, LATEST resolves to it, and the
+        // history reads as the survivors plus that one version.
+        let (status, read) = get_policy(
+            &emulator,
+            &core_network_id,
+            &format!("?policyVersionId={successor}"),
+        )
+        .await;
+        assert_eq!(
+            (status, policy(&read)["PolicyDocument"].as_str()),
+            (200, Some(document.as_str())),
+            "case {case:?}: the reused id must address the document just put, got {status} with {read}"
+        );
+        let (status, latest) = get_policy(&emulator, &core_network_id, "?alias=LATEST").await;
+        assert_eq!(
+            (status, policy(&latest)["PolicyVersionId"].as_i64()),
+            (200, Some(successor)),
+            "case {case:?}: LATEST must resolve to the version just put, got {status} with {latest}"
+        );
+        let mut expected = survivors.clone();
+        expected.push(successor);
+        assert_eq!(
+            listed_versions(&emulator, case, &core_network_id).await,
+            expected,
+            "case {case:?}: the history must read as the survivors plus the new version"
+        );
+    }
+}
+
+/// The `ErrorCode` an `edge-locations` entry repeating a Region is refused with, and the
+/// fixed `Message` of every refused policy document. The model types
+/// `CoreNetworkPolicyError$ErrorCode` as a free-form string and enumerates no values
+/// (`smithy_query shape=CoreNetworkPolicyError`).
+const LOCATION_ALREADY_USED: &str = "LOCATION_ALREADY_USED";
+/// See [`LOCATION_ALREADY_USED`].
+const INCORRECT_POLICY: &str = "Incorrect policy.";
+
+/// The JSON path of the `location` of the edge-location entry at `index`.
+fn edge_path(index: usize) -> String {
+    format!("$.core-network-configuration.edge-locations[{index}].location")
+}
+
+/// One row of the edge-location uniqueness table.
+struct EdgeCase {
+    /// Names the case in every assertion message.
+    name: &'static str,
+    /// The `location` values the document's `edge-locations` lists, in order.
+    locations: Vec<&'static str>,
+    /// The `(repeat, first claim)` index pairs the refusal must report, in document order;
+    /// empty for a document whose Regions all differ.
+    repeats: Vec<(usize, usize)>,
+}
+
+/// A core network holds at most ONE edge per Region, so a document whose
+/// `$.core-network-configuration.edge-locations` names the same `location` twice is refused
+/// with `CoreNetworkPolicyException` naming the repeated entry and the entry that claimed
+/// that Region first, and stores no policy version.
+///
+/// The rows span what the rule generalises over: where in the list the repeat falls, how far
+/// apart the two entries are, how many Regions are repeated, and how many times one Region is
+/// claimed. The counter-case — a list whose Regions all differ — is the last row.
+#[tokio::test]
+async fn a_policy_document_may_claim_each_edge_region_once() {
+    let emulator = Emulator::new();
+
+    let cases = [
+        EdgeCase {
+            name: "the same Region twice",
+            locations: vec!["us-west-2", "us-west-2"],
+            repeats: vec![(1, 0)],
+        },
+        EdgeCase {
+            name: "a repeat of the first Region after another",
+            locations: vec!["us-west-2", "eu-west-1", "us-west-2"],
+            repeats: vec![(2, 0)],
+        },
+        EdgeCase {
+            name: "a repeat of the middle Region",
+            locations: vec!["us-west-2", "eu-west-1", "eu-west-1"],
+            repeats: vec![(2, 1)],
+        },
+        EdgeCase {
+            name: "one Region claimed three times",
+            locations: vec!["ap-south-1", "ap-south-1", "ap-south-1"],
+            repeats: vec![(1, 0), (2, 0)],
+        },
+        EdgeCase {
+            name: "two Regions each claimed twice",
+            locations: vec!["us-east-1", "eu-central-1", "us-east-1", "eu-central-1"],
+            repeats: vec![(2, 0), (3, 1)],
+        },
+        EdgeCase {
+            name: "every Region distinct",
+            locations: vec!["us-west-2", "eu-west-1", "ap-south-1"],
+            repeats: Vec::new(),
+        },
+    ];
+
+    for EdgeCase {
+        name: case,
+        locations,
+        repeats,
+    } in cases
+    {
+        let document = policy_document(&["shared"], &locations);
+        let expected: Vec<Value> = repeats
+            .iter()
+            .map(|(repeat, first)| {
+                json!({
+                    "ErrorCode": LOCATION_ALREADY_USED,
+                    "Message": format!("{}: already used at {}", edge_path(*repeat), edge_path(*first)),
+                    "Path": edge_path(*repeat),
+                })
+            })
+            .collect();
+
+        // The SAME document is judged by both operations that take one, since the rule is the
+        // document's and not the operation's: a create carrying it, and a put onto a core
+        // network created without one.
+        let global_network_id = emulator.create_global_network(case).await;
+        let (status, created) = emulator
+            .post(
+                "/core-networks",
+                json!({ "GlobalNetworkId": global_network_id, "PolicyDocument": document }),
+            )
+            .await;
+        if expected.is_empty() {
+            assert_eq!(
+                status, 200,
+                "case {case:?}: a document claiming each Region once must be accepted, got {status} with {created}"
+            );
+            continue;
+        }
+        assert_eq!(
+            (status, error_code(&created), created["Message"].as_str()),
+            (400, "CoreNetworkPolicyException", Some(INCORRECT_POLICY)),
+            "case {case:?}: CreateCoreNetwork must refuse the document, got {status} with {created}"
+        );
+        assert_eq!(
+            created["Errors"],
+            json!(expected),
+            "case {case:?}: the create's refusal must name each repeated entry, got {created}"
+        );
+
+        let (status, bare) = emulator
+            .post(
+                "/core-networks",
+                json!({ "GlobalNetworkId": global_network_id }),
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: CreateCoreNetwork without a document expected 200, got {status} with {bare}"
+        );
+        let core_network_id = bare["CoreNetwork"]["CoreNetworkId"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: no CoreNetworkId in {bare}"))
+            .to_string();
+        let (status, refused) = put_policy(
+            &emulator,
+            &core_network_id,
+            json!({ "PolicyDocument": document }),
+        )
+        .await;
+        assert_eq!(
+            (status, error_code(&refused), refused["Message"].as_str()),
+            (400, "CoreNetworkPolicyException", Some(INCORRECT_POLICY)),
+            "case {case:?}: PutCoreNetworkPolicy must refuse the document, got {status} with {refused}"
+        );
+        assert_eq!(
+            refused["Errors"],
+            json!(expected),
+            "case {case:?}: the put's refusal must name each repeated entry, got {refused}"
+        );
+
+        // The refused put minted no version, so the history is still empty and the next
+        // accepted document is version 1.
+        assert!(
+            listed_versions(&emulator, case, &core_network_id)
+                .await
+                .is_empty(),
+            "case {case:?}: a refused document must store no policy version"
+        );
+        let accepted_document = policy_document(&["shared"], &["us-west-2"]);
+        let (status, accepted) = put_policy(
+            &emulator,
+            &core_network_id,
+            json!({ "PolicyDocument": accepted_document }),
+        )
+        .await;
+        assert_eq!(
+            (status, policy(&accepted)["PolicyVersionId"].as_i64()),
+            (200, Some(1)),
+            "case {case:?}: the first accepted document must be version 1, got {status} with {accepted}"
+        );
+    }
 }

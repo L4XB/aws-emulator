@@ -919,6 +919,20 @@ fn stored_fixed_type(config: &crate::state::DestinationConfigKind) -> Option<Fix
 const S3_DESTINATION_UPDATE_MEMBER: &str = "S3DestinationUpdate";
 const EXTENDED_S3_DESTINATION_UPDATE_MEMBER: &str = "ExtendedS3DestinationUpdate";
 
+/// One of those member names as THIS operation's refusal spells it: the lower-camel form the
+/// wire gives a member (`S3DestinationUpdate` -> `s3DestinationUpdate`), which is the casing
+/// recorded for the update's exclusivity refusal — unlike the create's, which states its own
+/// pair as the model declares it
+/// (`crate::service::exclusive_destination_members_message`).
+///
+/// The casing is the framework's one spelling of a member name
+/// ([`::aws_smithy_schema_server::constraints::path::member`], which every member path this
+/// service states is spelled by), so the pair is kept in the model's own names above and
+/// re-cased in one place rather than written out twice.
+fn update_member_name(modelled: &str) -> String {
+    ::aws_smithy_schema_server::constraints::path::member(modelled)
+}
+
 /// The one destination update the request carries, refusing both none and more than one.
 ///
 /// Credentials supplied inside an update (a Redshift password, a Snowflake private key or
@@ -935,12 +949,13 @@ fn sole_update(
     // create that supplies both spellings of that destination breaks, and is refused the
     // same way: the deprecated member and the extended one that replaced it update the
     // same Amazon S3 destination, so the refusal names that pair of members and is judged
-    // before the count below.
+    // before the count below. The names are spelled as THIS operation's refusal spells
+    // them ([`update_member_name`]).
     if input.s3_destination_update.is_some() && input.extended_s3_destination_update.is_some() {
         return Err(invalid_argument(
             crate::service::exclusive_destination_members_message(
-                S3_DESTINATION_UPDATE_MEMBER,
-                EXTENDED_S3_DESTINATION_UPDATE_MEMBER,
+                &update_member_name(S3_DESTINATION_UPDATE_MEMBER),
+                &update_member_name(EXTENDED_S3_DESTINATION_UPDATE_MEMBER),
             ),
         ));
     }

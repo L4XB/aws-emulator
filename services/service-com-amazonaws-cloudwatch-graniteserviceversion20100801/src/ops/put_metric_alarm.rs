@@ -290,7 +290,7 @@ use std::collections::HashSet;
 // EC2 metric, come from the one definition this crate holds — the same one the EXECUTION of
 // such an action reads the instance off, so the precondition and the execution cannot drift.
 use crate::state::alarm_actions::ec2_instance_actions;
-use crate::state::ConfiguredActions;
+use crate::state::{ConfiguredActionSettings, ConfiguredActions};
 
 /// Whether `arn` names one of the four EC2 instance actions.
 ///
@@ -1155,6 +1155,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         if let Some(message) =
             crate::state::unknown_action_relative_id_error(input.action_lists())
+        {
+            return Err(crate::scaffolded::Scaffolded::validation_error(message));
+        }
+
+        // The two tag-key lists of one tag propagation select the tags to propagate in opposing
+        // directions, so a request naming both names no one set of tags the alarm's notifications
+        // could carry: refused before the write, like every precondition here.
+        if let Some(message) =
+            crate::state::conflicting_tag_propagation_error(input.action_settings())
         {
             return Err(crate::scaffolded::Scaffolded::validation_error(message));
         }

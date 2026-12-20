@@ -218,6 +218,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let region = crate::state::request_region(ctx.parts());
 
+        // A create that carries `Tags` TAGS the cluster it creates, which is its own
+        // action plus the tagging one — decided before anything of the request is
+        // validated. See [`crate::state::authorization::authorize_tag_on_create`].
+        crate::state::authorization::authorize_tag_on_create(
+            &*self.engine,
+            ctx,
+            &region,
+            crate::state::CLUSTER_RESOURCE_TYPE,
+            input.tags.as_ref(),
+        )?;
+
         // The cluster is brought up on the network type the broker-access
         // configuration asks for, and a create brings one up on exactly one of
         // them: a body asking for the other describes a cluster this create does

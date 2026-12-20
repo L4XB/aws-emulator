@@ -39,9 +39,9 @@ use smithy_server_runtime::MultiServiceRouter;
 /// The ONE reader of an `awsJson` refusal this binary already shares.
 use crate::appstream_app_block_builder_role_trust::{error_code, error_message};
 
-/// The Region every call here is signed for. The catalog is regional, which
-/// `crate::athena_ddl_writes_the_catalog_of_its_own_region` is about; here one Region is
-/// enough, because the question is what the record HOLDS.
+/// The Region every call here is signed for. The catalog is regional, which the Athena
+/// crate's own `tests/all/ddl_writes_the_catalog_of_its_own_region.rs` is about; here one
+/// Region is enough, because the question is what the record HOLDS.
 const REGION: &str = "us-east-1";
 
 /// How long a query is given to settle, and how often it is looked at while it has not.

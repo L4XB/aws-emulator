@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListRoleAliases
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListRoleAliases`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListRoleAliases::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Lists the role aliases this account holds, as the role-alias store
+//! ([`crate::state::ComAmazonawsIotAwsiotserviceState::role_aliases`]) holds them: one
+//! `roleAlias` name per record, in alphabetical order of that name — ascending when
+//! `ascendingOrder` asks for it and descending otherwise — one page at a time.
 //!
 //! ## Shape of an operation
 //!
@@ -151,17 +147,77 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListRoleAliases` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListRoleAliasesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListRoleAliases"))
+        // request metadata.
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(ListRoleAliasesErrorModeled::InternalFailureException(
+                InternalFailureException {
+                    message: Some("the IoT emulator has no state store attached".to_string()),
+                },
+            )
+            .into());
+        };
+        let _ = ctx;
+
+        // A pure read of the role-alias store: "Lists the role aliases registered in your
+        // account", so every record the account holds is a row of this listing and
+        // nothing here writes.
+        let store = state.lock();
+        // The listing's order is the role alias NAME — `ascendingOrder` is "Return the
+        // list of role aliases in ascending alphabetical order", so the name is the
+        // ordering key and the flag is its direction — as the rows the shared pager walks
+        // ([`crate::state::name_listing_rows`]).
+        let rows = crate::state::name_listing_rows(
+            store.role_aliases.keys().map(String::as_str),
+            input.ascending_order,
+        );
+
+        // One page of that order, resumed after the position the caller's own marker
+        // names ([`crate::state::page_of`]) — the same paging every other `@paginated`
+        // listing of this service uses, so a token is read one way. The scope carries the
+        // direction, so a marker issued for one direction does not resume the other from a
+        // position that means something else there.
+        let scope = format!(
+            "role-aliases/{direction}",
+            direction = if input.ascending_order { "a" } else { "d" }
+        );
+        let resume_after = match input.marker.as_deref() {
+            None => None,
+            Some(marker) => {
+                let Some(resume_after) = crate::state::decode_page_marker(marker, &scope) else {
+                    return Err(ListRoleAliasesErrorModeled::InvalidRequestException(
+                        InvalidRequestException {
+                            message: Some(crate::state::invalid_page_marker_message(Self::NAME)),
+                        },
+                    )
+                    .into());
+                };
+                Some(resume_after)
+            }
+        };
+        // The page is at most what the listing admits; the clamp is defensive rather than
+        // load-bearing, keeping the page inside the modelled `pageSize` range without
+        // depending on a validation performed outside this module.
+        let page_size = input
+            .page_size
+            .map_or(crate::state::MAX_LIST_PAGE_SIZE, |page_size| {
+                page_size.clamp(1, crate::state::MAX_LIST_PAGE_SIZE)
+            }) as usize;
+        let (page, next_marker) =
+            crate::state::page_of(rows, &scope, resume_after.as_deref(), page_size);
+
+        // `RoleAliases` is a list of the `RoleAlias` each record is stored under
+        // (`smithy_query(query="shape",shape="RoleAliases")`), read out of the record
+        // itself, so what this listing reports and what `DescribeRoleAlias` reports for
+        // the same alias cannot drift.
+        Ok(ListRoleAliasesOutput {
+            role_aliases: Some(
+                page.iter()
+                    .filter_map(|row| crate::state::name_listing_row_name(row))
+                    .filter_map(|role_alias| store.role_aliases.get(role_alias))
+                    .map(|role_alias| role_alias.role_alias.clone())
+                    .collect(),
+            ),
+            next_marker,
+        })
     }
 }

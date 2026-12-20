@@ -197,6 +197,11 @@ pub mod deployment_group_default_config;
 /// and no request names.
 pub mod bake_and_managed_hook;
 
+/// What a value outside an enumerated input member's value set is refused with:
+/// the one place the modelled error of that member's domain, and the sentence that
+/// error words it with, are written.
+pub mod enum_member_refusals;
+
 /// The targets of a deployment as a reader of one meets them: the form of a
 /// target id, the lookup of a stored target by it, and the projection of a
 /// stored target into what a read reports.

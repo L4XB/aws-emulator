@@ -1265,16 +1265,18 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     "AWS::MemoryDB::ParameterGroup",
     "AWS::MemoryDB::SubnetGroup",
     "AWS::MemoryDB::User",
-    // Amazon Neptune. The DB CLUSTER, the parameter groups of either level, the subnet group
-    // and the global database are created in the owning control plane (`super::provisioner`),
-    // which is served by the one relational front door this emulator mounts for the `rds`
-    // signing name: `CreateDBCluster`, `CreateDBClusterParameterGroup`,
-    // `CreateDBParameterGroup`, `CreateDBSubnetGroup` and `CreateGlobalCluster`.
+    // Amazon Neptune. The DB CLUSTER, the parameter groups of either level, the subnet group,
+    // the event notification subscription and the global database are created in the owning
+    // control plane (`super::provisioner`), which is served by the one relational front door
+    // this emulator mounts for the `rds` signing name: `CreateDBCluster`,
+    // `CreateDBClusterParameterGroup`, `CreateDBParameterGroup`, `CreateDBSubnetGroup`,
+    // `CreateEventSubscription` and `CreateGlobalCluster`.
     NEPTUNE_DB_CLUSTER,
     NEPTUNE_DB_CLUSTER_PARAMETER_GROUP,
     "AWS::Neptune::DBInstance",
     NEPTUNE_DB_PARAMETER_GROUP,
     NEPTUNE_DB_SUBNET_GROUP,
+    crate::state::provisioner::neptune_relational::NEPTUNE_EVENT_SUBSCRIPTION,
     NEPTUNE_GLOBAL_CLUSTER,
     // Neptune Analytics — a different service from Amazon Neptune above, reached by the
     // `neptune-graph` signing name. Both types are created in the owning service

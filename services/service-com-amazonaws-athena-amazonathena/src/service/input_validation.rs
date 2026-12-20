@@ -133,6 +133,19 @@ const ERROR_CODE_MEMBER: &str = "ErrorCode";
 /// and its `@range`.
 const TARGET_DPUS_MEMBER: &str = "targetDpus";
 
+/// The member every operation that PAGES declares the page size under, as a violation's path
+/// spells it: the lowerCamel of `MaxResults`
+/// (`aws_smithy_schema_server::constraints::path::member`). Which bound a clause about it
+/// carries is what tells the pages of this service apart ([`query_results_page_sentence`]).
+const MAX_RESULTS_MEMBER: &str = "maxResults";
+
+/// The member `StartCalculationExecution` declares the code a calculation runs under, as a
+/// violation's path spells it: the lowerCamel of `CodeBlock`
+/// (`aws_smithy_schema_server::constraints::path::member`), the member whose `@length`
+/// refusal this service publishes WITH the value that broke it
+/// ([`LENGTHS_QUOTING_THE_REJECTED_VALUE`]).
+const CODE_BLOCK_MEMBER: &str = "codeBlock";
+
 /// Every operation INPUT shape of this service, as the schemas codegen derives from the
 /// Smithy model.
 ///
@@ -316,7 +329,16 @@ pub fn stated_refusal(refusal: &Refusal) -> Option<Refused> {
 ///
 /// The ONE place that choice is made: a clause this answers for is not stated in the envelope
 /// either, because a rule the service words itself is not also a numeric requirement the
-/// framework words.
+/// framework words. Two bounds of this service are stated that way — the amount of capacity a
+/// reservation asks for ([`requested_capacity_sentence`]) and the size of a page of a query's
+/// results ([`query_results_page_sentence`]) — and a violation neither answers for keeps the
+/// validation wording.
+fn own_sentence(violation: &Violation) -> Option<String> {
+    requested_capacity_sentence(violation).or_else(|| query_results_page_sentence(violation))
+}
+
+/// The sentence the amount of provisioned capacity a request states is refused with, where
+/// that is the rule it broke.
 ///
 /// A modelled bound the service also states as a rule of its own is reported as that rule:
 /// the amount of provisioned capacity a reservation asks for is allocated in blocks, and the
@@ -331,13 +353,36 @@ pub fn stated_refusal(refusal: &Refusal) -> Option<Refused> {
 /// amount has to be positive ([`crate::state::capacity_dpus_below_minimum`]) — and that one IS
 /// a numeric bound, so it keeps the validation wording, with the service's own number for it
 /// ([`at_requested_capacity_bound`]).
-fn own_sentence(violation: &Violation) -> Option<String> {
+fn requested_capacity_sentence(violation: &Violation) -> Option<String> {
     if !measures_requested_capacity(violation) {
         return None;
     }
     let amount = submitted_capacity(violation)?;
     (!crate::state::capacity_dpus_below_minimum(amount))
         .then(crate::state::capacity_dpus_not_in_increments)
+}
+
+/// The sentence a page of a query's RESULTS larger than that read returns is refused with,
+/// and `None` for every other violation.
+///
+/// The second bound this service states as a rule of its own: a page size above the maximum a
+/// read of a query's results pages at is refused with that read's own sentence for it
+/// ([`crate::ops::get_query_results::max_results_above_the_maximum`]) rather than with a
+/// clause about a numeric bound.
+///
+/// Recognised by the MAXIMUM the clause carries rather than by the operation that was
+/// addressed, because the bound belongs to the member's shape: 1000 is the maximum of
+/// `MaxQueryResults` (`smithy_query(query="shape",shape="MaxQueryResults")`), the shape
+/// `GetQueryResults$MaxResults` targets and the only shape of this model declaring it. Every
+/// other page size of this service is bounded by a shape of its own with a smaller maximum, so
+/// it is stated in the validation wording, naming that shape's own number.
+fn query_results_page_sentence(violation: &Violation) -> Option<String> {
+    let ViolationKind::MaxValue(stated) = &violation.kind else {
+        return None;
+    };
+    let bounds_a_results_page = violation.path == MAX_RESULTS_MEMBER
+        && stated.parse::<i32>().ok() == Some(crate::ops::get_query_results::MAX_PAGE_ROWS);
+    bounds_a_results_page.then(crate::ops::get_query_results::max_results_above_the_maximum)
 }
 
 /// Whether `violation` is the clause the framework raises for the amount of requested
@@ -513,25 +558,47 @@ fn quoted_pattern(pattern: &str) -> String {
     )
 }
 
+/// The MEMBERS whose refusal for a broken `@length` this service publishes WITH the value
+/// that broke it, so the clause reads `Value '<the rejected value>' at '<member>'` rather
+/// than `Value at '<member>'`.
+///
+/// Keyed by the member path, which here names the member's SHAPE: `codeBlock` is the only
+/// member of this model that targets `CodeBlock`
+/// (`smithy_query(query="operation",operation="StartCalculationExecution")`), the code a
+/// calculation runs. What a refusal quotes belongs to the shape, as it does for the character
+/// constraints beside this ([`PATTERNS_QUOTING_THE_REJECTED_VALUE`]): the code block IS what
+/// a caller refused for its length has to shorten, so the clause hands it back. Every other
+/// `@length` of this service names the member and the requirement alone.
+pub(crate) const LENGTHS_QUOTING_THE_REJECTED_VALUE: &[&str] = &[CODE_BLOCK_MEMBER];
+
 /// Whether the clause for `violation` states no value at all.
 ///
 /// A member that was ABSENT is stated as `Value null at '<member>'`, because the absence IS
-/// what the clause reports, and a value refused against one of the character constraints this
+/// what the clause reports; a value refused against one of the character constraints this
 /// service publishes its refusals of with the value ([`PATTERNS_QUOTING_THE_REJECTED_VALUE`])
-/// is quoted back where the sentence can carry it ([`statable_in_a_message`]). Every other
-/// clause names the member and the requirement alone and never the bytes the request carried.
+/// is quoted back, and so is one refused against the `@length` of a member it publishes that
+/// way ([`LENGTHS_QUOTING_THE_REJECTED_VALUE`]) — each of them only where the value is one the
+/// sentence can carry ([`statable_in_a_message`], a fact of the VALUE and so the same question
+/// for either requirement). Every other clause names the member and the requirement alone and
+/// never the bytes the request carried.
 fn withholds_value(violation: &Violation) -> bool {
     match &violation.kind {
         ViolationKind::MissingRequiredMember => false,
         ViolationKind::Pattern(stated) => {
-            !quotes_the_rejected_value(stated)
-                || violation
-                    .value
-                    .as_deref()
-                    .is_none_or(|value| !statable_in_a_message(value))
+            !quotes_the_rejected_value(stated) || !quotable_value(violation)
+        }
+        ViolationKind::MinLength(..) | ViolationKind::MaxLength(..) => {
+            !LENGTHS_QUOTING_THE_REJECTED_VALUE.contains(&violation.path.as_str())
+                || !quotable_value(violation)
         }
         _ => true,
     }
+}
+
+/// Whether the value `violation` holds is one a clause can quote: a value the sentence can
+/// carry ([`statable_in_a_message`]), and never a violation holding no value at all.
+fn quotable_value(violation: &Violation) -> bool {
+    violation.value.as_deref().is_some_and(statable_in_a_message)
 }
 
 /// Whether a clause stating the character constraint `stated` quotes the value that broke it
@@ -605,6 +672,15 @@ pub fn pattern_refusal(member: &str, pattern: &str, value: &str) -> Option<Strin
 /// a handler). The two are independent — a refusal body carries no content range, and a partial
 /// success is no refusal — so the order they are applied in does not matter.
 fn stated_body(_req: &RtRequest, resp: RtResponse, _noted: Option<String>) -> RtResponse {
+    stated_response(resp)
+}
+
+/// `resp` as this service answers it, whichever layer rendered it: the whole response-level
+/// restatement above, stated once so the wrapper that serves the operations the routing table
+/// names ([`REFUSAL_BODY`]) and the one that serves the operation whose refusals quote the
+/// submitted value ([`super::quoted_values`]) answer the same body.
+#[must_use]
+pub(crate) fn stated_response(resp: RtResponse) -> RtResponse {
     super::partial_content::with_partial_status(with_refusal_body(resp))
 }
 

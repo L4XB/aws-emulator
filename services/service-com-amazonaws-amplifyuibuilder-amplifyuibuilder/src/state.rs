@@ -66,6 +66,10 @@
 //! reader of this store is keyed by, so a tagging miss is classified as the
 //! [`IdMiss`] every other reader of that triple classifies one into.
 //!
+//! What a tag KEY a CALLER names may be is the same on both tagging writes, so the one
+//! namespace a caller may not name a key in lives in [`reserved_tag_keys`], beside the
+//! sentences a request naming one is refused with.
+//!
 //! A tagging call reaches a codegen-job record like any other handler of one, so
 //! both of those helpers materialise what the clock has already made due before
 //! they resolve an ARN — see [`settle_tagged_records`]: the rule the section above
@@ -130,8 +134,10 @@ use std::time::{Duration, SystemTime};
 
 mod codegen_artifact;
 mod codegen_sources;
+mod reserved_tag_keys;
 
 pub use codegen_artifact::*;
+pub use reserved_tag_keys::*;
 
 use crate::ops::types::{
     CodegenDependency, CodegenFeatureFlags, CodegenJob, CodegenJobAsset,

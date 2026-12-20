@@ -429,6 +429,9 @@ impl ComAmazonawsS3tablesS3tablebucketsState {
             // And it carries no resource-based policy until a put attaches one.
             policy: None,
             tags: BTreeMap::new(),
+            // No manifest reaches the table's data until a commit puts data in
+            // it.
+            manifests: Vec::new(),
         };
 
         let Some(namespace_record) = self

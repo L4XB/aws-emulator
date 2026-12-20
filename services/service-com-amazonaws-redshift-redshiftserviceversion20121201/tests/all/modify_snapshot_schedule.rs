@@ -497,9 +497,11 @@ async fn a_schedule_this_account_does_not_hold_cannot_be_changed() {
             400,
             "SnapshotScheduleNotFound",
             // The wording this operation words the fault with: the fixed text
-            // "Schedule '" and "' not found", with the identifier the REQUEST
-            // spelled quoted inside it.
-            Some(&format!("Schedule '{named}' not found")),
+            // "No snapshot schedule found for schedule identifier " and the
+            // identifier the REQUEST spelled at the end of it.
+            Some(&format!(
+                "No snapshot schedule found for schedule identifier {named}"
+            )),
         );
         assert_eq!(
             stored_definitions(&emulator, named),

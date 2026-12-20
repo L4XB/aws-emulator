@@ -41,12 +41,18 @@ const SOME_REVISION_ID: &str = "00000000-0000-0000-0000-000000000000";
 const SOME_ENDPOINT_NAME: &str = "an-endpoint";
 
 /// The sentence every operation reports an absent web function with: the fixed text
-/// `The function ` … ` does not exist.` around the one variable part, the identifier
-/// the request addressed the function by. Written out here rather than taken from
-/// the service's helper, so the test pins the wording. Shared with the sibling suite
-/// of a listing that resolves a function too.
-pub(crate) fn absent_function_message(identifier: &str) -> String {
-    format!("The function {identifier} does not exist.")
+/// `The function ` … ` does not exist.` around the one variable part, the ARN of the
+/// function the request addressed — the ARN the bare name denotes in the Region the
+/// call acts in, or the ARN itself when the request named one. Written out here rather
+/// than taken from the service's helper, so the test pins the wording. Shared with the
+/// sibling suites of this crate that address a function too.
+pub(crate) fn absent_function_message(region: &str, identifier: &str) -> String {
+    let named = if identifier.starts_with("arn:") {
+        identifier.to_string()
+    } else {
+        expected_arn(region, identifier)
+    };
+    format!("The function {named} does not exist.")
 }
 
 /// The sentence the resource-policy readers report for a function that EXISTS and
@@ -229,8 +235,9 @@ async fn create_function(emulator: &Emulator, name: &str) -> String {
         .unwrap_or_else(|| panic!("case {name:?}: the create reports a functionArn"))
 }
 
-/// Assert `reply` is the modelled not-found for `identifier`, whatever carried it.
-fn assert_absent_function(case: &str, identifier: &str, reply: &Reply) {
+/// Assert `reply` is the modelled not-found for `identifier`, whatever carried it, as a
+/// call signed for `region` earns it.
+fn assert_absent_function(case: &str, region: &str, identifier: &str, reply: &Reply) {
     assert_eq!(
         reply.status, 404,
         "case {case}: expected HTTP 404, got {} with {:?}",
@@ -242,7 +249,7 @@ fn assert_absent_function(case: &str, identifier: &str, reply: &Reply) {
         "case {case}: expected ResourceNotFoundException, got {:?}",
         reply.body
     );
-    let expected = absent_function_message(identifier);
+    let expected = absent_function_message(region, identifier);
     assert_eq!(
         reply.string("message").as_deref(),
         Some(expected.as_str()),
@@ -256,9 +263,10 @@ async fn every_operation_reports_an_absent_web_function_with_one_sentence() {
     // RULE: when the web function a request addresses is not stored, this service
     // answers the modelled `ResourceNotFoundException` — HTTP 404, code
     // `ResourceNotFoundException` — and states the absent FUNCTION in one sentence,
-    // `The function <identifier> does not exist.`, whose only variable part is the
-    // identifier the request named the function by, verbatim. The rows span how the
-    // name misses, which form it arrived in, and which operation carried it.
+    // `The function <functionArn> does not exist.`, whose only variable part is the ARN
+    // of the function the request addressed, whichever form it named it in. The rows
+    // span how the name misses, which form it arrived in, and which operation carried
+    // it.
     let emulator = Emulator::new();
     let held_name = "absent-message-fn";
     let held = create_function(&emulator, held_name).await;
@@ -287,7 +295,7 @@ async fn every_operation_reports_an_absent_web_function_with_one_sentence() {
                     "{row}, addressed by {form} ({identifier}), carried by {}",
                     call.operation
                 );
-                assert_absent_function(&case, &identifier, &reply);
+                assert_absent_function(&case, REGION, &identifier, &reply);
             }
         }
     }
@@ -410,6 +418,7 @@ async fn after_a_delete_the_sub_resource_readers_report_the_function_as_absent()
             .await;
         assert_absent_function(
             &format!("after the function's delete, carried by {}", call.operation),
+            REGION,
             &arn,
             &reply,
         );
@@ -604,6 +613,7 @@ async fn the_documented_bound_itself_is_addressable() {
                 "a name of the bound that is not stored, carried by {}",
                 call.operation
             ),
+            REGION,
             &name,
             &reply,
         );
@@ -685,7 +695,7 @@ async fn the_bound_applies_to_the_name_form_only_and_never_to_the_arn_form() {
                 );
                 continue;
             }
-            assert_absent_function(&case, &arn, &reply);
+            assert_absent_function(&case, REGION, &arn, &reply);
         }
     }
 }
@@ -755,4 +765,96 @@ async fn the_endpoint_name_form_is_held_to_the_same_bound() {
             );
         }
     }
+}
+
+/// Regions a call can be signed for: the third field of a SigV4 credential scope, which
+/// is the Region the call acts in and therefore the Region the ARN of the function it
+/// addresses names. Three partitioned Regions, so a row's expectation cannot be the
+/// suite's default Region by accident.
+const SIGNING_REGIONS: [&str; 3] = ["us-east-1", "us-west-2", "eu-central-1"];
+
+#[tokio::test]
+async fn the_absent_function_sentence_names_the_function_by_its_arn() {
+    // RULE: the absent-function sentence identifies the function by its full ARN —
+    // `arn:aws:lambda:<region>:<account>:web-function/<functionName>`, the Region the
+    // call acts in and the account this emulator serves — whichever form the request
+    // addressed it in, so a request that named the function by its bare name is still
+    // answered with a fully qualified resource name. The rows differ along the Region
+    // the call is signed for, the shape of the name within the documented naming rule,
+    // the form the request addressed it in, and the operation that carried it.
+    let emulator = Emulator::new();
+
+    // Each row: what distinguishes the name's shape, and the name. Every one satisfies
+    // the documented `functionName` rule (letters, numbers, hyphens and underscores,
+    // never leading or trailing either), so only absence decides the answer.
+    let names: [(&str, &str); 3] = [
+        ("a one-segment name", "fn1"),
+        ("a hyphenated name", "absent-arn-message-fn"),
+        ("a name with underscores and digits", "absent_arn_7"),
+    ];
+
+    for region in SIGNING_REGIONS {
+        for (row, name) in names {
+            let arn = expected_arn(region, name);
+            for (form, identifier) in [("the name", name.to_string()), ("the ARN", arn.clone())] {
+                for call in calls_for(&identifier) {
+                    if call.address == Address::ArnOnly && form == "the name" {
+                        // The member's pattern admits no bare name, so this request
+                        // never reaches the handler at all.
+                        continue;
+                    }
+                    let reply = emulator
+                        .send(call.method, &call.path, region, call.body.clone())
+                        .await;
+                    let case = format!(
+                        "{row} ({name}) in {region}, addressed by {form}, carried by {}",
+                        call.operation
+                    );
+                    assert_eq!(
+                        reply.status, 404,
+                        "case {case}: expected HTTP 404, got {} with {:?}",
+                        reply.status, reply.body
+                    );
+                    let expected = format!("The function {arn} does not exist.");
+                    let actual = reply.string("message").unwrap_or_default();
+                    assert_eq!(
+                        actual, expected,
+                        "case {case}: expected the message {expected:?}, got {actual:?}"
+                    );
+                    // The bare name alone is never what the sentence names: the ARN it
+                    // carries states the Region and the account too.
+                    assert_ne!(
+                        actual,
+                        format!("The function {name} does not exist."),
+                        "case {case}: the sentence names the ARN, not the bare name, got \
+                         {actual:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    // The control: one name, two Regions — the same request addressed in another Region
+    // is answered with that Region's ARN, so the Region in the sentence is the call's and
+    // not a constant.
+    let name = names[0].1;
+    let mut sentences: Vec<String> = Vec::new();
+    for region in SIGNING_REGIONS {
+        let reply = emulator
+            .send(
+                "GET",
+                &format!("/web-functions/{}", percent_encoded(name)),
+                region,
+                None,
+            )
+            .await;
+        sentences.push(reply.string("message").unwrap_or_default());
+    }
+    let distinct: std::collections::BTreeSet<&String> = sentences.iter().collect();
+    assert_eq!(
+        distinct.len(),
+        SIGNING_REGIONS.len(),
+        "case one name read in every Region: expected one sentence per Region, got \
+         {sentences:?}"
+    );
 }

@@ -239,7 +239,10 @@ async fn the_decision_still_resolves_the_id_to_the_arn_a_statement_matches() {
     let action = "secretsmanager:GetSecretValue";
     let (router, engine) = router_with_identity();
     given_session(&engine);
-    let arn = given_secret(&router, "granted-secret").await;
+    // The name does not end in a hyphen and six characters: such a name's partial ARN
+    // cannot be told from a complete one, so it names no secret at all and no form of
+    // the id would address the same secret.
+    let arn = given_secret(&router, "granted-secrets").await;
     let partial = partial_arn(&arn);
     // (what the row varies, the `Resource` the grant is scoped to)
     let scopes: &[(&str, String)] = &[
@@ -248,7 +251,7 @@ async fn the_decision_still_resolves_the_id_to_the_arn_a_statement_matches() {
     ];
     // (what the row varies, the id the request supplies)
     let forms: &[(&str, &str)] = &[
-        ("its name", "granted-secret"),
+        ("its name", "granted-secrets"),
         ("its full ARN", arn.as_str()),
         ("its partial ARN", partial.as_str()),
     ];

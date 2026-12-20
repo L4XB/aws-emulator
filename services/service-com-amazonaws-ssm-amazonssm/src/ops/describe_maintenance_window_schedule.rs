@@ -186,13 +186,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         let filters = input.filters.as_deref().unwrap_or_default();
-        for filter in filters {
+        for (key, _) in crate::state::maintenance_windows::stated_filters(filters) {
             // A key outside the documented set bounds no range of executions, so the filter
             // cannot be served at all: the key is validated — and the request refused, naming
             // it — before anything is asked about the windows, worded through the crate's one
             // wording of this class ([`crate::state::invalid_filter_key_message`]). This
-            // operation models no filter error, so it is a 400 `ValidationException`.
-            let key = filter.key.as_deref().unwrap_or_default();
+            // operation models no filter error, so it is a 400 `ValidationException`. A filter
+            // that states NO key bounds nothing and is no such key
+            // ([`crate::state::maintenance_windows::stated_filter`]), the way a TARGET stating
+            // none narrows nothing below.
             if !is_schedule_filter_key(key) {
                 return Err(crate::scaffolded::Scaffolded::validation(
                     invalid_filter_key_message(key, SCHEDULE_FILTER_KEYS),

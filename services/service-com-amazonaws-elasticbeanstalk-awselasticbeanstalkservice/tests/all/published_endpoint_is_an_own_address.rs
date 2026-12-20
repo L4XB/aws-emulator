@@ -4,19 +4,18 @@
 //! service that publishes one publishes an address THIS EMULATOR ANSWERS ON.
 //!
 //! RULE under test: a value an operation publishes for a client to reach a
-//! resource later has to lead back to this emulator, so an environment's published
-//! endpoint is the `host:port` of a socket of this emulator's own — one address
-//! per thing published — and a client holding nothing but that value is answered
-//! there for the environment that published it.
+//! resource later has to lead back to this emulator, so the endpoint an
+//! environment publishes is answered HERE — one value per thing published — and a
+//! client holding nothing but that value is answered there for the environment
+//! that published it.
 //! `EnvironmentDescription$CNAME` ("the URL to the CNAME for this environment",
 //! target `DNSCname` @length 1..255) is where the traffic for the NAME an
 //! environment carries is answered, and `EndpointURL` ("for load-balanced,
 //! autoscaling environments, the URL to the LoadBalancer. For single-instance
-//! environments, the IP address of the instance") where the traffic for the
-//! environment ITSELF is (`smithy_query(query="operation",
-//! operation="DescribeEnvironments")`). A value naming a host in Amazon Web
-//! Services' own namespace resolves nowhere near this process, so nothing a client
-//! does with it reaches the application.
+//! environments, the IP address of the instance") the host of what answers the
+//! traffic for the environment ITSELF (`smithy_query(query="operation",
+//! operation="DescribeEnvironments")`). A value nothing of this emulator answers
+//! for reaches nothing a client does with it.
 //!
 //! The rows span what the rule generalises over: WHICH operation published the
 //! value (the launch's own answer, the owning read, an update and a termination —
@@ -30,9 +29,8 @@
 //! after a swap (`dialled_published_address.rs`, and
 //! `published_addresses_name_own_hosts.rs` for the addresses the swap moves) and
 //! the NAME a prefix RESERVES (`fully_qualified_cname_form.rs`). What it holds is
-//! the one property every published endpoint shares: it is an address this
-//! emulator answers on, it is answered, and every operation that publishes one
-//! publishes that same address.
+//! the one property every published endpoint shares: this emulator answers for it,
+//! and every operation that publishes one publishes that same value.
 //!
 //! The HTTP harness is the one `lifecycle.rs` owns in this same test binary, and
 //! the dial is `dialled_published_address.rs`'s.
@@ -162,12 +160,12 @@ async fn published_pair(emulator: &Emulator, case: &str, region: &str, environme
         .collect()
 }
 
-/// Hold one published value to the rule: an address this emulator answers on,
-/// which a client holding nothing else is answered at for the environment that
-/// published it.
-async fn assert_is_an_own_address(case: &str, member: &str, value: &str) {
+/// Hold one published value to the rule: the form that member takes, which a
+/// client holding nothing else is answered at for the environment that published
+/// it ([`Emulator::dialled_published`]).
+async fn assert_is_an_own_address(emulator: &Emulator, case: &str, member: &str, value: &str) {
     assert_published_address(case, member, value);
-    let (status, body) = crate::dialled_published_address::dialled_answer(case, value, "/").await;
+    let (status, body) = emulator.dialled_published(case, member, value, "/").await;
     assert_eq!(
         status, NO_APPLICATION_STATUS,
         "case {case:?}: dialling the published {member} {value:?} must be answered for the \
@@ -176,8 +174,8 @@ async fn assert_is_an_own_address(case: &str, member: &str, value: &str) {
 }
 
 /// RULE: every endpoint an environment publishes — whichever member carries it and
-/// whichever operation reported it — is an address this emulator answers on, and a
-/// client holding nothing but that value is answered there for that environment.
+/// whichever operation reported it — is answered by this emulator, and a client
+/// holding nothing but that value is answered there for that environment.
 #[tokio::test]
 async fn every_published_endpoint_is_an_address_this_emulator_answers_on() {
     let emulator = Emulator::new();
@@ -190,9 +188,8 @@ async fn every_published_endpoint_is_an_address_this_emulator_answers_on() {
     )
     .await;
 
-    // Every address this suite reads, so no two things published by one engine are
-    // published at one address: the port is what says which of them a request is
-    // for.
+    // Every value this suite reads, so no two things published by one engine are
+    // published under one value: it is what says which of them a request is for.
     let mut addresses: Vec<(String, String)> = Vec::new();
 
     for row in rows() {
@@ -206,7 +203,7 @@ async fn every_published_endpoint_is_an_address_this_emulator_answers_on() {
         let pair = published_pair(&emulator, case, row.region, row.environment_name).await;
         for (member, value) in MEMBERS.iter().zip(&pair) {
             let case = format!("{case}, the {member} a read reports");
-            assert_is_an_own_address(&case, member, value).await;
+            assert_is_an_own_address(&emulator, &case, member, value).await;
             addresses.push((case, value.clone()));
         }
         assert_ne!(
@@ -258,7 +255,15 @@ async fn every_published_endpoint_is_an_address_this_emulator_answers_on() {
 /// [`wait_for_status`] for an environment of `region`: the shared poll signs for
 /// this suite's own Region, so another Region's record is polled for here on the
 /// same CONDITION.
-async fn wait_for_status_in(emulator: &Emulator, case: &str, region: &str, environment_name: &str) {
+///
+/// `pub(crate)` for the sibling suite in this same binary that launches in another
+/// Region too (`published_endpoint_is_a_dns_host.rs`), so one poll serves both.
+pub(crate) async fn wait_for_status_in(
+    emulator: &Emulator,
+    case: &str,
+    region: &str,
+    environment_name: &str,
+) {
     if region == TEST_REGION {
         wait_for_status(emulator, case, environment_name, eb::state::STATUS_READY).await;
         return;

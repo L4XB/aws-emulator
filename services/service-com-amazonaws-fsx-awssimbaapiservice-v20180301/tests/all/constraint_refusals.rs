@@ -11,6 +11,10 @@
 //! that names a resource the store does not hold is `ResourceNotFound`, whose `Message`
 //! is built from the identifier the caller sent.
 //!
+//! A constraint broken by an ELEMENT of a modelled list is part of the same rule, stated
+//! where AWS states it: once at the COLLECTION member, with the whole constraint set the
+//! element shape declares nested inside `Member must satisfy constraint: [ … ]`.
+//!
 //! `BadRequest` is one of the two errors the model binds to every FSx operation
 //! (`smithy_query(query="digest")`: `common_errors: ["BadRequest",
 //! "InternalServerError"]`), and the FSx model declares no `ValidationException` shape at
@@ -497,6 +501,244 @@ async fn a_member_outside_its_pattern_is_refused_before_the_value_is_interpreted
     }
 }
 
+/// The constraint set an ELEMENT of each list below has to satisfy, as the clause about
+/// that list states it: the requirements the element shape declares, the `@length` ceiling
+/// first, then its floor, then the `@pattern`.
+///
+/// SOURCE for every row, the element shape the list's member targets:
+/// `smithy_query(query="shape", shape="SnapmirrorRelationshipId,StorageVirtualMachinePeerId,ClusterPeerId,SnapshotPolicyId,FileSystemId,VolumeId,BackupId,TagKey", model_path="services/service-com-amazonaws-fsx-awssimbaapiservice-v20180301/smithy-model/com-amazonaws-fsx-awssimbaapiservice-v20180301.json")`.
+/// Written out rather than read back off the schema, so a model change has to be restated
+/// here instead of being asserted against itself.
+mod element_sets {
+    /// `SnapmirrorRelationshipId`: a `@pattern` and nothing else.
+    pub const SNAPMIRROR_RELATIONSHIP_ID: &str =
+        "Member must satisfy regular expression pattern: ^(snapmirror-[0-9a-f]{17})$";
+    /// `StorageVirtualMachinePeerId`: a `@pattern` and nothing else.
+    pub const STORAGE_VIRTUAL_MACHINE_PEER_ID: &str =
+        "Member must satisfy regular expression pattern: ^(svmpeer-[0-9a-f]{17})$";
+    /// `ClusterPeerId`: a `@pattern` and nothing else.
+    pub const CLUSTER_PEER_ID: &str =
+        "Member must satisfy regular expression pattern: ^(clusterpeer-[0-9a-f]{17})$";
+    /// `SnapshotPolicyId`: `@length` 29..29 and a `@pattern`.
+    pub const SNAPSHOT_POLICY_ID: &str = "Member must have length less than or equal to 29, \
+                                          Member must have length greater than or equal to 29, \
+                                          Member must satisfy regular expression pattern: \
+                                          ^snapshotpol-[0-9a-f]{17}$";
+    /// `FileSystemId`: `@length` 11..21 and a `@pattern`.
+    pub const FILE_SYSTEM_ID: &str = "Member must have length less than or equal to 21, \
+                                      Member must have length greater than or equal to 11, \
+                                      Member must satisfy regular expression pattern: \
+                                      ^(fs-[0-9a-f]{8,})$";
+    /// `VolumeId`: `@length` 23..23 and a `@pattern`.
+    pub const VOLUME_ID: &str = "Member must have length less than or equal to 23, Member must \
+                                 have length greater than or equal to 23, Member must satisfy \
+                                 regular expression pattern: ^(fsvol-[0-9a-f]{17,})$";
+    /// `BackupId`: `@length` 12..128 and a `@pattern`.
+    pub const BACKUP_ID: &str = "Member must have length less than or equal to 128, Member must \
+                                 have length greater than or equal to 12, Member must satisfy \
+                                 regular expression pattern: ^(backup-[0-9a-f]{8,})$";
+    /// `SnapmirrorPolicyId`: a `@pattern` and nothing else.
+    pub const SNAPMIRROR_POLICY_ID: &str =
+        "Member must satisfy regular expression pattern: ^(snapmirrorpol-[0-9a-f]{17})$";
+    /// `TagKey`: `@length` 1..128 and a `@pattern` (written on one line because the
+    /// expression carries backslashes the model declares).
+    pub const TAG_KEY: &str = r"Member must have length less than or equal to 128, Member must have length greater than or equal to 1, Member must satisfy regular expression pattern: ^([\p{L}\p{Z}\p{N}_.:/=+\-@]*)$";
+}
+
+/// The envelope a request breaking one list's element constraints is refused with: ONE
+/// validation error, stated at the collection member, with `set` nested inside it.
+fn one_element_error(member: &str, set: &str) -> String {
+    format!(
+        "1 validation error detected: {}",
+        element_clause(member, set)
+    )
+}
+
+/// One clause about the collection `member`, whose elements have to satisfy `set`.
+fn element_clause(member: &str, set: &str) -> String {
+    format!(
+        "Value at '{}' failed to satisfy constraint: Member must satisfy constraint: [{set}]",
+        lower_camel(member)
+    )
+}
+
+/// RULE: a constraint broken by an ELEMENT of a modelled list is refused as `BadRequest`
+/// before the handler runs, stated ONCE at the COLLECTION member with the whole constraint
+/// set the element shape declares nested inside `Member must satisfy constraint: [ … ]` —
+/// never at the element's position, and never naming only the one constraint that failed.
+///
+/// The table spans the id lists of this service's read operations and the forms a malformed
+/// element takes, so the rows differ along the element shape's constraint set (a `@pattern`
+/// alone, a `@pattern` with a fixed `@length`, a `@pattern` with a bounded one), along
+/// which of those constraints the element breaks (the pattern alone, or the length and the
+/// pattern together), and along whether the operation behind the refusal is implemented or
+/// still a 501 stub — the refusal is the request layer's either way.
+#[tokio::test]
+async fn a_malformed_list_element_is_refused_at_the_collection_member() {
+    let router = emulator().await;
+    // (operation, the list member, a malformed element, the element shape's declared set)
+    let rows: [(&str, &str, &str, &str); 10] = [
+        (
+            // The recorded instance of this issue's first cause.
+            "DescribeSnapmirrorRelationships",
+            "SnapmirrorRelationshipIds",
+            "snapmirror-not-an-id",
+            element_sets::SNAPMIRROR_RELATIONSHIP_ID,
+        ),
+        (
+            // … and of its second.
+            "DescribeStorageVirtualMachinePeers",
+            "StorageVirtualMachinePeerIds",
+            "svmpeer-not-an-id",
+            element_sets::STORAGE_VIRTUAL_MACHINE_PEER_ID,
+        ),
+        (
+            "DescribeClusterPeers",
+            "ClusterPeerIds",
+            "clusterpeer-0123456789abcdefg",
+            element_sets::CLUSTER_PEER_ID,
+        ),
+        (
+            "DescribeSnapshotPolicies",
+            "SnapshotPolicyIds",
+            // Inside the element shape's fixed @length of 29 and outside its @pattern.
+            "snapshotpol-0123456789abcdefg",
+            element_sets::SNAPSHOT_POLICY_ID,
+        ),
+        (
+            "DescribeSnapshotPolicies",
+            "SnapshotPolicyIds",
+            // Outside BOTH, and still the one clause naming the whole set.
+            "snapshotpol-1",
+            element_sets::SNAPSHOT_POLICY_ID,
+        ),
+        (
+            "DescribeFileSystems",
+            "FileSystemIds",
+            "fs-not-a-file-sys",
+            element_sets::FILE_SYSTEM_ID,
+        ),
+        (
+            "DescribeVolumes",
+            "VolumeIds",
+            "fsvol-0123456789abcdefg",
+            element_sets::VOLUME_ID,
+        ),
+        (
+            "DescribeBackups",
+            "BackupIds",
+            "backup-not-a-backup",
+            element_sets::BACKUP_ID,
+        ),
+        (
+            "DescribeSnapmirrorPolicies",
+            "SnapmirrorPolicyIds",
+            "snapmirrorpol-0123456789abcdefg",
+            element_sets::SNAPMIRROR_POLICY_ID,
+        ),
+        (
+            // Not an id list at all, and an element that breaks only the element shape's
+            // `@length` floor: the same rule holds for every list of constrained scalars
+            // and for every constraint class its elements can break.
+            "UntagResource",
+            "TagKeys",
+            "",
+            element_sets::TAG_KEY,
+        ),
+    ];
+
+    for (operation, member, malformed, set) in rows {
+        let case = format!("{operation} with a malformed {member} element");
+        let mut body = json!({ member: [malformed] });
+        // `UntagResource` also binds a `@required` `ResourceARN`; a request missing it
+        // would state that clause too, and this case is about the list.
+        if operation == "UntagResource" {
+            body["ResourceARN"] = json!(WELL_FORMED_ARN);
+        }
+        assert_refused(
+            &router,
+            &case,
+            operation,
+            &body,
+            &one_element_error(member, set),
+        )
+        .await;
+    }
+}
+
+/// RULE's counting half: one offending COLLECTION is ONE validation error however many of
+/// its elements are at fault, and two offending collections in one request are two —
+/// counted in the one envelope, as a single refusal of a single request.
+#[tokio::test]
+async fn offending_elements_are_counted_by_the_collection_they_belong_to() {
+    let router = emulator().await;
+
+    // Three malformed ids in one list: one clause, one counted error.
+    assert_refused(
+        &router,
+        "three malformed ids in one list",
+        "DescribeSnapmirrorRelationships",
+        &json!({
+            "SnapmirrorRelationshipIds": [
+                "snapmirror-not-an-id",
+                "snapmirror-0123456789abcdefg",
+                "relationship-1",
+            ],
+        }),
+        &one_element_error(
+            "SnapmirrorRelationshipIds",
+            element_sets::SNAPMIRROR_RELATIONSHIP_ID,
+        ),
+    )
+    .await;
+
+    // Two lists at fault in one request: two clauses, counted and joined.
+    let (status, answered) = call(
+        &router,
+        "CreateFileSystem",
+        &json!({
+            "FileSystemType": "WINDOWS",
+            // Inside each element shape's @length and outside its @pattern.
+            "SubnetIds": ["subnet-xxxxxxxxx"],
+            "SecurityGroupIds": ["sg-xxxxxxxxx"],
+        }),
+    )
+    .await;
+    assert_eq!(
+        status, 400,
+        "expected HTTP 400, got {status} with body {answered}"
+    );
+    assert_eq!(
+        error_code(&answered),
+        "BadRequest",
+        "expected BadRequest, got body {answered}"
+    );
+    let stated = message(&answered);
+    let Some(clauses) = stated.strip_prefix("2 validation errors detected: ") else {
+        panic!("expected a counted envelope for two offending collections, got {stated:?}");
+    };
+    let mut stated_clauses: Vec<&str> = clauses.split("; ").collect();
+    stated_clauses.sort_unstable();
+    // SOURCE, as for `element_sets`: `SubnetId` declares @length 15..24 and its @pattern,
+    // `SecurityGroupId` @length 11..20 and its own.
+    let subnets = element_clause(
+        "SubnetIds",
+        "Member must have length less than or equal to 24, Member must have length greater than \
+         or equal to 15, Member must satisfy regular expression pattern: ^(subnet-[0-9a-f]{8,})$",
+    );
+    let security_groups = element_clause(
+        "SecurityGroupIds",
+        "Member must have length less than or equal to 20, Member must have length greater than \
+         or equal to 11, Member must satisfy regular expression pattern: ^(sg-[0-9a-f]{8,})$",
+    );
+    let mut expected = vec![subnets.as_str(), security_groups.as_str()];
+    expected.sort_unstable();
+    assert_eq!(
+        stated_clauses, expected,
+        "expected one clause per offending collection, got {stated:?}"
+    );
+}
+
 /// RULE: a request violating constraints from BOTH walks — one the framework's validator
 /// enforces and one only the look-around engine can — states both clauses in the one
 /// counted envelope, as a single refusal of a single request.
@@ -605,37 +847,48 @@ async fn a_not_found_refusal_names_the_resource_the_request_asked_about() {
 ///
 /// The list is every operation the model binds, which is what makes this a check on the
 /// surface rather than on a sample: SOURCE
-/// `smithy_query(query="digest", model_path="services/service-com-amazonaws-fsx-awssimbaapiservice-v20180301/smithy-model/com-amazonaws-fsx-awssimbaapiservice-v20180301.json")`,
-/// whose `operation_count` is 48 and whose `common_errors` are `BadRequest` and
-/// `InternalServerError`. An empty body is enough to reach the refusal layer: an
-/// operation with a `@required` member is refused, and one without is served.
+/// `smithy_query(query="list_operations", model_path="services/service-com-amazonaws-fsx-awssimbaapiservice-v20180301/smithy-model/com-amazonaws-fsx-awssimbaapiservice-v20180301.json")`,
+/// whose `count` is 68, and `smithy_query(query="digest")`, whose `common_errors` are
+/// `BadRequest` and `InternalServerError`. An empty body is enough to reach the refusal
+/// layer: an operation with a `@required` member is refused, and one without is served.
 #[tokio::test]
 async fn no_operation_answers_a_foreign_validation_exception() {
     let router = emulator().await;
-    let operations: [&str; 48] = [
+    let operations: [&str; 68] = [
         "AssociateFileSystemAliases",
         "CancelDataRepositoryTask",
         "CopyBackup",
         "CopySnapshotAndUpdateVolume",
         "CreateAndAttachS3AccessPoint",
         "CreateBackup",
+        "CreateClusterPeer",
         "CreateDataRepositoryAssociation",
         "CreateDataRepositoryTask",
         "CreateFileCache",
         "CreateFileSystem",
         "CreateFileSystemFromBackup",
+        "CreateSnapmirrorPolicy",
+        "CreateSnapmirrorRelationship",
         "CreateSnapshot",
+        "CreateSnapshotPolicy",
         "CreateStorageVirtualMachine",
+        "CreateStorageVirtualMachinePeer",
         "CreateVolume",
         "CreateVolumeFromBackup",
         "DeleteBackup",
+        "DeleteClusterPeer",
         "DeleteDataRepositoryAssociation",
         "DeleteFileCache",
         "DeleteFileSystem",
+        "DeleteSnapmirrorPolicy",
+        "DeleteSnapmirrorRelationship",
         "DeleteSnapshot",
+        "DeleteSnapshotPolicy",
         "DeleteStorageVirtualMachine",
+        "DeleteStorageVirtualMachinePeer",
         "DeleteVolume",
         "DescribeBackups",
+        "DescribeClusterPeers",
         "DescribeDataRepositoryAssociations",
         "DescribeDataRepositoryTasks",
         "DescribeFileCaches",
@@ -643,7 +896,11 @@ async fn no_operation_answers_a_foreign_validation_exception() {
         "DescribeFileSystems",
         "DescribeS3AccessPointAttachments",
         "DescribeSharedVpcConfiguration",
+        "DescribeSnapmirrorPolicies",
+        "DescribeSnapmirrorRelationships",
+        "DescribeSnapshotPolicies",
         "DescribeSnapshots",
+        "DescribeStorageVirtualMachinePeers",
         "DescribeStorageVirtualMachines",
         "DescribeVolumes",
         "DetachAndDeleteS3AccessPoint",
@@ -654,12 +911,17 @@ async fn no_operation_answers_a_foreign_validation_exception() {
         "StartMisconfiguredStateRecovery",
         "TagResource",
         "UntagResource",
+        "UpdateClusterPeer",
         "UpdateDataRepositoryAssociation",
         "UpdateFileCache",
         "UpdateFileSystem",
         "UpdateSharedVpcConfiguration",
+        "UpdateSnapmirrorPolicy",
+        "UpdateSnapmirrorRelationship",
         "UpdateSnapshot",
+        "UpdateSnapshotPolicy",
         "UpdateStorageVirtualMachine",
+        "UpdateStorageVirtualMachinePeer",
         "UpdateVolume",
     ];
 

@@ -5,7 +5,11 @@
 //! Writes the request's tags onto the resource a `resourceArn` names. Additive: a key
 //! the resource already carries takes the new value and every other key it carries is
 //! kept, in the one record the resource's own reader answers from
-//! ([`crate::state::with_resource_tags_mut`]). An ARN this store holds no resource for
+//! ([`crate::state::with_resource_tags_mut`]). A request naming a tag key in the namespace
+//! reserved for the records services write themselves is refused with the modelled
+//! `InvalidParameterException` (400) before any pair is written — the rule
+//! [`crate::state::reserved_tag_key_refusal`] holds for every tagging call that carries a
+//! tag key. An ARN this store holds no resource for
 //! is refused in the SAME class the resource's own reader refuses it in, told apart by
 //! WHERE the id resolves: an id another app environment owns is the wrong scope (the
 //! modelled `InvalidParameterException`, 400), and an id that names no resource of the
@@ -164,10 +168,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // A key in the namespace reserved for the records services write themselves is one
+        // no caller may name ([`crate::state::reserved_tag_key_refusal`]), so the request is
+        // refused before the store is even reached and nothing of it — neither the
+        // reserved pair nor the pairs beside it — is written. The rule is the one
+        // `TagKey`'s pattern states and the framework's walk cannot apply; the `Tags` key
+        // LENGTH and the value constraints are the walk's, which applies them before this
+        // handler runs. What the reservation is about is WHO names the key, so the test is
+        // handed the path this request arrived on (`crate::state::tag_key_origin`).
+        if let Some(refusal) = crate::state::reserved_tag_key_refusal(
+            crate::state::RESERVED_TAG_KEY_SET_MESSAGE,
+            crate::state::tag_key_origin(ctx),
+            &mut input.tags.keys().map(String::as_str),
+        ) {
+            return Err(TagResourceErrorModeled::InvalidParameterException(refusal).into());
+        }
+
         // Additive, and `@idempotent`: the request's pairs are merged into the tag set
         // the resource carries, so a key it already holds takes the new value and every
-        // other key stays. The modelled `Tags` key and value constraints are refused by
-        // the framework's own walk before this handler runs. The clock is read AFTER the
+        // other key stays. The clock is read AFTER the
         // store lock is taken, as every settling handler of this service reads it: the
         // transition this call materialises first is the one that was already due at the
         // instant it owned the store.

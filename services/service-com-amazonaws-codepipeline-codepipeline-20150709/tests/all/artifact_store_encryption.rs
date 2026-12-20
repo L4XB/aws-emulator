@@ -3,15 +3,15 @@
 //! What the customer managed key a pipeline's artifact store declares does to the
 //! objects an execution writes — end to end over the wire the service speaks.
 //!
-//! The rule under test: `ArtifactStore$encryptionKey` is "the encryption key used to
-//! encrypt the data in the artifact store", so every object an execution writes is
-//! written encrypted under that key — the artifacts its actions produce into the store,
-//! and the object its S3 deploy action delivers (under the key that action's own
-//! `KMSEncryptionKeyARN` names, when it names one). Encrypting an object under a
-//! customer managed key is a USE of that key, so KMS decides it: while the key can be
-//! used the execution runs and the objects report that key, and while it cannot — it is
-//! disabled, or the service holds no such key — the artifact cannot be produced and the
-//! action fails with that reason.
+//! The rule under test: every object an execution writes is server-side encrypted with
+//! AWS KMS, under the key that applies to it — `ArtifactStore$encryptionKey` is "the
+//! encryption key used to encrypt the data in the artifact store", an S3 deploy action's
+//! own `KMSEncryptionKeyARN` is the key its delivered object carries where it names one,
+//! and a write no declaration names a key for is encrypted under this account's AWS
+//! managed key for Amazon S3. Encrypting an object under a customer managed key is a USE
+//! of that key, so KMS decides it: while the key can be used the execution runs and the
+//! objects report that key, and while it cannot — it is disabled, or the service holds no
+//! such key — the artifact cannot be produced and the action fails with that reason.
 //!
 //! The harness comes from `tests/all/execution_engine.rs`, so these pipelines run their
 //! real actions through the emulated S3 service, take their data keys from the emulated
@@ -45,6 +45,21 @@ const SSE_KEY_HEADER: &str = "x-amz-server-side-encryption-aws-kms-key-id";
 /// (`smithy_query query="shape" shape="ServerSideEncryption"` of the S3 model ->
 /// `AES256`, `aws:kms`, `aws:kms:dsse`, `AES256-HMAC-SHA256`).
 const SSE_KMS: &str = "aws:kms";
+
+/// The predefined Amazon Web Services alias of this account's AWS managed key for Amazon
+/// S3 — the key a write that names none of its own is encrypted under.
+const AWS_MANAGED_KEY_ALIAS: &str = "alias/aws/s3";
+
+/// The ARN of the key `reference` names, as KMS reports it.
+async fn described_key_arn(emulator: &Emulator, reference: &str) -> String {
+    let described = emulator
+        .kms("DescribeKey", &json!({"KeyId": reference}))
+        .await;
+    described["KeyMetadata"]["Arn"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the key {reference} reports its ARN, got {described}"))
+        .to_string()
+}
 
 /// Create a customer managed key and answer its ARN.
 async fn customer_managed_key(emulator: &Emulator) -> String {
@@ -110,10 +125,11 @@ async fn object_encryption(
     (header(SSE_HEADER), header(SSE_KEY_HEADER))
 }
 
-/// RULE: every object an execution writes is encrypted under the key that applies to it
-/// — the artifact store's for the artifacts, and the deploy action's own
-/// `KMSEncryptionKeyARN` for the object it delivers when it names one — and a store that
-/// declares no key writes objects with no KMS encryption at all.
+/// RULE: every object an execution writes is encrypted with KMS under the key that
+/// applies to it — the artifact store's for the artifacts, and the deploy action's own
+/// `KMSEncryptionKeyARN` for the object it delivers when it names one — and a write no
+/// declaration names a key for is encrypted under this account's AWS managed key for
+/// Amazon S3.
 #[tokio::test]
 async fn every_object_an_execution_writes_carries_the_key_that_applies_to_it() {
     // (case, the artifact store declares a key, the deploy action names its own key,
@@ -168,69 +184,58 @@ async fn every_object_an_execution_writes_carries_the_key_that_applies_to_it() {
              got {answer}"
         );
 
-        // The artifact the source action produced, in the pipeline's own store.
+        // The artifact the source action produced, in the pipeline's own store: under the
+        // key the store declares, and otherwise under the account's AWS managed key for
+        // Amazon S3.
+        let managed = described_key_arn(&emulator, AWS_MANAGED_KEY_ALIAS).await;
         let (bucket, key) = produced_artifact(&emulator, pipeline, &execution).await;
-        let expected_store = store_key.then(|| store.clone());
+        let expected_store = if store_key {
+            store.clone()
+        } else {
+            managed.clone()
+        };
         assert_encryption(
             &emulator,
             &bucket,
             &key,
-            expected_store.as_deref(),
+            &expected_store,
             &format!("{case}: the artifact in the store"),
         )
         .await;
 
         // The object(s) the deploy action delivered, under the key that action resolved:
-        // its own when it names one, else the store's.
+        // its own when it names one, else the store's, else the managed key.
         let delivered = if extract { "out/out.txt" } else { "out" };
         let expected_delivered = match (action_key, store_key) {
-            (true, _) => Some(delivered_key.clone()),
-            (false, true) => Some(store.clone()),
-            (false, false) => None,
+            (true, _) => delivered_key.clone(),
+            (false, true) => store.clone(),
+            (false, false) => managed.clone(),
         };
         assert_encryption(
             &emulator,
             DEPLOY_BUCKET,
             delivered,
-            expected_delivered.as_deref(),
+            &expected_delivered,
             &format!("{case}: the delivered object"),
         )
         .await;
     }
 }
 
-/// Assert that the object at `bucket`/`key` is encrypted under `expected`, or under no
-/// KMS key at all when `expected` is `None`.
-///
-/// A store that declares no key leaves the write to whatever the BUCKET's own default
-/// configuration is, which is S3's own fact about that bucket — so what is asserted
-/// there is that no KMS key was named, not which other algorithm the bucket applied.
-async fn assert_encryption(
-    emulator: &Emulator,
-    bucket: &str,
-    key: &str,
-    expected: Option<&str>,
-    case: &str,
-) {
+/// Assert that the object at `bucket`/`key` is encrypted with KMS under `expected`.
+async fn assert_encryption(emulator: &Emulator, bucket: &str, key: &str, expected: &str, case: &str) {
     let (algorithm, key_id) = object_encryption(emulator, bucket, key, case).await;
     assert_eq!(
         key_id.as_deref(),
-        expected,
+        Some(expected),
         "case {case:?}: unexpected {SSE_KEY_HEADER}, got {key_id:?}"
     );
-    match expected {
-        Some(_) => assert_eq!(
-            algorithm.as_deref(),
-            Some(SSE_KMS),
-            "case {case:?}: an object encrypted under a KMS key reports {SSE_KMS}, \
-             got {algorithm:?}"
-        ),
-        None => assert_ne!(
-            algorithm.as_deref(),
-            Some(SSE_KMS),
-            "case {case:?}: no key applies, so the object reports no KMS encryption"
-        ),
-    }
+    assert_eq!(
+        algorithm.as_deref(),
+        Some(SSE_KMS),
+        "case {case:?}: an object CodePipeline writes is encrypted with KMS, so it reports \
+         {SSE_KMS}, got {algorithm:?}"
+    );
 }
 
 /// RULE: whether an artifact can be encrypted under the store's key is KMS's answer at

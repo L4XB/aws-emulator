@@ -46,12 +46,16 @@ const TARGET_TYPE_INSTANCE: &str = "instance";
 /// Load Balancer, or Network Load Balancer target group".
 const TYPE_ELBV2: &str = "elbv2";
 
-/// The state an attachment owing no registration is reported in once the service that owns it
-/// holds it: every instance of the group is registered with it (there are none) and no Elastic
-/// Load Balancing health check is outstanding for it to wait on
-/// (`smithy_query(query="doc",shape="TrafficSourceState",member="State")`). What matters to
+/// The two states an attachment owing no registration is reported in once the service that
+/// owns it holds it: every instance of the group is registered with it (there are none), so it
+/// stands in `Added` — `InService` is "at least one Auto Scaling instance passed an `ELB`
+/// health check", which such a group has none for, except the attachment the group's own
+/// create made ("note that the target group enters this state immediately if you attach it in
+/// the `CreateAutoScalingGroup` API call",
+/// `smithy_query(query="doc",shape="TrafficSourceState",member="State")`). What matters to
 /// this suite is that a HELD attachment is reported in a live state, never in the
 /// `Removing`/`Removed` pair a removal resolves through.
+const STATE_ADDED: &str = "Added";
 const STATE_IN_SERVICE: &str = "InService";
 
 /// The port every target group of this suite listens on.
@@ -136,7 +140,7 @@ impl Views {
     /// The one answer every view owes when the group holds nothing: an empty list from each,
     /// with no entry left in any state.
     fn holding_nothing() -> Self {
-        Self::holding(&[], STATE_IN_SERVICE)
+        Self::holding(&[], STATE_ADDED)
     }
 }
 
@@ -474,11 +478,16 @@ async fn one_detach_clears_a_redundantly_attached_target_group_from_every_view()
             attach(&router, &label, *call, &group, &arns).await;
         }
 
+        let live_state = if case.stated_at_create {
+            STATE_IN_SERVICE
+        } else {
+            STATE_ADDED
+        };
         views_report(
             &router,
             &label,
             &group,
-            &Views::holding(&arns, STATE_IN_SERVICE),
+            &Views::holding(&arns, live_state),
             "after the attaches",
         )
         .await;

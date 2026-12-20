@@ -6,14 +6,16 @@
 //! names, derived from the stored UI ([`crate::state::PersistentAppUIRecord::presigned_url`])
 //! and presigned against this emulator for a bounded validity.
 //!
-//! An id of the class this surface's ids are drawn from that no user interface of the account
-//! is held under is refused with HTTP 400 `InvalidRequestException`, the one client error this
+//! A `PersistentAppUIType` the request does not state is refused with HTTP 400
+//! `ValidationException` naming that member BEFORE the id is resolved — a member the request
+//! itself got wrong names no interface whatever the account holds — and so is one the UI it
+//! resolved does not publish. An id of the class this surface's ids are drawn from that no
+//! user interface of the account is held under is refused with HTTP 400
+//! `InvalidRequestException`, the one client error this
 //! operation models, stating that no such user interface exists
 //! ([`crate::state::unknown_persistent_app_ui_message`]) — the same refusal the other reader
 //! of this resource answers, since both are served by the same backend. A value OUTSIDE that
-//! class never reaches the lookup at all ([`crate::service::identifier_class`]). A
-//! `PersistentAppUIType` the request does not state, or one the UI it resolved does not
-//! publish, is refused with HTTP 400 `ValidationException` naming that member; an
+//! class never reaches the lookup at all ([`crate::service::identifier_class`]). An
 //! `ExecutionRoleArn` that is not the ARN of an IAM role is refused the same way, naming its
 //! own member. While the UI is still starting there is nothing to open yet, which is exactly
 //! what `PresignedURLReady` reports: the call answers `PresignedURLReady: false` and no URL
@@ -159,6 +161,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // The URL opens ONE of the user interfaces a persistent application UI publishes, so
+        // the request has to NAME which: a request that names none names no interface to
+        // open whatever the account holds, so it is refused for the member it got wrong
+        // before the resource it names is resolved — which is what the member's own sentence
+        // reports ([`crate::state::PRESIGNED_URL_NO_SUCH_UI_MESSAGE`]).
+        let Some(requested_ui_type) = input.persistent_app_ui_type.as_deref() else {
+            return Err(refuse(
+                crate::state::PRESIGNED_URL_NO_SUCH_UI_MESSAGE.to_string(),
+            ));
+        };
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(GetPersistentAppUIPresignedURLErrorModeled::InternalServerError(
                 InternalServerError {},
@@ -168,11 +181,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let mut store = state.lock();
 
-        // The UI the URL opens is RESOLVED before the request's other members are judged: an
-        // id of the class this surface's ids are drawn from that the account holds no user
-        // interface under names nothing to open, whatever else the request asks for, and that
-        // is the one client error this operation models — the same refusal the other reader
-        // of this resource answers, from the backend that serves them both
+        // The UI the URL opens is RESOLVED once the request's own members have been judged:
+        // an id of the class this surface's ids are drawn from that the account holds no user
+        // interface under names nothing to open, and that is the one client error this
+        // operation models — the same refusal the other reader of this resource answers, from
+        // the backend that serves them both
         // ([`crate::state::unknown_persistent_app_ui_message`]). A value OUTSIDE that class is
         // refused ahead of this lookup, as the id it is not
         // ([`crate::service::identifier_class`]).
@@ -190,18 +203,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
 
-        // The URL opens ONE of the user interfaces that UI publishes, so the request has to
-        // NAME which: a request that names none, and one naming a type the UI it resolved
-        // does not publish, both name no interface to open — which is what the member's own
-        // sentence reports ([`crate::state::PRESIGNED_URL_NO_SUCH_UI_MESSAGE`]).
-        let Some(requested_ui_type) = input.persistent_app_ui_type.as_deref() else {
-            return Err(refuse(
-                crate::state::PRESIGNED_URL_NO_SUCH_UI_MESSAGE.to_string(),
-            ));
-        };
-
-        // A type the UI does not publish resolves to no interface, which is the same
-        // condition the request naming no type at all meets, so it states the same sentence.
+        // A type the UI it resolved does not publish resolves to no interface either, which
+        // is the same condition the request naming no type at all meets, so it states the
+        // same sentence.
         if !record.serves(requested_ui_type) {
             return Err(refuse(
                 crate::state::PRESIGNED_URL_NO_SUCH_UI_MESSAGE.to_string(),

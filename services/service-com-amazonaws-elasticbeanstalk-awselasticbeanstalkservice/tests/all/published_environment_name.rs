@@ -356,10 +356,10 @@ async fn an_environment_publishes_the_address_of_the_name_it_holds() {
         assert_published_address(case, "EndpointURL", &endpoint);
         // A single-instance environment has no load balancer in front of it, and
         // an environment that leaves the documented default in force has one: what
-        // the environment IS is what its inventory reports, while the published
-        // value is WHERE the traffic for the environment itself is answered — an
-        // address of this emulator's either way, since a client dials the value as
-        // it stands.
+        // the environment IS is what its inventory reports, and the published value
+        // is the HOST of what answers the environment's own traffic — the load
+        // balancer's where it has one, and its instance's address where it has
+        // none.
         let load_balancer = load_balancer_of(&emulator, case, row.region, row.environment_name).await;
         assert_eq!(
             load_balancer.is_none(),
@@ -447,7 +447,20 @@ async fn launched(
 /// API reported it — the address a client was given, with no credential of any
 /// kind.
 async fn served(case: &str, address: &str) -> String {
-    let answered = dialled(case, address).await;
+    body_served(case, address, dialled(case, address).await)
+}
+
+/// [`served`] for a published value that carries no port of its own — the
+/// `EndpointURL`, the bare host of what answers the environment's traffic: the
+/// client RESOLVED that host to this emulator, so the connection goes to the
+/// socket the plane is served on and the request states the host as published.
+async fn served_resolved(emulator: &Emulator, case: &str, host: &str) -> String {
+    body_served(case, host, dialled_resolved(emulator, case, host).await)
+}
+
+/// The body of an answer the deployed application served, failing the named case
+/// for anything else.
+fn body_served(case: &str, address: &str, answered: String) -> String {
     assert!(
         answered.starts_with("HTTP/1.1 200"),
         "case {case:?}: expected http://{address}/ to be served by the deployed application, got \
@@ -456,6 +469,12 @@ async fn served(case: &str, address: &str) -> String {
     answered
         .split_once("\r\n\r\n")
         .map_or_else(String::new, |(_headers, body)| body.to_string())
+}
+
+/// [`dialled`] for a published value that carries no port: the whole HTTP/1.1
+/// answer a client that resolved `host` to this emulator gets for `/`.
+pub(crate) async fn dialled_resolved(emulator: &Emulator, case: &str, host: &str) -> String {
+    dialled_at(case, plane_port(emulator, case), host, "/").await
 }
 
 /// The port the environment plane's socket answers on, which a client that
@@ -625,7 +644,7 @@ async fn the_published_name_is_served_and_follows_a_swap() {
     // And the address it is SERVED at — "the URL to the LoadBalancer", "the IP
     // address of the instance" — answers for its own environment too.
     assert_eq!(
-        served(case, &blue_endpoint).await,
+        served_resolved(&emulator, case, &blue_endpoint).await,
         blue_body,
         "case {case:?}: the address blue-env is served at must serve its own application"
     );
@@ -680,7 +699,7 @@ async fn the_published_name_is_served_and_follows_a_swap() {
         "case {case:?}: the swap must leave blue-env's EndpointURL where it was"
     );
     assert_eq!(
-        served(case, &blue_endpoint).await,
+        served_resolved(&emulator, case, &blue_endpoint).await,
         blue_body,
         "case {case:?}: after the swap blue-env's own address must still serve its own \
          application"
@@ -701,7 +720,7 @@ async fn the_published_name_is_served_and_follows_a_swap() {
         "case {case:?}: a client dialling the name green-env held must be served blue-env's \
          application after the swap, got {answered:?}"
     );
-    let answered = dialled(case, &blue_endpoint).await;
+    let answered = dialled_resolved(&emulator, case, &blue_endpoint).await;
     assert!(
         answered.starts_with("HTTP/1.1 200") && answered.contains(&blue_body),
         "case {case:?}: a client dialling blue-env's own address must be served blue-env's \

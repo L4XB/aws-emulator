@@ -33,7 +33,7 @@
 //! it is scoped to the cluster resource it is granted on, so a cluster reference
 //! that identifies no cluster — a `cluster` resource field of the wrong arity, one
 //! carrying no id — resolves to no resource for a statement to be matched against,
-//! reaches no grant, and is refused by [`no_grant_for_cluster`] before anything the
+//! reaches no grant, and is refused by [`no_grant_for_cluster`]'s sentence before anything the
 //! request names is resolved or any member of the body is read. A CONTROL-plane
 //! decision was taken over no resource, so that is what it names
 //! ([`ANY_RESOURCE`]); the DATA-plane one a topic call takes names the value as
@@ -214,13 +214,29 @@ pub fn authorize_cluster_connect<Eng: Send + Sync + 'static, E>(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     cluster_arn: &str,
 ) -> Result<(), crate::scaffolded::Scaffolded<E>> {
-    authorize_cluster_action(
+    refused(cluster_action_refusal(
         engine,
         ctx,
         CLUSTER_CONNECT_ACTION,
         cluster_arn,
         UngrantedResource::SubmittedLabel,
-    )
+    ))
+}
+
+/// Lift the sentence a decision of this module reached, where it reached one, into the
+/// operation's own error channel — the refusal's code and status being this module's
+/// ([`access_denied`]).
+///
+/// The ONE step of every gate here that is generic in the operation's error type: each
+/// decision answers a MESSAGE, so the decision itself is compiled once for this emulator
+/// rather than once per operation that takes it. The binary that links every service crate
+/// at once pays for each copy of a body generic in the operation, so the chain stays
+/// non-generic down to this lift.
+fn refused<E>(refusal: Option<String>) -> Result<(), crate::scaffolded::Scaffolded<E>> {
+    match refusal {
+        None => Ok(()),
+        Some(message) => Err(access_denied(message)),
+    }
 }
 
 /// What a pre-resolution refusal names as the resource, for a value that
@@ -299,13 +315,13 @@ pub fn authorize_caller_operation<Eng: Send + Sync + 'static, E>(
     operation: &str,
     cluster_arn: &str,
 ) -> Result<(), crate::scaffolded::Scaffolded<E>> {
-    authorize_cluster_action(
+    refused(cluster_action_refusal(
         engine,
         ctx,
         &control_plane_action(operation),
         cluster_arn,
         UngrantedResource::Resolved,
-    )
+    ))
 }
 
 /// The same decision for an operation whose target is one cluster OPERATION,
@@ -316,7 +332,7 @@ pub fn authorize_caller_operation<Eng: Send + Sync + 'static, E>(
 /// kind identifying no cluster operation of this service matches none — so the
 /// decision is the authorization refusal rather than a description of the value's
 /// shape, taken before the operation is resolved. A value naming another kind of
-/// resource is left to the operation, as [`authorize_named_resource`] says.
+/// resource is left to the operation, as [`named_resource_refusal`] says.
 ///
 /// What this target's ACCOUNT says is NOT part of the decision
 /// ([`TargetReading::decided_by_the_targets_account`]): a cluster operation is a
@@ -332,7 +348,7 @@ pub fn authorize_cluster_operation_target<Eng: Send + Sync + 'static, E>(
     operation: &str,
     operation_arn: &str,
 ) -> Result<(), crate::scaffolded::Scaffolded<E>> {
-    authorize_named_resource(
+    refused(named_resource_refusal(
         engine,
         ctx,
         &control_plane_action(operation),
@@ -346,7 +362,7 @@ pub fn authorize_cluster_operation_target<Eng: Send + Sync + 'static, E>(
             decided_by_the_targets_account: false,
             naming: UngrantedResource::Resolved,
         },
-    )
+    ))
 }
 
 /// BOTH decisions over the cluster `cluster_arn` is meant to name, for `action` (a
@@ -359,14 +375,14 @@ pub fn authorize_cluster_operation_target<Eng: Send + Sync + 'static, E>(
 /// ([`authorize_cluster_connect`]), so the two cannot drift apart on which values
 /// reach a grant: they pass the same `action`-derived flags through the same
 /// reading and differ only in `naming`, the resource their refusal names.
-fn authorize_cluster_action<Eng: Send + Sync + 'static, E>(
+fn cluster_action_refusal<Eng: Send + Sync + 'static>(
     engine: &Eng,
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     action: &str,
     cluster_arn: &str,
     naming: UngrantedResource,
-) -> Result<(), crate::scaffolded::Scaffolded<E>> {
-    authorize_named_resource(
+) -> Option<String> {
+    named_resource_refusal(
         engine,
         ctx,
         action,
@@ -398,7 +414,7 @@ struct TargetReading<'reading> {
     /// Whether the target's ACCOUNT can refuse the request: whether a document
     /// over the resource it names is one this endpoint's account could hold, so
     /// that an ARN of another account reaches no resource-based grant
-    /// ([`authorize_action`]). A target that is a RECORD of a resource rather than
+    /// ([`resource_policy_refusal`]). A target that is a RECORD of a resource rather than
     /// a resource a document is attached to is decided by nothing in its ARN: the
     /// endpoint either holds the record or does not, and the operation answers
     /// that.
@@ -412,7 +428,7 @@ struct TargetReading<'reading> {
 ///
 /// The ONE place the order lives, for every target this service decides over: the
 /// caller's own policies and the ARN's account first
-/// ([`authorize_caller_action`]), then whether there is a resource for a grant to
+/// ([`caller_action_refusal`]), then whether there is a resource for a grant to
 /// rest on at all.
 ///
 /// The decision is taken over the resource of `resource_type` the value REFERENCES,
@@ -423,7 +439,7 @@ struct TargetReading<'reading> {
 /// to the operation, which answers the reference it cannot use (the same reading
 /// [`crate::state::configuration_arn`] makes for the configuration family). A value
 /// that reads as a reference of the right kind and identifies no resource of it
-/// reaches no grant, and is refused by [`no_grant_for_cluster`].
+/// reaches no grant, and is refused by [`no_grant_for_cluster`]'s sentence.
 ///
 /// A value that is no ARN at all names no resource for a statement to be matched
 /// against either, so where an identity-based document can grant the action it too
@@ -432,26 +448,29 @@ struct TargetReading<'reading> {
 /// grant the action ([`CLUSTER_POLICY_ACTIONS`]) there is nothing else to fall back
 /// on: that document lives ON the cluster, so such a value reaches no grant and the
 /// authorization refusal is the answer for it too.
-fn authorize_named_resource<Eng: Send + Sync + 'static, E>(
+fn named_resource_refusal<Eng: Send + Sync + 'static>(
     engine: &Eng,
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     action: &str,
     value: &str,
     reading: TargetReading<'_>,
-) -> Result<(), crate::scaffolded::Scaffolded<E>> {
-    match reading.decided_by_the_targets_account {
-        true => authorize_caller_action(engine, ctx, action, value)?,
-        false => authorize_calling_identity(engine, ctx, action, value)?,
+) -> Option<String> {
+    let decided = match reading.decided_by_the_targets_account {
+        true => caller_action_refusal(engine, ctx, action, value),
+        false => calling_identity_refusal(engine, ctx, action, value),
+    };
+    if decided.is_some() {
+        return decided;
     }
     if reading.names_the_resource {
-        return Ok(());
+        return None;
     }
     match ungranted_resource(
         value,
         reading.resource_type,
         reading.only_a_resource_policy_can_grant,
     ) {
-        None => Ok(()),
+        None => None,
         // WHICH values reach a grant is decided above, for every target alike; the
         // reading below decides only how the refusal names what it decided from.
         Some(resource) => {
@@ -460,7 +479,7 @@ fn authorize_named_resource<Eng: Send + Sync + 'static, E>(
                 UngrantedResource::SubmittedLabel => http_label(value),
                 UngrantedResource::Unaddressed => ANY_RESOURCE.to_string(),
             };
-            Err(no_grant_for_cluster(engine, ctx, action, &resource))
+            Some(no_grant_for_cluster(engine, ctx, action, &resource))
         }
     }
 }
@@ -538,47 +557,35 @@ pub fn caller_principal() -> String {
 /// holds any policy over that resource, which an ARN of another account is allowed
 /// by nothing.
 ///
-/// `Ok(())` when nothing about the resource refuses the request; otherwise the
-/// refusal, ready to be returned from any operation's error channel. The CALLER's
-/// own identity policies are the other half of the question and are asked FIRST,
-/// in [`authorize_caller_action`] — the only caller of this half, so the two
-/// decisions cannot drift apart.
-fn authorize_action<E>(
-    action: &str,
-    target_arn: &str,
-) -> Result<(), crate::scaffolded::Scaffolded<E>> {
-    let Some(parsed) = ::service_common::arn::parse(target_arn) else {
-        return Ok(());
-    };
+/// `None` when nothing about the resource refuses the request; otherwise the sentence the
+/// refusal carries. The CALLER's own identity policies are the other half of the question
+/// and are asked FIRST, in [`caller_action_refusal`] — the only caller of this half, so the
+/// two decisions cannot drift apart.
+fn resource_policy_refusal(action: &str, target_arn: &str) -> Option<String> {
+    let parsed = ::service_common::arn::parse(target_arn)?;
     if parsed.account.is_empty() || parsed.account == caller_account() {
-        return Ok(());
+        return None;
     }
-    Err(no_resource_policy_refusal(
+    Some(no_resource_policy_message(
         &caller_principal(),
         action,
         target_arn,
     ))
 }
 
-/// The ONE refusal of a request no RESOURCE-based policy allows: the code and
-/// status this service answers ([`access_denied`]) carrying the sentence AWS words
-/// that decision in
+/// The ONE sentence of a request no RESOURCE-based policy allows, which the refusal then
+/// carries under the code and status this service answers ([`access_denied`]): the wording
+/// AWS states that decision in
 /// ([`::service_common::iam_authorization::not_authorized_by_resource_policy`]).
 ///
 /// Both decisions that reach it are built from here — the ARN of another account
-/// ([`authorize_action`]) and the target no document can be attached to
+/// ([`resource_policy_refusal`]) and the target no document can be attached to
 /// ([`no_resource_policy_for_cluster`]) — so the two cannot drift apart on the
 /// wording; which PRINCIPAL each blames stays the caller's, since the two resolve
 /// it differently.
-fn no_resource_policy_refusal<E>(
-    principal: &str,
-    action: &str,
-    resource: &str,
-) -> crate::scaffolded::Scaffolded<E> {
-    access_denied(
-        ::service_common::iam_authorization::not_authorized_by_resource_policy(
-            principal, action, resource,
-        ),
+fn no_resource_policy_message(principal: &str, action: &str, resource: &str) -> String {
+    ::service_common::iam_authorization::not_authorized_by_resource_policy(
+        principal, action, resource,
     )
 }
 
@@ -605,8 +612,19 @@ pub fn authorize_caller_action<Eng: Send + Sync + 'static, E>(
     action: &str,
     target_arn: &str,
 ) -> Result<(), crate::scaffolded::Scaffolded<E>> {
-    authorize_calling_identity(engine, ctx, action, target_arn)?;
-    authorize_action(action, target_arn)
+    refused(caller_action_refusal(engine, ctx, action, target_arn))
+}
+
+/// Those two decisions as the sentence they reach, which is what every gate of this module
+/// is built from ([`refused`] lifts it into an operation's error channel).
+fn caller_action_refusal<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    action: &str,
+    target_arn: &str,
+) -> Option<String> {
+    calling_identity_refusal(engine, ctx, action, target_arn)
+        .or_else(|| resource_policy_refusal(action, target_arn))
 }
 
 /// The FIRST of those two decisions on its own: what the CALLING PRINCIPAL's own
@@ -614,24 +632,20 @@ pub fn authorize_caller_action<Eng: Send + Sync + 'static, E>(
 ///
 /// Every gate here takes it, whatever its target is, because IAM is evaluated
 /// ahead of the service for every request alike. It is factored out of
-/// [`authorize_caller_action`] so that a target whose ACCOUNT decides nothing
+/// [`caller_action_refusal`] so that a target whose ACCOUNT decides nothing
 /// ([`TargetReading::decided_by_the_targets_account`]) still takes this half, and
 /// so the two halves cannot be reordered by accident.
-fn authorize_calling_identity<Eng: Send + Sync + 'static, E>(
+fn calling_identity_refusal<Eng: Send + Sync + 'static>(
     engine: &Eng,
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     action: &str,
     target_arn: &str,
-) -> Result<(), crate::scaffolded::Scaffolded<E>> {
+) -> Option<String> {
     let caller = crate::state::identity_authorization::caller_identity(engine, ctx);
-    let refusal = if grantable_by_cluster_policy(action) {
-        caller.explicit_deny(action, target_arn)
+    if grantable_by_cluster_policy(action) {
+        caller.explicit_deny_message(action, target_arn)
     } else {
-        caller.refusal(action, target_arn)
-    };
-    match refusal {
-        Some(refusal) => Err(refusal),
-        None => Ok(()),
+        caller.refusal_message(action, target_arn)
     }
 }
 
@@ -657,13 +671,13 @@ pub fn authorize_target_cluster<Eng: Send + Sync + 'static, E>(
     operation: &str,
     target_arn: &str,
 ) -> Result<(), crate::scaffolded::Scaffolded<E>> {
-    authorize_cluster_action(
+    refused(cluster_action_refusal(
         engine,
         ctx,
         &control_plane_action(operation),
         target_arn,
         UngrantedResource::Unaddressed,
-    )
+    ))
 }
 
 /// The refusal for a request whose target value identifies no cluster of this
@@ -681,18 +695,14 @@ pub fn authorize_target_cluster<Eng: Send + Sync + 'static, E>(
 /// ([`crate::state::identity_authorization::calling_principal`]), so a refusal
 /// blames the identity that signed the call rather than the account's own
 /// published one.
-fn no_grant_for_cluster<Eng: Send + Sync + 'static, E>(
+fn no_grant_for_cluster<Eng: Send + Sync + 'static>(
     engine: &Eng,
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     action: &str,
     resource: &str,
-) -> crate::scaffolded::Scaffolded<E> {
+) -> String {
     let principal = crate::state::identity_authorization::calling_principal(engine, ctx);
-    access_denied(
-        ::service_common::iam_authorization::not_authorized_to_perform(
-            &principal, action, resource,
-        ),
-    )
+    ::service_common::iam_authorization::not_authorized_to_perform(&principal, action, resource)
 }
 
 /// The refusal the MANAGEMENT of a client VPC connection made over a cluster's
@@ -728,9 +738,25 @@ pub fn no_resource_policy_for_cluster<Eng: Send + Sync + 'static, E>(
     operation: &str,
     cluster_arn: &str,
 ) -> crate::scaffolded::Scaffolded<E> {
+    access_denied(no_resource_policy_for_cluster_message(
+        engine,
+        ctx,
+        operation,
+        cluster_arn,
+    ))
+}
+
+/// That refusal's sentence, which is what the decision itself answers ([`refused`] says why
+/// the chain stays non-generic in the operation down to the lift).
+fn no_resource_policy_for_cluster_message<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    operation: &str,
+    cluster_arn: &str,
+) -> String {
     let action = control_plane_action(operation);
     let principal = crate::state::identity_authorization::calling_principal(engine, ctx);
-    no_resource_policy_refusal(&principal, &action, cluster_arn)
+    no_resource_policy_message(&principal, &action, cluster_arn)
 }
 
 /// The IAM actions an MSK CLUSTER POLICY governs — the resource-based policy
@@ -804,18 +830,29 @@ pub fn authorize_cluster_policy<Eng: Send + Sync + 'static, E>(
     operation: &str,
     cluster: &crate::state::Cluster,
 ) -> Result<(), crate::scaffolded::Scaffolded<E>> {
+    refused(cluster_policy_refusal(engine, ctx, operation, cluster))
+}
+
+/// That combined decision as the sentence it reaches, `None` where the call is granted
+/// ([`refused`] lifts it into the operation's error channel).
+fn cluster_policy_refusal<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    operation: &str,
+    cluster: &crate::state::Cluster,
+) -> Option<String> {
     let action = control_plane_action(operation);
     let caller = crate::state::identity_authorization::caller_identity(engine, ctx);
     let stated = cluster_policy_decision(&caller, &action, cluster);
     if stated == ::service_common::iam_authorization::Decision::Denied {
-        return Err(access_denied(not_authorized_by_explicit_deny(
+        return Some(not_authorized_by_explicit_deny(
             &caller.principal(),
             &action,
             &cluster.arn,
-        )));
+        ));
     }
-    if let Some(refusal) = caller.explicit_deny(&action, &cluster.arn) {
-        return Err(refusal);
+    if let Some(refusal) = caller.explicit_deny_message(&action, &cluster.arn) {
+        return Some(refusal);
     }
     let identity = if caller.grants(&action, &cluster.arn) {
         ::service_common::iam_authorization::Decision::Allowed
@@ -823,9 +860,9 @@ pub fn authorize_cluster_policy<Eng: Send + Sync + 'static, E>(
         ::service_common::iam_authorization::Decision::NotStated
     };
     if ::service_common::iam_authorization::is_allowed(identity, stated) {
-        return Ok(());
+        return None;
     }
-    Err(caller.no_grant(&action, &cluster.arn))
+    Some(caller.no_grant_message(&action, &cluster.arn))
 }
 
 /// What the document attached to `cluster` — if it carries one — says about `action`
@@ -902,19 +939,132 @@ pub fn authorize_pass_role<E>(role_arn: &str) -> Result<(), crate::scaffolded::S
     // (`service_common::iam_role`), which is also what settles the forms around the
     // edges: an IAM ARN carries no Region, a role under a path is the role IAM holds
     // under that name, and an empty account field names no OTHER account.
-    if ::service_common::iam_role::role_name(role_arn).is_some() {
-        return Ok(());
-    }
-    Err(crate::scaffolded::Scaffolded::unmodeled(
-        ACCESS_DENIED_CODE,
-        ACCESS_DENIED_STATUS,
-        CROSS_ACCOUNT_PASS_ROLE_MESSAGE,
+    refused(pass_role_refusal(role_arn))
+}
+
+/// That decision as the sentence it reaches, `None` for a role this account holds
+/// ([`refused`] lifts it into the operation's error channel).
+fn pass_role_refusal(role_arn: &str) -> Option<String> {
+    (::service_common::iam_role::role_name(role_arn).is_none())
+        .then(|| CROSS_ACCOUNT_PASS_ROLE_MESSAGE.to_string())
+}
+
+/// The API name of this service's TAGGING operation, and so the API name the
+/// action a tag WRITE asks for is built from.
+///
+/// Spelled as an API name because that is what [`control_plane_action`] takes, and
+/// held here once so the action a tag write is decided under cannot drift from the
+/// action every other decision of this service names.
+pub const TAG_RESOURCE_OPERATION: &str = "TagResource";
+
+/// The decision a create that carries `Tags` takes for the TAGGING action, beside
+/// the one it takes for its own — taken before the request's own validation, as
+/// every authorization decision of this service is.
+///
+/// Writing tags through a create is still a tag write, so AWS asks for the tagging
+/// action as well as the action that creates the resource: a caller holding only
+/// the create would otherwise write tags — and so cross a tag-based permission
+/// boundary — through a surface its permissions do not cover. A request carrying no
+/// `Tags` at all, or an empty map, writes no tag and therefore asks for nothing
+/// besides its own action, so it is decided exactly as one that does not carry the
+/// member.
+///
+/// The resource the decision is taken over is the one being CREATED, and a create is
+/// authorized before anything is minted, so there is no id for the action to be
+/// scoped to yet: the ARN names the KIND of resource in the Region the request was
+/// made in and the account this endpoint serves ([`tag_on_create_resource`]). That
+/// is the decision for every create of this service that accepts tags, whichever
+/// kind of resource it mints, so each passes its own resource type and nothing else
+/// differs.
+pub fn authorize_tag_on_create<Eng: Send + Sync + 'static, E>(
+    engine: &Eng,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    resource_type: &str,
+    tags: Option<&std::collections::HashMap<String, String>>,
+) -> Result<(), crate::scaffolded::Scaffolded<E>> {
+    refused(tag_on_create_refusal(
+        engine,
+        ctx,
+        region,
+        resource_type,
+        tags,
     ))
+}
+
+/// That decision as the sentence it reaches, `None` where the request writes no tag or the
+/// caller may write one ([`refused`] lifts it into the operation's error channel).
+fn tag_on_create_refusal<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    resource_type: &str,
+    tags: Option<&std::collections::HashMap<String, String>>,
+) -> Option<String> {
+    if tags.is_none_or(std::collections::HashMap::is_empty) {
+        return None;
+    }
+    caller_action_refusal(
+        engine,
+        ctx,
+        &control_plane_action(TAG_RESOURCE_OPERATION),
+        &tag_on_create_resource(region, resource_type),
+    )
+}
+
+/// The resource ARN a tag-on-create decision is taken over: a resource of
+/// `resource_type` in `region`, of the account this endpoint serves, with
+/// [`ANY_RESOURCE`] where the id the resource does not have yet would stand.
+fn tag_on_create_resource(region: &str, resource_type: &str) -> String {
+    ::engine::emulator_arn(
+        CONTROL_PLANE_ACTION_NAMESPACE,
+        region,
+        &format!("{resource_type}/{ANY_RESOURCE}"),
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// RULE: a tag-on-create decision is taken over the KIND of resource being
+    /// created — this service's namespace, the request's Region, this endpoint's
+    /// account and the wildcard where the id the resource has not been given yet
+    /// would stand — whichever kind the create mints.
+    #[test]
+    fn a_tag_on_create_decision_is_taken_over_the_kind_being_created() {
+        let account = ::engine::emulator_account_id();
+        // Every resource type of this service a create accepting `Tags` mints.
+        let kinds = [
+            crate::state::CLUSTER_RESOURCE_TYPE,
+            crate::state::CHANNEL_RESOURCE_TYPE,
+            crate::state::REPLICATOR_RESOURCE_TYPE,
+            crate::state::VPC_CONNECTION_RESOURCE_TYPE,
+            crate::state::ASSESSMENT_RESOURCE_TYPE,
+        ];
+        for region in ["us-west-2", "eu-central-1"] {
+            for kind in kinds {
+                let decided = tag_on_create_resource(region, kind);
+                assert_eq!(
+                    decided,
+                    format!("arn:aws:kafka:{region}:{account}:{kind}/*"),
+                    "case {kind:?} in {region:?}: expected the kind's wildcard ARN, got \
+                     {decided:?}"
+                );
+            }
+        }
+    }
+
+    /// RULE: the action a tag write asks for is this service's tagging action, the
+    /// same one the standalone tagging operation is decided under.
+    #[test]
+    fn the_tag_write_action_is_this_services_tagging_action() {
+        let action = control_plane_action(TAG_RESOURCE_OPERATION);
+        assert_eq!(
+            action, "kafka:TagResource",
+            "case \"the tagging action\": expected this service's tagging action, got {action:?}"
+        );
+    }
 
     /// RULE: the actions a cluster policy can grant are exactly the published set,
     /// read as the fully qualified IAM actions the gate decides on — so the gate

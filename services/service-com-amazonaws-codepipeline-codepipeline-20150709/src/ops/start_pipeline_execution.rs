@@ -351,6 +351,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 stages,
                 artifact_bucket,
                 artifact_encryption_key,
+                // The session its job workers read and write its artifacts with is vended
+                // by the first call that serves one of them
+                // (`crate::state::vend_artifact_credentials`), not by the start.
+                artifact_credentials: None,
                 queued,
                 stop: None,
                 artifacts: ::std::collections::BTreeMap::new(),

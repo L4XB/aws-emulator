@@ -1030,6 +1030,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
+        // Every attachment THIS CALL makes, by the identifier it was named under: a Classic
+        // Load Balancer's name, a target group's ARN, a traffic source's identifier. An
+        // attachment made in the create does not wait on an Elastic Load Balancing health
+        // check before it is reported in service, which is the one question the set answers
+        // ([`crate::state::StoredGroup::attached_at_create`]).
+        let attached_at_create: std::collections::BTreeSet<String> = input
+            .load_balancer_names
+            .iter()
+            .flatten()
+            .chain(input.target_group_ar_ns.iter().flatten())
+            .cloned()
+            .chain(
+                input
+                    .traffic_sources
+                    .iter()
+                    .flatten()
+                    .map(|source| source.identifier.clone()),
+            )
+            .collect();
         let group = crate::state::StoredGroup {
             name: name.clone(),
             arn,
@@ -1060,6 +1079,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             availability_zone_ids: Some(availability_zone_ids),
             load_balancer_names: input.load_balancer_names,
             target_group_arns: input.target_group_ar_ns,
+            attached_at_create,
             health_check_type: input
                 .health_check_type
                 .unwrap_or_else(|| crate::state::DEFAULT_HEALTH_CHECK_TYPE.to_string()),

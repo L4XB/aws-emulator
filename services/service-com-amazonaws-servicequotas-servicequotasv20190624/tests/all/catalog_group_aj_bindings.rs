@@ -331,9 +331,9 @@ const ROWS: &[PublishedRow] = &[
         .period(1, "SECOND")
         .metered(active_query_count("DML")),
     // codecatalyst — four codes that answered no row at all and one that answered a row with
-    // no sentence: a counted plane with its own sentence, a MEASURED plane in kilobits, the
-    // one space plane this service publishes as adjustable, a six-figure count, and the
-    // project-member plane whose sentence the listing states.
+    // no sentence: a counted plane with its own sentence, a MEASURED plane in kilobits, two
+    // space planes this service publishes as adjustable (one of them a six-figure count), and
+    // the project-member plane whose sentence the listing states.
     published_row("codecatalyst", "L-A3E5B517", "Quality reports per action", 50.0)
         .fixed()
         .describe("The maximum number of software quality reports per action"),
@@ -351,7 +351,10 @@ const ROWS: &[PublishedRow] = &[
         "Total pull requests per space",
         10_000.0,
     ),
-    published_row("codecatalyst", "L-54710612", "Secrets per space", 500_000.0).fixed(),
+    // The recorded listing states this row as ADJUSTABLE, which is what it is pinned as here;
+    // the adjustability this suite pinned before was the one this service's counted rows are
+    // published with rather than the row's own.
+    published_row("codecatalyst", "L-54710612", "Secrets per space", 500_000.0),
     published_row("codecatalyst", "L-13707A17", "Project members", 10_000.0)
         .describe("The maximum number of members that can belong to a project."),
     // cognito-idp — a category RATE that answered no code at all, one of the categories an

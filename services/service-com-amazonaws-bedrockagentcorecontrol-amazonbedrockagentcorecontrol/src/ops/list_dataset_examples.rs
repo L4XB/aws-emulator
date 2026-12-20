@@ -186,21 +186,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // at this instant whether or not anybody called.
         store.expire_deleted_datasets(now);
 
-        // The token is opaque on the wire: it carries the version the pagination
-        // resolved to and the example the previous page ended on, and the next
-        // page starts strictly after that example. The request's own members are
-        // judged before any resource it names is resolved, so a cursor this
-        // service never issued is the modelled 400 about the cursor and not a
-        // report that the dataset is gone.
-        let resume_after = match input.next_token.as_deref() {
-            None => None,
-            Some(token) => Some(crate::state::decode_page_token(token).ok_or_else(|| {
-                ListDatasetExamplesErrorModeled::ValidationException(
-                    crate::state::unissued_page_token(),
-                )
-            })?),
-        };
-
         // An example is addressed only THROUGH the dataset that holds it, so an
         // id naming no stored dataset is the modelled 404 rather than an empty
         // page.
@@ -209,6 +194,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::dataset_not_found(),
             )
         })?;
+
+        // The token is opaque on the wire: it carries the version the pagination
+        // resolved to and the example the previous page ended on, and the next
+        // page starts strictly after that example. It is read once the dataset the
+        // page is OF has been resolved: a cursor selects a position inside that
+        // dataset's examples, so a dataset this service does not hold is reported
+        // whatever cursor the request carried.
+        let resume_after = match input.next_token.as_deref() {
+            None => None,
+            Some(token) => Some(crate::state::decode_page_token(token).ok_or_else(|| {
+                ListDatasetExamplesErrorModeled::ValidationException(
+                    crate::state::unissued_page_token(),
+                )
+            })?),
+        };
 
         // "Version to paginate: DRAFT or a version number. Defaults to DRAFT if
         // absent. Only used on the first request; for subsequent pages, the

@@ -14,19 +14,18 @@
 //!
 //! The rules under test, each asserted over a TABLE rather than one example:
 //!
-//! 1. Every refusal for a version the addressed repository holds no record of names the
-//!    repository by the opaque internal id this service knows it by — never by the name the
-//!    request addressed it with — and renders the whole addressed coordinate as a
-//!    `PackageVersionCoordinateEntity`: the package name, the `PackageFormat` upper-cased,
+//! 1. Every operation that REFUSES the lookup outright (`ResourceNotFoundException`, 404)
+//!    names the repository by the opaque internal id this service knows it by — never by
+//!    the name the request addressed it with — and renders the whole addressed coordinate as
+//!    a `PackageVersionCoordinateEntity`: the package name, the `PackageFormat` upper-cased,
 //!    the namespace where the coordinate carries one, the version, and the coordinate's
-//!    `displayName`. It is one sentence, stated identically by the operations that refuse
-//!    the lookup outright (`ResourceNotFoundException`, 404) and by the per-version
-//!    `NOT_FOUND` entry of the batch operations (200 with a `failedVersions` map).
-//! 2. The id is a property of the REPOSITORY, not of the request: every operation reports
-//!    the same id for one repository, two repositories of one domain report two ids, and
-//!    the same repository name in another domain is another id. `CopyPackageVersions`
-//!    reports its SOURCE repository's id, because the source is where the versions were
-//!    looked for.
+//!    `displayName`. The batch operations, which answer 200 with a `failedVersions` map,
+//!    state the per-code sentence of that map instead — `Could not find version <version>`,
+//!    keyed by the version it is about — and leak no internal id or stored-entity rendering
+//!    into it.
+//! 2. The id is a property of the REPOSITORY, not of the request: every operation that
+//!    states it reports the same id for one repository, two repositories of one domain
+//!    report two ids, and the same repository name in another domain is another id.
 //! 3. The sentence is built from the REQUEST's coordinate: the rows differ along the
 //!    format, along whether the coordinate carries a namespace (so the entity carries a
 //!    `namespace=` component and its `displayName` is the namespace path, against the
@@ -333,6 +332,13 @@ async fn ask(
     .await
 }
 
+/// RULE 1: the sentence a batch operation's `failedVersions` entry states for an absent
+/// version — the per-code sentence of that map, whose only variable part is the version the
+/// entry is keyed by.
+fn expected_batch_message(version: &str) -> String {
+    format!("Could not find version {version}")
+}
+
 /// The sentence `answer` states for the absent version, asserting the error identity it
 /// rides first: the modelled 404 for the operations that refuse the call, and the
 /// per-version `NOT_FOUND` entry for the batch operations.
@@ -403,7 +409,7 @@ async fn every_version_addressing_operation_states_the_coordinate_entity() {
         given_package(&router, DOMAIN, REPOSITORY, coordinate).await;
     }
 
-    // The one id every answer below must name, taken from the first answer and then
+    // The one id every 404 below must name, taken from the first answer and then
     // required of all the others: the id is the repository's, so no operation and no
     // coordinate may report another.
     let mut named_id: Option<String> = None;
@@ -412,6 +418,17 @@ async fn every_version_addressing_operation_states_the_coordinate_entity() {
             let case = format!("{}/{}", operation.name, coordinate.case);
             let answer = ask(&router, operation, DOMAIN, REPOSITORY, coordinate).await;
             let message = stated_message(&answer, operation, coordinate.version, &case);
+            if operation.per_version {
+                // A per-version entry is keyed by the version already, so its sentence is
+                // about that version and nothing else: no repository id, no stored-entity
+                // rendering, no repository name.
+                assert_eq!(
+                    message,
+                    expected_batch_message(coordinate.version),
+                    "case {case:?}: expected the per-version sentence, got {message:?}"
+                );
+                continue;
+            }
             let id = repo_id_of(&message, &case);
             assert!(
                 !message.contains(REPOSITORY),
@@ -480,7 +497,7 @@ async fn each_repository_is_named_by_its_own_stable_id() {
 }
 
 #[tokio::test]
-async fn a_copy_names_the_source_repository_it_looked_in() {
+async fn a_copy_reports_the_absent_version_without_naming_a_repository() {
     let router = emulator();
     given_repositories(&router, DOMAIN, &[REPOSITORY, DESTINATION]).await;
 
@@ -488,8 +505,8 @@ async fn a_copy_names_the_source_repository_it_looked_in() {
     given_package(&router, DOMAIN, REPOSITORY, coordinate).await;
     given_package(&router, DOMAIN, DESTINATION, coordinate).await;
 
-    // The id the source repository is known by, read off an operation that addresses it
-    // directly.
+    // The ids the two repositories are known by, read off an operation that refuses the
+    // lookup outright: neither may appear in the copy's per-version entry.
     let read = &VERSION_OPERATIONS[0];
     let direct = ask(&router, read, DOMAIN, REPOSITORY, coordinate).await;
     let direct = stated_message(&direct, read, coordinate.version, "the source, addressed directly");
@@ -506,15 +523,23 @@ async fn a_copy_names_the_source_repository_it_looked_in() {
     let answer = ask(&router, copy, DOMAIN, REPOSITORY, coordinate).await;
     let message = stated_message(&answer, copy, coordinate.version, copy.name);
     assert_eq!(
-        repo_id_of(&message, copy.name),
-        source_id,
-        "a copy must name the SOURCE repository it looked in, got {message:?}"
+        message,
+        expected_batch_message(coordinate.version),
+        "a copy must state the per-version sentence, got {message:?}"
     );
-    assert_ne!(
-        repo_id_of(&message, copy.name),
-        destination_id,
-        "a copy must not name the destination it would have written to, got {message:?}"
-    );
+    for (label, id) in [("the source", &source_id), ("the destination", &destination_id)] {
+        assert!(
+            !message.contains(id.as_str()),
+            "case {label:?}: the per-version entry must not carry a repository id, got \
+             {message:?}"
+        );
+    }
+    for label in [REPOSITORY, DESTINATION] {
+        assert!(
+            !message.contains(label),
+            "case {label:?}: the per-version entry must not name a repository, got {message:?}"
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------

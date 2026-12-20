@@ -24,8 +24,9 @@
 //! this one does not, a wrong case of an accepted value, empty, surrounded by whitespace,
 //! and far longer than any value), and the vendor configuration the request carried beside
 //! it. A second enumerated type whose values overlap (`PaymentConnectorType`) is asserted
-//! to keep its own set, so the rule is pinned to the type and cannot be passed by restating
-//! every enum of this endpoint.
+//! to keep its own six values, so the rule is pinned to the type and cannot be passed by
+//! restating every enum of this endpoint. The ORDER those values are enumerated in belongs
+//! to every type of this model and is `tests/all/refusal_statement_order.rs`'s rule.
 
 use std::sync::Arc;
 
@@ -359,15 +360,18 @@ async fn every_vendor_the_model_declares_is_still_accepted() {
     }
 }
 
-/// Another enumerated type whose values OVERLAP keeps the model's own set: the published
-/// set belongs to one type, not to every enum of this endpoint.
+/// Another enumerated type whose values OVERLAP keeps the model's own set — all six of its
+/// values, not the published three: the published SET belongs to one type, not to every
+/// enum of this endpoint.
 #[tokio::test]
 async fn another_type_declared_with_the_same_values_keeps_the_models_set() {
     let emulator = Emulator::new();
     // `PaymentConnectorType`'s own values (`smithy_query(query="shape",
     // shape="PaymentConnectorType")` -> `[CoinbaseCDP, StripePrivy, Stripe, PayPal,
-    // AmazonPay, AwsBilling]`), carried in `CreatePaymentConnector`'s `type`. The
-    // `/payments` family quotes the submitted value, which is that family's echo policy
+    // AmazonPay, AwsBilling]`), carried in `CreatePaymentConnector`'s `type`. They are
+    // ENUMERATED in this endpoint's own order, which is a property of every enumerated type
+    // of this model and is `tests/all/refusal_statement_order.rs`'s rule, not this one's.
+    // The `/payments` family quotes the submitted value, which is that family's echo policy
     // rather than anything this rule decides.
     let rows = [
         ("a connector type outside the set", "NotAConnectorType"),
@@ -391,8 +395,8 @@ async fn another_type_declared_with_the_same_values_keeps_the_models_set() {
             .await;
         let expected = format!(
             "1 validation error detected: Value '{connector_type}' at 'type' failed to \
-             satisfy constraint: Member must satisfy enum value set: [CoinbaseCDP, \
-             StripePrivy, Stripe, PayPal, AmazonPay, AwsBilling]"
+             satisfy constraint: Member must satisfy enum value set: [AmazonPay, Stripe, \
+             CoinbaseCDP, PayPal, StripePrivy, AwsBilling]"
         );
         assert_eq!(
             (refused.status, refused.error_type.as_str()),

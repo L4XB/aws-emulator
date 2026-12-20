@@ -146,6 +146,16 @@ pub const ERROR_TYPE_EVALUATION: i32 = 1100;
 /// this type beside [`ERROR_CATEGORY_USER`].
 pub const ERROR_TYPE_FUNCTION_ARGUMENT: i32 = 1106;
 
+/// The `AthenaError$ErrorType` Athena publishes for a statement whose PARAMETERS its analysis
+/// refuses: a submission that binds a number of values which is not the number of placeholders
+/// the statement it runs wrote.
+///
+/// RECORDED behaviour: such an execution settles FAILED with this type beside
+/// [`ERROR_CATEGORY_USER`]. The same number as [`ERROR_TYPE_EVALUATION`] and a constant of its
+/// own, because the two are different classes — one is raised by the analysis of the statement
+/// and the other by its evaluation — and what each reports is recorded apart from the other.
+pub const ERROR_TYPE_PARAMETER_USAGE: i32 = 1100;
+
 /// The `AthenaError$ErrorType` Athena publishes for the NOT-FOUND class: a statement
 /// naming a table or a database the data catalog does not hold.
 pub const ERROR_TYPE_ENTITY_NOT_FOUND: i32 = 1301;
@@ -310,6 +320,25 @@ const CLEAN_THE_DATA_UP: (&str, &str) = (
     "You may need to manually clean the data at location '",
     "' before retrying. Athena will not delete data in your account.",
 );
+
+/// `message` with the clean-up instruction after it, where this submission resolved a staging
+/// prefix for the instruction to name ([`CLEAN_THE_DATA_UP`]).
+///
+/// ONE composition of it, so every failure of a statement that stages its output before
+/// performing what it defines — the location it would write already holding objects, and a
+/// column layout that contradicts the partitioning it declares — closes with the same
+/// instruction in the same words: the condition's own sentence, a full stop, and then where
+/// the data is and that Athena will not remove it. `None` leaves the instruction off rather
+/// than naming a location nothing was written to.
+fn with_the_clean_up_instruction(message: String, staged: Option<&str>) -> String {
+    match staged {
+        Some(staged) => format!(
+            "{message}. {}{staged}{}",
+            CLEAN_THE_DATA_UP.0, CLEAN_THE_DATA_UP.1
+        ),
+        None => message,
+    }
+}
 
 /// What Athena's message for a TABLE PROPERTY a statement cannot be performed under opens
 /// with: the class a required property a statement left out, and a destination that is no S3
@@ -519,6 +548,28 @@ impl Failure {
             "{TYPE_MISMATCH}: line {}:{}: {LOGICAL_TERM_NOT_BOOLEAN} (actual: {actual})",
             at.line, at.column
         ))
+    }
+
+    /// The submission binds a number of values that is not the number of placeholders the
+    /// statement it runs wrote.
+    ///
+    /// Athena's own class for the PARAMETERS of a statement its analysis refuses, worded the
+    /// way its engine words a parameter count it cannot bind: the `INVALID_PARAMETER_USAGE: `
+    /// prefix, the `line <l>:<c>: ` locator and the clause
+    /// [`INCORRECT_NUMBER_OF_PARAMETERS`] are fixed text, the two counts are the placeholders
+    /// the statement wrote and the values the submission bound, and the locator is where the
+    /// submitted statement itself begins — the statement the analysis refused, rather than any
+    /// one value's place in it.
+    pub fn parameter_count_mismatch(at: Position, expected: usize, found: usize) -> Self {
+        Self::classified(
+            format!(
+                "{INVALID_PARAMETER_USAGE}: line {}:{}: {INCORRECT_NUMBER_OF_PARAMETERS} \
+                 {expected} but found {found}",
+                at.line, at.column
+            ),
+            ERROR_CATEGORY_USER,
+            ERROR_TYPE_PARAMETER_USAGE,
+        )
     }
 
     /// The statement names a column no relation it reads carries.
@@ -935,14 +986,27 @@ impl Failure {
     ///
     /// The same class as [`Self::target_directory_exists`], in the words that class is
     /// reported in for a statement that defines a TABLE over the directory: the table it
-    /// defines is named as well as the directory it would write.
-    pub fn table_target_directory_exists(target: &Relation, location: &str) -> Self {
+    /// defines is named as well as the directory it would write, and then the sentence naming
+    /// the data the failed statement STAGED — the prefix under the query's results location the
+    /// objects of such a statement are written under before they become the table's data,
+    /// which Athena leaves where it is ([`CLEAN_THE_DATA_UP`], the same clean-up instruction
+    /// every failure of such a statement carries).
+    ///
+    /// `staged` is that prefix, and `None` where this submission resolved no results location
+    /// for one to be derived from: there is then no staged data to name, so the clean-up
+    /// sentence is left off rather than naming a location nothing was written to.
+    pub fn table_target_directory_exists(
+        target: &Relation,
+        location: &str,
+        staged: Option<&str>,
+    ) -> Self {
+        let occupied = format!(
+            "{HIVE_PATH_ALREADY_EXISTS}: Target directory for table '{}.{}' already \
+             exists: {location}",
+            target.database, target.table
+        );
         Self::classified(
-            format!(
-                "{HIVE_PATH_ALREADY_EXISTS}: Target directory for table '{}.{}' already \
-                 exists: {location}",
-                target.database, target.table
-            ),
+            with_the_clean_up_instruction(occupied, staged),
             ERROR_CATEGORY_USER,
             ERROR_TYPE_PATH_ALREADY_EXISTS,
         )
@@ -978,15 +1042,8 @@ impl Failure {
             "{HIVE_COLUMN_ORDER_MISMATCH}: {PARTITION_KEYS_MUST_BE_LAST} [{}]",
             partitioned_by.join(", ")
         );
-        let message = match staged {
-            Some(staged) => format!(
-                "{rule}. {}{staged}{}",
-                CLEAN_THE_DATA_UP.0, CLEAN_THE_DATA_UP.1
-            ),
-            None => rule,
-        };
         Self::classified(
-            message,
+            with_the_clean_up_instruction(rule, staged),
             ERROR_CATEGORY_USER,
             ERROR_TYPE_CONTRADICTED_DECLARATION,
         )
@@ -1476,6 +1533,11 @@ fn resolved_destination<Eng: Send + Sync + 'static>(
                 return Err(Failure::table_target_directory_exists(
                     &table.target,
                     &output.written,
+                    // Where the objects of such a statement are staged under the query's own
+                    // results location, which is the data AWS tells the caller to clean up
+                    // before retrying — the same prefix every other failure of this statement
+                    // names ([`staged_location`]).
+                    staged_location(submission).as_deref(),
                 ));
             }
             Ok(output)
@@ -2355,6 +2417,17 @@ const OPERATOR_NOT_APPLICABLE: &str = "cannot be applied to";
 /// states: the sentence its engine words that condition in, followed by the parenthesised
 /// clause naming the type the term actually has ([`Failure::logical_term_not_boolean`]).
 const LOGICAL_TERM_NOT_BOOLEAN: &str = "Logical expression term must evaluate to a boolean";
+
+/// What Athena's message for the PARAMETERS of a statement its analysis refuses opens with:
+/// the class of a submission that binds values a statement's placeholders cannot take. Fixed
+/// text, and the error code a client reads off the message.
+const INVALID_PARAMETER_USAGE: &str = "INVALID_PARAMETER_USAGE";
+
+/// What that message says for a count of values that is not the count of placeholders the
+/// statement wrote: the clause Athena's engine words that condition in, opening the pair of
+/// counts it closes with ([`Failure::parameter_count_mismatch`]). Fixed text; the two counts
+/// are the only variable parts.
+const INCORRECT_NUMBER_OF_PARAMETERS: &str = "Incorrect number of parameters: expected";
 
 /// Report a run the SQL engine stopped over a NAME the SUBMITTED statement wrote and it
 /// could not resolve as the failure of Athena's own class for it.

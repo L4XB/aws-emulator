@@ -309,23 +309,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "A space can use at most 50 distinct metadata keys across all of its events and
         // memories. A request that would add a key beyond that fails with
         // ValidationException."
-        let mut metadata_keys = space.metadata_keys.clone();
-        metadata_keys.extend(metadata.keys().cloned());
-        if metadata_keys.len() > crate::state::MAX_METADATA_KEYS_PER_SPACE {
-            return Err(CreateMemoryErrorModeled::ValidationException(
-                crate::state::invalid_field(
-                    "metadata",
-                    format!(
-                        "Space {} would use more than {} distinct metadata keys. Reuse an \
-                         existing key instead.",
-                        space.space_id,
-                        crate::state::MAX_METADATA_KEYS_PER_SPACE
-                    ),
-                    "fieldValidationFailed",
-                ),
-            )
-            .into());
-        }
+        let metadata_keys = crate::state::metadata_keys_with(space, metadata.keys())
+            .map_err(CreateMemoryErrorModeled::ValidationException)?;
         if space.memories.len() >= memories::MAX_MEMORIES_PER_SPACE {
             return Err(CreateMemoryErrorModeled::ValidationException(
                 crate::state::invalid_field(

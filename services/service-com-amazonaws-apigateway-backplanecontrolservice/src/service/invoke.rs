@@ -1758,7 +1758,7 @@ async fn serving<Eng: Send + Sync + 'static>(
             // policies let it invoke that method, whether the document the api carries does,
             // and whether that document lets the caller ask for the stage's cached response
             // to be reloaded.
-            let source_ip = source_address_of(req);
+            let source_ip = source_address();
             // The verb the method ARN those decisions are taken about names is the one the
             // CLIENT SENT, not the name the deployment holds the serving method under: `ANY`
             // is the stand-in a method is configured by for every verb that has no method of
@@ -2940,31 +2940,30 @@ fn web_acl_decision<Eng: Send + Sync + 'static>(
 /// on, because that is the path a client addressing AWS would have sent and so the one
 /// a web ACL's criteria are written against; the emulator's own addressing prefix is
 /// how the request reached this process, not part of the request the stage serves.
+///
+/// Read by WAFv2's own reading of an inbound request
+/// ([`waf_edge::InspectedRequest::of_parts`]), so this stage and every other protected
+/// resource's own service cannot differ on what a `FieldToMatch` names — including the
+/// address the request came FROM: the connection this stage accepted it on, which for a
+/// request served through the emulator's front door is this machine's
+/// (`waf_edge::IN_PROCESS_CLIENT_IP`). An address a client merely claims in a
+/// forwarded-for header is never that address; the stage states the connection's own,
+/// and WAF reads the claim only where a statement's forwarded-IP configuration asks it
+/// to.
 fn inspected_request(req: &RtRequest, invoke_path: &str) -> waf_edge::InspectedRequest {
     let headers: Vec<(String, String)> = req
         .headers()
         .iter()
         .map(|(name, value)| (name.to_string(), value.to_string()))
         .collect();
-    // The address the request came from. A request served in process crossed no socket
-    // from a remote peer, so there is no connection address; one that traversed a proxy
-    // still states where it came from, in its forwarded-for header.
-    let client_ip = headers
-        .iter()
-        .find(|(name, _)| name.eq_ignore_ascii_case(waf_edge::FORWARDED_FOR_HEADER))
-        .and_then(|(_, value)| value.split(',').next())
-        .map(str::trim)
-        .filter(|address| address.parse::<std::net::IpAddr>().is_ok())
-        .unwrap_or(waf_edge::IN_PROCESS_CLIENT_IP)
-        .to_string();
-    waf_edge::InspectedRequest {
-        method: req.method().to_string(),
-        uri_path: invoke_path.to_string(),
-        query_string: query_of(req.uri()).to_string(),
+    waf_edge::InspectedRequest::of_parts(
+        req.method(),
+        invoke_path,
+        query_of(req.uri()),
         headers,
-        body: request_payload(req),
-        client_ip,
-    }
+        request_payload(req),
+        waf_edge::IN_PROCESS_CLIENT_IP,
+    )
 }
 
 /// `req` with `inserted` added to its headers, or `None` when the request cannot be

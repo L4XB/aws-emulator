@@ -469,6 +469,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // will not use leaves nothing this batch could decrypt from it: the KMS fault
             // is reported ([`crate::state::check_table_key_accessible`]).
             crate::state::check_table_key_accessible(&*self.engine, table).map_err(lift)?;
+            // Opening the table key of a CUSTOMER managed key is a `kms:Decrypt` this batch
+            // performs on that key as the caller, so a caller no authority on the key
+            // reaches that operation for is answered the KMS denial rather than the items
+            // ([`crate::state::table_key_use_denial`]).
+            if let Some(denial) = crate::state::table_key_use_denial(&*self.engine, ctx, table) {
+                return Err(crate::scaffolded::Scaffolded::access_denied(denial));
+            }
             let mut found: Vec<crate::state::Item> = Vec::new();
             let mut withheld: Vec<crate::state::Item> = Vec::new();
             let mut accesses: Vec<crate::state::contributor_insights::KeyAccess> = Vec::new();

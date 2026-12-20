@@ -102,8 +102,9 @@ pub fn link_descriptor_problem(value: &str) -> Option<String> {
 /// Unlike the three bounds above this one is the SERVICE's number, not a chosen bound:
 /// Cloud WAN gives a global network a single core network ("Each global network can have
 /// one core network", AWS Cloud WAN documentation), so a second create against the same
-/// global network is answered with the operation's modelled
-/// `ServiceQuotaExceededException` (HTTP 402) and stores nothing.
+/// global network is answered with the operation's modelled `ValidationException`
+/// (HTTP 400) carrying the service's fixed sentence for that rule, and stores nothing. It
+/// is not an adjustable quota, so it is not refused as one.
 pub const MAX_CORE_NETWORKS_PER_GLOBAL_NETWORK: usize = 1;
 
 /// How many attachments one core network may hold here.

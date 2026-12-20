@@ -64,12 +64,14 @@ use crate::ops::types::{
 /// the ARNs the alarm names.
 pub mod alarm_actions;
 
-/// The action lists an alarm writer's request carries, and the refusal of an action ARN whose
-/// vendor publishes the form of its relative id — re-exported beside this module's own
-/// [`foreign_action_region_error`], the other rule every alarm writer judges those same lists
-/// by, so the pair reads alike wherever it is applied.
+/// The action lists an alarm writer's request carries, the action SETTINGS beside them, and the
+/// refusals both are judged by — the refusal of an action ARN whose vendor publishes the form of
+/// its relative id, and the refusal of a tag propagation that names two opposing key lists.
+/// Re-exported beside this module's own [`foreign_action_region_error`], another rule every alarm
+/// writer judges those same lists by, so the set reads alike wherever it is applied.
 pub use alarm_actions::{
-    malformed_action_arn_error, unknown_action_relative_id_error, ConfiguredActions,
+    conflicting_tag_propagation_error, malformed_action_arn_error,
+    unknown_action_relative_id_error, ConfiguredActionSettings, ConfiguredActions,
 };
 
 /// The event a change to an ALARM's CONFIGURATION publishes onto the account's default event

@@ -328,6 +328,8 @@ pub fn target_violation(rule: &str, target: &Target) -> Option<String> {
     target_role_violation(rule, target)
         .or_else(|| target_parameters_violation(target))
         .or_else(|| ecs_parameters_violation(target))
+        .or_else(|| batch_parameters_violation(target))
+        .or_else(|| redshift_parameters_violation(target))
         .or_else(|| partition_key_path_violation(target))
         .or_else(|| {
             target
@@ -404,6 +406,132 @@ fn ecs_parameters_violation(target: &Target) -> Option<String> {
         .or_else(|| task_count_violation(target, parameters))
         .or_else(|| launch_type_parameters_violation(target, parameters))
         .or_else(|| vpc_collection_violation(parameters))
+}
+
+/// The bounds a Batch job's ARRAY SIZE is published with, and the member naming
+/// it, as the refusal of a size outside them states both.
+///
+/// "The size of the array, if this is an array batch job. Valid values are
+/// integers between 2 and 10,000" (`BatchArrayProperties$Size`): the member is
+/// modelled a plain `Integer` carrying a default of zero and no `@range`, so the
+/// boundary validator passes any figure and the published range is charged here.
+/// A block carrying no size at all states that default, which is outside the
+/// range like any other figure below it: array properties that name no array size
+/// describe no array job for Batch to submit.
+const BATCH_ARRAY_SIZE: (i32, i32) = (2, 10_000);
+const BATCH_ARRAY_PROPERTIES_MEMBER: &str = "ArrayProperties";
+const BATCH_ARRAY_SIZE_MEMBER: &str = "Size";
+
+/// The bounds a Batch job's RETRY COUNT is published with, and the member naming
+/// it.
+///
+/// "The number of times to attempt to retry, if the job fails. Valid values are
+/// 1–10" (`BatchRetryStrategy$Attempts`), modelled the same way
+/// ([`BATCH_ARRAY_SIZE`] says what that means for the value a request may carry),
+/// so a strategy naming no count states the default of zero and overrides the job
+/// definition's own strategy with a count Batch would not accept.
+const BATCH_RETRY_ATTEMPTS: (i32, i32) = (1, 10);
+const BATCH_RETRY_STRATEGY_MEMBER: &str = "RetryStrategy";
+const BATCH_RETRY_ATTEMPTS_MEMBER: &str = "Attempts";
+
+/// Why a figure the request wrote into `member` of a parameter BLOCK is outside
+/// the range that member is published with: the member inside the block, the
+/// bounds, and nothing of the figure itself — what the caller has to change is a
+/// value it already holds, and the range is what it did not.
+fn out_of_published_range(member: &str, (fewest, most): (i32, i32)) -> String {
+    format!("{member} must be in between {fewest} and {most}.")
+}
+
+/// Why the Batch parameters a target carries describe no job EventBridge could
+/// submit, or `None` when they describe one — or when the target carries none.
+///
+/// The block's own members, judged the way an ECS task's are
+/// ([`ecs_parameters_violation`]): each names a figure Batch itself is held to a
+/// published range of, so one outside it describes a submission
+/// `batch:SubmitJob` would refuse — refused when the target is CONFIGURED rather
+/// than stored as a target whose every firing fails. The refusal names the
+/// block's own member that carries the figure
+/// ([`super::parameter_violation`]), because a block carries several and the
+/// caller has to know which.
+fn batch_parameters_violation(target: &Target) -> Option<String> {
+    let parameters = target.batch_parameters.as_ref()?;
+    if let Some(array) = parameters.array_properties.as_ref() {
+        let (fewest, most) = BATCH_ARRAY_SIZE;
+        if array.size < fewest || array.size > most {
+            return Some(super::parameter_violation(
+                BATCH_ARRAY_PROPERTIES_MEMBER,
+                &out_of_published_range(BATCH_ARRAY_SIZE_MEMBER, BATCH_ARRAY_SIZE),
+            ));
+        }
+    }
+    let retry = parameters.retry_strategy.as_ref()?;
+    let (fewest, most) = BATCH_RETRY_ATTEMPTS;
+    (retry.attempts < fewest || retry.attempts > most).then(|| {
+        super::parameter_violation(
+            BATCH_RETRY_STRATEGY_MEMBER,
+            &out_of_published_range(BATCH_RETRY_ATTEMPTS_MEMBER, BATCH_RETRY_ATTEMPTS),
+        )
+    })
+}
+
+/// What the service states for a target whose parameter block states one thing in
+/// two ways: the `Id` of the target carrying it, and why the pair cannot stand
+/// together.
+///
+/// Worded about the TARGET rather than about one member, because what is wrong is
+/// the pair: either member alone is a value the block takes, so neither of them is
+/// the one to change.
+fn invalid_target_parameter_pair(target_id: &str, reason: &str) -> String {
+    format!("Parameter(s) not valid for target {target_id}. Reason: {reason}")
+}
+
+/// The pairs of `RedshiftDataParameters` members that state ONE thing in two
+/// ways, as the refusal of a block naming both states each pair: the statement to
+/// run, and the credentials to run it under.
+///
+/// The Data API call a firing makes takes one of each — a single statement or a
+/// list of them, and either a database user or the secret holding its credentials
+/// — so a block naming both of a pair describes two calls rather than one. The
+/// members are named as the API the statement is run through spells them, which is
+/// not how the `Target` structure spells them.
+const REDSHIFT_STATEMENT_PAIR: &str = "Either RedshiftDataParameters.sql or \
+                                       RedshiftDataParameters.sqls need to be provided, but not \
+                                       both";
+const REDSHIFT_CREDENTIAL_PAIR: &str = "Either RedshiftDataParameters.dBUser or \
+                                        RedshiftDataParameters.secretsManagerArn could be \
+                                        provided, but not both";
+
+/// Why the Redshift Data API parameters a target carries describe no statement
+/// EventBridge could run, or `None` when they describe one — or when the target
+/// carries none.
+///
+/// The EXCLUSIVE pairs the block carries ([`REDSHIFT_STATEMENT_PAIR`],
+/// [`REDSHIFT_CREDENTIAL_PAIR`]): the model marks neither member of either pair
+/// `@required` and pairs them nowhere
+/// (`smithy_query(query="shape",shape="RedshiftDataParameters")`), so a block
+/// naming both members of one is refused here rather than stored as a target
+/// whose firing would have to choose between them. A pair the block states ONE
+/// side of, or neither side of, is left as it was given: what is refused is the
+/// request that states both.
+///
+/// A list of statements carrying no statement states none, so it is not the side
+/// of the pair that was provided: `Sqls` is modelled `@length(min: 0)`, which
+/// admits the empty list the boundary validator therefore passes.
+fn redshift_parameters_violation(target: &Target) -> Option<String> {
+    let parameters = target.redshift_data_parameters.as_ref()?;
+    let lists_statements = parameters
+        .sqls
+        .as_ref()
+        .is_some_and(|statements| !statements.is_empty());
+    if parameters.sql.is_some() && lists_statements {
+        return Some(invalid_target_parameter_pair(
+            &target.id,
+            REDSHIFT_STATEMENT_PAIR,
+        ));
+    }
+    (parameters.db_user.is_some() && parameters.secret_manager_arn.is_some()).then(|| {
+        invalid_target_parameter_pair(&target.id, REDSHIFT_CREDENTIAL_PAIR)
+    })
 }
 
 /// What the service states when the task a target names lives in another Region
@@ -808,8 +936,8 @@ const PARAMETERISED_TARGETS: [ParameterisedTarget; 4] = [
     // `JobDefinition` and `JobName` are both `@required`. A Batch target is
     // addressed by the job QUEUE the job is submitted to.
     ParameterisedTarget {
-        vendor: "batch",
-        resource_type: "job-queue",
+        vendor: BATCH_ARN_NAMESPACE,
+        resource_type: BATCH_JOB_QUEUE_RESOURCE,
         member: "BatchParameters",
         carried: |target| target.batch_parameters.is_some(),
     },
@@ -817,8 +945,8 @@ const PARAMETERISED_TARGETS: [ParameterisedTarget; 4] = [
     // cluster to invoke the Amazon Redshift Data API ExecuteStatement"
     // (`Target$RedshiftDataParameters`), whose `Database` is `@required`.
     ParameterisedTarget {
-        vendor: "redshift",
-        resource_type: "cluster",
+        vendor: REDSHIFT_ARN_NAMESPACE,
+        resource_type: REDSHIFT_CLUSTER_RESOURCE,
         member: "RedshiftDataParameters",
         carried: |target| target.redshift_data_parameters.is_some(),
     },
@@ -829,7 +957,7 @@ const PARAMETERISED_TARGETS: [ParameterisedTarget; 4] = [
     // addressed by the Systems Manager DOCUMENT the command runs.
     ParameterisedTarget {
         vendor: "ssm",
-        resource_type: "document",
+        resource_type: SSM_DOCUMENT_RESOURCE,
         member: "RunCommandParameters",
         carried: |target| target.run_command_parameters.is_some(),
     },
@@ -938,6 +1066,14 @@ const STREAM_RESOURCE: &str = "stream";
 /// SERVICE of the ARN, and the resource TYPE within it that names a target of
 /// that class (`None` where the service names one kind of target only).
 ///
+/// Every one of them is a class EventBridge delivers to BY MAKING an API call on
+/// a resource of the account — each entry names the call — so the delivery is
+/// made as "the IAM role to be used for this target when the rule is triggered"
+/// (`Target$RoleArn`) and a target of the class naming none names nothing for
+/// EventBridge to make that call as. A class reached WITHOUT such a call is not
+/// one of them: a function and a topic are invoked under their own
+/// resource-based policies, and an HTTP endpoint is reached over the wire.
+///
 /// An ARN of the same service naming another kind of resource is NOT one of them:
 /// an `arn:aws:events:…:api-destination/…` is an HTTP endpoint this service
 /// invokes through a connection's own credentials, not the event bus the
@@ -947,7 +1083,7 @@ const STREAM_RESOURCE: &str = "stream";
 /// reaching a bus target is a `events:PutEvents` on that bus, which EventBridge
 /// makes as the role the target hands it ([`invoked_under_a_named_role`] reads the
 /// class through the one place that holds it).
-const ROLE_INVOKED_TARGETS: [(&str, Option<&str>); 5] = [
+const ROLE_INVOKED_TARGETS: [(&str, Option<&str>); 10] = [
     // "Step Functions state machines"
     ("states", Some("stateMachine")),
     // "Kinesis Data Streams"
@@ -968,7 +1104,32 @@ const ROLE_INVOKED_TARGETS: [(&str, Option<&str>); 5] = [
     // nothing for EventBridge to start the automation as. RECORDED behaviour for the
     // refusal: `Target$RoleArn` is optional in the model, so this is the handler's rule.
     ("ssm", Some("automation-definition")),
+    // A Firehose DELIVERY STREAM, which EventBridge delivers to by calling
+    // `firehose:PutRecord` on the stream the target names.
+    ("firehose", Some("deliverystream")),
+    // A Batch JOB QUEUE, to which EventBridge submits the job the target's own
+    // `BatchParameters` describe with `batch:SubmitJob`.
+    (BATCH_ARN_NAMESPACE, Some(BATCH_JOB_QUEUE_RESOURCE)),
+    // An Amazon Redshift CLUSTER, against which EventBridge runs the statement the
+    // target's own `RedshiftDataParameters` carry, through the Data API's
+    // `redshift-data:ExecuteStatement`.
+    (REDSHIFT_ARN_NAMESPACE, Some(REDSHIFT_CLUSTER_RESOURCE)),
+    // A SageMaker AI Model Building PIPELINE, whose execution EventBridge starts
+    // with `sagemaker:StartPipelineExecution`.
+    ("sagemaker", Some("pipeline")),
+    // A Systems Manager RUN COMMAND document, which EventBridge sends to the nodes
+    // the target's own `RunCommandParameters` name with `ssm:SendCommand`.
+    ("ssm", Some(SSM_DOCUMENT_RESOURCE)),
 ];
+
+/// The ARN namespaces of the services whose role-invoked target class is also the
+/// class a parameter block configures, and the resource type each such target
+/// names.
+const BATCH_ARN_NAMESPACE: &str = "batch";
+const BATCH_JOB_QUEUE_RESOURCE: &str = "job-queue";
+const REDSHIFT_ARN_NAMESPACE: &str = "redshift";
+const REDSHIFT_CLUSTER_RESOURCE: &str = "cluster";
+const SSM_DOCUMENT_RESOURCE: &str = "document";
 
 // An API GATEWAY stage target is NOT one of them, though the sentence above names API
 // Gateway APIs among the classes a role is specified for: this operation ACCEPTS such a
@@ -983,9 +1144,7 @@ const ROLE_INVOKED_TARGETS: [(&str, Option<&str>); 5] = [
 // create it makes carries no resource of its own for a grant to be scoped to, and no
 // recorded refusal of such a target for want of a role exists — so the role stays a
 // prerequisite of the invocation here too, and a target naming none opens its item as this
-// service itself. The RUN COMMAND document class is left out for the reason the parameter
-// block above states instead: what `PutTargets` requires of such a target is the criteria
-// naming the nodes to send to.
+// service itself.
 
 /// Whether the target `arn` names a resource of one of [`ROLE_INVOKED_TARGETS`],
 /// or an event bus — the class EventBridge reaches by PUBLISHING onto it.

@@ -1093,19 +1093,11 @@ pub const UNSUPPORTED_DYNAMIC_PARTITIONING_CHANGE: &str =
 ///
 /// Wholly fixed text: the sentence states the change that cannot be made and names neither
 /// the stream nor the member that carried it, because the fault is the change itself.
+/// A narrowing of a backup whose modes select WHICH records are backed up — the Splunk and
+/// Snowflake spellings — is the same refusal: whichever pair of modes a caller walks
+/// backwards through, Firehose states the one sentence about the backup it will not take
+/// away, and names neither the destination kind nor either mode.
 pub const UNSUPPORTED_S3_BACKUP_DISABLE: &str = "Disabling S3 backup is not currently supported.";
-
-/// An update that would NARROW — rather than switch off — the Amazon S3 backup a destination
-/// performs: the mode in force and the mode the update asks for.
-///
-/// The fixed text states that the change of that member is unsupported, with the same tail
-/// as [`UNSUPPORTED_S3_BACKUP_DISABLE`]; the variable parts are the two modes, the first
-/// read from the stream's state and the second from the request, so the sentence is stated
-/// for whichever pair of modes a caller walks backwards through rather than asserting one of
-/// them.
-pub fn unsupported_s3_backup_mode_change_message(in_force: &str, requested: &str) -> String {
-    format!("Changing S3BackupMode from {in_force} to {requested} is not currently supported.")
-}
 
 /// A create of a stream type whose source configuration is absent: the configuration that
 /// type is fed by, and the type that requires it.
@@ -1291,6 +1283,11 @@ pub fn sole_destination_message() -> String {
 /// (`smithy_query(query="operation", operation="CreateDeliveryStream")` and
 /// `"UpdateDestination"`, where `S3DestinationConfiguration` and `S3DestinationUpdate`
 /// carry `@deprecated`): nothing in the sentence comes from the request.
+///
+/// Each caller passes the two names in the spelling ITS own refusal states them in, which is
+/// recorded per operation and not one casing for the whole service: `CreateDeliveryStream`
+/// names the pair as the model declares it, `UpdateDestination` names its pair in the
+/// lower-camel form the wire gives a member. Only the sentence around them is shared.
 pub fn exclusive_destination_members_message(deprecated: &str, replacement: &str) -> String {
     format!("Exactly one of {deprecated} or {replacement} must be specified.")
 }

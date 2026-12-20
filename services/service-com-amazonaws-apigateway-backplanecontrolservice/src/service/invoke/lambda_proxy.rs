@@ -328,12 +328,7 @@ const INTEGRATION_LATENCY_MEMBER: &str = super::custom_authorizer::INTEGRATION_L
 /// `$context` ([`super::PROTOCOL_MEMBER`]).
 const PROTOCOL_MEMBER: &str = super::PROTOCOL_MEMBER;
 
-/// The request header a proxy integration reads the caller's address off where the request
-/// reached the emulator through a forwarder; a request carrying none names no address, so
-/// the event carries none either. The ONE spelling, shared with the call's own `$context`.
-const FORWARDED_FOR_HEADER: &str = super::FORWARDED_FOR_HEADER;
-
-/// The request header the caller's user agent travels in; see [`FORWARDED_FOR_HEADER`].
+/// The request header the caller's user agent travels in.
 const USER_AGENT_HEADER: &str = super::USER_AGENT_HEADER;
 
 /// The `$context` member path prefix of every value naming who made the call, which is the
@@ -1566,19 +1561,14 @@ fn authorizer_value(member: &str, value: &str) -> Value {
 /// logs name one caller one way. A method API Gateway authenticates nobody for carries none of
 /// them, so this object reports none.
 ///
-/// `sourceIp` is "the source IP address of the TCP connection making the request": the
-/// FIRST hop a forwarder recorded where the request reached the emulator through one, and
-/// otherwise the loopback address, which is the interface this emulator is reached over when
-/// nothing forwarded the request. The member is always reported, because every request
+/// `sourceIp` is "the source IP address of the TCP connection making the request", which
+/// is the address the CONNECTION came from ([`super::source_address`]) — the loopback this
+/// emulator dispatches a request over, and never an address a client states in a
+/// forwarded-for header of its own. The member is always reported, because every request
 /// arrived from somewhere.
 fn identity(call: &MethodRequest) -> Value {
     let mut reported = Map::new();
-    reported.insert(
-        "sourceIp".to_string(),
-        json!(super::source_address(
-            header_of(call, FORWARDED_FOR_HEADER).as_deref()
-        )),
-    );
+    reported.insert("sourceIp".to_string(), json!(super::source_address()));
     if let Some(agent) = header_of(call, USER_AGENT_HEADER) {
         reported.insert("userAgent".to_string(), json!(agent));
     }

@@ -45,11 +45,13 @@
 //! constructed here. `NotFoundException` likewise: nothing this operation looks up
 //! can be missing.
 //!
-//! The one authorization decision that IS this handler's is over the role the
-//! request hands the service. `ServiceExecutionRoleArn` is a role PASSED to MSK, and
-//! only a role of the caller's own account may be passed, which is decided before
-//! anything is pre-checked or minted
-//! ([`crate::state::authorization::authorize_pass_role`]).
+//! The authorization decisions that ARE this handler's are two, and both are taken
+//! before anything is pre-checked or minted. `ServiceExecutionRoleArn` is a role
+//! PASSED to MSK, and only a role of the caller's own account may be passed
+//! ([`crate::state::authorization::authorize_pass_role`]). And a request carrying
+//! `Tags` tags the replicator it creates, so it asks for the tagging action beside
+//! this operation's own
+//! ([`crate::state::authorization::authorize_tag_on_create`]).
 //!
 //! The scaffold notes below describe the framework; they are kept because they
 //! document the seams this handler uses.
@@ -250,6 +252,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
         let region = crate::state::request_region(ctx.parts());
+
+        // A create that carries `Tags` TAGS the resource it creates, which is its
+        // own action plus the tagging one — decided here, before anything of the
+        // request is validated, so a caller that may create but may not tag is told
+        // it is not authorized rather than told what is wrong with its body. See
+        // [`crate::state::authorization::authorize_tag_on_create`].
+        crate::state::authorization::authorize_tag_on_create(
+            &*self.engine,
+            ctx,
+            &region,
+            crate::state::REPLICATOR_RESOURCE_TYPE,
+            input.tags.as_ref(),
+        )?;
 
         // Checked BEFORE the state lock is taken: these depend on the request
         // alone, so the registry mutex is held only for the state-dependent work.

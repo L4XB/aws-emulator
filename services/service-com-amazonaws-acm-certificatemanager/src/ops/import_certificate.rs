@@ -270,11 +270,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into());
             }
             // "You cannot apply tags when reimporting a certificate"
-            // (`ImportCertificateRequest$Tags` doc).
+            // (`ImportCertificateRequest$Tags` doc): the request asks for a tagging this
+            // call does not perform, which is supplied input ACM does not accept —
+            // refused under the sentence naming that rule, with nothing of the request
+            // interpolated.
             if input.tags.is_some() {
-                return Err(invalid_parameter(
-                    "tags cannot be applied when reimporting a certificate",
-                ));
+                return Err(validation_exception("Tagging is not permitted on re-import."));
             }
             let Some(existing) = store.certificates.get_mut(target) else {
                 return Err(ImportCertificateErrorModeled::ResourceNotFoundException(
@@ -413,7 +414,7 @@ fn serving_material(
         // The private key the request carried, held as it arrived apart from its line
         // endings — the same reading the certificate's own body is stored under. It has
         // already been held to "The private key must be unencrypted" and to matching the
-        // certificate's public key ([`check_private_key`]), so what is recorded here is
+        // certificate's public key ([`PresentedPrivateKey`]), so what is recorded here is
         // material that can actually complete a handshake for this certificate.
         private_key_pem: ::std::str::from_utf8(&input.private_key)
             .map(stored_pem)
@@ -441,10 +442,11 @@ fn record_serving_material<Eng: ::std::marker::Send + ::std::marker::Sync + 'sta
 
 /// `InvalidParameterException` ("an input parameter was invalid"), the refusal ACM
 /// answers for a PARAMETER of the request that is invalid rather than for the material
-/// it carries: the `CertificateArn` a reimport may not address, the `Tags` a reimport
-/// may not carry, and certificate CONTENT that decodes but asserts nothing ACM can
-/// record a certificate under (an empty issuer field, no name at all). Material ACM
-/// cannot read or will not hold is [`validation_exception`] instead.
+/// it carries: the `CertificateArn` a reimport may not address, and certificate CONTENT
+/// that decodes but asserts nothing ACM can record a certificate under (an empty issuer
+/// field, no name at all). Material ACM cannot read or will not hold, and a request
+/// asking for a tagging a reimport does not perform, are [`validation_exception`]
+/// instead.
 fn invalid_parameter(message: impl Into<String>) -> ImportCertificateError {
     ImportCertificateErrorModeled::InvalidParameterException(InvalidParameterException {
         message: Some(message.into()),
@@ -681,9 +683,16 @@ fn imported_certificate(
         ));
     };
 
+    // The PEM the `PrivateKey` member carried, read as a private key on its own body
+    // before the certificate's key material is read: whether it is a private key at all,
+    // and whether its type is one ACM holds, are verdicts on THAT member
+    // ([`presented_private_key`]); whether it belongs to this certificate is read against
+    // the certificate's public key below.
+    let private_key = presented_private_key(&input.private_key)?;
+
     let public_key =
         public_key(&tbs.subject_public_key_info).ok_or_else(unsupported_key_material)?;
-    check_private_key(&input.private_key, &public_key)?;
+    private_key.matches(&public_key)?;
 
     Ok(ImportedCertificate {
         body: certificate_pem_text(&input.certificate)?,
@@ -803,13 +812,14 @@ fn expired() -> ImportCertificateError {
 }
 
 /// The refusal for material whose own validity window has NOT OPENED at the instant the call
-/// is served — the same documented guideline read on the other side of the window.
+/// is served — the same documented guideline read on the other side of the window, which ACM
+/// states as the window lying in the FUTURE.
 ///
 /// Fixed text, with nothing of the request or of the window interpolated: an import is
 /// admitted "only during its validity period".
 fn not_valid_yet() -> ImportCertificateError {
     validation_exception(
-        "The certificate is not valid yet. You can Import a certificate only during its \
+        "The certificate is valid in the future. You can Import a certificate only during its \
          validity period.",
     )
 }
@@ -1018,71 +1028,131 @@ enum KeyMaterial {
     Ec { point: Vec<u8> },
 }
 
-/// Refuse a `PrivateKey` that is not an unencrypted PEM-encoded private key for
-/// `public`.
+/// The key families ACM's `KeyAlgorithm` values name: RSA and the named elliptic curves
+/// (`smithy_query(query="shape", shape="com.amazonaws.acm#KeyAlgorithm")`). A private key
+/// of any other algorithm is a key of a type ACM holds no certificate's key under.
+const PRIVATE_KEY_ALGORITHMS: &[ObjectIdentifier] = &[oid::RSA_ENCRYPTION, oid::EC_PUBLIC_KEY];
+
+/// The refusal for a `PrivateKey` body that is not a private key at all: text that frames
+/// no PEM message, a message of another type, content that does not decode as a key, and
+/// the ENCRYPTED private key the operation's guidelines exclude — which carries a PEM label
+/// of its own and holds enciphered bytes rather than a key. ACM draws no distinction
+/// between those: what the member carried was not a private key, under one fixed sentence.
+fn not_a_private_key() -> ImportCertificateError {
+    validation_exception("Passed PEM was not a private key.")
+}
+
+/// The refusal for a `PrivateKey` body that IS a private key, of an algorithm outside the
+/// key families ACM reports a certificate's key under ([`PRIVATE_KEY_ALGORITHMS`]). Fixed
+/// text naming the type rather than the algorithm, whichever family the key belongs to.
+fn not_a_valid_private_key_type() -> ImportCertificateError {
+    validation_exception("Passed PEM was not a private key of a valid type.")
+}
+
+/// The private key the `PrivateKey` member carried, read as the key its PEM label frames.
 ///
 /// "You must enter the private key that matches the certificate you are importing. The
 /// private key must be unencrypted" (`ImportCertificate` doc): the key is read as the
 /// PKCS#8 `PrivateKeyInfo`, PKCS#1 `RSAPrivateKey` or SEC1 `ECPrivateKey` its PEM label
-/// frames (RFC 7468 sections 10, 11 and 13), and the public key it belongs to is
-/// compared with the certificate's. An encrypted key carries a label of its own
-/// ("ENCRYPTED PRIVATE KEY") and is refused by the same match.
+/// frames (RFC 7468 sections 10, 11 and 13).
 ///
-/// Nothing here derives a public key from a secret scalar — no key material leaves
-/// this function, and none is stored — so an `ECPrivateKey` that omits the optional
-/// public key it may carry (SEC1 appendix C.4) is checked on its algorithm alone.
-fn check_private_key(
-    private_key: &[u8],
-    public: &PublicKey,
-) -> Result<(), ImportCertificateError> {
-    // A body this member cannot hold at all: not text, framing no PEM private key, or
-    // framing one whose content does not decode as a key — including the encrypted key
-    // the operation's guidelines exclude, which carries its own PEM label. The sentence
-    // form is the one each unreadable body is refused under.
-    let malformed =
-        || validation_exception("The private key is not PEM-encoded or is not valid.");
-    // The key is well-formed but belongs to another key pair: material that is not what
-    // this member can hold for this certificate, under the fixed sentence that names it.
-    let mismatched = || validation_exception("Key provided does not match the certificate.");
+/// The key material stays in the secret document the decoder returns, which clears it when
+/// the import is answered; nothing here derives a public key from a secret scalar, so the
+/// key is checked on what its own encoding declares and on the public material it carries.
+struct PresentedPrivateKey {
+    /// The key algorithm the key's own encoding declares.
+    algorithm: ObjectIdentifier,
+    /// The document the PEM framed.
+    document: ::pkcs8::SecretDocument,
+    /// Whether that document is a PKCS#8 `PrivateKeyInfo`, whose `privateKey` field holds
+    /// the key of the algorithm it declares; the other two labels frame that key directly.
+    pkcs8: bool,
+}
 
-    let text = ::std::str::from_utf8(private_key).map_err(|_| malformed())?;
+/// Read the `PrivateKey` body as the private key it carries, refusing a body that is not
+/// a private key ([`not_a_private_key`]) and a private key of a type ACM has no
+/// `KeyAlgorithm` for ([`not_a_valid_private_key_type`]).
+///
+/// The key is read BEFORE the certificate's own public key is: ACM judges the PEM this
+/// member carried as a private key — whether it is one, and whether its type is one ACM
+/// holds — on that body alone, and only then whether it belongs to the certificate.
+fn presented_private_key(
+    private_key: &[u8],
+) -> Result<PresentedPrivateKey, ImportCertificateError> {
+    let text = ::std::str::from_utf8(private_key).map_err(|_| not_a_private_key())?;
     let document = pem_document(text);
     let (label, document) =
-        ::pkcs8::SecretDocument::from_pem(&document).map_err(|_| malformed())?;
-    let (algorithm, key) = match label {
-        "PRIVATE KEY" => {
-            let info =
-                ::pkcs8::PrivateKeyInfo::try_from(document.as_bytes()).map_err(|_| malformed())?;
-            (info.algorithm.oid, info.private_key)
-        }
-        "RSA PRIVATE KEY" => (oid::RSA_ENCRYPTION, document.as_bytes()),
-        "EC PRIVATE KEY" => (oid::EC_PUBLIC_KEY, document.as_bytes()),
-        _ => return Err(malformed()),
+        ::pkcs8::SecretDocument::from_pem(&document).map_err(|_| not_a_private_key())?;
+    let (algorithm, pkcs8) = match label {
+        "PRIVATE KEY" => (
+            ::pkcs8::PrivateKeyInfo::try_from(document.as_bytes())
+                .map_err(|_| not_a_private_key())?
+                .algorithm
+                .oid,
+            true,
+        ),
+        "RSA PRIVATE KEY" => (oid::RSA_ENCRYPTION, false),
+        "EC PRIVATE KEY" => (oid::EC_PUBLIC_KEY, false),
+        _ => return Err(not_a_private_key()),
     };
-
-    match &public.material {
-        KeyMaterial::Rsa { modulus, exponent } => {
-            if algorithm != oid::RSA_ENCRYPTION {
-                return Err(mismatched());
-            }
-            let key = ::pkcs1::RsaPrivateKey::from_der(key).map_err(|_| malformed())?;
-            if key.modulus.as_bytes() != modulus.as_slice()
-                || key.public_exponent.as_bytes() != exponent.as_slice()
-            {
-                return Err(mismatched());
-            }
-        }
-        KeyMaterial::Ec { point } => {
-            if algorithm != oid::EC_PUBLIC_KEY {
-                return Err(mismatched());
-            }
-            let key = ::sec1::EcPrivateKey::from_der(key).map_err(|_| malformed())?;
-            if key.public_key.is_some_and(|carried| carried != point.as_slice()) {
-                return Err(mismatched());
-            }
-        }
+    if !PRIVATE_KEY_ALGORITHMS.contains(&algorithm) {
+        return Err(not_a_valid_private_key_type());
     }
-    Ok(())
+    Ok(PresentedPrivateKey {
+        algorithm,
+        document,
+        pkcs8,
+    })
+}
+
+impl PresentedPrivateKey {
+    /// The DER of the key itself: the `privateKey` field of a PKCS#8 `PrivateKeyInfo`, and
+    /// the whole document for the two labels that frame a key directly.
+    fn key(&self) -> Result<&[u8], ImportCertificateError> {
+        if !self.pkcs8 {
+            return Ok(self.document.as_bytes());
+        }
+        Ok(::pkcs8::PrivateKeyInfo::try_from(self.document.as_bytes())
+            .map_err(|_| not_a_private_key())?
+            .private_key)
+    }
+
+    /// Refuse this key when it is not the private key of `public`.
+    ///
+    /// The public key the private one belongs to is compared with the certificate's: an
+    /// RSA key repeats the modulus and public exponent verbatim (RFC 8017), and an
+    /// `ECPrivateKey` is compared on the public point it may carry beside its secret
+    /// scalar — one that omits it (SEC1 appendix C.4) is checked on its algorithm alone,
+    /// since no key material is derived here.
+    fn matches(&self, public: &PublicKey) -> Result<(), ImportCertificateError> {
+        // The key is well-formed but belongs to another key pair: material that is not what
+        // this member can hold for this certificate, under the fixed sentence that names it.
+        let mismatched = || validation_exception("Key provided does not match the certificate.");
+        let key = self.key()?;
+        match &public.material {
+            KeyMaterial::Rsa { modulus, exponent } => {
+                if self.algorithm != oid::RSA_ENCRYPTION {
+                    return Err(mismatched());
+                }
+                let key = ::pkcs1::RsaPrivateKey::from_der(key).map_err(|_| not_a_private_key())?;
+                if key.modulus.as_bytes() != modulus.as_slice()
+                    || key.public_exponent.as_bytes() != exponent.as_slice()
+                {
+                    return Err(mismatched());
+                }
+            }
+            KeyMaterial::Ec { point } => {
+                if self.algorithm != oid::EC_PUBLIC_KEY {
+                    return Err(mismatched());
+                }
+                let key = ::sec1::EcPrivateKey::from_der(key).map_err(|_| not_a_private_key())?;
+                if key.public_key.is_some_and(|carried| carried != point.as_slice()) {
+                    return Err(mismatched());
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 /// The bit length of a DER integer's big-endian bytes.

@@ -427,8 +427,8 @@ async fn a_task_id_on_its_maximum_draws_no_constraint_clause() {
 }
 
 /// RULE: a length clause states the text that broke the bound, for a member bound to the URI
-/// path as for one bound to the query string — and the one member class whose recorded refusal
-/// names the bound alone keeps its valueless clause.
+/// path as for one bound to the query string — and the member classes whose recorded refusals
+/// name the bound alone keep their valueless clause.
 #[tokio::test]
 async fn a_length_clause_states_the_text_except_at_the_member_stated_without_it() {
     // `UpdateCertificate$certificateId` is an @httpLabel of `length 64..64` and
@@ -440,6 +440,20 @@ async fn a_length_clause_states_the_text_except_at_the_member_stated_without_it(
     let well_formed_certificate_id = "a".repeat(64);
     let rows = [
         (
+            // The member class this suite is about, in the same binding: a task id past its
+            // own maximum is stated WITH the text that broke it.
+            "DescribeThingRegistrationTask with a task id past its maximum",
+            "GET",
+            format!(
+                "/thing-registration-tasks/{}",
+                admissible_characters(TASK_ID_MAXIMUM + 1)
+            ),
+            "taskId",
+            TASK_ID_MAXIMUM,
+            admissible_characters(TASK_ID_MAXIMUM + 1),
+            true,
+        ),
+        (
             "UpdateCertificate with a certificate id past its maximum",
             "PUT",
             format!(
@@ -449,7 +463,7 @@ async fn a_length_clause_states_the_text_except_at_the_member_stated_without_it(
             "certificateId",
             64usize,
             admissible_characters(65),
-            true,
+            false,
         ),
         (
             "TransferCertificate with a target account past its maximum",

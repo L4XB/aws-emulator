@@ -432,24 +432,18 @@ fn unreadable_member<T: ::std::fmt::Display>(
     member: &str,
     declared: &[T],
 ) -> ListFinancialRecordsError {
-    field_validation_failed(
-        member,
-        refusals::unreadable_enum_member(member, declared),
-    )
+    field_validation_failed(member, refusals::enum_value_set(declared))
 }
 
 /// A 400 `ValidationException` stating `requirement` of `member`: the modelled
 /// `FIELD_VALIDATION_FAILED` reason, with `fieldList` naming the member a caller has
-/// to change — which is what that reason's `fieldList` is for.
+/// to change — which is what that reason's `fieldList` is for — and the count of
+/// failed members as the message.
 fn field_validation_failed(member: &str, requirement: String) -> ListFinancialRecordsError {
-    ListFinancialRecordsErrorModeled::ValidationException(ValidationException {
-        message: requirement.clone(),
-        reason: refusals::REASON_FIELD_VALIDATION_FAILED.to_string(),
-        field_list: Some(vec![ValidationExceptionField {
-            name: member.to_string(),
-            message: requirement,
-        }]),
-    })
+    ListFinancialRecordsErrorModeled::ValidationException(refusals::field_validation_failed(&[(
+        member.to_string(),
+        requirement,
+    )]))
     .into()
 }
 

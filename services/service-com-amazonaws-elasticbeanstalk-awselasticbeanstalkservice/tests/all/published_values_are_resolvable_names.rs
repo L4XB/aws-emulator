@@ -4,15 +4,17 @@
 //! surface.
 //!
 //! RULE under test: every value an operation of this service publishes for a client
-//! to reach an environment is an address THIS EMULATOR ANSWERS ON — the `host:port`
-//! of a socket of its own, with no scheme and no path — and a client holding
-//! nothing but that value is answered there for the environment that published it.
+//! to reach an environment LEADS BACK HERE — the `host:port` of a socket of this
+//! emulator's own for the name an environment carries, and the host of what answers
+//! the environment's own traffic beside it, which this emulator serves for a client
+//! that resolved it here — and a client holding nothing but that value is answered
+//! there for the environment that published it.
 //! `EnvironmentDescription$CNAME` is "the URL to the CNAME for this
 //! environment" and `EndpointURL` is "for load-balanced, autoscaling environments,
 //! the URL to the LoadBalancer. For single-instance environments, the IP address of
 //! the instance" (`smithy_query(query="operation",
 //! operation="DescribeEnvironments")`): a client READS either and then DIALS it, so
-//! a value naming a host this emulator does not answer on reaches nothing at all.
+//! a value nothing of this emulator answers for reaches nothing at all.
 //!
 //! The rows span what the rule generalises over: what the environment is MADE of —
 //! behind the documented default load balancer, or a single instance with no load
@@ -110,13 +112,13 @@ async fn ok_in(
     answer
 }
 
-/// Hold `value` to being an address a client can DIAL AS PUBLISHED: the
-/// `host:port` of a socket this emulator answers on, carrying no scheme and no
-/// path, which a client holding nothing else reaches that environment at.
-async fn assert_resolves_here(case: &str, member: &str, value: &str) {
+/// Hold `value` to being a published value a client reaches AS PUBLISHED: the
+/// form that member takes ([`assert_published_address`]), and a client holding
+/// nothing else is answered there for the environment that published it
+/// ([`Emulator::dialled_published`]).
+async fn assert_resolves_here(emulator: &Emulator, case: &str, member: &str, value: &str) {
     assert_published_address(case, member, value);
-    let (status, body) =
-        crate::dialled_published_address::dialled_answer(case, value, "/").await;
+    let (status, body) = emulator.dialled_published(case, member, value, "/").await;
     assert_eq!(
         status, NO_APPLICATION_STATUS,
         "case {case:?}: dialling the published {member} {value:?} must be answered for \
@@ -124,10 +126,11 @@ async fn assert_resolves_here(case: &str, member: &str, value: &str) {
     );
 }
 
-/// RULE: both values an environment publishes are addresses this emulator answers
-/// on — the `host:port` of a socket of its own — and a client holding nothing but
-/// one of them is answered there for the environment that published it, whatever
-/// the environment is made of and whichever Region it was launched in.
+/// RULE: both values an environment publishes lead back to this emulator — the
+/// socket of its own the name is answered on, and the host of what answers the
+/// environment's traffic — and a client holding nothing but one of them is
+/// answered there for the environment that published it, whatever the environment
+/// is made of and whichever Region it was launched in.
 #[tokio::test]
 async fn the_published_pair_resolves_to_this_emulator() {
     let emulator = Emulator::new();
@@ -158,7 +161,7 @@ async fn the_published_pair_resolves_to_this_emulator() {
         // name it takes — held to the rule here as well, since it is a value a
         // client reads and dials. The `EndpointURL` is answered by resources the
         // launch provisions, so it is reported once that has finished.
-        assert_resolves_here(case, "CNAME", launched.expect("CNAME", case)).await;
+        assert_resolves_here(&emulator, case, "CNAME", launched.expect("CNAME", case)).await;
         assert!(
             launched.value("EndpointURL").is_none(),
             "case {case:?}: a launching environment publishes no EndpointURL, got {:?} in body {}",
@@ -200,7 +203,7 @@ async fn the_published_pair_resolves_to_this_emulator() {
             let value = described
                 .expect(&format!("Environments/member/{member}"), case)
                 .to_string();
-            assert_resolves_here(case, member, &value).await;
+            assert_resolves_here(&emulator, case, member, &value).await;
         }
         // And a name of the same shape that no environment of this store answers at
         // is served nothing, so what makes a published value reachable is the

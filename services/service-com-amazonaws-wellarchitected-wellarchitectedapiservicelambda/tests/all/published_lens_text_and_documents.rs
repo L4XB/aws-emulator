@@ -13,7 +13,8 @@
 //! 1. A catalog row's `Description` is that lens's own published text, WHOLE: a lens AWS
 //!    describes with a paragraph carries that paragraph to its last sentence, and a lens AWS
 //!    describes in the catalog's short form carries the short form — never a truncation of
-//!    either, and never a form spelled from the lens's name.
+//!    either, never a form spelled from the lens's name, and no `Description` at all for a
+//!    lens whose published text this catalog does not hold.
 //! 2. A choice's `Description` is the lens's published sentence carried VERBATIM — its
 //!    wording and its punctuation, the typographic apostrophe the lens publishes included —
 //!    and the terminal "None of these" choice, which is not a best practice, carries no
@@ -26,9 +27,10 @@
 //!    question content is not published serves neither.
 //!
 //! The rows of each table differ along what its rule generalises over: rule 1 over the form
-//! a row's description takes (four published paragraphs and one short form) and rule 3 over
-//! the pillars a question belongs to, both including entries no issue cited; rule 2 over
-//! every choice of one question crossed with all four projections of it.
+//! a row's description takes (four published paragraphs, one short form and one lens whose
+//! published text the catalog does not hold) and rule 3 over the pillars a question belongs
+//! to, both including entries no issue cited; rule 2 over every choice of one question
+//! crossed with all four projections of it.
 //!
 //! Requests go through the real `MultiServiceRouter`, so routing, restJson1
 //! (de)serialization, boundary constraint validation and the handler all run as they do in
@@ -216,18 +218,21 @@ fn choices_of(projection: &Value) -> BTreeMap<String, Option<String>> {
 
 /// Rule 1: each catalog row is described by its OWN published text, whole.
 ///
-/// The rows differ in the FORM AWS describes the lens with: three lenses published with a
-/// paragraph — whose last sentence is what a truncation would drop — and one published in
-/// the catalog's short form, which no issue cited.
+/// The rows differ in the FORM AWS describes the lens with: four lenses published with a
+/// paragraph — whose last sentence is what a truncation would drop — one published in the
+/// catalog's short form, which no issue cited, and one whose published text this catalog
+/// does not hold, which carries no `Description` rather than one spelled over its name.
 #[tokio::test]
 async fn a_catalog_rows_description_is_its_whole_published_text() {
-    // (case, LensAlias, the text AWS's lens catalog publishes for the lens, whether that
-    // text is a paragraph of more than one sentence)
-    let rows: [(&str, &str, &str, bool); 5] = [
+    // (case, LensAlias, the text AWS's lens catalog publishes for the lens — `None` where
+    // this catalog holds none of it — whether that text is a paragraph of more than one
+    // sentence)
+    let rows: [(&str, &str, Option<&str>, bool); 6] = [
         (
             "paragraph-of-four-sentences",
             "financialservices",
-            "The Financial Services Industry Lens identifies best practices for security, \
+            Some(
+                "The Financial Services Industry Lens identifies best practices for security, \
              data privacy, and resiliency that are intended to address the requirements of \
              financial institutions based on our experience working with financial \
              institutions worldwide. It provides guidance on guardrails for technology teams \
@@ -236,45 +241,56 @@ async fn a_catalog_rows_description_is_its_whole_published_text() {
              environment. It also offers suggestions for controls to help you expedite \
              adoption of new services into your environment while managing the cost of your \
              IT services.",
+            ),
             true,
         ),
         (
             "published-paragraph",
             "containerbuild",
-            "The Container Build Lens will focus specifically on the container design and \
+            Some(
+                "The Container Build Lens will focus specifically on the container design and \
              build process. Topics such as best practices for container orchestration \
              architecture design principals and general best practices in software \
              development are considered out of scope for this lens. These topics are \
              addressed in other AWS publications. See the Resources sections under Pillars \
              of the Well-Architected Framework for more information.",
+            ),
             true,
         ),
         (
             "another-published-paragraph",
             "dataanalytics",
-            "The Data Analytics Lens contains insights that AWS has gathered from \
+            Some(
+                "The Data Analytics Lens contains insights that AWS has gathered from \
              real-world case studies, and helps you learn the key design elements of \
              well-architected analytics workloads along with recommendations for \
              improvement. The document is intended for IT architects, developers, and team \
              members who build and operate analytics systems.",
+            ),
             true,
         ),
         (
             "a-third-published-paragraph",
             "devops",
-            "The DevOps Lens for the AWS Well-Architected Framework follows the AWS DevOps \
+            Some(
+                "The DevOps Lens for the AWS Well-Architected Framework follows the AWS DevOps \
              Sagas as featured in the Well-Architected DevOps Guidance whitepaper. This \
              lens provides a focused approach to integrating DevOps principles and \
              practices into your organization and AWS workloads.",
+            ),
             true,
         ),
         // A lens AWS describes in the catalog's short form, which this issue did not cite.
         (
             "catalog-short-form",
-            "iot",
-            "Best practices for IoT workload",
+            "connectedmobility",
+            Some("Best practices for Connected Mobility workload"),
             false,
         ),
+        // A lens whose published text this catalog does not hold: it reports no
+        // `Description` at all, because the short form over its name would be this
+        // emulator's text about the lens rather than AWS's.
+        ("no-published-text", "iot", None, false),
     ];
 
     let client = Client::new();
@@ -290,12 +306,15 @@ async fn a_catalog_rows_description_is_its_whole_published_text() {
 
         assert_eq!(
             text(&summary, "Description").as_deref(),
-            Some(published),
+            published,
             "case {case:?}: expected the text AWS's lens catalog publishes for the lens, \
              got {summary:?}"
         );
 
-        let description = text(&summary, "Description").unwrap_or_default();
+        // A row that carries no published text has no paragraph to check.
+        let Some(description) = text(&summary, "Description") else {
+            continue;
+        };
         assert_eq!(
             description.matches(". ").count() > 0,
             paragraph,

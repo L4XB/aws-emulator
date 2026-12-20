@@ -50,8 +50,11 @@ const QUERY_EXECUTIONS: &str = "QUERY_EXECUTIONS";
 const ALREADY_EXISTS: &str = "A system table configuration already exists for this account. \
                               Use UpdateSystemTableConfiguration to update it.";
 
-/// The sentence a read or an update addressed to an account that holds none answers with.
-const NOT_FOUND: &str = "No system table configuration exists for this account.";
+/// The sentence a read or an update addressed to an account that holds none answers with,
+/// for the table type the request named — fixed text either side of that `SystemTableName`.
+fn not_found(table_name: &str) -> String {
+    format!("No configuration exists for table type {table_name}.")
+}
 
 /// The sentence a create that reuses a token under changed parameters is refused with.
 const IDEMPOTENT_PARAMETERS_DO_NOT_MATCH: &str = "Idempotent parameters do not match";
@@ -576,7 +579,7 @@ async fn the_operations_that_address_a_configuration_miss_when_there_is_none() {
             );
             assert_eq!(
                 message(&body),
-                NOT_FOUND,
+                not_found(TABLE_NAME_ALL),
                 "case {case:?}: {operation} must state the miss, got {body:?}"
             );
         }

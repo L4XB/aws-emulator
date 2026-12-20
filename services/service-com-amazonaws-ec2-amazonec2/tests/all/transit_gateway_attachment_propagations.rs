@@ -24,8 +24,7 @@ use ec2::ops::types::{
 };
 use ec2::state::{
     ComAmazonawsEc2Amazonec2State as Ec2State, PROPAGATION_STATE_ENABLED,
-    PROPAGATION_STATE_ENABLING, TRANSIT_GATEWAY_ATTACHMENT_STATE_AVAILABLE,
-    TransitGatewayAttachmentView,
+    TRANSIT_GATEWAY_ATTACHMENT_STATE_AVAILABLE, TransitGatewayAttachmentView,
 };
 use service_com_amazonaws_ec2_amazonec2 as ec2;
 use smithy_server_runtime::MultiServiceRouter;
@@ -267,8 +266,8 @@ async fn every_route_table_an_attachment_propagates_into_is_reported_with_its_st
         }
         expected.sort();
 
-        // Straight after the enables every pair is still in the transient state of an enable:
-        // the span is never zero, so the report shows the move in progress.
+        // Straight after the enables every pair is in force: the attachments are in service,
+        // so each enable settled at the call.
         let report = reported(&router, name, &attachment_id, &[]).await;
         assert_eq!(
             report.iter().map(|(table, _)| table.clone()).collect::<Vec<_>>(),
@@ -277,7 +276,7 @@ async fn every_route_table_an_attachment_propagates_into_is_reported_with_its_st
         );
         for (table, state) in &report {
             assert_eq!(
-                state, PROPAGATION_STATE_ENABLING,
+                state, PROPAGATION_STATE_ENABLED,
                 "case {name:?}: the propagation into {table} was just enabled, got {state:?}"
             );
         }
@@ -287,7 +286,7 @@ async fn every_route_table_an_attachment_propagates_into_is_reported_with_its_st
              got {report:?}"
         );
 
-        // The move the clock owes each pair falls due on its own, without anybody asking.
+        // The same report once every pair is enabled, which is already the case here.
         let enabled = reported_once_enabled(&router, name, &attachment_id).await;
         assert_eq!(
             enabled

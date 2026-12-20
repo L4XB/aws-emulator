@@ -152,8 +152,13 @@ const RPM_CLASSIFICATIONS: &[&str] = &[
 const RPM_SEVERITIES: &[&str] = &["Critical", "Important", "Low", "Moderate"];
 
 /// The severity levels an Amazon Linux security advisory (ALAS) carries, which names its
-/// middle level `Medium` where a Red Hat advisory names it `Moderate`.
-const AMAZON_LINUX_SEVERITIES: &[&str] = &["Critical", "Important", "Low", "Medium"];
+/// middle level `Medium` where a Red Hat advisory names it `Moderate`, beside the level a
+/// package no advisory covers carries.
+///
+/// RECORDED BEHAVIOUR: a severity read of an Amazon Linux reports `None` among its values —
+/// the level of a patch no advisory rates, which is a severity a client may select on exactly
+/// as it selects on a rated one.
+const AMAZON_LINUX_SEVERITIES: &[&str] = &["Critical", "Important", "Low", "Medium", "None"];
 
 /// The packages the Amazon Linux patches update, in the form the patch filter docs publish
 /// their names (`DescribeAvailablePatches$Filters`: "`NAME` Sample values: `kernel-headers`

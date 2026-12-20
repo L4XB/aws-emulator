@@ -42,6 +42,22 @@ emulator-core-build-support = { workspace = true }
 
 [dev-dependencies]
 sha2 = { workspace = true }
+# The AWS IoT control plane, mounted beside this service on one engine by the two suites
+# that drive the thing bindings end to end: a `ThingArn` names a record of THAT plane, so
+# the resolution this service performs over the in-process transport is only observable
+# with both mounted (`tests/all/iot_registry_device_thing_association.rs`).
+service-com-amazonaws-iot-awsiotservice = { workspace = true }
+# The object store a FUOTA task's firmware image lives in and the IAM records whose documents
+# decide the read of it: the suite that drives a start fetches the image as the task's own
+# role, so both are mounted beside this service on one engine
+# (`tests/all/fuota_image_location_decides_the_start.rs`).
+service-com-amazonaws-s3-amazons3 = { workspace = true }
+service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
+# The `application/x-www-form-urlencoded` encoder those IAM calls need, from the maintained
+# crate rather than hand-written.
+percent-encoding = "2"
+# The RFC-3339 instant a start asks for, rendered by the same types the wire uses.
+aws-smithy-types = { workspace = true }
 # Declares one `mod` per `tests/all/<name>.rs`, so a new suite needs no edit to the
 # integration-test root.
 automod = { workspace = true }

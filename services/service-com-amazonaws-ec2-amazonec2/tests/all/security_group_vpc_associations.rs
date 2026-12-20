@@ -1344,7 +1344,10 @@ async fn a_disassociate_the_service_cannot_satisfy_is_refused_and_writes_nothing
     );
     assert_eq!(
         error_message(&held_body),
-        ec2::state::SECURITY_GROUP_VPC_ASSOCIATION_IN_USE_MESSAGE,
+        format!(
+            "The Security Group VPC association between Security Group '{group}' and VPC \
+             '{other}' is in use."
+        ),
         "case {case:?}: unexpected message, got body {held_body}"
     );
     let after_dependency = reported(case, &router, &[]).await;
@@ -1369,4 +1372,100 @@ async fn a_disassociate_the_service_cannot_satisfy_is_refused_and_writes_nothing
         "case {case:?}: expected {DISASSOCIATING:?} once nothing holds the group, got \
          {answered:?}"
     );
+}
+
+/// RULE 9: the in-use refusal NAMES THE ASSOCIATION it is about — the security group and the
+/// VPC the request asked to take apart, quoted from the request — so a caller holding a
+/// fan-out of associations can tell which one is blocked.
+///
+/// The rows differ in both variable parts of the sentence: two groups blocked in one VPC, and
+/// one group blocked in two VPCs, so neither id can come from anywhere but the request.
+#[tokio::test]
+async fn the_in_use_refusal_names_the_group_and_the_vpc_of_the_blocked_association() {
+    let case = "an interface of the VPC still names the group";
+    let (router, engine) = super::ec2_query::emulator();
+    let home = create_vpc(case, &router, "10.91.0.0/16").await;
+    let first_group = create_group(case, &router, "first-blocked", &home).await;
+    let second_group = create_group(case, &router, "second-blocked", &home).await;
+
+    // Two VPCs the groups are made usable in, each with a subnet an interface can sit in.
+    let mut elsewhere: Vec<(String, String)> = Vec::new();
+    for (nth, cidr) in ["10.92.0.0/16", "10.93.0.0/16"].into_iter().enumerate() {
+        let vpc_id = create_vpc(case, &router, cidr).await;
+        let subnet_body = ok(
+            case,
+            &router,
+            "CreateSubnet",
+            &[
+                param("VpcId", &vpc_id),
+                param("CidrBlock", &format!("10.9{}.1.0/24", nth + 2)),
+            ],
+        )
+        .await;
+        let subnet_id = element(&subnet_body, "subnetId")
+            .unwrap_or_else(|| panic!("case {case:?}: no subnetId in {subnet_body}"));
+        elsewhere.push((vpc_id, subnet_id));
+    }
+
+    // (case, the group, the VPC it is blocked in, the subnet an interface holding it sits in)
+    let rows: [(&str, &String, usize); 3] = [
+        ("the first group in the first VPC", &first_group, 0),
+        ("another group in the same VPC", &second_group, 0),
+        ("the same group in another VPC", &first_group, 1),
+    ];
+
+    for (row, group_id, nth) in rows {
+        let (vpc_id, subnet_id) = elsewhere[nth].clone();
+        associate_ok(row, &router, group_id, &vpc_id).await;
+        // An interface of that VPC naming the group is seeded through the store's own writer
+        // seam, because `CreateNetworkInterface` takes only the groups of the interface's own
+        // VPC today.
+        let interface_id = ec2::state::service_state(&*engine)
+            .expect("the EC2 store")
+            .lock()
+            .insert_network_interface(NetworkInterfaceSpec {
+                subnet_id,
+                vpc_id: vpc_id.clone(),
+                region: REGION.to_string(),
+                interface_type: NETWORK_INTERFACE_TYPE_INTERFACE.to_string(),
+                groups: vec![GroupIdentifier {
+                    group_id: Some(group_id.clone()),
+                    group_name: None,
+                }],
+                ..NetworkInterfaceSpec::default()
+            })
+            .expect("the store holds the seeded network interface");
+
+        let (status, body) = disassociate(&router, group_id, &vpc_id, &[]).await;
+        assert_eq!(
+            status, 400,
+            "case {row:?}: expected HTTP 400 while {interface_id} holds the group, got \
+             {status} with body {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            ec2::state::SECURITY_GROUP_VPC_ASSOCIATION_IN_USE,
+            "case {row:?}: expected {}, got body {body}",
+            ec2::state::SECURITY_GROUP_VPC_ASSOCIATION_IN_USE
+        );
+        assert_eq!(
+            error_message(&body),
+            format!(
+                "The Security Group VPC association between Security Group '{group_id}' and \
+                 VPC '{vpc_id}' is in use."
+            ),
+            "case {row:?}: the sentence names the pair the request asked about, got body \
+             {body}"
+        );
+
+        // The interface goes away again, so the next row starts from a VPC that blocks
+        // nothing of its own.
+        ok(
+            row,
+            &router,
+            "DeleteNetworkInterface",
+            &[param("NetworkInterfaceId", &interface_id)],
+        )
+        .await;
+    }
 }

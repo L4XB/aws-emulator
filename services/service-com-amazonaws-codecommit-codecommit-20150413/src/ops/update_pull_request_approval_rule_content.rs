@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdatePullRequestApprovalRuleContent
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdatePullRequestApprovalRuleContent`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdatePullRequestApprovalRuleContent::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Implemented: replaces the content of an approval rule created ON a pull request
+//! with the document the request carries, so every later read of the pull request
+//! reports that content and its signature; a rule an approval rule template
+//! originated is refused and keeps the content the template gave it.
 //!
 //! ## Shape of an operation
 //!
@@ -114,6 +109,43 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+/// `InvalidRuleContentSha256Exception`'s message for a conditional update whose
+/// `existingRuleContentSha256` is not the signature of the content currently stored.
+///
+/// The signature is a PRECONDITION the caller states about what it read, so the
+/// refusal is worded around the value the CALLER supplied — echoed back so it can see
+/// which stale signature it sent — and ends with the read that reports the current
+/// one. The signature the store holds is NOT disclosed: a caller that wants it calls
+/// that read, which is exactly what the sentence tells it to do.
+///
+/// Worded here rather than in `crate::state` because the sentence names the operation
+/// that reports the signature of THIS resource — `GetPullRequest` for a pull request's
+/// own approval rule, the read `existingRuleContentSha256` itself documents ("You can
+/// retrieve this information by using GetPullRequest") — where the sibling
+/// `UpdateApprovalRuleTemplateContent` names the template's read instead.
+fn rule_content_sha256_mismatch_message(supplied: &str) -> String {
+    format!(
+        "The SHA-256 hash for the current rule content does not match the hash you provided: \
+         {supplied}. Use GetPullRequest to get the SHA-256 of the current approval rule."
+    )
+}
+
+/// `ApprovalRuleDoesNotExistException`'s message: the sentence the model documents for
+/// the shape, which names neither the rule nor the pull request the request asked
+/// about.
+const APPROVAL_RULE_DOES_NOT_EXIST_MESSAGE: &str = "The specified approval rule does not exist.";
+
+/// `CannotModifyApprovalRuleFromTemplateException`'s message: a FIXED sentence naming
+/// nothing from the request.
+///
+/// The wording of the sibling refusal of a template-originated rule
+/// (`crate::state::CANNOT_DELETE_APPROVAL_RULE_FROM_TEMPLATE_MESSAGE`) with the verb of
+/// THIS change: the model's documentation for the shape states the same sentence with
+/// its last two phrases in the other order, exactly as it does for that delete.
+const CANNOT_MODIFY_APPROVAL_RULE_FROM_TEMPLATE_MESSAGE: &str =
+    "The approval rule cannot be modified for the pull request because it was created by an \
+     approval rule template and automatically applied to the pull request.";
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -197,18 +229,185 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdatePullRequestApprovalRuleContent` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdatePullRequestApprovalRuleContentErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdatePullRequestApprovalRuleContent"))
+        // Which ids address a pull request is `crate::state`'s rule, so every
+        // operation taking a `pullRequestId` agrees about it; a value the request
+        // CARRIED that addresses none is no valid id whatever it holds, so both
+        // outcomes are this operation's invalid-id error, worded around that value.
+        let pull_request_id = crate::state::normalize_pull_request_id(&input.pull_request_id)
+            .map_err(|problem| {
+                UpdatePullRequestApprovalRuleContentErrorModeled::InvalidPullRequestIdException(
+                    InvalidPullRequestIdException {
+                        message: Some(crate::state::invalid_pull_request_id_message(
+                            &input.pull_request_id,
+                            problem,
+                        )),
+                    },
+                )
+            })?;
+
+        // "An approval rule name is required, but was not specified." The modelled
+        // minimum length is 1, so a name of nothing but whitespace reaches here and
+        // names no rule.
+        if input.approval_rule_name.trim().is_empty() {
+            return Err(
+                UpdatePullRequestApprovalRuleContentErrorModeled::ApprovalRuleNameRequiredException(
+                    ApprovalRuleNameRequiredException {
+                        message: Some(
+                            crate::state::APPROVAL_RULE_NAME_REQUIRED_MESSAGE.to_string(),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // Content that carries no document at all is refused as content that is not
+        // valid, in the one sentence this crate states for that class — the same one
+        // `CreatePullRequestApprovalRule` answers, because it is the same content of
+        // the same resource. The modelled minimum length is 1, so what reaches here is
+        // content of nothing but whitespace, which carries a document no more than an
+        // empty value does.
+        if input.new_rule_content.trim().is_empty() {
+            return Err(
+                UpdatePullRequestApprovalRuleContentErrorModeled::InvalidApprovalRuleContentException(
+                    InvalidApprovalRuleContentException {
+                        message: Some(
+                            crate::state::APPROVAL_RULE_CONTENT_REQUIRED_MESSAGE.to_string(),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // The replacement is an approval rule JSON document and stands on its own, so
+        // it is judged by the one document grammar this crate makes
+        // (`crate::state::approval_rule_document_problem`) and the refusal names the
+        // DEFECT it carries in the wording for a RULE.
+        if let Some(problem) = crate::state::approval_rule_document_problem(&input.new_rule_content)
+        {
+            return Err(
+                UpdatePullRequestApprovalRuleContentErrorModeled::InvalidApprovalRuleContentException(
+                    InvalidApprovalRuleContentException {
+                        message: Some(problem.rule_message().to_string()),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        let modified = std::time::SystemTime::now();
+        // The change is attributed to the caller that made it, exactly as the rule's
+        // creation was.
+        let caller = crate::state::caller_identity_arn(&*self.engine, ctx);
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            // An unreachable store is an internal mounting fault, not a modelled
+            // CodeCommit failure; every handler in this crate refuses it this way.
+            crate::scaffolded::Scaffolded::validation("the repository store is unavailable")
+        })?;
+        let mut store = state.lock();
+        let pull_request = store.pull_request_mut(pull_request_id).ok_or_else(|| {
+            UpdatePullRequestApprovalRuleContentErrorModeled::PullRequestDoesNotExistException(
+                PullRequestDoesNotExistException {
+                    message: Some(crate::state::PULL_REQUEST_DOES_NOT_EXIST_MESSAGE.to_string()),
+                },
+            )
+        })?;
+
+        // A pull request that is no longer open takes no change to its approval rules,
+        // exactly as it takes no new rule and gives none up.
+        if pull_request.status != crate::state::PULL_REQUEST_STATUS_OPEN {
+            return Err(
+                UpdatePullRequestApprovalRuleContentErrorModeled::PullRequestAlreadyClosedException(
+                    PullRequestAlreadyClosedException {
+                        message: Some(
+                            crate::state::PULL_REQUEST_ALREADY_CLOSED_MESSAGE.to_string(),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        let Some(rule) = pull_request
+            .approval_rules
+            .iter_mut()
+            .find(|rule| rule.approval_rule_name == input.approval_rule_name)
+        else {
+            return Err(
+                UpdatePullRequestApprovalRuleContentErrorModeled::ApprovalRuleDoesNotExistException(
+                    ApprovalRuleDoesNotExistException {
+                        message: Some(APPROVAL_RULE_DOES_NOT_EXIST_MESSAGE.to_string()),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        // This operation "updates the structure of an approval rule created
+        // specifically for a pull request": a rule an associated template originated is
+        // decided by that template's content, so changing it on one pull request is
+        // refused and the rule keeps what the template gave it — the same way such a
+        // rule cannot be deleted from the pull request.
+        if rule.origin_template.is_some() {
+            return Err(
+                UpdatePullRequestApprovalRuleContentErrorModeled::CannotModifyApprovalRuleFromTemplateException(
+                    CannotModifyApprovalRuleFromTemplateException {
+                        message: Some(
+                            CANNOT_MODIFY_APPROVAL_RULE_FROM_TEMPLATE_MESSAGE.to_string(),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // `existingRuleContentSha256` is a claim about what is stored: the caller
+        // states the signature of the content it means to replace. Every value that is
+        // not the stored content's signature — a stale digest, the digest of another
+        // document, or a string that is no digest at all — fails that one comparison
+        // the same way (hex, so the comparison ignores case), and the update is refused
+        // rather than overwriting a change the caller never saw.
+        if let Some(supplied) = &input.existing_rule_content_sha256 {
+            let stored = crate::state::content_sha256(&rule.content);
+            if !supplied.eq_ignore_ascii_case(&stored) {
+                return Err(
+                    UpdatePullRequestApprovalRuleContentErrorModeled::InvalidRuleContentSha256Exception(
+                        InvalidRuleContentSha256Exception {
+                            message: Some(rule_content_sha256_mismatch_message(supplied)),
+                        },
+                    )
+                    .into(),
+                );
+            }
+        }
+
+        // The content replaces what was stored, canonicalized exactly as a created
+        // rule's content is, so `ruleContentSha256` stays the digest of the bytes every
+        // reader reports. Everything else about the rule — its id, its name and its
+        // creation date — is untouched.
+        rule.content = crate::state::canonical_json_document(&input.new_rule_content);
+        rule.last_modified_date = modified;
+        rule.last_modified_user = caller.clone();
+        let approval_rule = rule.to_modeled();
+        let event = crate::state::PullRequestEventDetail::ApprovalRuleUpdated(
+            crate::state::ApprovalRuleEvent {
+                approval_rule_id: rule.approval_rule_id.clone(),
+                approval_rule_name: rule.approval_rule_name.clone(),
+                approval_rule_content: rule.content.clone(),
+            },
+        );
+        // Changing a rule changes the pull request, so it is recorded on the pull
+        // request's event log — which also moves "the day and time of the last user or
+        // system activity on the pull request" onto this call.
+        pull_request.record_event(modified, Some(caller), event);
+
+        // The change is PUBLISHED onto the account's default event bus, once this
+        // call's guard is gone.
+        let published = store.pull_request_changes(pull_request_id, 1);
+        drop(store);
+        crate::state::pull_request_events::publish_all_detached(published, ctx.callback());
+        Ok(UpdatePullRequestApprovalRuleContentOutput { approval_rule })
     }
 }

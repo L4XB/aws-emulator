@@ -151,7 +151,7 @@
 #[allow(unused_imports)]
 use super::types::*;
 
-use crate::state::ConfiguredActions;
+use crate::state::{ConfiguredActionSettings, ConfiguredActions};
 
 /// The largest number of alarms one composite alarm's rule may reference: "The rule
 /// expression of a composite alarm can include as many as 100 underlying alarms."
@@ -335,6 +335,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // carried out and is refused here, before the write, for the same reason.
         if let Some(message) =
             crate::state::unknown_action_relative_id_error(input.action_lists())
+        {
+            return Err(crate::scaffolded::Scaffolded::validation_error(message));
+        }
+
+        // The two tag-key lists of one tag propagation select the tags to propagate in opposing
+        // directions, so a request naming both names no one set of tags the alarm's notifications
+        // could carry: refused before the write, like every precondition here.
+        if let Some(message) =
+            crate::state::conflicting_tag_propagation_error(input.action_settings())
         {
             return Err(crate::scaffolded::Scaffolded::validation_error(message));
         }

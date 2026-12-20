@@ -210,22 +210,18 @@ fn store_unreachable() -> GetFinancialRecordError {
 /// or neither. Both members are named in `fieldList`, because the rule is about the
 /// two of them together and a caller correcting the request has to look at both.
 fn not_exactly_one_identifier() -> GetFinancialRecordError {
-    GetFinancialRecordErrorModeled::ValidationException(ValidationException {
-        message: refusals::EXACTLY_ONE_IDENTIFIER.to_string(),
-        reason: refusals::REASON_FIELD_VALIDATION_FAILED.to_string(),
-        field_list: Some(
-            [
-                refusals::IDENTIFIER_MEMBER,
-                refusals::INVOICE_IDENTIFIER_MEMBER,
-            ]
-            .into_iter()
-            .map(|member| ValidationExceptionField {
-                name: member.to_string(),
-                message: refusals::EXACTLY_ONE_IDENTIFIER.to_string(),
-            })
-            .collect(),
-        ),
-    })
+    GetFinancialRecordErrorModeled::ValidationException(refusals::field_validation_failed(
+        &[
+            refusals::IDENTIFIER_MEMBER,
+            refusals::INVOICE_IDENTIFIER_MEMBER,
+        ]
+        .map(|member| {
+            (
+                member.to_string(),
+                refusals::EXACTLY_ONE_IDENTIFIER.to_string(),
+            )
+        }),
+    ))
     .into()
 }
 

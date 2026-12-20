@@ -326,15 +326,21 @@ async fn one_version_that_cannot_be_written_stops_the_whole_batch() {
             None
         };
         if row.stopper == Stopper::AlreadyExists {
-            let seeded = copy_versions(
+            // The destination holds the stopping version with OTHER content, which is what
+            // makes it a conflict: a destination version at the SOURCE's own revision holds
+            // exactly what the copy would write, so copying it again is a no-op success
+            // rather than a failure.
+            let seeded = publish(
                 &router,
-                &request(STOPPING),
-                json!({ "versions": [STOPPING] }),
+                &Publish {
+                    repository: DESTINATION.to_string(),
+                    content: binary_content(96 + index, (index as u8).wrapping_add(31)),
+                    ..request(STOPPING)
+                },
             )
             .await;
             assert_eq!(
-                successful(&seeded),
-                vec![STOPPING.to_string()],
+                seeded.status, 200,
                 "case {case:?}: the destination must already hold the stopping version, got \
                  {seeded:?}"
             );

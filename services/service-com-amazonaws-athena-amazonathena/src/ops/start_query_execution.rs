@@ -341,8 +341,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             _ => execution_parameters.clone(),
         };
         // A bound value is ANALYSED as well as bound: Athena analyses the statement it is
-        // going to run together with the values bound into it, and a value that cannot stand
-        // where its placeholder sits fails that analysis rather than being read as whatever a
+        // going to run together with the values bound into it, and a count of values that is
+        // not the count of that statement's placeholders, or a value that cannot stand where
+        // its placeholder sits, fails that analysis rather than being read as whatever a
         // coercing engine makes of it (see [`catalog_sql::bound_parameters`]). The SUBMISSION
         // is still accepted — `ExecutionParameters` is a modelled member carrying values, not
         // statement text — so the failure belongs to the execution this call mints, which
@@ -352,6 +353,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             parsed.as_deref(),
             execute.as_ref(),
             &bound_parameters,
+            // WHAT the values bind into: the prepared statement an `EXECUTE` named, and
+            // otherwise the submitted statement itself. Nothing binds them where the
+            // submission MANAGES a prepared statement rather than running one — such a
+            // submission carries a statement's TEXT, whose placeholders belong to the
+            // statement being stored — nor where this submission resolved no prepared
+            // statement to run.
+            match (&managed, &prepared_statement) {
+                (Some(_), _) => None,
+                (None, Some(stored)) => Some(stored.as_str()),
+                (None, None) => execute.is_none().then_some(query_string.as_str()),
+            },
         );
 
         // What RUNS, and what reading it established: the statement the submission carried,

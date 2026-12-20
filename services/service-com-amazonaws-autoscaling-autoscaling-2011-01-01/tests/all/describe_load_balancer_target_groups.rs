@@ -10,11 +10,12 @@
 //! attachment is still waiting on the Elastic Load Balancing health check that puts it in
 //! service, and `InService` once one of those registrations has passed such a check ("at
 //! least one Auto Scaling instance passed an `ELB` health check") or the attachment has no
-//! such check to wait on at all — the group does not take its instances' health from that
-//! service, or it holds no instance for one to check, which is where a group stands at the
-//! instant it is created with the attachment ("note that the target group enters this state
-//! immediately if you attach it in the `CreateAutoScalingGroup` API call",
-//! `smithy_query(query="doc",shape="LoadBalancerTargetGroupState",member="State")`). The
+//! such check to wait on at all — the group holds instances and does not take their health
+//! from that service, or the group holds no instance at all and the attachment is the one its
+//! own create made ("note that the target group enters this state immediately if you attach it
+//! in the `CreateAutoScalingGroup` API call",
+//! `smithy_query(query="doc",shape="LoadBalancerTargetGroupState",member="State")`), which an
+//! `Attach*` call's attachment of such a group is not. The
 //! state is therefore derived from the two services' own records on every read, never stored
 //! beside the attachment, and the read moves nothing: a second read of the same instant
 //! answers the same thing.
@@ -22,8 +23,9 @@
 //! The tables below span what the rule generalises over: how many instances the group holds,
 //! how many target groups it is attached to, whether a load balancer forwards to the target
 //! group (so its health checks run at all), which `HealthCheckType` the group uses, whether
-//! the target group still exists in the service that owns it, the page size asked for, and
-//! the ways a request can be unusable.
+//! the target group still exists in the service that owns it, HOW the group came to hold the
+//! attachment (its own create, an `Attach*` call, a redundant re-attach, a detach followed by
+//! an attach), the page size asked for, and the ways a request can be unusable.
 //!
 //! The registrations themselves are asserted where a client sees them — Elastic Load
 //! Balancing v2's own `DescribeTargetHealth`, over its own wire — with all three services
@@ -491,6 +493,9 @@ fn state_rows() -> Vec<StateRow> {
             forwarded: false,
             health_check_type: HEALTH_CHECK_EC2,
             deleted: false,
+            // Created ATTACHED, which is the one attachment of a group holding no instance
+            // that is in service without a check having passed
+            // ([`only_the_creates_own_attachment_is_in_service_without_a_passing_check`]).
             expected: STATE_IN_SERVICE,
         },
         StateRow {
@@ -919,4 +924,141 @@ async fn an_attachment_is_reported_once_and_leaves_with_the_detach() {
         reported.is_empty(),
         "a group attached to nothing must report no attachment, got {reported:?}"
     );
+}
+
+/// How the group came to hold the attachment a row reads the state of: the dimension the state
+/// of an attachment owing no registration turns on, because an attachment the group's own
+/// CREATE made is the one the member excepts from waiting on a health check.
+#[derive(Debug, Clone, Copy)]
+enum HowAttached {
+    /// Named under `TargetGroupARNs` in `CreateAutoScalingGroup`.
+    InTheCreate,
+    /// Attached by `AttachLoadBalancerTargetGroups` after the group was created.
+    AfterTheCreate,
+    /// Named in the create and attached again by a later, redundant `Attach*` call, which the
+    /// group holds once: still the create's attachment.
+    InTheCreateThenAgain,
+    /// Named in the create, detached, then attached again: the create's attachment has ended,
+    /// so what the group holds is the `Attach*` call's.
+    DetachedThenAgain,
+}
+
+/// One row of the attachment-origin table: how the group came to hold the attachment, the
+/// group's `HealthCheckType`, and the state the attachment must then be reported in. Every row
+/// holds NO instance, which is where the question bites: no registration of the group exists
+/// for a health check to have passed.
+struct OriginRow {
+    case: &'static str,
+    how: HowAttached,
+    health_check_type: &'static str,
+    expected: &'static str,
+}
+
+fn origin_rows() -> Vec<OriginRow> {
+    vec![
+        OriginRow {
+            case: "named in the create, on EC2 health checks",
+            how: HowAttached::InTheCreate,
+            health_check_type: HEALTH_CHECK_EC2,
+            expected: STATE_IN_SERVICE,
+        },
+        OriginRow {
+            case: "named in the create, on ELB health checks",
+            how: HowAttached::InTheCreate,
+            health_check_type: HEALTH_CHECK_ELB,
+            expected: STATE_IN_SERVICE,
+        },
+        OriginRow {
+            case: "attached after the create, on EC2 health checks",
+            how: HowAttached::AfterTheCreate,
+            health_check_type: HEALTH_CHECK_EC2,
+            expected: STATE_ADDED,
+        },
+        OriginRow {
+            case: "attached after the create, on ELB health checks",
+            how: HowAttached::AfterTheCreate,
+            health_check_type: HEALTH_CHECK_ELB,
+            expected: STATE_ADDED,
+        },
+        OriginRow {
+            case: "named in the create and attached again redundantly",
+            how: HowAttached::InTheCreateThenAgain,
+            health_check_type: HEALTH_CHECK_EC2,
+            expected: STATE_IN_SERVICE,
+        },
+        OriginRow {
+            case: "named in the create, detached, then attached again",
+            how: HowAttached::DetachedThenAgain,
+            health_check_type: HEALTH_CHECK_EC2,
+            expected: STATE_ADDED,
+        },
+    ]
+}
+
+/// Every row: an attachment of a group that holds NO instance is reported `InService` without
+/// any health check having passed ONLY when the group's own create made it — "at least one
+/// Auto Scaling instance passed an `ELB` health check. Note that the target group enters this
+/// state immediately if you attach it in the `CreateAutoScalingGroup` API call" — and `Added`
+/// otherwise, whatever the group's `HealthCheckType`.
+#[tokio::test]
+async fn only_the_creates_own_attachment_is_in_service_without_a_passing_check() {
+    let (router, engine) = emulator();
+    let subnets = seed_subnets(&engine, 2);
+    let vpc_id = vpc_of(&router, &subnets[0]).await;
+    create_launch_template(&router, "lt-attachment-origin").await;
+
+    for (row, case) in origin_rows().into_iter().enumerate() {
+        let name = format!("asg-attachment-origin-{row}");
+        let arn = create_target_group(&router, &format!("tg-o{row}"), 80, &vpc_id).await;
+        let held = vec![arn.clone()];
+        let at_create: &[String] = match case.how {
+            HowAttached::AfterTheCreate => &[],
+            _ => &held,
+        };
+        create_group(
+            &router,
+            &name,
+            "lt-attachment-origin",
+            &subnets,
+            0,
+            at_create,
+            case.health_check_type,
+        )
+        .await;
+        if matches!(case.how, HowAttached::DetachedThenAgain) {
+            assert_eq!(
+                detach(&router, &name, &held).await,
+                200,
+                "case {:?}: detaching {arn:?} from {name:?} must succeed",
+                case.case
+            );
+        }
+        if !matches!(case.how, HowAttached::InTheCreate) {
+            assert_eq!(
+                attach(&router, &name, &held).await,
+                200,
+                "case {:?}: attaching {arn:?} to {name:?} must succeed",
+                case.case
+            );
+        }
+
+        let reported = settled_attachments(&router, case.case, &name, case.expected).await;
+        let expected = vec![ReportedAttachment {
+            arn: arn.clone(),
+            state: case.expected.to_string(),
+        }];
+        assert_eq!(
+            reported, expected,
+            "case {:?}: expected the attachment {expected:?}, got {reported:?}",
+            case.case
+        );
+        // A read changes nothing a later caller sees.
+        let again = attachments(&router, case.case, &name).await;
+        assert_eq!(
+            again, reported,
+            "case {:?}: a second read must answer the same attachment {reported:?}, got \
+             {again:?}",
+            case.case
+        );
+    }
 }

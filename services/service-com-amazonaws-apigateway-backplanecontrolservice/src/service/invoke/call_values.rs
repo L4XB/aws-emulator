@@ -151,7 +151,7 @@ pub(super) fn call_context(
         ("requestId", ids.request_id.clone()),
         ("extendedRequestId", ids.extended_request_id.clone()),
         ("requestTimeEpoch", epoch_millis(now).to_string()),
-        ("identity.sourceIp", source_address_of(req)),
+        ("identity.sourceIp", source_address()),
         // "The request protocol, for example, HTTP/1.1" (`$context.protocol`): every
         // request this data plane is handed arrives over the emulator's own HTTP/1.1
         // front door, which is the protocol version a client sends it with.
@@ -296,35 +296,26 @@ pub(super) const HTTP_PROTOCOL: &str = "HTTP/1.1";
 /// request's protocol two ways.
 pub(crate) const PROTOCOL_MEMBER: &str = "protocol";
 
-/// The request header the address the request came from is recorded in where it reached the
-/// emulator through a forwarder.
-pub(super) const FORWARDED_FOR_HEADER: &str = "x-forwarded-for";
-
-/// The address a request that no forwarder recorded an address for came from: this emulator
-/// is reached in process or over the loopback interface, so that is where such a request
-/// arrived from.
+/// The address a request that crossed no socket from a remote peer came from: this
+/// emulator is reached in process or over the loopback interface, so that is where such a
+/// request arrived from.
 pub(super) const LOOPBACK_SOURCE_ADDRESS: &str = "127.0.0.1";
 
 /// The address this call came from, as `$context.identity.sourceIp` reports it ("the source
-/// IP address of the TCP connection making the request"): the FIRST hop a forwarder recorded
-/// where the request reached the emulator through one, and the loopback address otherwise.
-pub(super) fn source_address_of(req: &RtRequest) -> String {
-    source_address(req.headers().get(FORWARDED_FOR_HEADER))
-}
-
-/// The address a request whose forwarded-for header is `forwarded` came from; see
-/// [`source_address_of`].
+/// IP address of the TCP connection making the request").
 ///
-/// `pub(super)` because a PROXY integration's event reports the same address under the same
-/// rule, off the call's own header map rather than off the wire request
-/// ([`lambda_proxy::identity`]) — one rule, one place.
-pub(crate) fn source_address(forwarded: Option<&str>) -> String {
-    forwarded
-        .and_then(|forwarded| forwarded.split(',').next())
-        .map(str::trim)
-        .filter(|address| !address.is_empty())
-        .unwrap_or(LOOPBACK_SOURCE_ADDRESS)
-        .to_string()
+/// The CONNECTION's own address, which for every request this plane serves is the loopback
+/// it was dispatched over: such a request crossed no socket from a remote peer, so there is
+/// no other address to report and none is invented. An address a client states in a
+/// forwarded-for header is NOT it — that header is what the client CLAIMS about where it
+/// came from, so reading it here would let any caller choose the address its own call is
+/// judged by, both in the `aws:SourceIp` condition of the api's resource policy and in
+/// every record that reports where the call came from.
+///
+/// `pub(crate)` because a PROXY integration's event reports the same address under the same
+/// rule ([`lambda_proxy::identity`]) — one rule, one place.
+pub(crate) fn source_address() -> String {
+    LOOPBACK_SOURCE_ADDRESS.to_string()
 }
 
 /// The instant `at` in the Common Log Format API Gateway reports `requestTime` in

@@ -2661,15 +2661,17 @@ async fn served_within_the_total(
     served
 }
 
-/// A `HYBRID`-ranked search — the method a request naming no `searchType` is ranked by —
-/// answers with "at most 20 results" between all of its pages, so a registry holding more
-/// matching records than that is served that many and no token follows them, while a result
-/// set inside the total is walked to its end. The rows span the sizes the rule generalises
-/// over: a result set below the documented total, one exactly at it, one past it and one
-/// well past it; each walked at a page that divides the total, one that does not and one at
-/// the method's own documented maximum.
+/// A similarity-ranked search — `HYBRID`, `SEMANTIC`, and the method a request naming no
+/// `searchType` is ranked by — answers with "at most 20 results" between all of its pages,
+/// the total the operation's own doc gives the two of them TOGETHER: a registry holding more
+/// records than that is served that many and no token follows them, while a result set
+/// inside the total is walked to its end, a page of `maxResults` at a time. The rows span
+/// the sizes the rule generalises over: a result set below the documented total, one exactly
+/// at it, one past it and one well past it; each ranking method the total is documented for;
+/// each walked at a page that divides the total, one that does not and one at the method's
+/// own documented maximum.
 #[tokio::test]
-async fn a_hybrid_ranked_search_answers_with_no_more_than_the_total_results_it_documents() {
+async fn a_similarity_ranked_search_answers_with_no_more_than_the_total_results_it_documents() {
     let (router, engine) = seeded_router_with_engine();
     let rows: [usize; 4] = [
         TOTAL_RESULTS_RANKED - 1,
@@ -2683,7 +2685,7 @@ async fn a_hybrid_ranked_search_answers_with_no_more_than_the_total_results_it_d
     for records in rows {
         let registry = total_registry(records);
         let expected = records.min(TOTAL_RESULTS_RANKED);
-        for search_type in [Some(HYBRID), None] {
+        for search_type in [Some(HYBRID), Some(SEMANTIC), None] {
             // The same total is the same ranking, however many pages it took: the records
             // one page size served are the records every other page size served.
             let mut served_before: Option<Vec<String>> = None;
@@ -2744,45 +2746,40 @@ async fn a_keyword_ranked_search_answers_with_no_more_than_the_total_results_it_
 /// A `SEMANTIC` search "[r]anks records by semantic similarity to the query and returns the
 /// most similar records, up to `maxResults`, even when none of them closely matches the
 /// query", so a query whose terms no record carries still answers with a ranking — while
-/// the two methods whose result set the terms decide answer with nothing. That one page
-/// already carries "the maximum number of results for its search type", so no token
-/// follows it.
+/// the two methods whose result set the terms decide answer with nothing. That ranking is a
+/// result set like any other: `maxResults` is "[t]he maximum number of results to return in
+/// one page", so a ranking longer than one page is walked on through a token rather than cut
+/// short. The rows span a ranking shorter than one page, one exactly a page long, one walked
+/// at a page that divides it and one walked a record at a time.
 #[tokio::test]
 async fn a_semantic_search_ranks_records_whose_text_no_term_of_the_query_matches() {
     let router = seeded_router();
     // A phrase nothing in either registry is described by, so nothing matches it term by
-    // term. (case, the registry, maxResults, records the answer carries) — the registry
-    // holding three discoverable records, and the bulk registry holding more than a page.
-    let rows: [(&str, &str, i64, usize); 4] = [
+    // term. (case, the registry, maxResults, the records the ranking has in all) — the
+    // registry holding three discoverable records, and the bulk registry holding more than
+    // a page. Every count is inside the total one similarity-ranked search answers with
+    // ([`TOTAL_RESULTS_RANKED`]), so each ranking is walked to its last record.
+    let rows: [(&str, &str, usize, usize); 4] = [
         (
             "fewer discoverable records than the page",
             REGISTRY,
             20,
             DISCOVERABLE.len(),
         ),
-        ("as many records as the page", BULK_REGISTRY, 12, BULK_RECORDS),
-        ("more records than the page", BULK_REGISTRY, 5, 5),
-        ("one record per page", BULK_REGISTRY, 1, 1),
+        (
+            "as many records as the page",
+            BULK_REGISTRY,
+            BULK_RECORDS,
+            BULK_RECORDS,
+        ),
+        ("more records than the page", BULK_REGISTRY, 5, BULK_RECORDS),
+        ("one record per page", BULK_REGISTRY, 1, BULK_RECORDS),
     ];
     for (row, registry, max_results, expected) in rows {
         let case = format!("SEMANTIC over a registry with {row}");
         let mut body = search_body(registry, "tide forecast harbor", Some(SEMANTIC));
         body["maxResults"] = json!(max_results);
-        let (status, response) = post(&router, SEARCH_PATH, &body).await;
-        assert_eq!(
-            status, 200,
-            "case {case:?}: expected 200, got {status}: {response}"
-        );
-        let found = record_ids(&case, &response);
-        assert_eq!(
-            found.len(),
-            expected,
-            "case {case:?}: expected {expected} ranked records, got {found:?}"
-        );
-        assert!(
-            response["nextToken"].is_null(),
-            "case {case:?}: a similarity ranking is served in one page, got {response}"
-        );
+        served_within_the_total(&router, &case, &body, max_results, expected).await;
     }
 
     // The contrast: the same query under the two methods whose result set the query's

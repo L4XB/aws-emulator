@@ -1303,7 +1303,8 @@ async fn a_submit_that_names_nothing_usable_is_refused() {
 /// RULE: a `JobArn` no `StartDocumentInsights` of this service issued names no job, which is
 /// the modelled `InvalidJobIdException` stated in the sentence Amazon Textract reports a job
 /// an insights read cannot find with — a different sentence from the invalid-identifier one
-/// the `JobId` polling operations answer an unknown job with.
+/// the `JobId` polling operations answer an unknown job with, and one that carries nothing of
+/// the request.
 #[tokio::test]
 async fn a_job_arn_that_names_nothing_is_refused() {
     let router = staged("insights/known.png").await;
@@ -1362,6 +1363,10 @@ async fn a_job_arn_that_names_nothing_is_refused() {
             "case {case:?}: expected the sentence this read states a job it cannot find \
              with, got {body}"
         );
+        assert!(
+            !body.to_string().contains(job_arn.as_str()),
+            "case {case:?}: the refusal must quote nothing of the request back, got {body}"
+        );
     }
 
     // The boundary of that wording: the operations that poll a job by its `JobId` rather
@@ -1388,6 +1393,14 @@ async fn a_job_arn_that_names_nothing_is_refused() {
              with, got {body}"
         );
     }
+
+    // The positive control: the job this service DID issue reads back, so the refusals
+    // above are about the identifier and not about the read.
+    let (status, body) = call(&router, "GetDocumentInsights", &json!({ "JobArn": live })).await;
+    assert_eq!(
+        status, 200,
+        "the job this service issued must be readable, got {status} with {body}"
+    );
 }
 
 /// RULE: a project asking for a capability this emulator does not have still gets the

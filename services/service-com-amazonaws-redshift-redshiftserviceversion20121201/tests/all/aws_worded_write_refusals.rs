@@ -12,10 +12,11 @@
 //! rather than over one spelling:
 //!
 //! 1. A request that names a snapshot schedule this account holds none under is
-//!    refused `SnapshotScheduleNotFound` worded `Schedule '<ScheduleIdentifier>'
-//!    not found` — the identifier the request spelled, single-quoted, is the only
-//!    variable part — by every operation that DEREFERENCES a schedule: the
-//!    cluster write that associates one and the change to a schedule's own
+//!    refused `SnapshotScheduleNotFound` by every operation that DEREFERENCES a
+//!    schedule, with the identifier the request spelled as the only variable part
+//!    of the sentence — worded `Schedule '<ScheduleIdentifier>' not found` by the
+//!    cluster write that associates one, and `No snapshot schedule found for
+//!    schedule identifier <ScheduleIdentifier>` by the change to a schedule's own
 //!    definitions. A release from a cluster that is on no schedule finds no
 //!    schedule either, so it carries the same fault.
 //! 2. `ModifyCluster` settles WHETHER ANYTHING WOULD CHANGE before it weighs any
@@ -106,16 +107,26 @@ async fn serving_cluster(emulator: &Emulator, case: &str, identifier: &str) {
 
 // ------------------------------------------------- 1. the unknown schedule
 
-/// The sentence every operation that dereferences a snapshot schedule refuses an
-/// identifier this account holds nothing under with.
+/// The sentence the CLUSTER write that associates a cluster with a snapshot
+/// schedule refuses an identifier this account holds nothing under with.
 fn schedule_not_found_sentence(identifier: &str) -> String {
     format!("Schedule '{identifier}' not found")
 }
 
+/// The sentence the change to a SCHEDULE'S OWN definitions
+/// (`ModifySnapshotSchedule`) refuses the same identifier with: a sentence of
+/// that operation rather than of the fault, so the two reads of one unknown
+/// identifier are worded differently.
+fn no_snapshot_schedule_sentence(identifier: &str) -> String {
+    format!("No snapshot schedule found for schedule identifier {identifier}")
+}
+
 /// RULE 1: the fault's status (400) and code (`SnapshotScheduleNotFound`) are
-/// what the model fixes, and the message is `Schedule '` + the requested
-/// identifier + `' not found` — for the cluster write that associates a schedule
-/// and for the change to a schedule's own definitions alike.
+/// what the model fixes, while the fixed text around the requested identifier is
+/// an attribute of the OPERATION — `Schedule '` + the requested identifier +
+/// `' not found` for the cluster write that associates a schedule, and `No
+/// snapshot schedule found for schedule identifier ` + the requested identifier
+/// for the change to a schedule's own definitions.
 ///
 /// The rows differ along what the rule generalises over: an identifier nothing
 /// created, a stored identifier in another case (identifiers are not folded, so
@@ -180,7 +191,7 @@ async fn an_unknown_snapshot_schedule_is_refused_naming_the_quoted_identifier() 
         )
         .await;
         assert_refused(case, &changed, 400, "SnapshotScheduleNotFound");
-        assert_message(case, &changed, &expected);
+        assert_message(case, &changed, &no_snapshot_schedule_sentence(named));
 
         // A refused association leaves the cluster on no schedule at all, so the
         // sentence above is the whole of what those calls did.

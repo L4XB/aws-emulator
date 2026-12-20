@@ -19,6 +19,12 @@
 //! `expected_output_intent` or `ExpectedOutputIntent` is the same column; a file whose header
 //! names none of them is not a test set this service can read and the import reports why.
 //!
+//! A cell is a value of the member it fills only where that member can CARRY it: a
+//! conversation column holding something the modelled `TestSetConversationId` does not admit
+//! — the placeholder a flat, unconversational test set fills it with, say — states no
+//! conversation ([`is_conversation_id`]), so the turn belongs to none and has no position
+//! inside one either.
+//!
 //! Reading is BOUNDED, because the bytes come from a caller's bucket: at most
 //! [`TEST_SET_CSV_MAX_BYTES`] of CSV are fetched (the read itself is ranged) and at most
 //! [`MAX_TEST_SET_RECORDS`] turns are kept, which is the modelled ceiling on a turn's own
@@ -52,6 +58,36 @@ pub const MAX_TEST_SET_RECORDS: usize = 200_000;
 /// its conversation than that cannot be numbered, so it carries no turn number at all
 /// rather than one outside the shape.
 const MAX_TURN_NUMBER: i32 = 30;
+
+/// The longest `conversationId` a turn may carry: the modelled `TestSetConversationId` has
+/// length 1..50 (`smithy_query(query="shape",shape="TestSetConversationId")`).
+const MAX_CONVERSATION_ID_LEN: usize = 50;
+
+/// Does `cell` state a conversation the turn belongs to?
+///
+/// A cell is a value of the member only when it satisfies what the member is modelled as:
+/// `TestSetConversationId` is length 1..50 with pattern `^([0-9a-zA-Z][_-]?)+$`, so a cell
+/// carrying anything else — a placeholder a flat, unconversational test set fills the
+/// column with, say — states no conversation, and the turn belongs to none.
+fn is_conversation_id(cell: &str) -> bool {
+    if !(1..=MAX_CONVERSATION_ID_LEN).contains(&cell.chars().count()) {
+        return false;
+    }
+    // `^([0-9a-zA-Z][_-]?)+$`: one or more alphanumerics, each optionally followed by a
+    // single `_` or `-`, so the text starts with an alphanumeric and carries no two
+    // separators in a row.
+    let mut expect_alphanumeric = true;
+    for character in cell.chars() {
+        if character.is_ascii_alphanumeric() {
+            expect_alphanumeric = false;
+        } else if (character == '_' || character == '-') && !expect_alphanumeric {
+            expect_alphanumeric = true;
+        } else {
+            return false;
+        }
+    }
+    true
+}
 
 /// How many columns one prepared test set file names.
 ///
@@ -302,7 +338,9 @@ pub fn read_test_set_records(bytes: &[u8]) -> Result<Vec<TestSetTurnRecord>, Tes
                 .map(|cell| cell.trim().to_string())
                 .filter(|cell| !cell.is_empty())
         };
-        let conversation_id = cell(columns.conversation);
+        // A cell that does not state a conversation this member may carry leaves the turn in
+        // none, and a turn in no conversation has no position inside one either.
+        let conversation_id = cell(columns.conversation).filter(|cell| is_conversation_id(cell));
         let turn_number = conversation_id.as_ref().map(|conversation| {
             let turn = turns_so_far.entry(conversation.clone()).or_insert(-1);
             *turn += 1;
@@ -378,7 +416,11 @@ fn turn_specification(
             expected: UserTurnOutputSpecification {
                 intent: UserTurnIntentOutput {
                     name: cell(columns.intent).unwrap_or_default(),
-                    slots: (!slots.is_empty()).then_some(slots),
+                    // The expected intent of a user turn reports the slot values it is
+                    // expected to resolve as a MAP of them — empty for a turn whose row
+                    // names none, since an intent expecting no slot value expects an empty
+                    // set of them rather than no set at all.
+                    slots: Some(slots),
                 },
                 active_contexts: None,
                 transcript: None,

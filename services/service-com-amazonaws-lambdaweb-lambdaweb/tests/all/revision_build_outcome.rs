@@ -1400,7 +1400,10 @@ async fn deleting_a_revision_removes_it_unless_an_endpoint_is_serving_it() {
                     "case {case:?}: expected ResourceNotFoundException, got {:?}",
                     deleted.body
                 );
-                let expected_message = format!("The function {function_named} does not exist.");
+                let expected_message = crate::absent_function_message::absent_function_message(
+                    REGION,
+                    &function_named,
+                );
                 let actual = text(&deleted.body, "message");
                 assert_eq!(
                     actual, expected_message,

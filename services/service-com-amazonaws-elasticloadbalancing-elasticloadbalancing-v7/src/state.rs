@@ -221,6 +221,25 @@ pub use instance_zones::*;
 mod instance_inventory;
 pub use instance_inventory::*;
 
+/// Whether the certificate an `SSLCertificateId` names is one a Classic load balancer can
+/// present at all — which the service that HOLDS the certificate is what answers.
+pub mod certificate_eligibility;
+pub use certificate_eligibility::{
+    certificate_not_found_message, unusable_certificate, CLASSIC_KEY_ALGORITHMS,
+};
+
+/// Which Certificate Manager certificates a load balancer of this model presents, as the
+/// service that holds them reports its users.
+mod certificate_consumers;
+pub use certificate_consumers::{
+    load_balancer_arn, record_certificate_consumers, CERTIFICATE_RELEASE_SPAN,
+};
+
+/// The predefined security policy a TLS-terminating listener negotiates with, which a
+/// listener is CREATED with because the create takes no policy member.
+mod listener_security_policy;
+pub use listener_security_policy::*;
+
 /// The health of one instance with respect to one load balancer, as the three members of
 /// `InstanceState` report it together.
 ///
@@ -304,7 +323,8 @@ impl ListenerEntry {
     /// different instance port, protocol, or SSL certificate" — so a request that repeats
     /// a configured listener exactly is a no-op rather than a conflict, and one that
     /// differs in any of those is the conflict that error names. `policy_names` is not
-    /// part of it: a listener's policies are set by other operations, not by the create.
+    /// part of it: no create request names a policy, so two listeners that agree on the
+    /// three members above carry the same policies anyway.
     pub fn configures_the_same(&self, other: &Self) -> bool {
         self.protocol == other.protocol
             && self.load_balancer_port == other.load_balancer_port
@@ -335,7 +355,9 @@ pub enum ListenerRejection {
 /// `instance_protocol` of `None` takes the documented default ("The protocol to use for
 /// routing traffic to instances" defaults to the front-end protocol), and both protocols
 /// are stored upper-cased, the spelling the model's own documentation and
-/// `DescribeLoadBalancers` use.
+/// `DescribeLoadBalancers` use. A listener that terminates TLS is created negotiating the
+/// current default predefined security policy ([`default_listener_policies`]), the create
+/// request having no policy member to name one with.
 pub fn listener_entry(
     protocol: &str,
     load_balancer_port: i32,
@@ -364,12 +386,15 @@ pub fn listener_entry(
     }
 
     Ok(ListenerEntry {
-        protocol,
         load_balancer_port,
         instance_protocol,
         instance_port,
         ssl_certificate_id: ssl_certificate_id.map(str::to_string),
-        policy_names: Vec::new(),
+        // A listener that terminates TLS negotiates one, and the create takes no policy
+        // member, so it is created with the current default predefined security policy
+        // ([`default_listener_policies`]); one that terminates no TLS is created with none.
+        policy_names: default_listener_policies(&protocol),
+        protocol,
     })
 }
 

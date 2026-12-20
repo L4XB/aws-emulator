@@ -357,15 +357,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .ok_or_else(internal_error)?
             .register_web_authn_credential(credential);
 
-        // The registration stays answerable for the window it was handed out
-        // with: `WebAuthnChallengeNotFoundException` is "thrown when the
-        // challenge from StartWebAuthn registration has expired" (this service's
-        // model), so a registration this response has just answered is retired by
-        // the CLOCK and not by having been answered — a later response carrying
-        // the same challenge registers against the same started registration
-        // while that window lasts, and a credential the user already holds is
-        // re-registered rather than added
+        // The challenge this response answered is SPENT: a challenge is the nonce the
+        // ceremony is bound to, and a Relying Party rejects a response that does not carry
+        // the challenge it is still waiting on (W3C Web Authentication Level 2 §7.1, step 8),
+        // which is what makes a captured registration response unreplayable. So the started
+        // registration is retired here, and a later response presenting the same challenge
+        // resolves no registration at all and is refused
+        // `WebAuthnChallengeNotFoundException` — the one refusal a challenge that cannot be
+        // answered carries, which this emulator also answers for a challenge it never handed
+        // out and one the clock has taken past its window
         // ([`crate::state::ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::web_authn_registration`]).
+        guard.complete_web_authn_registration(&presented.challenge);
 
         Ok(CompleteWebAuthnRegistrationOutput {})
     }

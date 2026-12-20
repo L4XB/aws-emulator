@@ -873,8 +873,8 @@ async fn a_refused_call_leaves_the_secret_exactly_as_it_was() {
 async fn a_grant_scoped_to_one_secret_covers_it_under_every_id_form() {
     let (router, engine) = router_with_identity();
     given_session(&engine);
-    let granted_arn = given_secret(&router, "granted-secret").await;
-    let other_arn = given_secret(&router, "ungranted-secret").await;
+    let granted_arn = given_secret(&router, "granted-secrets").await;
+    let other_arn = given_secret(&router, "ungranted-secrets").await;
     // The partial ARN of the granted secret: the full one without the hyphen and the six
     // characters a secret's ARN ends in, which a caller that never saw the full ARN can
     // still build and address the secret by.
@@ -897,9 +897,11 @@ async fn a_grant_scoped_to_one_secret_covers_it_under_every_id_form() {
             format!("{partial_arn}-??????"),
         ),
     ];
-    // Every form of `SecretId` the granted secret can be addressed by.
+    // Every form of `SecretId` the granted secret can be addressed by. Neither name ends
+    // in a hyphen and six characters, so each partial ARN below is still a partial one:
+    // an id already ending that way is a COMPLETE ARN and names no secret.
     let id_forms: &[(&str, String)] = &[
-        ("the secret's name", "granted-secret".to_string()),
+        ("the secret's name", "granted-secrets".to_string()),
         ("the secret's full ARN", granted_arn.clone()),
         ("the secret's partial ARN", partial_arn.clone()),
     ];
@@ -932,7 +934,7 @@ async fn a_grant_scoped_to_one_secret_covers_it_under_every_id_form() {
         // The SAME grant covers no other secret, and the refusal names the id the request
         // addressed that other secret by rather than the one the grant covers.
         for (form, secret_id) in [
-            ("its name", "ungranted-secret".to_string()),
+            ("its name", "ungranted-secrets".to_string()),
             ("its ARN", other_arn.clone()),
         ] {
             let case = format!("{scope} against another secret addressed by {form}");

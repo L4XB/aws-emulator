@@ -711,6 +711,40 @@ pub fn foreign_catalog_refusal(catalog_id: &str, region: &str, action: &str) -> 
         .then(|| messages::not_authorized_on_catalog(action, &catalog_arn(region, catalog_id)))
 }
 
+/// The AUTHORIZATION refusal a `CatalogId` naming ANOTHER ACCOUNT's Data Catalog earns, or
+/// `None` for an id that resolves to the Data Catalog of the account this endpoint serves.
+///
+/// The question this asks is only WHOSE Data Catalog the id addresses
+/// ([`parse_catalog_reference`], [`is_served_account`]): the account's own number, a bare
+/// catalog path and an id this account's number prefixes all address the Data Catalog this
+/// endpoint serves, so none of them is foreign, while an id carrying the number of another
+/// account addresses that account's catalog — reachable on the real service only through that
+/// catalog's own resource-based policy, and this store can hold no policy of a foreign catalog
+/// ([`resolve_policy_resource_arn`]), so the caller holds no grant on it.
+///
+/// It is asked by the operations whose subject a catalog HOLDS at all times rather than has to
+/// have been created for — the Data Catalog's own security configuration, which every account's
+/// catalog reports a value of whether or not a write ever configured one
+/// ([`ComAmazonawsGlueAwsglueState::data_catalog_encryption_settings`]). Those operations
+/// resolve nothing inside the catalog, so an id of this account naming no created catalog
+/// resolves to a record they can still answer, and refusing it would answer a question the
+/// request did not ask. The operations that read or write an ENTITY of a catalog ask
+/// [`foreign_catalog_refusal`] or [`catalog_refusal`] instead: they need the catalog itself,
+/// because an entity cannot be stored in or read out of a catalog nothing holds.
+///
+/// A caller that can report invalid input asks [`invalid_data_catalog_id`] first, exactly as
+/// with [`foreign_catalog_refusal`]: an id that is no catalog id at all is refused on its
+/// spelling, ahead of this authorization decision.
+pub fn cross_account_catalog_refusal(
+    catalog_id: &str,
+    region: &str,
+    action: &str,
+) -> Option<String> {
+    let reference = parse_catalog_reference(catalog_id);
+    (!is_served_account(&reference.account_id))
+        .then(|| messages::not_authorized_on_catalog(action, &catalog_arn(region, catalog_id)))
+}
+
 /// Why a request addressed to the Data Catalog `catalog_id` cannot be served, decided
 /// BEFORE the entity lookup ([`catalog_refusal`]).
 #[derive(Debug, Clone, PartialEq, Eq)]

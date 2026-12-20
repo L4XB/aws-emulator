@@ -917,8 +917,8 @@ async fn a_reimport_is_refused_where_it_does_not_apply() {
                 "CertificateArn": imported,
                 "Tags": [{ "Key": "owner", "Value": "platform" }],
             }),
-            "InvalidParameterException",
-            String::new(),
+            "ValidationException",
+            "Tagging is not permitted on re-import.".to_string(),
         ),
     ];
     for (case, body, expected_code, expected_message) in cases {

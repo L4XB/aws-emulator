@@ -1,17 +1,18 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! End-to-end HTTP tests for the upload URLs this service MINTS: the targets
+//! End-to-end HTTP tests for the presigned URLs this service MINTS: the upload targets
 //! `CreateJob` announces for a job that takes its content from one
 //! (`Details.ImportAssetFromSignedUrl.SignedUrl` and
-//! `Details.ImportAssetFromApiGatewayApi.ApiSpecificationUploadUrl`), and the import
-//! that reads what a client uploaded there.
+//! `Details.ImportAssetFromApiGatewayApi.ApiSpecificationUploadUrl`), the import that
+//! reads what a client uploaded there, and the download an export of one asset publishes
+//! (`Details.ExportAssetToSignedUrl.SignedUrl`).
 //!
 //! Every test drives the service the way the emulator does: through
 //! `MultiServiceRouter::dispatch`. The modelled calls go through `data_sets.rs`'s
-//! restJson1 harness; the upload itself is a RAW PUT carrying no credential, which is
-//! what a client following a presigned URL sends.
+//! restJson1 harness; the upload and the download themselves are RAW requests carrying no
+//! credential, which is what a client following a presigned URL sends.
 //!
-//! Three rules are under test.
+//! Five rules are under test.
 //!
 //! 1. A URL this service announces as an upload target is a real, writable location
 //!    until the expiry announced with it: a PUT of the content to it is accepted, the
@@ -28,10 +29,15 @@
 //!    its own complete signature, so a credential-free client can follow it, and the
 //!    expiry announced beside it is the instant that signature stops verifying. Every
 //!    later read of the job reports the same minted value.
+//! 5. An export of one asset to a signed URL publishes that asset's own content at a URL
+//!    of the same kind: the completed job's details announce it, a GET of it answers
+//!    exactly the bytes the asset holds, and an export naming an asset the revision does
+//!    not hold ends in `ERROR` publishing nothing.
 //!
 //! The rows span what the rules generalise over: both URL members the model announces,
 //! content that is empty, text, binary and many kilobytes, both ways a declared digest
-//! can fail to describe the bytes, and the deadline at and past the announced instant.
+//! can fail to describe the bytes, the deadline at and past the announced instant, and
+//! each named resource an export can fail on.
 
 use std::sync::Arc;
 
@@ -43,7 +49,7 @@ use smithy_server_runtime::{percent_decode, MultiServiceRouter};
 
 use crate::data_sets::{call, create_data_set, harness, seconds, ACCOUNT, REGION};
 use crate::job_lifecycle::{get_job, settle_past_the_execution_span, start_job};
-use crate::jobs::{create_job, query_field, PRESIGN_FIELDS};
+use crate::jobs::{create_job, query_field, ABSENT_ID, PRESIGN_FIELDS};
 
 /// The `Type` whose details announce an asset upload URL.
 const SIGNED_URL_TYPE: &str = "IMPORT_ASSET_FROM_SIGNED_URL";
@@ -1250,6 +1256,348 @@ async fn every_read_of_a_job_reports_the_same_presigned_target_and_it_still_uplo
             staged_content(&engine, &job_id).as_deref(),
             Some(case.content.as_slice()),
             "case {label}: expected the bytes uploaded to the reported URL retained"
+        );
+    }
+}
+
+/// The `Type` whose details publish the URL an exported asset is served at.
+const EXPORT_SIGNED_URL_TYPE: &str = "EXPORT_ASSET_TO_SIGNED_URL";
+
+/// The media type a copy whose source declared none is served as, which is what this
+/// service answers for an asset imported through an upload URL (an upload declares no
+/// type of its own).
+const DEFAULT_CONTENT_TYPE: &str = "binary/octet-stream";
+
+/// One HTTP answer to a RAW request, with the body as the BYTES it carried: a download of
+/// an exported copy answers content, not JSON, so these assertions read it as bytes.
+struct Fetched {
+    status: u16,
+    content_type: Option<String>,
+    etag: Option<String>,
+    body: Vec<u8>,
+}
+
+/// Send one RAW request to `url` and keep the body as bytes — the way a client that was
+/// handed a presigned download URL fetches the copy.
+async fn fetch(router: &MultiServiceRouter, method: &str, url: &str) -> Fetched {
+    let host = url
+        .split("://")
+        .nth(1)
+        .and_then(|rest| rest.split('/').next())
+        .unwrap_or_else(|| panic!("the URL under test names a host: {url:?}"));
+    let request = http::Request::builder()
+        .method(method)
+        .uri(url)
+        .header("host", host)
+        .body(Bytes::new())
+        .expect("a well-formed raw request");
+    let response = router.dispatch(request).await;
+    let status = response.status().as_u16();
+    let header = |name: &str| {
+        response
+            .headers()
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .map(ToString::to_string)
+    };
+    let (content_type, etag) = (header("content-type"), header("etag"));
+    Fetched {
+        status,
+        content_type,
+        etag,
+        body: response.into_body().to_vec(),
+    }
+}
+
+/// Import `content` as one asset of a fresh data set's revision and hand back the data
+/// set, the revision and the asset's `Id`, read back through `ListRevisionAssets`.
+///
+/// This is the first half of the round trip under test: bytes a client PUT to the URL
+/// `CreateJob` announced, which the import then placed in the revision.
+async fn imported_asset(
+    router: &MultiServiceRouter,
+    engine: &Arc<engine::InMemoryEngine>,
+    case: &UploadCase,
+) -> (String, String, String) {
+    let label = case.label;
+    let (data_set_id, revision_id) = data_set_with_revision(router, label, case.asset_type).await;
+    let digest = base64_md5(&case.content);
+    let (job_id, url) =
+        job_with_upload_url(router, case, &data_set_id, &revision_id, &digest).await;
+    let uploaded = put_upload(router, &url, &case.content).await;
+    assert_eq!(
+        uploaded, 200,
+        "case {label}: expected 200 from the PUT to the announced URL, got {uploaded}"
+    );
+    let started = start_job(router, &job_id).await;
+    assert_eq!(
+        started.status, 202,
+        "case {label}: expected 202 from StartJob, got {} body {:?}",
+        started.status, started.body
+    );
+    settle_past_the_execution_span(engine);
+    let settled = get_job(router, &job_id).await;
+    assert_eq!(
+        settled.string("State"),
+        "COMPLETED",
+        "case {label}: expected the import to complete, got {:?} errors {:?}",
+        settled.member("State"),
+        settled.member("Errors")
+    );
+    let listed = crate::revision_assets::list_assets(router, &data_set_id, &revision_id, "").await;
+    let assets = crate::revision_assets::entries(&listed);
+    assert_eq!(
+        assets.len(),
+        1,
+        "case {label}: expected the revision to hold the imported asset, got {assets:?}"
+    );
+    let asset_id = assets[0]["Id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {label}: the listed asset carries an Id"))
+        .to_string();
+    (data_set_id, revision_id, asset_id)
+}
+
+/// RULE: an export of one asset to a signed URL publishes that asset's own content at a
+/// URL this service serves — the job completes with no errors, the completed job's
+/// details announce the URL and the instant it expires, and a GET of that URL answers
+/// exactly the bytes the asset holds. Whatever those bytes are.
+#[tokio::test]
+async fn an_exported_asset_is_served_at_the_url_the_export_publishes() {
+    // The rows differ along the content the round trip carries — empty, text, every byte
+    // value, many kilobytes — because the rule is about the bytes coming back unchanged,
+    // whatever they are.
+    for case in upload_cases()
+        .into_iter()
+        .filter(|case| case.job_type == SIGNED_URL_TYPE)
+    {
+        let (router, engine) = harness();
+        let label = case.label;
+        let (data_set_id, revision_id, asset_id) = imported_asset(&router, &engine, &case).await;
+
+        let created = create_job(
+            &router,
+            EXPORT_SIGNED_URL_TYPE,
+            json!({ "ExportAssetToSignedUrl": {
+                "AssetId": asset_id,
+                "DataSetId": data_set_id,
+                "RevisionId": revision_id,
+            }}),
+            None,
+        )
+        .await;
+        assert_eq!(
+            created.status, 201,
+            "case {label}: expected 201 from CreateJob, got {} body {:?}",
+            created.status, created.body
+        );
+        let job_id = created.string("Id");
+        // The copy is not there before the export runs, so nothing is published yet.
+        assert!(
+            created.member("Details")["ExportAssetToSignedUrl"]["SignedUrl"].is_null(),
+            "case {label}: expected no SignedUrl before the export ran, got {:?}",
+            created.member("Details")
+        );
+
+        let started = start_job(&router, &job_id).await;
+        assert_eq!(
+            started.status, 202,
+            "case {label}: expected 202 from StartJob, got {} body {:?}",
+            started.status, started.body
+        );
+        settle_past_the_execution_span(&engine);
+        let settled = get_job(&router, &job_id).await;
+        assert_eq!(
+            settled.string("State"),
+            "COMPLETED",
+            "case {label}: expected the export to complete, got {:?} errors {:?}",
+            settled.member("State"),
+            settled.member("Errors")
+        );
+        assert!(
+            settled.member("Errors").is_null(),
+            "case {label}: expected no Errors on an export that was carried out, got {:?}",
+            settled.member("Errors")
+        );
+
+        let detail = settled.member("Details")["ExportAssetToSignedUrl"].clone();
+        let url = detail["SignedUrl"]
+            .as_str()
+            .unwrap_or_else(|| {
+                panic!("case {label}: expected the published SignedUrl, got {detail:?}")
+            })
+            .to_string();
+        // The published URL is a SigV4 query-presigned target, and the expiry announced
+        // beside it is in the future.
+        for field in PRESIGN_FIELDS {
+            assert!(
+                query_field(&url, field).is_some_and(|value| !value.is_empty()),
+                "case {label}: expected the published URL to carry {field}, got {url:?}"
+            );
+        }
+        let expires = seconds(&detail["SignedUrlExpiresAt"], label);
+        let updated_at = seconds(settled.member("UpdatedAt"), label);
+        assert!(
+            expires > updated_at,
+            "case {label}: expected SignedUrlExpiresAt after the export finished, got \
+             {expires} vs {updated_at}"
+        );
+
+        // And the URL serves the imported bytes, exactly.
+        let served = fetch(&router, "GET", &url).await;
+        assert_eq!(
+            served.status, 200,
+            "case {label}: expected 200 from the published URL, got {} body {:?}",
+            served.status,
+            String::from_utf8_lossy(&served.body)
+        );
+        assert_eq!(
+            served.body,
+            case.content,
+            "case {label}: expected the {} imported bytes back, got {}",
+            case.content.len(),
+            served.body.len()
+        );
+        assert_eq!(
+            served.etag.as_deref(),
+            Some(etag_of(&case.content).as_str()),
+            "case {label}: expected the content's own ETag, got {:?}",
+            served.etag
+        );
+        assert_eq!(
+            served.content_type.as_deref(),
+            Some(DEFAULT_CONTENT_TYPE),
+            "case {label}: expected the media type of a copy whose source declared none, \
+             got {:?}",
+            served.content_type
+        );
+
+        // The published URL is what admits the read: the path alone is not, and the
+        // target serves GET only.
+        let path_only = url.split_once('?').map_or(url.as_str(), |(path, _)| path);
+        let unsigned = fetch(&router, "GET", path_only).await;
+        assert_eq!(
+            unsigned.status, 404,
+            "case {label}: expected a GET of {path_only:?} carrying no signature to be \
+             answered as no download at all, got {}",
+            unsigned.status
+        );
+        let wrong_method = fetch(&router, "DELETE", &url).await;
+        assert_eq!(
+            wrong_method.status, 405,
+            "case {label}: expected a method the download target does not serve to be \
+             refused as one, got {}",
+            wrong_method.status
+        );
+    }
+}
+
+/// RULE: an export names the asset it exports within the revision of the data set its
+/// details name, so an export of an asset that revision does not hold ends in `ERROR`
+/// reporting the resource that is not there — and publishes no URL.
+#[tokio::test]
+async fn exporting_an_asset_the_revision_does_not_hold_ends_in_error() {
+    // The rows differ along HOW the asset comes to be missing when the execution runs:
+    // one the revision never held, one deleted after the job was created, and one whose
+    // whole revision was deleted — so what the error names differs too. (A job created
+    // for a revision or data set that is absent ALREADY is refused by `CreateJob`, which
+    // `jobs.rs` pins; these are the ones that can only be found out at execution.)
+    let rows = [
+        ("an asset the revision never held", false, None, "ASSET"),
+        ("the asset deleted after the job was created", true, Some("asset"), "ASSET"),
+        ("the revision deleted after the job was created", true, Some("revision"), "REVISION"),
+    ];
+
+    for (case, export_the_imported_asset, deleted, resource_type) in rows {
+        let (router, engine) = harness();
+        let imported = UploadCase {
+            label: case,
+            job_type: SIGNED_URL_TYPE,
+            member: "ImportAssetFromSignedUrl",
+            url_member: "SignedUrl",
+            expiry_member: "SignedUrlExpiresAt",
+            asset_type: "S3_SNAPSHOT",
+            asset_name: "orders.csv",
+            content: b"id,name\n1,ada\n".to_vec(),
+        };
+        let (data_set_id, revision_id, asset_id) =
+            imported_asset(&router, &engine, &imported).await;
+        let exported_asset_id = if export_the_imported_asset {
+            asset_id.clone()
+        } else {
+            ABSENT_ID.to_string()
+        };
+
+        let created = create_job(
+            &router,
+            EXPORT_SIGNED_URL_TYPE,
+            json!({ "ExportAssetToSignedUrl": {
+                "AssetId": exported_asset_id,
+                "DataSetId": data_set_id,
+                "RevisionId": revision_id,
+            }}),
+            None,
+        )
+        .await;
+        assert_eq!(
+            created.status, 201,
+            "case {case}: expected 201 from CreateJob, got {} body {:?}",
+            created.status, created.body
+        );
+        let job_id = created.string("Id");
+
+        // What the export would have read is taken away between the create and the
+        // start, so the execution is what finds it gone.
+        if let Some(resource) = deleted {
+            let path = match resource {
+                "asset" => {
+                    format!("/v1/data-sets/{data_set_id}/revisions/{revision_id}/assets/{asset_id}")
+                }
+                _ => format!("/v1/data-sets/{data_set_id}/revisions/{revision_id}"),
+            };
+            let removed = call(&router, "DELETE", &path, None).await;
+            assert_eq!(
+                removed.status, 204,
+                "case {case}: expected 204 from the delete of the {resource}, got {} body {:?}",
+                removed.status, removed.body
+            );
+        }
+
+        let started = start_job(&router, &job_id).await;
+        assert_eq!(
+            started.status, 202,
+            "case {case}: expected 202 from StartJob, got {} body {:?}",
+            started.status, started.body
+        );
+        settle_past_the_execution_span(&engine);
+        let settled = get_job(&router, &job_id).await;
+        assert_eq!(
+            settled.string("State"),
+            "ERROR",
+            "case {case}: expected the export to fail, got {:?}",
+            settled.member("State")
+        );
+        let errors = settled.member("Errors").as_array().cloned().unwrap_or_default();
+        assert_eq!(
+            errors.len(),
+            1,
+            "case {case}: expected one job error, got {errors:?}"
+        );
+        assert_eq!(
+            (
+                errors[0]["Code"].as_str(),
+                errors[0]["ResourceType"].as_str()
+            ),
+            (Some("RESOURCE_NOT_FOUND_EXCEPTION"), Some(resource_type)),
+            "case {case}: expected the error to name the resource that is not there, got \
+             {:?}",
+            errors[0]
+        );
+        assert!(
+            settled.member("Details")["ExportAssetToSignedUrl"]["SignedUrl"].is_null(),
+            "case {case}: expected no URL published for an export that did not run, got \
+             {:?}",
+            settled.member("Details")
         );
     }
 }

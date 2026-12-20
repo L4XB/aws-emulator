@@ -22,7 +22,11 @@
 //!   of one format;
 //! * the `DestinationArn` has to be an ARN: "the ARN of the CloudWatch Logs log group to
 //!   receive access logs" (`AccessLogSettings$DestinationArn`), so a value that is not one —
-//!   a bare log group name, say — names no destination at all.
+//!   a bare log group name, say — names no destination at all. An ARN naming the OTHER kind of
+//!   destination API Gateway delivers access logs to, a Kinesis Data Firehose delivery stream,
+//!   names one whose own name begins with the prefix API Gateway publishes for that kind, the
+//!   rule both of its planes hold such a destination to
+//!   ([`::service_common::api_gateway_access_logs::accepted_destination`]).
 //!
 //! And one that only the service OWNING log groups can answer: an ARN naming a log group names
 //! a group of the ACCOUNT's, so one CloudWatch Logs does not hold is a destination no record
@@ -88,6 +92,13 @@ pub fn validate_access_log_settings(settings: &wire::AccessLogSettings) -> Resul
         // ([`::service_common::arn::api_gateway_require_arn`]): its fixed text states the rule
         // the value broke and its one variable part is the value the request carried.
         ::service_common::arn::api_gateway_require_arn(destination)?;
+        // And a destination of the OTHER kind API Gateway delivers access logs to — a Kinesis
+        // Data Firehose delivery stream — names one whose own name begins with the prefix
+        // API Gateway publishes for it, the rule both planes hold that kind of destination to
+        // ([`::service_common::api_gateway_access_logs::accepted_destination`], the tree's one
+        // statement of the rule and of the sentence it is refused in). A log group — whatever
+        // its name — is left to the rules that are about log groups.
+        ::service_common::api_gateway_access_logs::accepted_destination(destination)?;
     }
     Ok(())
 }

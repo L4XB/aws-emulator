@@ -355,7 +355,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             multiple_values_setting: input.multiple_values_setting,
             sub_slot_setting,
             creation_date_time: now,
-            last_updated_date_time: now,
+            // A slot that has only been created has not been updated, so it carries no
+            // instant of a last update until one is applied.
+            last_updated_date_time: None,
         };
 
         // The response is read back off the record that was just stored, so a `slotId`

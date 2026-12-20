@@ -177,12 +177,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         }
-        // A `CatalogId` this emulator holds no Data Catalog under must not be conjured
-        // into existence by the write: any id but this account's names another account's
-        // catalog, reachable only through that catalog's own resource policy, so the write
-        // is refused as unauthorized (see `crate::state::foreign_catalog_refusal`).
+        // A `CatalogId` naming the Data Catalog of ANOTHER account is reachable only through
+        // that catalog's own resource policy, so the write is refused as unauthorized. An id of
+        // the account this endpoint serves — its own number, or the path of a catalog inside
+        // its Data Catalog — configures the record that catalog holds, which is the record the
+        // read of the same id reports (see `crate::state::cross_account_catalog_refusal`).
         if let Some(message) =
-            crate::state::foreign_catalog_refusal(&catalog_id, &region, Self::NAME)
+            crate::state::cross_account_catalog_refusal(&catalog_id, &region, Self::NAME)
         {
             return Err(
                 PutDataCatalogEncryptionSettingsErrorModeled::AccessDeniedException(
@@ -257,10 +258,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
         // The catalog container is materialised here if this store does not hold it yet,
         // through the one place a catalog is brought into existence. `None` means the
-        // store already holds the maximum number of catalogs without holding this one,
-        // which the check above makes unreachable (only this account's id gets here), so
-        // it is answered as the server-side failure it would be rather than blamed on
-        // the request.
+        // store already holds the maximum number of catalog containers without holding
+        // this one; this operation models no limit error of its own, so it is answered as
+        // the server-side capacity failure it is rather than blamed on the request.
         let Some(catalog) = store.catalog_mut_for_create(&catalog_id) else {
             return Err(
                 PutDataCatalogEncryptionSettingsErrorModeled::InternalServiceException(

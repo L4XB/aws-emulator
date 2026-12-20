@@ -140,6 +140,10 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 # created through EC2's own API, and the endpoint this service placed is read back from
 # it. TEST-ONLY.
 service-com-amazonaws-ec2-amazonec2 = { workspace = true }
+# Percent-encodes the components of the `application/x-www-form-urlencoded` body the
+# suite that drives the IAM peer's awsQuery wire sends, so the encoding is the crate's
+# rather than a hand-written one. TEST-ONLY.
+percent-encoding = "2"
 
 [lints]
 workspace = true

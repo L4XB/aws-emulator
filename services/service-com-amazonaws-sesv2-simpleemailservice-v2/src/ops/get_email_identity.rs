@@ -195,7 +195,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         Ok(GetEmailIdentityOutput {
             identity_type: Some(record.identity_kind.as_str().to_string()),
             feedback_forwarding_status: record.feedback_forwarding,
-            verified_for_sending_status: record.verified_for_sending,
+            // Whether this account may send from the identity: its own verification, or
+            // the verified domain identity above an address
+            // ([`crate::state::ComAmazonawsSesv2SimpleemailserviceV2State::verified_for_sending`]).
+            verified_for_sending_status: store.verified_for_sending(record),
             // Resolved from the identity whose DNS zone publishes the DKIM records
             // this identity's mail is signed with, which for an address identity
             // under a domain identity is that domain's.

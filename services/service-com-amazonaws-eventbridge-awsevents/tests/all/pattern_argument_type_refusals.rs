@@ -245,14 +245,11 @@ fn rows() -> Vec<Row> {
         // The same rule under `anything-but`, which negates a nested string
         // match type. The two affix forms are read there by one reader, so its
         // reason names the PAIR it accepts; every other negated match type
-        // states its own sentence.
-        Row {
-            case: "a wildcard nested under anything-but given a number",
-            pattern: r#"{"detail": {"group": [{"anything-but": {"wildcard": 5}}]}}"#,
-            match_type: "wildcard",
-            must_be: A_STRING,
-            read: r#"{"detail": {"group": [{"anything-but": {"wildcard": 5"#,
-        },
+        // states its own sentence. A nested `wildcard` handed an argument of
+        // another type is not refused in this shape at all — that is a form
+        // `anything-but` does not negate a wildcard comparison in, and the reason
+        // names the match type as unsupported rather than its pattern's type
+        // (`anything_but_operand_forms`).
         Row {
             case: "a prefix nested under anything-but given a number",
             pattern: r#"{"detail": {"group": [{"anything-but": {"prefix": 5}}]}}"#,
@@ -291,20 +288,10 @@ fn rows() -> Vec<Row> {
             must_be: "an array of operator/value pairs",
             read: r#"{"detail": {"group": [{"numeric": 5"#,
         },
-        Row {
-            case: "anything-but given a boolean",
-            pattern: r#"{"detail": {"group": [{"anything-but": true}]}}"#,
-            match_type: "anything-but",
-            must_be: "a value, a list of values, or one nested string operator",
-            read: r#"{"detail": {"group": [{"anything-but": true"#,
-        },
-        Row {
-            case: "anything-but given a list carrying a boolean",
-            pattern: r#"{"detail": {"group": [{"anything-but": ["retail", false]}]}}"#,
-            match_type: "anything-but",
-            must_be: "a list of strings or a list of numbers",
-            read: r#"{"detail": {"group": [{"anything-but": ["#,
-        },
+        // `anything-but` itself is refused in neither shape: an operand that is
+        // no value it negates names the forms the match type takes, and a member
+        // of the LIST it negates names the kinds of token that list may not hold
+        // (`anything_but_operand_forms`).
         // The position is a fact about the TEXT, so a pattern spelled over
         // several lines reports the line the argument falls on, and the reason
         // is the same sentence.

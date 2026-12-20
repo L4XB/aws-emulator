@@ -7,10 +7,10 @@
 //! load balancer makes of it — `unhealthy`, worded as the family performing them words a check
 //! nothing answered, once the group's `UnhealthyThresholdCount` consecutive checks found
 //! nothing, and `healthy` with no reason at all once a check of it passed — and that verdict
-//! is REACHED, for every cadence and threshold `HealthCheckIntervalSeconds` and
-//! `HealthCheckThresholdCount` admit, because the run of consecutive checks a verdict takes is
-//! spaced to fit inside the span this emulator keeps a verdict observable in. Nothing a READ
-//! reports about the schedule changes: the three members answer the values the create stored.**
+//! is REACHED, on the schedule the group was created with: the run of consecutive checks a
+//! verdict takes is made at the cadence the create asked for, so it lands that many cadences
+//! into the checking. Nothing a READ reports about the schedule changes: the three members
+//! answer the values the create stored.**
 //!
 //! `TargetHealthStateEnum` is `initial|healthy|unhealthy|unhealthy.draining|unused|draining|
 //! unavailable` and `TargetHealth$Reason` gives a Network Load Balancer's wording of a check
@@ -30,14 +30,19 @@
 //! is about the SCHEDULE the verdict is reached on).
 //!
 //! The rows differ along what the rule generalises over: the cadence the create asks for (the
-//! shortest the member admits, a long one, the longest), how many consecutive checks the
-//! thresholds make the verdict's run (the fewest either admits, the most), and which port the
-//! checks go to and over which protocol (the group's own traffic port over its own protocol, and
-//! a health-check port of its own requested over HTTP at a path the target's guest serves). The
-//! recorded configuration — a Network Load Balancer's TCP group with an HTTP health check on a
-//! port of its own, a twenty-second cadence and ten failing checks to a verdict — is one row. How
-//! many checks the thresholds take, and the spacing each cadence and threshold pair yields, are
-//! tabled in this crate's own `state::target_health` tests, which is where the arithmetic lives.
+//! shortest the member admits, the twenty seconds a recording happens to carry, the longest),
+//! how many consecutive checks the thresholds make the verdict's run (the fewest either admits,
+//! the most), and which port the checks go to and over which protocol (the group's own traffic
+//! port over its own protocol, and a health-check port of its own requested over HTTP at a path
+//! the target's guest serves). The recorded configuration — a Network Load Balancer's TCP group
+//! with an HTTP health check on a port of its own, a twenty-second cadence and ten failing
+//! checks to a verdict — is one row.
+//!
+//! A row's run takes its threshold of cadences, so the rows whose run is longer than one test
+//! may wait are asserted on what a READ reports for them; that the checks really arrive on the
+//! stored schedule is asserted by the rows whose run fits, and the run at every cadence and
+//! threshold pair is driven on stored instants by this crate's own `state::target_health`
+//! tests, which is where the arithmetic lives.
 //!
 //! Everything runs over the two services' own APIs on one engine, as
 //! [`crate::target_security_group_health_check`] mounts them: the VPC, the subnet, the security
@@ -121,10 +126,14 @@ struct Row {
     /// The port the checks therefore connect to, which is what the remediation admits and what
     /// `HealthCheckPort` must read back as.
     checked_port: &'static str,
+    /// Whether this row WAITS for the verdict its checks decide. A verdict is a run of
+    /// `UnhealthyThresholdCount` checks one cadence apart, so a row whose run is longer than
+    /// one test may wait is asserted on what a read reports for it instead.
+    awaits_the_verdict: bool,
 }
 
-/// The rows: the recorded configuration, and the two ends of what the two members admit.
-const ROWS: [Row; 3] = [
+/// The rows: the recorded configuration, and the ends of what the two members admit.
+const ROWS: [Row; 4] = [
     Row {
         case: "the recorded configuration: a TCP group checked over HTTP on a port of its own, \
                at a twenty-second cadence and the most failing checks the threshold admits",
@@ -136,6 +145,7 @@ const ROWS: [Row; 3] = [
         thresholds: Some(("2", "10")),
         timeout: Some("10"),
         checked_port: HEALTH_CHECK_PORT,
+        awaits_the_verdict: false,
     },
     Row {
         case: "the shortest cadence the member admits and the fewest checks a threshold asks \
@@ -148,6 +158,20 @@ const ROWS: [Row; 3] = [
         thresholds: Some(("2", "2")),
         timeout: Some("2"),
         checked_port: HEALTH_CHECK_PORT,
+        awaits_the_verdict: true,
+    },
+    Row {
+        case: "the shortest cadence the member admits, checked over HTTP on a port of its own \
+               at the fewest consecutive checks either threshold asks for",
+        slug: "shortest-http",
+        traffic_port: "44301",
+        health_check_port: Some(HEALTH_CHECK_PORT),
+        checks_over_http: true,
+        interval: "5",
+        thresholds: Some(("2", "2")),
+        timeout: Some("2"),
+        checked_port: HEALTH_CHECK_PORT,
+        awaits_the_verdict: true,
     },
     Row {
         case: "the longest cadence the member admits, at the fewest consecutive checks either \
@@ -160,6 +184,7 @@ const ROWS: [Row; 3] = [
         thresholds: Some(("2", "2")),
         timeout: None,
         checked_port: HEALTH_CHECK_PORT,
+        awaits_the_verdict: false,
     },
 ];
 
@@ -497,10 +522,13 @@ async fn every_configured_schedule_reaches_the_verdict_its_own_checks_decide() {
     }
 
     // LEG 1: no rule of the instances' own group names the load balancer, so its checks arrive
-    // nowhere and every row reaches the verdict its threshold of consecutive failures decides —
-    // whatever cadence that row asked for.
+    // nowhere and every row whose run fits inside this suite's wait reaches the verdict its
+    // threshold of consecutive failures decides — at the cadence that row asked for.
     for entry in &deployed {
         let row = entry.row;
+        if !row.awaits_the_verdict {
+            continue;
+        }
         let (verdict, seen) =
             health_reaching(&router, row.case, &entry.target_group, UNHEALTHY).await;
         let verdict = verdict.expect("the verdict asserted by the wait");
@@ -565,6 +593,9 @@ async fn every_configured_schedule_reaches_the_verdict_its_own_checks_decide() {
     }
     for entry in &deployed {
         let row = entry.row;
+        if !row.awaits_the_verdict {
+            continue;
+        }
         let (settled, _) =
             health_reaching(&router, row.case, &entry.target_group, HEALTHY).await;
         let settled = settled.expect("the verdict asserted by the wait");
@@ -582,8 +613,12 @@ async fn every_configured_schedule_reaches_the_verdict_its_own_checks_decide() {
              {settled:?}",
             row.case
         );
-        // What the read reports about the SCHEDULE is the member set the create stored,
-        // whatever this emulator then spaces the checks by.
+    }
+
+    // What the read reports about the SCHEDULE is the member set the create stored, for EVERY
+    // row — including the ones whose run is longer than this suite waits.
+    for entry in &deployed {
+        let row = entry.row;
         let reported = reported_schedule(&router, row.case, &entry.target_group).await;
         let (healthy, unhealthy) = row.thresholds.unwrap_or(("5", "2"));
         let expected = (

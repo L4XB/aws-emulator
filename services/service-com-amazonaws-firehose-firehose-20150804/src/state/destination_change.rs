@@ -88,6 +88,11 @@ fn dynamic_partitioning(config: &DestinationConfigKind) -> Option<bool> {
 /// is not the same ... Firehose does not merge any parameters"), and the backup modes of two
 /// kinds are two enums whose values cover different things, so there is no coverage to
 /// compare across that boundary.
+///
+/// One sentence for every kind and every pair of modes
+/// ([`crate::service::UNSUPPORTED_S3_BACKUP_DISABLE`]): the fault is the narrowing itself, so
+/// the refusal states the backup Firehose will not take away rather than the modes the
+/// request walked between.
 fn narrowed_s3_backup(
     in_force: &DestinationConfigKind,
     resulting: &DestinationConfigKind,
@@ -98,7 +103,7 @@ fn narrowed_s3_backup(
         return None;
     }
     (after_kind.coverage(after) < before_kind.coverage(before))
-        .then(|| after_kind.refusal(before, after))
+        .then(|| crate::service::UNSUPPORTED_S3_BACKUP_DISABLE.to_string())
 }
 
 /// The ordered Amazon S3 backup modes of a destination kind whose update member documents
@@ -172,26 +177,4 @@ impl OneWayS3Backup {
             .unwrap_or_default()
     }
 
-    /// The sentence a narrowing of this kind's backup is refused with.
-    ///
-    /// A kind whose narrowest mode backs NOTHING up ([`Self::narrowest_mode_is_no_backup`])
-    /// is asked to switch the backup off, which is how Firehose states that refusal
-    /// ([`crate::service::UNSUPPORTED_S3_BACKUP_DISABLE`]); for a kind whose modes select
-    /// WHICH records are backed up the backup stays on, so the refusal names the two modes
-    /// instead ([`crate::service::unsupported_s3_backup_mode_change_message`]).
-    fn refusal(self, in_force: Option<&str>, requested: Option<&str>) -> String {
-        if self.narrowest_mode_is_no_backup() {
-            return crate::service::UNSUPPORTED_S3_BACKUP_DISABLE.to_string();
-        }
-        crate::service::unsupported_s3_backup_mode_change_message(
-            in_force.unwrap_or(self.modes()[0]),
-            requested.unwrap_or(self.modes()[0]),
-        )
-    }
-
-    /// Whether this kind's narrowest mode performs no backup at all (`Disabled`), rather
-    /// than backing up a narrower selection of records.
-    fn narrowest_mode_is_no_backup(self) -> bool {
-        matches!(self, Self::AmazonS3 | Self::Redshift)
-    }
 }

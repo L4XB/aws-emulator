@@ -98,7 +98,12 @@ impl Kind {
             ),
             Kind::Document => (
                 "CreateDocument",
-                json!({ "Name": name, "Content": DOCUMENT_CONTENT, "Tags": tags }),
+                json!({
+                    "Name": name,
+                    "Content": DOCUMENT_CONTENT,
+                    "DocumentType": "Command",
+                    "Tags": tags,
+                }),
                 None,
             ),
 

@@ -644,7 +644,9 @@ pub(crate) fn role_less_message(rule: &str, arn: &str) -> String {
 /// The rows differ along the SERVICE the target belongs to, spanning the classes
 /// that documentation enumerates (a state machine, a data stream, an EC2 instance),
 /// the classes whose delivery IS such a call (an Amazon ECS
-/// cluster, which EventBridge runs a task in with `ecs:RunTask`, and an event bus
+/// cluster, which EventBridge runs a task in with `ecs:RunTask`, a Firehose delivery
+/// stream, a Batch job queue, an Amazon Redshift cluster, a SageMaker AI pipeline, a
+/// Run Command document, and an event bus
 /// — of another account, of another Region, and of this account and Region alike)
 /// against the targets it does not name (a queue, a topic, a function, a log
 /// group), against the API Gateway stage the sentence DOES name and this operation
@@ -730,9 +732,40 @@ async fn put_targets_requires_a_role_for_the_targets_it_assumes_one_for() {
             false,
         ),
         (
+            // A Firehose delivery stream, reached by a `firehose:PutRecord` on the
+            // stream the target names: an API call on a resource of the account,
+            // so it is made as the role the target hands EventBridge.
             "a Firehose delivery stream",
             format!("arn:aws:firehose:{REGION}:{account}:deliverystream/orders"),
-            false,
+            true,
+        ),
+        (
+            // A Batch job queue, to which the job the target's own `BatchParameters`
+            // describe is submitted with `batch:SubmitJob`.
+            "a Batch job queue",
+            format!("arn:aws:batch:{REGION}:{account}:job-queue/nightly"),
+            true,
+        ),
+        (
+            // An Amazon Redshift cluster, against which the statement the target's
+            // own `RedshiftDataParameters` carry is run through the Data API.
+            "an Amazon Redshift cluster",
+            format!("arn:aws:redshift:{REGION}:{account}:cluster:reports"),
+            true,
+        ),
+        (
+            // A SageMaker AI Model Building pipeline, whose execution EventBridge
+            // starts.
+            "a SageMaker AI pipeline",
+            format!("arn:aws:sagemaker:{REGION}:{account}:pipeline/nightly"),
+            true,
+        ),
+        (
+            // A Run Command document, sent to the nodes the target's own
+            // `RunCommandParameters` name.
+            "a Run Command document",
+            format!("arn:aws:ssm:{REGION}:{account}:document/AWS-RunShellScript"),
+            true,
         ),
         ("an SQS queue", queue_arn("orders"), false),
         (
@@ -845,19 +878,44 @@ async fn put_targets_requires_a_role_for_the_targets_it_assumes_one_for() {
 /// definition and task count to be used, if the event target is an Amazon ECS task",
 /// `Target$EcsParameters`, whose `TaskDefinitionArn` is `@required`), so a row about the
 /// ROLE such a target needs carries the block as well: the request then differs from an
-/// accepted one in the role alone.
+/// accepted one in the role alone. The Batch job queue, the Amazon Redshift cluster and
+/// the Run Command document are the other classes of that kind.
 fn class_parameters(arn: &str) -> Option<(&'static str, Value)> {
-    let cluster = ::service_common::arn::parse(arn)
-        .filter(|parsed| parsed.vendor == "ecs" && parsed.resource_type() == "cluster")?;
-    Some((
-        "EcsParameters",
-        json!({
-            "TaskDefinitionArn": format!(
-                "arn:aws:ecs:{}:{}:task-definition/orders:1",
-                cluster.region, cluster.account
-            ),
-        }),
-    ))
+    let parsed = ::service_common::arn::parse(arn)?;
+    match (parsed.vendor, parsed.resource_type()) {
+        ("ecs", "cluster") => Some((
+            "EcsParameters",
+            json!({
+                "TaskDefinitionArn": format!(
+                    "arn:aws:ecs:{}:{}:task-definition/orders:1",
+                    parsed.region, parsed.account
+                ),
+            }),
+        )),
+        // "If the event target is an Batch job, this contains the job definition, job
+        // name, and other parameters" (`Target$BatchParameters`), whose `JobDefinition`
+        // and `JobName` are both `@required`.
+        ("batch", "job-queue") => Some((
+            "BatchParameters",
+            json!({ "JobDefinition": "nightly-report", "JobName": "nightly" }),
+        )),
+        // The Data API statement a Redshift cluster target is invoked through, whose
+        // `Database` is `@required` (`Target$RedshiftDataParameters`).
+        ("redshift", "cluster") => {
+            Some(("RedshiftDataParameters", json!({ "Database": "reports" })))
+        }
+        // "Parameters used when you are using the rule to invoke Amazon EC2 Run Command"
+        // (`Target$RunCommandParameters`), whose `RunCommandTargets` is `@required`.
+        ("ssm", "document") => Some((
+            "RunCommandParameters",
+            json!({
+                "RunCommandTargets": [
+                    { "Key": "InstanceIds", "Values": ["i-0123456789abcdef0"] },
+                ],
+            }),
+        )),
+        _ => None,
+    }
 }
 
 /// A tag key is the caller's own: a key in the namespace reserved for Amazon Web

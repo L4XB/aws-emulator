@@ -12,11 +12,15 @@
 //! 1. `numResults` and the maximum it has to satisfy ("The default is 5. The maximum
 //!    is 100.") are facts about the REQUEST, so that bound is settled first — before
 //!    `campaignArn` is read as a reference to a campaign at all.
-//! 2. `campaignArn` is then resolved against the registry: 400 "The given campaign ARN
-//!    is invalid" when the request names no campaign, or names a value that references no
-//!    campaign (another resource type, no owning account, or no resource named after the
-//!    `campaign` type — see [`crate::state::require_reference`]); 400 "does not
-//!    exist or is not active yet" when a complete reference resolves to nothing (see
+//! 2. `campaignArn` is then read as a reference to a campaign. A request that supplies
+//!    no `campaignArn` at all is a member this HANDLER requires and the request left
+//!    out, so it earns this service's one constraint clause naming that member (see
+//!    [`crate::state::Denied::absent`]) and no value. A value that IS supplied is
+//!    resolved against the registry: 400 "The given campaign ARN is invalid" for a value
+//!    that references no campaign (another resource type, no owning account, or no
+//!    resource named after the `campaign` type — see
+//!    [`crate::state::require_reference`]); 400 "does not exist or is not active yet"
+//!    when a complete reference resolves to nothing (see
 //!    [`crate::state::Denied::unresolvable`]). This operation words the refusal of a value
 //!    that names no resource with the member's own resource kind, where the two sibling
 //!    operations do not ([`crate::state::InvalidArnWording`]). The campaign must then
@@ -98,10 +102,10 @@ use std::time::SystemTime;
 use crate::state::{self as registry, scoring, Denied, Entity, InvalidArnWording, RecipeType};
 
 /// How THIS operation words its refusal of a value that names no resource of the kind its
-/// member references: with the member's own resource kind, which is also the sentence a
-/// request naming no campaign at all earns (see [`invalid_campaign_arn`]). The two sibling
-/// operations state the unqualified sentence instead
-/// ([`crate::state::InvalidArnWording`]).
+/// member references: with the member's own resource kind. It words what a value the
+/// request SENT is, so a request that sent no value at all is not refused through it (see
+/// [`absent_campaign_arn`]). The two sibling operations state the unqualified sentence
+/// instead ([`crate::state::InvalidArnWording`]).
 const INVALID_ARN_WORDING: InvalidArnWording = InvalidArnWording::KindQualified;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
@@ -215,18 +219,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         //
         //    `campaignArn` carries no `@required` in the model, but it is "the campaign
         //    to use for getting action recommendations" — a request that gives no
-        //    campaign ARN gives this operation nothing to recommend from, and the
-        //    refusal reports the ARN it WAS given (see [`invalid_campaign_arn`]). That is
-        //    this operation's arm for a request naming no inference target, the one the
-        //    sibling `GetRecommendations` answers inside its own resolution step, so it
-        //    is reached once the request is well formed on its own terms.
+        //    campaign ARN gives this operation nothing to recommend from, so its presence
+        //    is a requirement this HANDLER measures the member against and its absence is
+        //    stated as such (see [`absent_campaign_arn`]). The value it WAS given, when
+        //    there is one, is what the resolution below reads and reports.
         //
         //    WHICH operation serves a campaign is the registry's rule, stated once in
         //    [`RecipeType::operation`]: this handler asks it with its own name
         //    ([`RecipeType::served_by`]) rather than naming the recipe type it expects,
         //    so a recipe type added to the enum cannot leak into the wrong operation.
         let Some(campaign_arn) = registry::present(input.campaign_arn.as_deref()) else {
-            return Err(invalid_campaign_arn(input.campaign_arn.as_deref()));
+            return Err(absent_campaign_arn());
         };
         let campaign = guard
             .campaign(campaign_arn, INVALID_ARN_WORDING, now)
@@ -348,25 +351,31 @@ fn referenced_resources(input: &GetActionRecommendationsInput) -> Vec<&str> {
     referenced
 }
 
-/// The refusal for a request whose `campaignArn` names no campaign at all.
+/// The path the request member carrying this operation's one inference target is named by
+/// — the member's own name, which is how the BOUNDARY spells a top-level member's path.
+const CAMPAIGN_ARN_PATH: &str = "campaignArn";
+
+/// The refusal for a request that supplies no `campaignArn` at all.
 ///
-/// The message is BUILT FROM THE REQUEST: it reports the campaign ARN the request
-/// gave, and an absent member gave the JSON `null`. `campaignArn` is the only resource
-/// this operation can recommend from and it carries no `@required` trait, so the
-/// boundary cannot refuse its absence and this handler is where it is refused — as
-/// `InvalidInputException` (HTTP 400), the invalid-input channel every unusable
-/// resource reference on the inference path goes through. The sentence is the registry's
-/// one invalid-reference sentence ([`Denied::invalid_arn`]), the same one a `campaignArn`
-/// that references another resource type earns.
+/// `campaignArn` is the only resource this operation can recommend from and it carries no
+/// `@required` trait, so the boundary cannot refuse its absence and this handler is where
+/// it is refused — as `InvalidInputException` (HTTP 400), the invalid-input channel every
+/// refusal of this plane goes through. Being supplied is one more requirement a HANDLER
+/// measures a request member against, so the sentence is this crate's ONE clause for that
+/// class ([`Denied::absent`]), naming the member by the path above and stating no value:
+/// the same dialect the sibling handler answers its own handler-required absent members
+/// in, and the same one the boundary answers for a member the model marks `@required`.
+///
+/// Deliberately NOT the invalid-reference sentence ([`Denied::invalid_arn`]): that one
+/// reports the value the request sent, and a request that left the member out sent none —
+/// so a refusal of its absence has nothing to report, and the member whose absence is
+/// refused is what the clause names instead.
 ///
 /// It is a refusal of the request's REFERENCE to a campaign, so it belongs to the
 /// resolution step and not in front of it: a request whose own members are out of the
 /// bounds they have to satisfy earns the clause naming the member and the bound first.
-fn invalid_campaign_arn(given: Option<&str>) -> GetActionRecommendationsError {
-    deny(Denied::invalid_arn(
-        registry::ResourceKind::Campaign,
-        given.unwrap_or("null"),
-    ))
+fn absent_campaign_arn() -> GetActionRecommendationsError {
+    deny(Denied::absent(CAMPAIGN_ARN_PATH))
 }
 
 /// The modelled `InvalidInputException` (HTTP 400): "Provide a valid value for the

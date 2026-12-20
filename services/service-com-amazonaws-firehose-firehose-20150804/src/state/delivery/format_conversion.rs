@@ -250,12 +250,14 @@ impl FormatConversion {
     ///
     /// "Defaults to `true`. Set it to `false` if you want to disable format conversion while
     /// preserving the configuration details" (`DataFormatConversionConfiguration$Enabled`),
-    /// so a configuration that carries the member at all converts unless it says `false` —
-    /// and one that names no serializer at all is not a conversion this reads as configured.
+    /// so a configuration that carries the member at all converts unless it says `false`
+    /// ([`crate::state::destination_defaults::conversion_enabled`], the one reading of that
+    /// default) — and one that names no serializer at all is not a conversion this reads as
+    /// configured.
     #[must_use]
     pub fn of(config: Option<&DataFormatConversionConfiguration>) -> Option<Self> {
         let config = config?;
-        if config.enabled == Some(false) {
+        if !crate::state::destination_defaults::conversion_enabled(config) {
             return None;
         }
         let serializer = config

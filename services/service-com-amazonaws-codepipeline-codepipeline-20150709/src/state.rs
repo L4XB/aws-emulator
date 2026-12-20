@@ -143,7 +143,8 @@ pub use execution::{
     STATUS_SUCCEEDED, STATUS_SUPERSEDED, TRANSITION_INBOUND, TRANSITION_OUTBOUND,
 };
 pub use jobs::{
-    invalid_state_message, mint_artifact_credentials, JobProblem, MAX_OUTPUT_VARIABLES_BYTES,
+    executions_awaiting_artifact_credentials, invalid_state_message, mint_artifact_credentials,
+    vend_artifact_credentials, JobProblem, MAX_OUTPUT_VARIABLES_BYTES,
     MAX_OUTPUT_VARIABLE_VALUE_BYTES,
 };
 pub use rules::{
@@ -787,19 +788,19 @@ pub struct ComAmazonawsCodepipelineCodepipeline20150709State {
     /// [`enqueue_job_into`], the same path the driver takes while it holds only this
     /// field), which is where the [`MAX_QUEUED_JOBS`] bound lives.
     pub jobs: JobQueue,
-    /// The artifact credentials this service has minted for job workers and not yet
+    /// The artifact-store sessions this service has vended for job workers and not yet
     /// released: the access key id of each, with the instant its life ends.
     ///
-    /// A dispatch mints the credentials a job's worker reads and writes the pipeline's
-    /// artifacts with ([`jobs::mint_artifact_credentials`]), and the emulator's credential
-    /// store holds every credential ever created until something deletes it — so without a
+    /// An execution is vended the session its job workers read and write its artifacts
+    /// with ([`jobs::vend_artifact_credentials`]), and the emulator's credential store
+    /// holds every credential ever created until something deletes it — so without a
     /// record of what was minted, and when it falls due, a polling worker would leave
-    /// material behind on every dispatch. Two rules keep the set bounded, and both live on
-    /// this field: a job's credentials are minted ONCE (a re-dispatch of a job that still
-    /// carries them mints nothing), and a credential is RELEASED once the clock has made it
-    /// due — a write owed at the same instant whether or not anybody calls, which
-    /// [`Self::due_artifact_credentials`] materialises for the caller that next reaches the
-    /// store. At most [`MAX_ARTIFACT_CREDENTIALS`] are held at a time.
+    /// material behind on every call. Two rules keep the set bounded, and both live on
+    /// this field: an execution's session is minted ONCE (every later call that serves one
+    /// of its workers reports the session it holds), and a session is RELEASED once the
+    /// clock has made it due — a write owed at the same instant whether or not anybody
+    /// calls, which [`Self::due_artifact_credentials`] materialises for the caller that
+    /// next reaches the store. At most [`MAX_ARTIFACT_CREDENTIALS`] are held at a time.
     ///
     /// Write it through [`Self::set_artifact_credentials`] and
     /// [`Self::due_artifact_credentials`]; nothing else adds or removes an entry.
@@ -1045,17 +1046,17 @@ impl ComAmazonawsCodepipelineCodepipeline20150709State {
         self.jobs.values().flatten().find(|job| job.job_id == job_id)
     }
 
-    /// Record the artifact credentials a dispatch minted for the job `job_id`, due for
-    /// release at `due`, so every later read of that job reports the credentials that
-    /// dispatch published.
+    /// Record the artifact-store session vended for the execution `execution_id`, due for
+    /// release at `due`, and hand it to every job that execution has already queued, so
+    /// each of its workers reads and writes its artifacts with the one session.
     ///
-    /// Answers whether the store took them: `false` when it holds no such job any more (it
-    /// was retired between the dispatch and this write) or when it already holds
-    /// [`MAX_ARTIFACT_CREDENTIALS`] of them — either way the caller releases the credential
-    /// it had minted rather than leaving it behind.
+    /// Answers whether the store took it: `false` when it holds no such execution any more
+    /// (it was evicted between the mint and this write) or when it already holds
+    /// [`MAX_ARTIFACT_CREDENTIALS`] sessions — either way the caller releases the
+    /// credential it had minted rather than leaving it behind.
     pub fn set_artifact_credentials(
         &mut self,
-        job_id: &str,
+        execution_id: &str,
         credentials: AWSSessionCredentials,
         due: SystemTime,
     ) -> bool {
@@ -1063,27 +1064,26 @@ impl ComAmazonawsCodepipelineCodepipeline20150709State {
             return false;
         }
         let access_key_id = credentials.access_key_id.clone();
-        match self
-            .jobs
-            .values_mut()
-            .flatten()
-            .find(|job| job.job_id == job_id)
-        {
-            Some(job) => {
-                job.artifact_credentials = Some(credentials);
-                self.artifact_credentials.insert(access_key_id, due);
-                true
+        let Some(record) = self.executions.get_mut(execution_id) else {
+            return false;
+        };
+        record.artifact_credentials = Some(credentials.clone());
+        for job in self.jobs.values_mut().flatten() {
+            if job.pipeline_execution_id == execution_id && job.needs_artifact_credentials() {
+                job.artifact_credentials = Some(credentials.clone());
             }
-            None => false,
         }
+        self.artifact_credentials.insert(access_key_id, due);
+        true
     }
 
-    /// The artifact credentials whose life the clock has ended by `now`: each access key
+    /// The artifact-store sessions whose life the clock has ended by `now`: each access key
     /// id is REMOVED from the store and answered, so the caller — which is the one that
     /// holds the credential store — deletes it there and no id is released twice.
     ///
-    /// The job that carried them keeps nothing it could hand out again: a job whose
-    /// credentials were released is re-dispatched with freshly minted ones.
+    /// The execution that held one, and the jobs it had handed out, keep nothing they
+    /// could serve a worker again: a session that was released is vended afresh by the
+    /// next call that serves one of those workers.
     pub fn due_artifact_credentials(&mut self, now: SystemTime) -> Vec<String> {
         let due: Vec<String> = self
             .artifact_credentials
@@ -1093,18 +1093,26 @@ impl ComAmazonawsCodepipelineCodepipeline20150709State {
             .collect();
         for access_key_id in &due {
             self.artifact_credentials.remove(access_key_id);
-            if let Some(job) = self.jobs.values_mut().flatten().find(|job| {
-                job.artifact_credentials
+            let held = |session: &Option<AWSSessionCredentials>| {
+                session
                     .as_ref()
                     .is_some_and(|held| held.access_key_id == *access_key_id)
-            }) {
-                job.artifact_credentials = None;
+            };
+            for record in self.executions.values_mut() {
+                if held(&record.artifact_credentials) {
+                    record.artifact_credentials = None;
+                }
+            }
+            for job in self.jobs.values_mut().flatten() {
+                if held(&job.artifact_credentials) {
+                    job.artifact_credentials = None;
+                }
             }
         }
         due
     }
 
-    /// How many artifact credentials this store holds minted, of at most
+    /// How many artifact-store sessions this store holds minted, of at most
     /// [`MAX_ARTIFACT_CREDENTIALS`].
     pub fn artifact_credential_count(&self) -> usize {
         self.artifact_credentials.len()
@@ -3183,6 +3191,19 @@ pub struct PipelineExecutionRecord {
     pub artifact_bucket: String,
     /// The customer managed key the artifact store declares, when it declares one.
     pub artifact_encryption_key: Option<String>,
+    /// The temporary credentials the job workers of this execution read and write its
+    /// artifacts with, once this execution has been vended a session.
+    ///
+    /// `JobData$artifactCredentials` is "an Amazon Web Services session credentials
+    /// object" whose credentials "can be used to access input and output artifacts in the
+    /// S3 bucket used to store artifact for the pipeline", so the session is a handle on
+    /// THIS execution's artifact store: every job this execution hands to a worker — the
+    /// job a `Custom` action's worker polls for, and the one a function-backed action's
+    /// handler is invoked with — carries it, which is why it is held on the execution
+    /// rather than minted per job. Minted once, by the first call that can mint it
+    /// ([`jobs::vend_artifact_credentials`]), and released when its life ends
+    /// ([`ComAmazonawsCodepipelineCodepipeline20150709State::due_artifact_credentials`]).
+    pub artifact_credentials: Option<AWSSessionCredentials>,
     /// True while the execution has not entered the pipeline at all — the state a start
     /// takes in `QUEUED` and `SUPERSEDED` mode while another execution holds the stage it
     /// would enter first. The driver admits it as soon as that stage's turn is free; it
@@ -3733,6 +3754,11 @@ pub fn start_execution(
         stages: plan_stages(&declaration, now),
         artifact_bucket,
         artifact_encryption_key,
+        // The session its job workers read and write its artifacts with is vended by the
+        // first call that serves one of them
+        // ([`jobs::vend_artifact_credentials`]), not by the start: a start made with this
+        // store's guard held reaches no credential store.
+        artifact_credentials: None,
         queued,
         stop: None,
         artifacts: BTreeMap::new(),

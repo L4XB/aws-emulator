@@ -16,8 +16,20 @@
 //! the members one report happened to cite:
 //!
 //! 1. the envelope is AWS's `N validation error(s) detected: ` over one clause per failing
-//!    (member, requirement), joined with `; `, in the order the walk found them
-//!    ([`envelope`]);
+//!    (member, requirement), joined with `; ` ([`envelope`]). The MEMBERS are stated in the
+//!    order the validating walk found them, and the clauses about ONE member in the order
+//!    the backend serving the operation states a member's broken rules ([`stated_order`]):
+//!    its `@length` FLOOR, then the `@pattern` the value had to match, then every other
+//!    requirement — the floor being the one requirement a value can fail by carrying too
+//!    little for the expression to measure, and the expression being the shape of the value
+//!    every remaining requirement is only a bound on, which is why a value past its
+//!    `@length` CEILING that the expression also rejects is stated as outside the expression
+//!    first. The backends of [`LENGTH_BOUNDS_FIRST_FAMILIES`] state BOTH bounds ahead of the
+//!    expression instead, so a value past a ceiling is stated as too long and then as
+//!    outside the expression. Both orders are the tree's shared ones
+//!    (`service_common::validation_message::in_length_floor_first_order` and
+//!    `in_length_bounds_first_order`), and only the ORDER is read off the family: every
+//!    clause is the same sentence either way;
 //! 2. a clause names the member's dotted path and the requirement it failed. Whether it
 //!    also quotes the VALUE the member held depends on which of this endpoint's backends
 //!    serves the operation — rule 5;
@@ -61,9 +73,11 @@
 //!    front of the member ([`policy_form`]). Which form an operation is worded in is read off
 //!    the same modelled `@http` URI rule 5's policy is.
 //! 7. the VALUE SET an enum clause enumerates is the one this endpoint PUBLISHES for the
-//!    type, which for a type the shipped model's snapshot does not agree with is a set — and
-//!    an order — of its own ([`published_value_sets`]). Only the sentence is reconciled:
-//!    what ADMITS a value is still the model, walked by the framework.
+//!    type, which for a type the shipped model's snapshot does not agree with is a set of
+//!    its own, LISTED in the order this endpoint's own table of those values is walked
+//!    rather than in the order the model declares them ([`published_value_sets`]). Only the
+//!    sentence is reconciled: what ADMITS a value is still the model, walked by the
+//!    framework.
 //! 8. the value a clause quotes for a member the model types as `float` or `double` is
 //!    written the way a service writes a floating-point value — with a fractional part or
 //!    an exponent — rather than as the integer digits the framework's numeric rendering
@@ -88,8 +102,9 @@
 //!    instead, and a client of the policy surface reads the one the wire carries. That
 //!    backend's refusal is keyed by the FIELD rather than by the broken rule, which is what
 //!    its recorded refusal of a member outside BOTH its `@length` window and its `@pattern`
-//!    shows: one entry, one clause and a count of one, stating the first rule the walk
-//!    reported at that member. Every other form states each broken rule of a member
+//!    shows: one entry, one clause and a count of one, stating the first rule rule 1's order
+//!    puts at that member — which for that recording, a value below its `@length` floor, is
+//!    the window. Every other form states each broken rule of a member
 //!    separately (rule 4);
 //!
 //! 10. the MEMBER PATH every form names its member by — rule 2's dotted path, and the
@@ -269,6 +284,42 @@ pub(super) fn echo_of(input_schema: &Schema) -> Echo {
     }
 }
 
+/// The first URI segment of every resource family whose backend states BOTH of a member's
+/// `@length` bounds ahead of the `@pattern` the same value broke (rule 1).
+///
+/// WHY A FAMILY AND NOT A MEMBER OR A CLASS: the order a member's broken rules are stated in
+/// is read off the serving backend the way rule 5's echo policy and rule 6's form are,
+/// because that is what differs. The recorded refusals show ONE situation — a value whose
+/// characters the expression admits and whose LENGTH its quantifier therefore also bounds, so
+/// the same value breaks the ceiling and the expression together — stated two ways: a
+/// `rateLimitId` one character past `GatewayRateLimitId`'s ceiling (`/gateways`) and a
+/// `branchName` one character past `BranchName`'s (`/configuration-bundles`) are both stated
+/// as outside the EXPRESSION first and over the ceiling second, while a `name` one character
+/// past `PaymentManagerName`'s (`/payments`, `CreatePaymentManager`) is stated as over the
+/// CEILING first. No rule over the member, its target shape, where it travelled or the
+/// classes it broke produces both, so what differs is which backend answered — and a member
+/// below its `@length` FLOOR is stated floor-first under either order, which the recorded
+/// refusal of an empty `/identities` name shows.
+const LENGTH_BOUNDS_FIRST_FAMILIES: &[&str] = &["payments"];
+
+/// The violations of one refusal in the order the backend serving the operation whose input
+/// is `input_schema` states them (rule 1), through the tree's shared derivations of the two
+/// orders.
+///
+/// A refusal that reached no operation (`None`) is ordered the way every family but the
+/// listed ones is, which is the conservative choice where the backend is unknown.
+fn stated_order<'v>(
+    violations: &'v [Violation],
+    input_schema: Option<&Schema>,
+) -> Vec<&'v Violation> {
+    match input_schema.and_then(family_of) {
+        Some(family) if LENGTH_BOUNDS_FIRST_FAMILIES.contains(&family) => {
+            service_common::validation_message::in_length_bounds_first_order(violations)
+        }
+        _ => service_common::validation_message::in_length_floor_first_order(violations),
+    }
+}
+
 /// This service's wording for the violations the framework found, or `None` when there is
 /// nothing to word (no violations) or one of them is a class this module has no wording for
 /// ([`ViolationKind`] is `#[non_exhaustive]`), which keeps the framework's own whole
@@ -410,7 +461,7 @@ struct Stated {
 }
 
 /// The `message` for a set of violations — one clause per failing (member, requirement) in
-/// the order the walk found them, inside the envelope the serving backend states (rule 6) —
+/// the order rule 1 states them, inside the envelope the serving backend states (rule 6) —
 /// and the per-field entries that backend's refusal carries.
 fn stated(
     violations: &[Violation],
@@ -422,6 +473,16 @@ fn stated(
     if violations.is_empty() {
         return None;
     }
+    // How a clause can state the value each violation is about, keyed by the member it is
+    // about: the walk hands the echoes over in ITS order, which rule 1's order below is not,
+    // and a member's submitted value is one value however many of that member's rules it
+    // broke — so the pairing that survives a re-ordering is the member's, not a position's.
+    // The FIRST echo reported at a member is the one kept, so the pairing is the walk's own
+    // rather than whichever violation of that member happened to come last.
+    let mut echo_at: HashMap<&str, &SubmittedEcho> = HashMap::with_capacity(violations.len());
+    for (violation, echo) in violations.iter().zip(echoes) {
+        echo_at.entry(violation.path.as_str()).or_insert(echo);
+    }
     // Rules 3, 7 and 8: the expression a `@pattern` clause names and the values an enum
     // clause enumerates are the ones this endpoint publishes for the type, and a
     // floating-point member's submitted value is written the way this service writes one —
@@ -430,10 +491,17 @@ fn stated(
     // from two.
     let violations: Vec<Violation> = violations
         .iter()
-        .map(published_value_sets::restated)
+        .map(published_value_sets::enumerated)
         .map(|violation| published_patterns::restated(&violation))
         .map(|violation| float_values::restated(&violation))
         .map(|violation| quoting_the_collection(violation, lists))
+        .collect();
+    // Rule 1's ORDER, taken before the clauses are built so the element sets, the clauses
+    // and the per-field entries are all stated in it: the members where the walk found them,
+    // and one member's broken rules in the order the serving backend states them.
+    let violations: Vec<Violation> = stated_order(&violations, input_schema)
+        .into_iter()
+        .cloned()
         .collect();
     let violations = violations.as_slice();
     // Rule 6: the form is the serving backend's, read off the operation's own input schema.
@@ -447,7 +515,7 @@ fn stated(
     let mut stated: HashSet<(String, String)> = HashSet::new();
     let mut clauses: Vec<String> = Vec::new();
     let mut fields: Vec<StatedField> = Vec::new();
-    for (at, violation) in violations.iter().enumerate() {
+    for violation in violations {
         let element = list_of_element(&violation.path);
         // The path the WALK reported, which is what the sets and renderings collected per
         // member above are keyed by, and the path the MODEL traverses to that member
@@ -482,7 +550,10 @@ fn stated(
                     || {
                         policy_form::stated_length(
                             violation,
-                            echoes.get(at).unwrap_or(&SubmittedEcho::Unrendered),
+                            echo_at
+                                .get(violation.path.as_str())
+                                .copied()
+                                .unwrap_or(&SubmittedEcho::Unrendered),
                         )
                     },
                     |_| None,
@@ -507,8 +578,8 @@ fn stated(
 
 /// What a clause is kept apart by, so a refusal states each one once: the member and the
 /// requirement for every form but the policy backend's, whose refusal is keyed by the FIELD
-/// alone (rule 9) — a member that broke several rules states the first one the walk reported at
-/// it and nothing after.
+/// alone (rule 9) — a member that broke several rules states the first one rule 1's order
+/// puts at it and nothing after.
 fn stated_key(form: Form, path: &str, requirement: &str) -> (String, String) {
     match form {
         // No requirement is ever empty, so this cannot collide with a stated one.
@@ -847,14 +918,18 @@ mod tests {
                              Member must have value less than or equal to 365",
             },
             Row {
+                // The set is enumerated in the order this endpoint enumerates one (rule 7,
+                // `published_value_sets::enumerated`), which for these two values is not the
+                // order they reached the clause in. This row is about the VALUE half, so it
+                // states the enumeration that rule produces rather than restating it.
                 case: "an enum value set",
                 path: "view",
                 kind: ViolationKind::EnumValue(vec!["full".to_owned(), "summary".to_owned()]),
                 value: Some("partial"),
                 echoed: "Value 'partial' at 'view' failed to satisfy constraint: Member must \
-                         satisfy enum value set: [full, summary]",
+                         satisfy enum value set: [summary, full]",
                 suppressed: "Value at 'view' failed to satisfy constraint: Member must \
-                             satisfy enum value set: [full, summary]",
+                             satisfy enum value set: [summary, full]",
             },
             Row {
                 // No value either way: an absent member has nothing of the caller's in it.

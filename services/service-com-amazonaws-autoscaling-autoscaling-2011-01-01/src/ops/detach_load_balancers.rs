@@ -226,6 +226,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .cloned()
                 .collect();
             group.load_balancer_names = Some(remaining);
+            // The create's attachment of each of these has ENDED, so a later `Attach*` of the
+            // same load balancer is that call's attachment rather than the create's
+            // ([`crate::state::StoredGroup::attached_at_create`]).
+            for load_balancer_name in &requested {
+                group.attached_at_create.remove(load_balancer_name);
+            }
         }
 
         crate::state::audit(ctx.parts(), Self::NAME, &name, "load balancers detached");

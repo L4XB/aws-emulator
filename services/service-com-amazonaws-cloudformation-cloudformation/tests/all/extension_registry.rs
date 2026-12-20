@@ -690,9 +690,11 @@ async fn every_implemented_resource_type_is_an_aws_published_public_extension() 
 
 /// A public resource type no resource provider stands behind is in the registry too, as the
 /// `NON_PROVISIONABLE` record it is: "the resource type doesn't include create, read, and
-/// delete handlers, and therefore can't actually be provisioned". It carries no schema and
-/// no source URL either — a type with no handler package has no document defining it and no
-/// provider repository to name — which is what tells it apart from a provisioned one.
+/// delete handlers, and therefore can't actually be provisioned". It is a record the registry
+/// HOLDS, so it is described with the document that defines it — a record answered without its
+/// schema could not be told apart from a type that is not registered at all — while its source
+/// URL stays absent: a type with no handler package has no provider repository to name, which
+/// is what tells it apart from a provisioned one.
 #[tokio::test]
 async fn a_published_resource_type_with_no_provider_is_non_provisionable() {
     let (router, _engine) = router_with_registry();
@@ -721,9 +723,8 @@ async fn a_published_resource_type_with_no_provider_is_non_provisionable() {
                 present(provisioning_type::NON_PROVISIONABLE),
             ),
             ("IsDefaultVersion", present("true")),
-            // No handler package stands behind it, so neither the document that would
-            // define it nor the repository that would publish it exists here.
-            ("Schema", None),
+            // No handler package stands behind it, so there is no repository that would
+            // publish one.
             ("SourceUrl", None),
             // Not known for a published extension, as for every other one of them.
             ("DefaultVersionId", None),
@@ -738,6 +739,27 @@ async fn a_published_resource_type_with_no_provider_is_non_provisionable() {
                 expected.as_deref(),
                 "case {type_name:?}: expected <{tag}> to be {expected:?}, got {actual:?} \
                  from {body:?}"
+            );
+        }
+        // The document that defines it: the registry holds a record for this type, so it
+        // reports the schema that record is defined by, naming the type itself and declaring
+        // no `handlers` block — a type with no handler package declares no handler.
+        let schema = xml_text(&body, "Schema")
+            .unwrap_or_else(|| panic!("case {type_name:?}: expected a <Schema>, got {body:?}"));
+        let document: ::serde_json::Value = ::serde_json::from_str(&schema)
+            .unwrap_or_else(|error| {
+                panic!("case {type_name:?}: expected JSON, got {schema:?} ({error})")
+            });
+        assert_eq!(
+            document.get("typeName").and_then(::serde_json::Value::as_str),
+            Some(*type_name),
+            "case {type_name:?}: expected the schema to name its own type, got {document:?}"
+        );
+        for member in ["handlers", "sourceUrl"] {
+            assert!(
+                document.get(member).is_none(),
+                "case {type_name:?}: expected no {member:?} on a type with no handler \
+                 package, got {document:?}"
             );
         }
     }

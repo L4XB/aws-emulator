@@ -383,6 +383,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             stages: crate::state::plan_stages(&declaration, now),
             artifact_bucket,
             artifact_encryption_key,
+            // The session its job workers read and write its artifacts with is vended by
+            // the first call that serves one of them
+            // (`crate::state::vend_artifact_credentials`), not by the start.
+            artifact_credentials: None,
             // A revision report starts the execution the mode's way: the accounting
             // above is what decided whether it runs now or waits for the one running.
             queued,

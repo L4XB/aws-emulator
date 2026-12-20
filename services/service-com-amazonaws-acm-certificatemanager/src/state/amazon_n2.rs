@@ -124,12 +124,32 @@ pub fn requested_certificate_usage(
     })
 }
 
+/// The root hierarchies ACM ISSUES a certificate from: the two the model declares, which
+/// are the only values a request may ask a certificate to chain to
+/// (`RootHierarchyType` doc). A root hierarchy ACM knows but issues no certificate from
+/// is refused for THAT ([`unissuable_root_hierarchy_message`]) rather than for being
+/// outside a value set.
+pub const ISSUABLE_ROOT_HIERARCHY_TYPES: &[&str] = &[
+    ROOT_HIERARCHY_TYPE_N2_AMAZON_MANAGED,
+    ROOT_HIERARCHY_TYPE_N2_SFG2_AMAZON_MANAGED,
+];
+
+/// The sentence that refuses a request naming a root hierarchy ACM issues no certificate
+/// from ([`ISSUABLE_ROOT_HIERARCHY_TYPES`]).
+///
+/// ACM reads a root hierarchy beyond the issuance set as a NAMED hierarchy it will not
+/// issue from rather than as a value outside a set, so the refusal states the issuance
+/// rule and the hierarchy the request asked for — the one part of the sentence that comes
+/// from the request.
+pub fn unissuable_root_hierarchy_message(root_hierarchy_type: &str) -> String {
+    format!("Root hierarchy type {root_hierarchy_type} is not supported for certificate issuance.")
+}
+
 /// The sentence that refuses a certificate request whose Amazon N2 parameters are
 /// outside the rules those parameters are documented under, or `None` when the request
 /// satisfies every one of them.
 ///
-/// Four rules, each the member's own sentence, in the order a reader of the request
-/// meets them:
+/// Five rules, in the order a reader of the request meets them:
 ///
 /// * "You cannot specify RootHierarchyType together with CertificateAuthorityArn"
 ///   (`RequestCertificateRequest$RootHierarchyType` doc) — a private authority's
@@ -139,8 +159,11 @@ pub fn requested_certificate_usage(
 ///   with any other root hierarchy type, or without RootHierarchyType, the request
 ///   fails" (`$CertificateUsage` doc): the profile belongs to an Amazon N2 certificate,
 ///   so there is nothing for it to be the profile of otherwise.
+/// * A root hierarchy outside the issuance set is not issued from
+///   ([`unissuable_root_hierarchy_message`]).
 /// * `CLIENT_AUTH_ONLY` is "valid only for N2_AMAZON_MANAGED" (`$CertificateUsage`
-///   doc).
+///   doc), so every other pairing of a usage profile with a root hierarchy is one ACM
+///   does not issue.
 /// * "An Amazon N2 certificate request must specify a ValidationMethod of DNS", and the
 ///   algorithms "supported for an N2 certificate request" are
 ///   [`N2_KEY_ALGORITHMS`] (`$RootHierarchyType` doc). Both are read against the
@@ -148,8 +171,10 @@ pub fn requested_certificate_usage(
 ///   created with, defaults included — so a request that reaches a value by omission is
 ///   held to the same rule as one that named it.
 ///
-/// Every sentence is about the rule rather than about one request: it names the
-/// members and the values the model declares, and interpolates nothing the caller sent.
+/// A sentence about a PAIRING of members states the values the request paired, taken
+/// verbatim from it, so a caller reads back which combination it asked for; a sentence
+/// about the presence of two members alone states neither, there being no value either
+/// member could have that the rule would admit.
 pub fn amazon_n2_request_refusal(
     root_hierarchy_type: Option<&str>,
     certificate_usage: Option<&str>,
@@ -159,25 +184,24 @@ pub fn amazon_n2_request_refusal(
 ) -> Option<String> {
     if root_hierarchy_type.is_some() && certificate_authority_arn.is_some() {
         return Some(
-            "You cannot specify RootHierarchyType together with CertificateAuthorityArn."
+            "A root hierarchy type cannot be combined with a certificate authority ARN."
                 .to_string(),
         );
     }
     let Some(root_hierarchy_type) = root_hierarchy_type else {
-        return certificate_usage.map(|_| {
-            format!(
-                "You can specify CertificateUsage only when RootHierarchyType is \
-                 {ROOT_HIERARCHY_TYPE_N2_AMAZON_MANAGED} or \
-                 {ROOT_HIERARCHY_TYPE_N2_SFG2_AMAZON_MANAGED}."
-            )
+        return certificate_usage.map(|certificate_usage| {
+            format!("Certificate usage {certificate_usage} requires an N2 root hierarchy type.")
         });
     };
+    if !ISSUABLE_ROOT_HIERARCHY_TYPES.contains(&root_hierarchy_type) {
+        return Some(unissuable_root_hierarchy_message(root_hierarchy_type));
+    }
     if certificate_usage == Some(CERTIFICATE_USAGE_CLIENT_AUTH_ONLY)
         && root_hierarchy_type != ROOT_HIERARCHY_TYPE_N2_AMAZON_MANAGED
     {
         return Some(format!(
-            "A CertificateUsage of {CERTIFICATE_USAGE_CLIENT_AUTH_ONLY} is valid only for a \
-             RootHierarchyType of {ROOT_HIERARCHY_TYPE_N2_AMAZON_MANAGED}."
+            "Certificate usage {CERTIFICATE_USAGE_CLIENT_AUTH_ONLY} is not supported for root \
+             hierarchy type {root_hierarchy_type}."
         ));
     }
     if validation_method != N2_VALIDATION_METHOD {

@@ -307,6 +307,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 "Listeners must carry at least one listener",
             ));
         }
+        // Every certificate the request names has to be one a listener of this load balancer
+        // can present: whether the account holds it, where, in which status and over which
+        // key is the certificate-holding service's to report, so it is resolved before
+        // anything is opened or stored and no lock of this service is held across the read.
+        let named: Vec<&str> = listeners
+            .iter()
+            .filter_map(|listener| listener.ssl_certificate_id.as_deref())
+            .collect();
+        if let Some(unusable) = crate::state::unusable_certificate(ctx, &region, &named).await {
+            return Err(
+                CreateLoadBalancerErrorModeled::CertificateNotFoundException(
+                    CertificateNotFoundException {
+                        message: Some(crate::state::certificate_not_found_message(unusable)),
+                    },
+                )
+                .into(),
+            );
+        }
         let tags = collect_tags(input.tags.as_deref())?;
 
         // A load balancer is a regional resource: the name must be unique, and the quota is
@@ -346,7 +364,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .first()
                 .map_or(0, |listener| listener.instance_port),
         );
-        let record = crate::state::LoadBalancer {
+        let mut record = crate::state::LoadBalancer {
             name: input.load_balancer_name.clone(),
             canonical_hosted_zone_name_id: crate::state::hosted_zone_id(&region),
             dns_name: dns_name.clone(),
@@ -369,14 +387,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             vpc_id: placement.vpc_id,
             instances: crate::state::InstanceSet::default(),
             health_check,
-            // A policy is created by its own operation, so a load balancer holds none
-            // until a caller creates one.
+            // A policy of a caller's own is created by its own operation, so a load balancer
+            // holds none until a caller creates one — or until one of its listeners is given
+            // the predefined security policy it negotiates with, below.
             policies: ::std::collections::BTreeMap::new(),
             // The service defaults, so `DescribeLoadBalancerAttributes` reports the same
             // attribute set AWS reports for a load balancer nobody has modified.
             attributes: crate::state::AttributeConfig::default(),
             tags,
         };
+        // A listener that terminates TLS was created negotiating the default predefined
+        // security policy, and a policy a listener names is a policy OF this load balancer,
+        // which `DescribeLoadBalancerPolicies` describes.
+        crate::state::hold_predefined_listener_policies(&mut record);
         // The region's map is created only now, on the success path, and only while the
         // store holds fewer regions than it will keep records for.
         let Some(records) = guard.region_entry(&region) else {
@@ -389,6 +412,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )));
         };
         records.insert(record.name.clone(), record);
+        // This load balancer now PRESENTS the certificates its listeners name, which is a
+        // fact the service HOLDING those certificates has to know: it cannot see this store,
+        // it reports the resources using a certificate, and it may not let one be deleted or
+        // revoked while a load balancer is serving it.
+        crate::state::record_certificate_consumers(
+            &*self.engine,
+            &guard,
+            &region,
+            &input.load_balancer_name,
+            ::std::time::SystemTime::now(),
+        );
 
         Ok(CreateLoadBalancerOutput {
             dns_name: Some(dns_name),

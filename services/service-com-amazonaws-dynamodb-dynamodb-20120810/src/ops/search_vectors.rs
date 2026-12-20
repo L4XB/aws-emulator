@@ -327,6 +327,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // use leaves nothing this search could decrypt: the KMS fault is reported rather
         // than a page of matches ([`crate::state::check_table_key_accessible`]).
         crate::state::check_table_key_accessible(&*self.engine, table).map_err(lift)?;
+        // Opening the table key of a CUSTOMER managed key is a `kms:Decrypt` this search
+        // performs on that key as the caller, so a caller no authority on the key reaches
+        // that operation for is answered the KMS denial rather than a page of matches
+        // ([`crate::state::table_key_use_denial`]).
+        if let Some(denial) = crate::state::table_key_use_denial(&*self.engine, ctx, table) {
+            return Err(crate::scaffolded::Scaffolded::access_denied(denial));
+        }
         // An `IndexName` the table has no index to SEARCH for is the REQUEST's mistake:
         // the table was found, and what is wrong is the name the request sent, which AWS
         // states over that name ([`crate::state::unknown_index_named`]).

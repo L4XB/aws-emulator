@@ -203,18 +203,18 @@ where
 /// * `Adding` — "the Auto Scaling instances are being registered with the load balancer":
 ///   some instance of the group is not registered there yet, which is also what an attachment
 ///   whose load balancer that service no longer holds is left in.
-/// * `Added` — every instance of the group is registered with the load balancer and the
-///   attachment is still waiting on the Elastic Load Balancing health check that would put it
-///   in service ([`crate::state::elbv2_targets::awaits_an_elb_health_check`]): the group takes
-///   its instances' health from that service and none of those registrations has passed a
-///   check yet.
+/// * `Added` — "all Auto Scaling instances are registered with the load balancer": every
+///   instance of the group is registered with it and the attachment is still waiting on the
+///   Elastic Load Balancing health check that would put it in service
+///   ([`crate::state::elbv2_targets::awaits_an_elb_health_check`]) — the group takes its
+///   instances' health from that service and none of those registrations has passed a check
+///   yet, or the group holds no instance for it to check at all and the attachment was not
+///   made by the group's create.
 /// * `InService` — "at least one Auto Scaling instance passed an `ELB` health check": one of
 ///   those registrations is reported in service by the service that checks it — or the
-///   attachment has no such check to wait on at all, which is what an attachment of a group
-///   that does not take its instances' health from that service, and one of a group that
-///   holds no instance, stand in ("note that the load balancer enters this state immediately
-///   if you attach it in the `CreateAutoScalingGroup` API call", which is a group holding no
-///   instance yet).
+///   attachment has no such check to wait on, which is where an attachment the group's own
+///   create made stands at once, the exception the member states
+///   ([`crate::state::elbv2_targets::attached_in_the_create_call`]).
 ///
 /// The health checks the clock has already made due are run first, exactly as that service's
 /// own `DescribeInstanceHealth` runs them: they were owed at `now` whether or not anybody
@@ -260,9 +260,6 @@ pub fn attachment_states<Eng: Send + Sync + 'static>(
     let Some(state) = elb::service_state(engine) else {
         return names.iter().map(|_| unregistered).collect();
     };
-    // Whether a registered attachment of this group is still waiting on a health check of
-    // that service before it is in service ([`awaits_an_elb_health_check`]).
-    let awaiting_a_check = awaits_an_elb_health_check(group, owed.len());
     let mut store = state.lock();
     let Some(records) = store.load_balancers_in_mut(&group.region) else {
         return names.iter().map(|_| unregistered).collect();
@@ -294,7 +291,9 @@ pub fn attachment_states<Eng: Send + Sync + 'static>(
             if registered.len() < owed.len() {
                 return ATTACHMENT_ADDING;
             }
-            if one_in_service || !awaiting_a_check {
+            // Whether this attachment is still waiting on a health check of that service
+            // before it is in service ([`awaits_an_elb_health_check`]).
+            if one_in_service || !awaits_an_elb_health_check(group, owed.len(), name) {
                 return ATTACHMENT_IN_SERVICE;
             }
             ATTACHMENT_ADDED

@@ -223,6 +223,28 @@ pub fn appliance_quota_exceeded(limit: usize) -> ServiceQuotaExceededException {
 /// [`SERVICE_QUOTA_RESOURCE_TYPE_VALUES`] publishes it.
 pub const SERVICE_QUOTA_RESOURCE_TYPE_ACCOUNT: &str = "ACCOUNT";
 
+/// The `ServiceQuotaExceededException` a tagging call answers when the tags it adds would
+/// leave the resource holding more tags than one `AwsTagMap` carries
+/// ([`crate::state::MAX_TAGS`]) — the map a resource's whole tag set is reported in, so a
+/// resource that held more could not be reported.
+///
+/// The sentence opens with the model's own wording for the shape ("The request would exceed
+/// a service quota.") and names the ceiling reached. `ResourceId` is "the resource the quota
+/// is counted within", which for a per-resource ceiling is the resource the request
+/// addressed; `ResourceType` is left out, because the one value `ServiceQuotaResourceType`
+/// carries names an account rather than a resource.
+#[must_use]
+pub fn tag_quota_exceeded(resource_arn: &str, limit: usize) -> ServiceQuotaExceededException {
+    ServiceQuotaExceededException {
+        message: format!(
+            "The request would exceed a service quota: a resource can hold at most {limit} tags."
+        ),
+        resource_type: None,
+        resource_id: Some(resource_arn.to_string()),
+        service_code: Some(crate::state::ARN_NAMESPACE.to_string()),
+    }
+}
+
 #[smithy_macros::smithy(union_for = "com.amazonaws.backupexternal#ResourceProviderConfiguration")]
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone)]

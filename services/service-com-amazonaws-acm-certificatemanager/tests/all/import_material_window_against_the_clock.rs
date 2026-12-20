@@ -47,9 +47,10 @@ pub(crate) const CHAIN_NOT_PEM: &str = "The certificate chain is not PEM-encoded
 /// The sentence for a well-formed PEM of another type handed in as the chain.
 pub(crate) const CHAIN_WRONG_PEM: &str = "Passed PEM is not a certificate chain.";
 
-/// The sentence for a certificate being imported whose own window has NOT OPENED yet.
-pub(crate) const CERTIFICATE_NOT_YET_VALID: &str = "The certificate is not valid yet. You can \
-                                                    Import a certificate only during its \
+/// The sentence for a certificate being imported whose own window has NOT OPENED yet, which
+/// ACM states as the window lying in the future.
+pub(crate) const CERTIFICATE_NOT_YET_VALID: &str = "The certificate is valid in the future. You \
+                                                    can Import a certificate only during its \
                                                     validity period.";
 
 /// The sentence for a certificate being imported whose own window has already CLOSED.

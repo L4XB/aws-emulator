@@ -27,6 +27,11 @@
 //! * [`refusal_for`] + [`bad_request`] answer every refusal the framework's own
 //!   deserializer and constraint walk find, for every operation, from
 //!   `super::InModelledEnvelope`.
+//! * [`element_clause`] states the one class the framework's walk SPELLS differently: a
+//!   constraint broken by an element of a LIST is reported by the walk at the offending
+//!   element (`<collection>.<1-based position>.member`, naming the one constraint that
+//!   failed), where AWS states it once at the collection member with the whole constraint
+//!   set the element shape declares nested inside it.
 //! * [`all_violations`] adds the one class the framework's walk cannot see: a `@pattern`
 //!   that uses look-around, which does not compile with the `regex` crate the boundary
 //!   validator uses — a pattern it cannot compile is treated as satisfied
@@ -42,10 +47,12 @@
 //! `ValidationException` is the cross-service code no FSx client can match.
 
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
-use aws_smithy_schema::serde::SerdeError;
+use aws_smithy_schema::serde::{SerdeError, SerializableStruct};
 use aws_smithy_schema::Schema;
 use aws_smithy_schema_server::constraints;
 use aws_smithy_schema_server::constraints::PatternTrait;
+use service_common::validation::list_of_element;
+use service_common::validation_message::{element_constraint_set, element_set_requirement};
 use smithy_server_runtime::{
     DeserializableStruct, Operation, ServerHttpProtocol, Violation, ViolationKind,
 };
@@ -229,7 +236,7 @@ fn member_path(member_name: &str) -> String {
 /// (awsJson keys a member by its Smithy member name — see
 /// `vendor/smithy-schema-server/src/json.rs`), so nothing about the request is guessed.
 /// Reading the body is skipped entirely unless `schema` declares a pattern this service
-/// reads, which is the common case for most of the 48 operations.
+/// reads, which is the common case for most of this model's operations.
 fn unseen_pattern_violations(
     schema: &'static Schema,
     body: &[u8],
@@ -311,7 +318,10 @@ fn all_violations(
 ///    `EnumTrait` says exactly this of an enum shape).
 /// 2. A value that was read and then violated a declared constraint names the member and
 ///    the requirement it failed, counted in the standard envelope.
-pub(crate) fn refusal_message(violations: &[Violation]) -> Option<String> {
+pub(crate) fn refusal_message(
+    schemas: &[&'static Schema],
+    violations: &[Violation],
+) -> Option<String> {
     if violations.is_empty() {
         return None;
     }
@@ -321,7 +331,7 @@ pub(crate) fn refusal_message(violations: &[Violation]) -> Option<String> {
     {
         return Some(UNREADABLE_REQUEST_MESSAGE.to_string());
     }
-    let clauses: Vec<String> = violations.iter().map(clause).collect();
+    let clauses = clauses(schemas, violations);
     match clauses.len() {
         0 => None,
         1 => Some(format!("1 validation error detected: {}", clauses[0])),
@@ -330,6 +340,51 @@ pub(crate) fn refusal_message(violations: &[Violation]) -> Option<String> {
             clauses.join("; ")
         )),
     }
+}
+
+/// The clauses `violations` state, in the order the walks found them, each stated once.
+///
+/// A constraint broken by an ELEMENT of a list is stated at the COLLECTION member
+/// ([`element_clause`]), so two offending elements of one list — and two constraints one
+/// element broke — are ONE clause about one member, which is why a clause already stated is
+/// not stated again.
+fn clauses(schemas: &[&'static Schema], violations: &[Violation]) -> Vec<String> {
+    let mut stated: Vec<String> = Vec::new();
+    for violation in violations {
+        let next = element_clause(schemas, &violation.path).unwrap_or_else(|| clause(violation));
+        if !stated.contains(&next) {
+            stated.push(next);
+        }
+    }
+    stated
+}
+
+/// The clause a constraint broken by a LIST ELEMENT is stated with — at the collection
+/// member, with the whole constraint set the ELEMENT shape declares nested inside it — or
+/// `None` for a violation that is not a list element's, or one whose element set this
+/// service cannot read off the schemas it was handed.
+///
+/// The framework's walk reports such a violation at the offending element
+/// (`<collection>.<1-based position>.member`) and names the one constraint that failed,
+/// while AWS states it once at the collection member and lists every requirement an element
+/// has to satisfy — the set is read off the MODEL, since the refusal carries only the
+/// constraints the value broke. The reading of the set and the wrapper around it are
+/// `service_common`'s, so FSx cannot word either differently from the services that
+/// delegate their whole refusal to it; the clause around them is this service's, because
+/// FSx states no value segment at all (see [`clause`]).
+///
+/// `schemas` are the shapes whose own members are looked up: the input schema of the
+/// operation the request named. Handed none — the refusal seam, which is given the
+/// violations alone — no set is known, so the framework's per-element clause stands rather
+/// than a guessed set.
+fn element_clause(schemas: &[&'static Schema], path: &str) -> Option<String> {
+    let collection = list_of_element(path)?;
+    let declared = element_constraint_set(schemas, collection)?;
+    let requirements: Option<Vec<String>> = declared.iter().map(requirement).collect();
+    Some(format!(
+        "Value at '{collection}' failed to satisfy constraint: {}",
+        element_set_requirement(&requirements?)
+    ))
 }
 
 /// One violation as a clause of the envelope: the member it is about and the requirement
@@ -414,6 +469,10 @@ fn requirement(kind: &ViolationKind) -> Option<String> {
 /// `#[non_exhaustive]`, so the arm is written as a catch-all rather than a list of variants
 /// that a new codec error could silently fall out of and leave answered by the
 /// cross-service envelope this module exists to remove.
+///
+/// Everything after the request is READ is in the non-generic [`refusal_read`] below, so
+/// the per-operation copy of this function — one per operation of the model, in every
+/// binary that links this service — is just the deserialize its input type needs.
 pub(crate) fn refusal_for<O: Operation>(
     protocol: &dyn ServerHttpProtocol,
     req: &RtRequest,
@@ -421,16 +480,39 @@ pub(crate) fn refusal_for<O: Operation>(
     let Ok(mut deserializer) = protocol.deserialize_input(req, O::INPUT_SCHEMA) else {
         return None;
     };
-    match <O::Input as DeserializableStruct>::deserialize(&mut *deserializer) {
-        Ok(input) => refusal_message(&all_violations(O::INPUT_SCHEMA, &input, req)),
+    let read = <O::Input as DeserializableStruct>::deserialize(&mut *deserializer);
+    refusal_read(
+        O::INPUT_SCHEMA,
+        read.as_ref().map(|input| input as &dyn SerializableStruct),
+        req,
+    )
+}
+
+/// The refusal `read` earns against `schema`, stated the same way whichever operation's
+/// input was read — the whole body of [`refusal_for`] that does not depend on the input
+/// TYPE, held here so it is compiled once rather than once per operation.
+///
+/// `#[inline(never)]` for that reason alone: inlined back into each caller it would be the
+/// per-operation copy this split exists to remove.
+#[inline(never)]
+fn refusal_read(
+    schema: &'static Schema,
+    read: Result<&dyn SerializableStruct, &SerdeError>,
+    req: &RtRequest,
+) -> Option<String> {
+    match read {
+        Ok(input) => refusal_message(&[schema], &all_violations(schema, input, req)),
         // Absence is found while READING the request and a bad value while walking what
         // was read; to a caller they are one refusal, so they are one here.
-        Err(SerdeError::MissingMember { member_name }) => refusal_message(&[Violation {
-            path: member_name,
-            kind: ViolationKind::MissingRequiredMember,
-            value: None,
-            sensitive: false,
-        }]),
+        Err(SerdeError::MissingMember { member_name }) => refusal_message(
+            &[schema],
+            &[Violation {
+                path: member_name.clone(),
+                kind: ViolationKind::MissingRequiredMember,
+                value: None,
+                sensitive: false,
+            }],
+        ),
         // The body was open and the request read as this protocol, but a value would not
         // go into the member it is bound to: the same layer as an undeclared enum value,
         // and stated the same way, because the TYPE refused the value and names no
@@ -534,9 +616,13 @@ mod tests {
     /// The envelope counts what it states, and nothing to refuse is `None`.
     #[test]
     fn the_envelope_counts_its_clauses() {
-        assert_eq!(refusal_message(&[]), None, "no violations: expected None");
+        assert_eq!(
+            refusal_message(&[], &[]),
+            None,
+            "no violations: expected None"
+        );
 
-        let one = refusal_message(&[violation(
+        let one = refusal_message(&[], &[violation(
             "importedFileChunkSize",
             ViolationKind::MinValue("1".into()),
             Some("0"),
@@ -549,10 +635,13 @@ mod tests {
             "one violation: got {one:?}"
         );
 
-        let two = refusal_message(&[
-            violation("maxResults", ViolationKind::MinValue("1".into()), Some("0")),
-            violation("nextToken", ViolationKind::MinLength(1), Some("")),
-        ])
+        let two = refusal_message(
+            &[],
+            &[
+                violation("maxResults", ViolationKind::MinValue("1".into()), Some("0")),
+                violation("nextToken", ViolationKind::MinLength(1), Some("")),
+            ],
+        )
         .expect("two violations render");
         assert!(
             two.starts_with("2 validation errors detected: ") && two.contains("; "),
@@ -586,7 +675,7 @@ mod tests {
             ),
         ];
         for (case, violations, expected) in rows {
-            let stated = refusal_message(&violations).expect("a refusal renders");
+            let stated = refusal_message(&[], &violations).expect("a refusal renders");
             assert_eq!(
                 stated, expected,
                 "case {case:?}: expected {expected:?}, got {stated:?}"
@@ -594,10 +683,124 @@ mod tests {
         }
 
         // Without one, the same request states the constraint it violated.
-        let stated = refusal_message(&[constraint]).expect("a refusal renders");
+        let stated = refusal_message(&[], &[constraint]).expect("a refusal renders");
         assert!(
             stated.starts_with("1 validation error detected: Value at 'storageCapacity'"),
             "a readable value's constraint violation must name the member, got {stated:?}"
+        );
+    }
+
+    /// A constraint broken by an ELEMENT of a list is stated ONCE at the collection
+    /// member, with the whole constraint set the element shape declares nested inside it —
+    /// whatever the element broke, and however many elements broke it.
+    ///
+    /// The rows span the two forms an element shape takes in this model (a `@pattern`
+    /// alone, a `@pattern` with a `@length`) over the operations' own input schemas, so
+    /// the member paths are the generated ones. The SETS are written out — SOURCE
+    /// `smithy_query(query="shape", shape="SnapmirrorRelationshipId,StorageVirtualMachinePeerId,FileSystemId")`
+    /// — rather than read back off the same schemas, which would assert the reading
+    /// against itself.
+    #[test]
+    fn a_broken_element_constraint_is_stated_at_the_collection_member() {
+        // (case, input schema, the element's path, the clause's collection member, the
+        // element shape's declared set, the constraint this element broke)
+        let rows: [(&str, &'static Schema, &str, &str, &str, ViolationKind); 3] = [
+            (
+                "a @pattern-only element shape",
+                crate::ops::types::DESCRIBE_SNAPMIRROR_RELATIONSHIPS_INPUT_SCHEMA,
+                "snapmirrorRelationshipIds.1.member",
+                "snapmirrorRelationshipIds",
+                "Member must satisfy regular expression pattern: ^(snapmirror-[0-9a-f]{17})$",
+                ViolationKind::Pattern("^(snapmirror-[0-9a-f]{17})$".to_string()),
+            ),
+            (
+                "another @pattern-only element shape, at a later position",
+                crate::ops::types::DESCRIBE_STORAGE_VIRTUAL_MACHINE_PEERS_INPUT_SCHEMA,
+                "storageVirtualMachinePeerIds.7.member",
+                "storageVirtualMachinePeerIds",
+                "Member must satisfy regular expression pattern: ^(svmpeer-[0-9a-f]{17})$",
+                ViolationKind::Pattern("^(svmpeer-[0-9a-f]{17})$".to_string()),
+            ),
+            (
+                // The whole set is stated even though only the @length floor was broken.
+                "an element shape declaring a @length beside its @pattern",
+                crate::ops::types::DESCRIBE_FILE_SYSTEMS_INPUT_SCHEMA,
+                "fileSystemIds.1.member",
+                "fileSystemIds",
+                "Member must have length less than or equal to 21, Member must have length \
+                 greater than or equal to 11, Member must satisfy regular expression pattern: \
+                 ^(fs-[0-9a-f]{8,})$",
+                ViolationKind::MinLength(11),
+            ),
+        ];
+
+        for (case, schema, path, collection, set, kind) in rows {
+            let stated = refusal_message(&[schema], &[violation(path, kind.clone(), Some("x"))])
+                .expect("a refusal renders");
+            let expected = format!(
+                "1 validation error detected: Value at '{collection}' failed to satisfy \
+                 constraint: Member must satisfy constraint: [{set}]"
+            );
+            assert_eq!(
+                stated, expected,
+                "case {case:?}: expected {expected:?}, got {stated:?}"
+            );
+
+            // Two offending elements of the one list are one clause about one member.
+            let twice = refusal_message(
+                &[schema],
+                &[
+                    violation(path, kind.clone(), Some("x")),
+                    violation(
+                        &format!("{collection}.9.member"),
+                        ViolationKind::Pattern("ignored".to_string()),
+                        Some("y"),
+                    ),
+                ],
+            )
+            .expect("a refusal renders");
+            assert_eq!(
+                twice, expected,
+                "case {case:?}: two offending elements are one clause, got {twice:?}"
+            );
+
+            // Handed no schema — the refusal seam, which is given the violations alone —
+            // the set is unknown, so the framework's per-element clause stands.
+            let ungrouped = refusal_message(&[], &[violation(path, kind, Some("x"))])
+                .expect("a refusal renders");
+            assert!(
+                ungrouped.contains(&format!("at '{path}'")),
+                "case {case:?}: with no schema the element's own path stands, got {ungrouped:?}"
+            );
+        }
+    }
+
+    /// A constraint the COLLECTION ITSELF broke is not an element's: it keeps its own
+    /// clause at its own member, beside a clause about the elements of another list.
+    #[test]
+    fn a_collections_own_constraint_keeps_its_own_clause() {
+        let schema = crate::ops::types::CREATE_FILE_SYSTEM_INPUT_SCHEMA;
+        let stated = refusal_message(
+            &[schema],
+            &[
+                violation("tags", ViolationKind::MaxLength(50), Some("51 items")),
+                violation(
+                    "subnetIds.1.member",
+                    ViolationKind::Pattern("^(subnet-[0-9a-f]{8,})$".to_string()),
+                    Some("subnet-xxxxxxxxx"),
+                ),
+            ],
+        )
+        .expect("a refusal renders");
+        let expected = "2 validation errors detected: Value at 'tags' failed to satisfy \
+                        constraint: Member must have length less than or equal to 50; Value at \
+                        'subnetIds' failed to satisfy constraint: Member must satisfy \
+                        constraint: [Member must have length less than or equal to 24, Member \
+                        must have length greater than or equal to 15, Member must satisfy \
+                        regular expression pattern: ^(subnet-[0-9a-f]{8,})$]";
+        assert_eq!(
+            stated, expected,
+            "expected {expected:?}, got {stated:?}"
         );
     }
 

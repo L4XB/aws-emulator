@@ -318,7 +318,23 @@ const QUERY_RESULT_TYPE_DATA_MANIFEST: &str = "DATA_MANIFEST";
 /// The largest page this operation returns, which is the modelled maximum of
 /// `MaxQueryResults` (range 1..1000) and also the page size a request that names none
 /// gets.
-const MAX_PAGE_ROWS: i32 = 1_000;
+///
+/// `pub(crate)` because the refusal of a request that asks for MORE than this is stated at
+/// the boundary seam that words a broken input constraint
+/// ([`crate::service::input_validation`]): the bound a client is told and the bound a page is
+/// held to are then the one number.
+pub(crate) const MAX_PAGE_ROWS: i32 = 1_000;
+
+/// The sentence a request asking for a page LARGER than this operation returns is refused
+/// with.
+///
+/// Athena states this bound as a rule of its own rather than as the generic constraint
+/// clause every other member outside its range is refused in: fixed text naming the member as
+/// the model spells it and the maximum, which is [`MAX_PAGE_ROWS`], so the sentence cannot
+/// state a bound the operation does not apply.
+pub(crate) fn max_results_above_the_maximum() -> String {
+    format!("MaxResults is more than maximum allowed length {MAX_PAGE_ROWS}")
+}
 
 /// The column-label row that precedes a DML query's data rows: one datum per column,
 /// carrying that column's label.

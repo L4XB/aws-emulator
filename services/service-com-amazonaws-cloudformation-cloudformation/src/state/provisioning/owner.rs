@@ -212,6 +212,12 @@ impl Owner {
             Self::SecretsManagerSecret => {
                 secretsmanager_secret::create(ctx, region, resource, propagated).await
             }
+            // A target attachment carries no tags of its own: it is not a resource of the
+            // owning service, but the CONNECTION DETAILS of a database carried in the secret it
+            // names, so CloudFormation propagates none to it.
+            Self::SecretsManagerSecretTargetAttachment => {
+                secretsmanager_secret_target_attachment::create(ctx, region, resource).await
+            }
             // A nested stack carries the stack-level tags CloudFormation propagates to the
             // resources it creates and is created under the acknowledgement the parent's own
             // operation gave, which `CreateStack` takes as its `Tags` and `Capabilities`.
@@ -596,6 +602,10 @@ impl Owner {
                     .await
             }
             Self::SecretsManagerSecret => Ok(secretsmanager_secret::readiness()),
+            // The details are in the secret the moment the write of the merged value answers.
+            Self::SecretsManagerSecretTargetAttachment => {
+                Ok(secretsmanager_secret_target_attachment::readiness())
+            }
             Self::EcrPullThroughCacheRule => Ok(ecr_pull_through_cache_rule::readiness()),
             Self::SecretsManagerResourcePolicy => {
                 Ok(secretsmanager_resource_policy::readiness())
@@ -932,6 +942,9 @@ impl Owner {
             // own create answered, so there is nothing left to read once it is up.
             Self::SecretsManagerResourcePolicy => Ok(BTreeMap::new()),
             Self::SecretsManagerSecret | Self::StepFunctionsStateMachine => Ok(BTreeMap::new()),
+            // An attachment publishes the ARN of the secret it attached a target to, which its
+            // own create answered, so there is nothing left to read once it is made.
+            Self::SecretsManagerSecretTargetAttachment => Ok(BTreeMap::new()),
             // A version's and an alias's `Arn` are the ones their own creates answered with, so
             // there is nothing left to read once either resource is up.
             Self::StepFunctionsVersionOrAlias(_) => Ok(BTreeMap::new()),
@@ -1146,6 +1159,11 @@ impl Owner {
             }
             Self::SecretsManagerSecret => {
                 secretsmanager_secret::removal(ctx, region, physical_resource_id).await
+            }
+            // The write that takes the details out of the secret answers as it is made, so
+            // there is nothing to wait for.
+            Self::SecretsManagerSecretTargetAttachment => {
+                Ok(secretsmanager_secret_target_attachment::removal())
             }
             Self::StepFunctionsStateMachine => {
                 step_functions_state_machine::removal(ctx, region, physical_resource_id).await
@@ -1491,6 +1509,14 @@ impl Owner {
             Self::SecretsManagerSecret => {
                 secretsmanager_secret::update(ctx, region, resource, declared).await
             }
+            // An attachment re-pointed at another target writes that target's details over the
+            // ones it wrote before; one re-pointed at another SECRET is a different resource,
+            // which that arm reports as a change it cannot make
+            // ([`secretsmanager_secret_target_attachment::update`]).
+            Self::SecretsManagerSecretTargetAttachment => {
+                secretsmanager_secret_target_attachment::update(ctx, region, resource, declared)
+                    .await
+            }
             Self::StepFunctionsStateMachine => {
                 step_functions_state_machine::update(ctx, region, resource, declared, propagated)
                     .await
@@ -1817,6 +1843,9 @@ impl Owner {
             // A resource policy is not taggable either, so nothing is asked about its tags.
             Self::SecretsManagerResourcePolicy => Ok(()),
             Self::SecretsManagerSecret | Self::StepFunctionsStateMachine => Ok(()),
+            // An attachment is not taggable at all: no call that writes a secret's value carries
+            // a tag, so nothing is asked about its tags.
+            Self::SecretsManagerSecretTargetAttachment => Ok(()),
             // Neither a published version nor an alias is taggable at all, so nothing is asked
             // about their tags.
             Self::StepFunctionsVersionOrAlias(_) => Ok(()),
@@ -2146,6 +2175,12 @@ impl Owner {
             Self::SecretsManagerSecret => {
                 secretsmanager_secret::delete(ctx, region, resource).await
             }
+            // Secrets Manager takes no snapshot of an attachment on the way out: there is no
+            // such call, so a `Snapshot` deletion policy on one removes the details it wrote
+            // with no snapshot invented for it.
+            Self::SecretsManagerSecretTargetAttachment => {
+                secretsmanager_secret_target_attachment::delete(ctx, region, resource).await
+            }
             // Step Functions takes no snapshot of a state machine on the way out: there is no
             // such call, so a `Snapshot` deletion policy on this type deletes the machine with
             // no snapshot invented for it.
@@ -2396,6 +2431,13 @@ impl Owner {
                 secretsmanager_resource_policy::actual_configuration(ctx, region, resource)
                     .await?
             }
+            // An attachment's three properties are its own identity and the target it reads:
+            // Secrets Manager reports no record of an attachment to compare a declaration
+            // against — what it holds is the secret's VALUE, which is no property of this type —
+            // so the arm reports a check this emulator does not make.
+            Self::SecretsManagerSecretTargetAttachment => {
+                return Ok(ActualConfiguration::Unchecked)
+            }
             Self::SecretsManagerSecret => {
                 secretsmanager_secret::actual_configuration(ctx, region, resource).await?
             }
@@ -2593,6 +2635,7 @@ impl Owner {
             Self::SecretsManagerRotationSchedule
             | Self::SecretsManagerResourcePolicy
             | Self::SecretsManagerSecret
+            | Self::SecretsManagerSecretTargetAttachment
             | Self::StepFunctionsStateMachine
             | Self::StepFunctionsVersionOrAlias(_) => message.to_string(),
             // Amazon API Gateway's does the same.
@@ -2966,6 +3009,11 @@ pub(in crate::state) enum Owner {
     SecretsManagerResourcePolicy,
     /// `AWS::SecretsManager::Secret`, whose arms are [`secretsmanager_secret`]'s.
     SecretsManagerSecret,
+    /// `AWS::SecretsManager::SecretTargetAttachment`, whose arms are
+    /// [`secretsmanager_secret_target_attachment`]'s: the resource is no entity of Secrets
+    /// Manager's own but the CONNECTION DETAILS of the database it names, carried in the secret
+    /// it names, which `PutSecretValue` writes and takes away again.
+    SecretsManagerSecretTargetAttachment,
     /// `AWS::StepFunctions::StateMachine`, whose arms are
     /// [`step_functions_state_machine`]'s.
     StepFunctionsStateMachine,
@@ -3176,6 +3224,11 @@ pub(in crate::state) fn owner_for(resource_type: &str) -> Option<Owner> {
     }
     if resource_type == secretsmanager_secret::SECRETSMANAGER_SECRET {
         return Some(Owner::SecretsManagerSecret);
+    }
+    if resource_type
+        == secretsmanager_secret_target_attachment::SECRETSMANAGER_SECRET_TARGET_ATTACHMENT
+    {
+        return Some(Owner::SecretsManagerSecretTargetAttachment);
     }
     if resource_type == step_functions_state_machine::STEP_FUNCTIONS_STATE_MACHINE {
         return Some(Owner::StepFunctionsStateMachine);

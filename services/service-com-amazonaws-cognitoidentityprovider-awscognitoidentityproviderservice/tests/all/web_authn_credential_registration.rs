@@ -12,11 +12,9 @@
 //! the registration was started under — after which the credential is read back
 //! through the operations that report it (`StartWebAuthnRegistration`'s
 //! `excludeCredentials` and `GetUserAuthFactors`' `WEB_AUTHN` factor).
-//! A registration challenge stays answerable for the window it was handed out with: a
-//! response that registers a credential retires nothing, so a later response presenting
-//! that same challenge is served as the first was and registers its own credential, while a
-//! credential id the user already holds is re-registered rather than added twice;
-//! a refused response registers none and
+//! A registration challenge answers ONE ceremony: the response that completes it consumes the
+//! challenge, so a later response presenting that same challenge resolves no registration and is
+//! refused `WebAuthnChallengeNotFoundException`; a refused response consumes nothing and
 //! leaves the registration answerable. A challenge this emulator did not hand out is refused
 //! with 400 `WebAuthnChallengeNotFoundException`, a token of another app client
 //! with 400 `WebAuthnClientMismatchException`, a pool that no longer offers
@@ -496,12 +494,12 @@ async fn completing_a_registration_registers_the_passkey_it_answers() {
         )
         .await;
 
-        // Answering the registration retired nothing: the store still holds it under
-        // the challenge it was handed out with, for the window that challenge carries.
+        // Answering the registration SPENT it: the challenge the ceremony was bound to
+        // answers nothing further.
         assert!(
-            holds_registration(&engine, &challenge),
-            "case {case:?}: the answered registration must still be held, the store holds \
-             its challenge no longer"
+            !holds_registration(&engine, &challenge),
+            "case {case:?}: the answered registration must be retired, the store still holds \
+             its challenge"
         );
 
         let stored = stored_credentials(&engine, &signed_in.user_pool_id, &signed_in.username);
@@ -589,7 +587,8 @@ async fn completing_a_registration_registers_the_passkey_it_answers() {
 }
 
 /// The one sentence a challenge that names no answerable registration is refused
-/// with, whether this emulator never handed it out or the clock has retired it.
+/// with, whether this emulator never handed it out, a response has already answered it, or the
+/// clock has retired it.
 const CHALLENGE_NOT_FOUND_MESSAGE: &str = "The challenge does not exist or has expired";
 
 /// Each row is one response presented against a challenge an earlier, completed
@@ -620,21 +619,20 @@ const PRESENTED_AGAIN: [PasskeyResponse; 3] = [
     },
 ];
 
-/// RULE: a started registration stays answerable for the window its challenge was
-/// handed out with — `WebAuthnChallengeNotFoundException` is "thrown when the
-/// challenge from StartWebAuthn registration has expired" (this service's model), so
-/// answering a registration registers the credential the response carries and retires
-/// nothing: a later response presenting the same challenge is served exactly as the
-/// first was, registering its own credential, and a credential id the user already
-/// holds is RE-REGISTERED rather than held twice. The modelled refusal is reserved for a
-/// challenge this emulator handed out for no registration of the caller, which the last step
-/// of this test presents.
+/// RULE: a registration challenge answers ONE ceremony. The response that completes it
+/// consumes the challenge — a challenge is the nonce the ceremony is bound to, which is what
+/// makes a captured registration response unreplayable (W3C Web Authentication Level 2 §7.1,
+/// step 8) — so every later response presenting that same challenge resolves no registration
+/// and is refused `WebAuthnChallengeNotFoundException`, registering nothing, and the store no
+/// longer holds the challenge. A registration STARTED AFRESH carries a challenge of its own and
+/// is answered just the same, so what is spent is the ceremony and not the user's ability to
+/// register.
 ///
-/// The rows differ along what the presenting provider reports: a credential id the user
-/// holds none under, the id the first response registered, and another class of
-/// authenticator at another origin of the relying party.
+/// The rows differ along what the replaying provider reports: a credential id the user holds
+/// none under, the id the first response registered, and another class of authenticator at
+/// another origin of the relying party.
 #[tokio::test]
-async fn a_registration_challenge_answers_every_response_until_it_expires() {
+async fn a_registration_challenge_is_answered_once() {
     let Emulator { engine, router } = emulator();
     let signed_in = signed_in(&router, "answered-again").await;
     let row = REGISTERED[0];
@@ -647,22 +645,32 @@ async fn a_registration_challenge_answers_every_response_until_it_expires() {
         row.case,
     )
     .await;
-    let mut registered = vec![row.credential_id.to_string()];
+    let registered = vec![row.credential_id.to_string()];
+
+    // The challenge is spent the moment it is answered: the store holds it no longer.
+    assert!(
+        !holds_registration(&engine, &challenge),
+        "case \"an answered registration\": the answered challenge must be retired"
+    );
 
     for presented in PRESENTED_AGAIN {
         let case = presented.case;
-        complete_ok(
+        let (status, payload) = complete(
             &router,
             &signed_in.access_token,
             &presented.document(&challenge),
-            case,
         )
         .await;
-        // A credential id the user holds none under is appended; the one the first
-        // response registered is re-registered in its own place.
-        if !registered.iter().any(|held| held == presented.credential_id) {
-            registered.push(presented.credential_id.to_string());
-        }
+        assert_eq!(
+            (status, error_code(&payload), error_message(&payload)),
+            (
+                400,
+                "WebAuthnChallengeNotFoundException",
+                CHALLENGE_NOT_FOUND_MESSAGE
+            ),
+            "case {case:?}: a replayed challenge must be refused as one that cannot be \
+             answered, got {status} with {payload}"
+        );
         let stored = stored_credentials(&engine, &signed_in.user_pool_id, &signed_in.username);
         assert_eq!(
             stored
@@ -670,19 +678,13 @@ async fn a_registration_challenge_answers_every_response_until_it_expires() {
                 .map(|credential| credential.credential_id.clone())
                 .collect::<Vec<_>>(),
             registered,
-            "case {case:?}: expected the user to hold {registered:?}, got {stored:?}"
+            "case {case:?}: a refused replay registers nothing, expected the user to hold \
+             {registered:?}, got {stored:?}"
         );
     }
 
-    // The registration is still the one the store holds under that challenge, so the
-    // next caller reads it exactly as this one did.
-    assert!(
-        holds_registration(&engine, &challenge),
-        "case \"an answered registration\": the store must still hold its challenge"
-    );
-
-    // The OTHER side of the rule: the modelled refusal is what a challenge this emulator
-    // handed out for no registration earns, with the one sentence it carries.
+    // The OTHER side of the rule, read the same way: a challenge this emulator handed out for
+    // no registration earns the same refusal, with the one sentence it carries.
     let case = "a challenge this emulator never handed out";
     let (status, payload) = complete(
         &router,
@@ -717,8 +719,11 @@ async fn a_registration_challenge_answers_every_response_until_it_expires() {
             .iter()
             .map(|credential| credential.credential_id.to_string())
             .collect::<Vec<_>>(),
-        registered,
-        "case {:?}: a fresh registration re-registers the credential it answers for, got \
+        vec![
+            row.credential_id.to_string(),
+            second.credential_id.to_string()
+        ],
+        "case {:?}: a fresh registration registers the credential it answers for, got \
          {stored:?}",
         second.case
     );

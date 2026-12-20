@@ -80,11 +80,12 @@ const TRIGGER_VALUE: &str = "deny";
 const TRIGGER_QUERY: &str = "deny=now";
 
 /// The address a row whose rule references an IP SET matches on, and the header a caller
-/// states the address it comes from in — the one the edge reads a request's origin off when it
-/// reached this emulator through a forwarder, since an in-process call crosses no socket from a
-/// remote peer. The set holds the single-address prefix of that address, which is what
-/// `IPSet$Addresses` takes ("contains an array of strings that specifies zero or more IP
-/// addresses or blocks of IP addresses in CIDR notation",
+/// states it in. The rule carries an `IPSetForwardedIPConfig` naming that header, which is
+/// what makes the STATED address the one it judges — a rule carrying none judges the address
+/// the request's connection came from, which is the loopback for a call this emulator is
+/// reached over and so the same for every row. The set holds the single-address prefix of
+/// that address, which is what `IPSet$Addresses` takes ("contains an array of strings that
+/// specifies zero or more IP addresses or blocks of IP addresses in CIDR notation",
 /// `smithy_query(query="shape",shape="IPSet")`).
 const TRIGGER_ADDRESS: &str = "198.51.100.7";
 const FORWARDED_FOR_HEADER: &str = "x-forwarded-for";
@@ -326,6 +327,11 @@ impl Inspected {
             Self::IpSetMembership => json!({
                 "IPSetReferenceStatement": {
                     "ARN": referenced.expect("the row's rule references an ip set"),
+                    "IPSetForwardedIPConfig": {
+                        "HeaderName": FORWARDED_FOR_HEADER,
+                        "FallbackBehavior": "NO_MATCH",
+                        "Position": "FIRST",
+                    },
                 }
             }),
         }
@@ -351,8 +357,9 @@ impl Inspected {
                 format!("/{stage}/{ORIGIN_PART}?{TRIGGER_QUERY}"),
                 Vec::new(),
             ),
-            // The address the caller states it comes from is in the referenced set, so the
-            // rule blocks the call the origin would otherwise answer.
+            // The address the caller states it comes from is in the referenced set, and the
+            // rule's forwarded-IP configuration is what makes that the address it judges, so
+            // the rule blocks the call the origin would otherwise answer.
             Self::IpSetMembership => (
                 "GET",
                 format!("/{stage}/{ORIGIN_PART}"),

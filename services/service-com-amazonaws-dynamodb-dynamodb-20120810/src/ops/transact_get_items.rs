@@ -342,6 +342,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // transaction is rejected" when any part of it cannot be served
             // ([`crate::state::check_table_key_accessible`]).
             crate::state::check_table_key_accessible(&*self.engine, table).map_err(lift)?;
+            // Opening the table key of a CUSTOMER managed key is a `kms:Decrypt` this get
+            // performs on that key as the caller, so a caller no authority on the key
+            // reaches that operation for is answered the KMS denial rather than the item
+            // ([`crate::state::table_key_use_denial`]).
+            if let Some(denial) = crate::state::table_key_use_denial(&*self.engine, ctx, table) {
+                return Err(crate::scaffolded::Scaffolded::access_denied(denial));
+            }
             // A key the TABLE's key schema does not admit — a type it does not declare
             // for that attribute, a value past the size limit of the role it gives it —
             // is decided against that table, so it is a refusal OF THIS ELEMENT and the

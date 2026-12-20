@@ -47,6 +47,24 @@ struct ListenerSpec {
     ssl_certificate_id: Option<&'static str>,
 }
 
+/// The current default predefined security policy, which the Classic Load Balancer
+/// documentation's table of predefined SSL security policies publishes as the default: a
+/// listener that terminates TLS is created negotiating it, the create request carrying no
+/// policy member to name one with.
+const DEFAULT_SECURITY_POLICY: &str = "ELBSecurityPolicy-2016-08";
+
+impl ListenerSpec {
+    /// The `PolicyNames` a describe reports for this listener once it is created: the
+    /// default predefined security policy for a listener that TERMINATES TLS, and none for
+    /// one that does not negotiate a TLS connection at all.
+    fn created_policies(&self) -> Vec<String> {
+        match self.protocol {
+            "HTTPS" | "SSL" => vec![DEFAULT_SECURITY_POLICY.to_string()],
+            _ => Vec::new(),
+        }
+    }
+}
+
 /// One row of the lifecycle table.
 #[derive(Debug, Clone)]
 struct Case {
@@ -473,9 +491,11 @@ async fn a_load_balancer_is_created_used_read_back_and_deleted() {
                 case.name,
                 described.body
             );
-            assert!(
-                member_texts(reported, "PolicyNames").is_empty(),
-                "case {:?}: a newly created listener carries no policies, got {}",
+            assert_eq!(
+                member_texts(reported, "PolicyNames"),
+                expected.created_policies(),
+                "case {:?}: a listener that terminates TLS is created negotiating the default \
+                 predefined security policy and one that does not carries none, got {}",
                 case.name,
                 described.body
             );

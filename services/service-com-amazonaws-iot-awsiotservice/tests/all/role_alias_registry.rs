@@ -40,6 +40,15 @@ use service_com_amazonaws_iot_awsiotservice::state::{
 use service_com_amazonaws_iot_awsiotservice::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
 
+/// `ListRoleAliases`: the page of names the account's role aliases are reported as. It is
+/// driven through the same harness, so what a listing says and what this suite's create
+/// and single-alias reader say are compared against one emulator — which is why it is a
+/// child of this suite rather than a second suite beside it. The `#[path]` is what keeps
+/// it one: this crate declares its suites directly under `tests/all/`, and a module of
+/// such a file resolves next to that file unless it says otherwise.
+#[path = "role_alias_registry/listing.rs"]
+mod listing;
+
 /// The account id every emulated ARN carries (`emulator_server::EMULATOR_ACCOUNT_ID`),
 /// and so the `owner` of every role alias this emulator records.
 const ACCOUNT_ID: &str = "000000000000";

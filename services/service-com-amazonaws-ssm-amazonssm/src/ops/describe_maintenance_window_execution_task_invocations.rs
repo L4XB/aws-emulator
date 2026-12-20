@@ -187,12 +187,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         let filters = input.filters.as_deref().unwrap_or_default();
-        for filter in filters {
+        for (key, values) in crate::state::maintenance_windows::stated_filters(filters) {
             // A key outside the documented set names no property of an invocation, so the
             // filter cannot be served at all: the key is validated — and the request refused,
             // naming it — before anything is asked about the task execution. This operation
-            // models no filter error, so it is a 400 `ValidationException`.
-            let key = filter.key.as_deref().unwrap_or_default();
+            // models no filter error, so it is a 400 `ValidationException`. A filter that
+            // states NO key narrows nothing and is no such key
+            // ([`crate::state::maintenance_windows::stated_filter`]).
             if !is_execution_status_filter_key(key) {
                 return Err(crate::scaffolded::Scaffolded::validation(format!(
                     "Filter key '{key}' isn't one of the keys this operation narrows \
@@ -204,9 +205,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // invocation could ever be, so the read is refused naming the values it
             // rejected rather than served an empty page
             // (`crate::state::maintenance_window_execution_tasks`).
-            if let Some(why) =
-                invocation_status_filter_rejection(filter.values.as_deref().unwrap_or_default())
-            {
+            if let Some(why) = invocation_status_filter_rejection(values) {
                 return Err(crate::scaffolded::Scaffolded::validation(why));
             }
         }
@@ -253,12 +252,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into_iter()
                 .filter(|invocation| {
-                    filters.iter().all(|filter| {
-                        invocation.matches_filter(
-                            filter.key.as_deref().unwrap_or_default(),
-                            filter.values.as_deref().unwrap_or_default(),
-                        )
-                    })
+                    crate::state::maintenance_windows::stated_filters(filters)
+                        .all(|(key, values)| invocation.matches_filter(key, values))
                 })
                 .collect();
         let start = match resume_from.as_deref() {

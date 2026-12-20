@@ -4,19 +4,20 @@
 //! service's awsQuery HTTP surface.
 //!
 //! The rule under test: every member an operation of this service publishes an
-//! environment's reachable identity in carries an address THIS EMULATOR ANSWERS
-//! ON for what that member is about.
+//! environment's reachable identity in carries a value THIS EMULATOR ANSWERS FOR,
+//! naming what that member is about.
 //! `EnvironmentDescription$CNAME` ("the URL to the
 //! CNAME for this environment", target `DNSCname` @length 1..255, from
 //! `smithy_query(query="operation", operation="DescribeEnvironments")`) is where
 //! the traffic for the NAME the environment carries for its CNAME prefix is
 //! answered; `EndpointURL` ("for load-balanced, autoscaling
 //! environments, the URL to the LoadBalancer. For single-instance environments, the
-//! IP address of the instance") is where the traffic for the environment ITSELF
-//! is — the address no swap of the names moves.
+//! IP address of the instance") is the HOST of what answers the traffic for the
+//! environment ITSELF — the value no swap of the names moves.
 //!
-//! Each is the `host:port` of a socket of this emulator's own and carries no
-//! scheme and no path: a client reads the value and dials it as it stands. The
+//! The `CNAME` is the `host:port` of a socket of this emulator's own and the
+//! `EndpointURL` a bare host, and neither carries a scheme or a path: a client
+//! reads the value and reaches the environment by it as it stands. The
 //! plane also serves a request stating the bare NAME a prefix forms, for a client
 //! that pointed one here itself — which is why this suite asserts the published
 //! value's form AND that the emulator answers for the environment that published
@@ -244,9 +245,9 @@ pub(crate) async fn load_balancer_of(
 }
 
 /// Hold the published `EndpointURL` `endpoint` to the form it is published in:
-/// the `host:port` THIS EMULATOR answers the environment's OWN traffic at
-/// ([`assert_published_address`]) — a second address of this emulator's, beside
-/// the one the name it carries is answered at.
+/// the bare HOST of what answers the environment's OWN traffic
+/// ([`assert_published_address`]) — beside the `CNAME`, the address this emulator
+/// answers the name it carries at.
 ///
 /// Which is why no `SwapEnvironmentCNAMEs` moves it: the names trade places and
 /// what answers behind each stays where it is. WHAT is behind it — the load
@@ -408,8 +409,7 @@ async fn an_environment_publishes_two_own_addresses() {
         // environment, which runs no application here — while a name no environment
         // of this store holds reaches nothing.
         for (member, address) in [("CNAME", &cname), ("EndpointURL", &endpoint)] {
-            let (status, body) =
-                crate::dialled_published_address::dialled_answer(case, address, "/").await;
+            let (status, body) = emulator.dialled_published(case, member, address, "/").await;
             assert_eq!(
                 status, NO_APPLICATION_STATUS,
                 "case {case:?}: dialling the published {member} {address:?} must be \
@@ -495,17 +495,16 @@ async fn the_published_pair_is_the_plane_addressing_it_is_served_on() {
              environment, got {} and body {}",
             answered.status, answered.body
         );
-        // And the member publishes an ADDRESS OF THIS EMULATOR'S OWN rather than
-        // that path on the front door: a client holding only the published value
-        // dials it and is answered for this environment too.
+        // And the member publishes the value a client REACHES the environment by
+        // rather than that path on the front door: a client holding only the
+        // published value is answered for this environment too.
         assert_ne!(
             published, &address,
-            "case {case:?}: the published {member} is the address this emulator answers {which} \
-             traffic at, not the plane path on its own endpoint"
+            "case {case:?}: the published {member} is what this emulator answers {which} traffic \
+             for, not the plane path on its own endpoint"
         );
         assert_published_address(case, member, published);
-        let (status, body) =
-            crate::dialled_published_address::dialled_answer(case, published, "/").await;
+        let (status, body) = emulator.dialled_published(case, member, published, "/").await;
         assert_eq!(
             status, NO_APPLICATION_STATUS,
             "case {case:?}: the published {member} {published:?} must be answered for this \

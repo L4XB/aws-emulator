@@ -16,13 +16,13 @@
 //! which is the same reconstruction a mapping template reads the request's header lines under,
 //! so one call's headers are named one way wherever this plane reports them.
 //!
-//! RULE: `requestContext.identity.sourceIp` is the address the call came from: the first hop
-//! a forwarder recorded where the request reached the emulator through one, and the loopback
-//! interface this emulator is reached over otherwise.
+//! RULE: `requestContext.identity.sourceIp` is the address the call came FROM — the
+//! CONNECTION's own, which is the loopback interface this emulator is reached over — and not
+//! an address the client CLAIMS in a forwarded-for header of its own.
 //!
 //! The rows differ along what the rules generalise over: a name sent once, twice and three
 //! times, in the query string and in a header, a header name of one token and of several, and
-//! a request that carries a forwarded address and one that carries none. The handler reports
+//! a request that claims a forwarded address and one that claims none. The handler reports
 //! the members back verbatim, so what is asserted is the event the function was handed.
 //!
 //! The wire harness is the sibling `proxy_binary_media_types` suite's, reused rather than
@@ -236,14 +236,16 @@ async fn a_proxy_event_carries_every_value_a_repeated_name_sent_and_the_last_of_
     }
 
     // The address the call came from, over the two cases a request off the wire takes: one
-    // a forwarder recorded an address for, and one that reached the emulator directly.
+    // that claims an address in a forwarded-for header, and one that claims none. Both came
+    // from the same place — the connection this emulator was reached over — so both report
+    // it, and the claim decides nothing.
     // (the case, the forwarded header the request carries, the address the event reports)
     let addresses: &[(&str, Option<&str>, &str)] = &[
-        ("a request no forwarder recorded", None, "127.0.0.1"),
+        ("a request claiming no address", None, "127.0.0.1"),
         (
-            "a request a forwarder recorded, whose first hop is the client",
+            "a request claiming a chain of hops in a forwarded-for header",
             Some("203.0.113.7, 198.51.100.2"),
-            "203.0.113.7",
+            "127.0.0.1",
         ),
     ];
     for (case, forwarded, expected) in addresses {

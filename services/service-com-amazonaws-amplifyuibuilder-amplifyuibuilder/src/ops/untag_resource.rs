@@ -5,7 +5,10 @@
 //! Removes the named tag keys from the resource a `resourceArn` names. Removes exactly
 //! those keys, in the one record the resource's own reader answers from
 //! ([`crate::state::with_resource_tags_mut`]), and is idempotent: a key the resource
-//! does not carry is nothing to remove. An ARN this store holds no resource for is
+//! does not carry is nothing to remove. A request naming a tag key in the namespace reserved
+//! for the records services write themselves is refused with the modelled
+//! `InvalidParameterException` (400) before anything is removed, exactly as a write naming
+//! one is ([`crate::state::reserved_tag_key_refusal`]). An ARN this store holds no resource for is
 //! refused in the SAME class the resource's own reader refuses it in, told apart by WHERE
 //! the id resolves: an id another app environment owns is the wrong scope (the modelled
 //! `InvalidParameterException`, 400), and an id that names no resource of the ARN's
@@ -162,6 +165,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
+
+        // A key in the namespace reserved for the records services write themselves is one
+        // no caller may name, so naming one is refused here exactly as it is on the write
+        // (`crate::state::reserved_tag_key_refusal`) — the rule is `TagKey`'s, which is the
+        // shape of a `TagKeyList` member as much as of a `Tags` key — with the sentence that
+        // states what THIS call asked for, and nothing of the request is removed.
+        if let Some(refusal) = crate::state::reserved_tag_key_refusal(
+            crate::state::RESERVED_TAG_KEY_REMOVE_MESSAGE,
+            crate::state::tag_key_origin(ctx),
+            &mut input.tag_keys.iter().map(String::as_str),
+        ) {
+            return Err(UntagResourceErrorModeled::InvalidParameterException(refusal).into());
+        }
 
         // Exactly the named keys go, and `@idempotent`: a key the resource does not
         // carry is nothing to remove, so repeating the call answers the same way. The

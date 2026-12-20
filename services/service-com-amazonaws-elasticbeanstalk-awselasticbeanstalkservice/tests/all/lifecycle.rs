@@ -337,6 +337,39 @@ impl Emulator {
         )
     }
 
+    /// What a client holding nothing but the value `member` published for an
+    /// environment is answered for `path`, over a REAL connection.
+    ///
+    /// The two members are reached differently because they are two kinds of
+    /// value. The `CNAME` is the `host:port` of a socket of this emulator's own, so
+    /// the connection goes to the socket that value names. The `EndpointURL` is the
+    /// bare HOST of what answers the environment's traffic, so the client is one
+    /// that RESOLVED that host here: the connection goes to the socket this
+    /// emulator serves the environment plane on ([`Emulator::plane_authority`]) and
+    /// states the published host, which is what says which environment the request
+    /// is for. Either way the value travels exactly as published — no plane path
+    /// and no rewriting.
+    pub(crate) async fn dialled_published(
+        &self,
+        case: &str,
+        member: &str,
+        value: &str,
+        path: &str,
+    ) -> (u16, String) {
+        match member.ends_with(ENDPOINT_MEMBER) {
+            true => {
+                crate::dialled_published_address::dialled_answer_at(
+                    case,
+                    &self.plane_authority(),
+                    value,
+                    path,
+                )
+                .await
+            }
+            false => crate::dialled_published_address::dialled_answer(case, value, path).await,
+        }
+    }
+
     /// The CNAME PREFIX the environment `environment_id` RESERVES — the one whose
     /// name it carries, which `CheckDNSAvailability` reports as unavailable.
     /// `None` for a record this store never launched a name for.
@@ -728,23 +761,82 @@ pub(crate) fn assert_published_cname(case: &str, cname: &str) {
     assert_published_address(case, "CNAME", cname);
 }
 
+/// Hold the published `member` of an environment to the form THAT member takes,
+/// which is not one form for both: the `CNAME` is the `host:port` of a socket this
+/// emulator answers that name on ([`assert_published_authority`]), and the
+/// `EndpointURL` the bare HOST of what answers the environment's own traffic
+/// ([`assert_published_endpoint`]).
+///
+/// The `member` a suite names is what picks the form, so every suite of this
+/// target holds one member to one statement of it. A member named for the
+/// `EndpointURL` — the element name, or a path ending in it — takes the endpoint's
+/// form; everything else the authority's.
+pub(crate) fn assert_published_address(case: &str, member: &str, value: &str) {
+    match member.ends_with(ENDPOINT_MEMBER) {
+        true => assert_published_endpoint(case, member, value),
+        false => assert_published_authority(case, member, value),
+    }
+}
+
+/// The element `EnvironmentDescription$EndpointURL` is reported as, which is what
+/// [`assert_published_address`] reads a suite's `member` for.
+pub(crate) const ENDPOINT_MEMBER: &str = "EndpointURL";
+
+/// Hold the published `member` to what `EnvironmentDescription$EndpointURL` is: a
+/// bare HOST of what answers the environment's own traffic, carrying no scheme, no
+/// PORT and no path.
+///
+/// "For load-balanced, autoscaling environments, the URL to the LoadBalancer. For
+/// single-instance environments, the IP address of the instance" — so the value is
+/// the host of the load balancer in front of the environment, or the address of
+/// the instance running its application, and a client concatenates a scheme and
+/// that host into a request URL, resolves it, writes it into a `Host` header or
+/// points a health check at it. An authority with a port of its own is none of
+/// those: the port such a client appends or assumes is the protocol's.
+///
+/// The form is spelled out here rather than read off the crate, so every suite
+/// holds the service to the same one; that a request stating the host is SERVED
+/// the environment is asserted where it is observable (`published_address_hosts.rs`,
+/// `published_endpoint_is_dialable.rs`, `dialled_published_address.rs`).
+pub(crate) fn assert_published_endpoint(case: &str, member: &str, value: &str) {
+    assert!(
+        !value.contains("://") && !value.contains(' ') && !value.contains('/'),
+        "case {case:?}: the published {member} is a host a client appends nothing to, so it \
+         carries no scheme and no path, got {value:?}"
+    );
+    assert!(
+        !value.contains(':'),
+        "case {case:?}: the published {member} is the host of what answers the environment's \
+         traffic, which carries no port, got {value:?}"
+    );
+    match eb::state::published_host(value) {
+        // "The URL to the LoadBalancer": the host Elastic Load Balancing publishes
+        // the load balancer in front of the environment under.
+        Some(eb::state::PublishedHost::LoadBalancer { .. }) => {}
+        // "The IP address of the instance": an address of the machine this
+        // emulator runs that instance on.
+        Some(eb::state::PublishedHost::Address { address }) => assert!(
+            names_this_machine(address),
+            "case {case:?}: the published {member} names the address this emulator runs the \
+             environment's instance on, got {value:?}"
+        ),
+        other => panic!(
+            "case {case:?}: the published {member} is the host of this environment's load \
+             balancer or the address of its instance, got {value:?} reading as {other:?}"
+        ),
+    }
+}
+
 /// Hold the published `member` of an environment to being an address THIS
 /// EMULATOR answers on: the `host:port` of a socket of its own, carrying no
 /// scheme and no path.
 ///
-/// What each of the two published members is ([`assert_published_cname`] for the
-/// `CNAME`, this for the `EndpointURL`): a client takes the value, opens a
-/// connection to it and asks the application for a path under it, so the value has
-/// to name an address this emulator answers on — the port is what says which
-/// environment, or which name, the request is for, and the client states nothing
+/// What `EnvironmentDescription$CNAME` is ([`assert_published_cname`]): a client
+/// takes the value, opens a connection to it and asks the application for a path
+/// under it, so the value has to name an address this emulator answers on — the
+/// port is what says which name the request is for, and the client states nothing
 /// else about this service.
-///
-/// `EnvironmentDescription$EndpointURL` is "the URL to the LoadBalancer" for a
-/// load-balanced environment and "the IP address of the instance" for a
-/// single-instance one, so the value there is WHERE the environment's own traffic
-/// is answered, and the `CNAME` beside it where the traffic for the NAME it
-/// carries is.
-pub(crate) fn assert_published_address(case: &str, member: &str, value: &str) {
+pub(crate) fn assert_published_authority(case: &str, member: &str, value: &str) {
     assert!(
         !value.contains("://") && !value.contains(' ') && !value.contains('/'),
         "case {case:?}: the published {member} is an authority a client appends nothing to, so \
@@ -783,16 +875,27 @@ pub(crate) fn names_this_machine(host: &str) -> bool {
 }
 
 /// The `host:port` a published value names and the PORT inside it, as a client
-/// dialling that value reads them.
+/// dialling that value reads them. For a value that carries its own port — the
+/// `CNAME` ([`assert_published_authority`]).
 pub(crate) fn dialled_authority(case: &str, member: &str, value: &str) -> (String, u16) {
-    assert_published_address(case, member, value);
-    let (_host, port) = value
-        .rsplit_once(':')
-        .expect("the published address carries its port");
-    (
-        value.to_string(),
-        port.parse().expect("the published port is a port"),
-    )
+    assert_published_authority(case, member, value);
+    (value.to_string(), dialled_port(case, value))
+}
+
+/// The PORT a client opens a connection to for the authority `socket` of this
+/// machine — the socket this emulator answers on, whether it is a value a member
+/// published or the one the environment plane itself is served on
+/// ([`Emulator::plane_authority`]).
+pub(crate) fn dialled_port(case: &str, socket: &str) -> u16 {
+    let (host, port) = socket.rsplit_once(':').unwrap_or_else(|| {
+        panic!("case {case:?}: expected the host:port of a socket of this emulator, got {socket:?}")
+    });
+    assert!(
+        names_this_machine(host),
+        "case {case:?}: expected a socket of the machine this emulator runs on, got {socket:?}"
+    );
+    port.parse()
+        .unwrap_or_else(|_| panic!("case {case:?}: expected a port, got {socket:?}"))
 }
 
 /// Hold `cname` to what `CheckDNSAvailability$FullyQualifiedCNAME` reports for a

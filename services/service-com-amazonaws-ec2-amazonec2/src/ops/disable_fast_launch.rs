@@ -13,6 +13,11 @@
 //! resolved, which is where this operation's recorded contract puts it: a dry run naming a
 //! well-formed AMI id the account can see no image for is answered `DryRunOperation`.
 //!
+//! A well-formed id the account can see no image of this Region for is `InvalidAMIID.NotFound`,
+//! EC2's shared AMI-lookup refusal, which is what this operation's recorded contract answers;
+//! an AMI whose platform is not Windows is the Fast Launch family's own refusal naming this
+//! call.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -167,7 +172,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             FAST_LAUNCH_CALL_DISABLE, FAST_LAUNCH_STATE_DISABLING,
             FastLaunchMove, FastLaunchRecord, FastLaunchTransition, image_id_is_well_formed,
             incorrect_state, invalid_ami_id_malformed, request_region, require_service_state,
-            require_windows_image, system_time_to_date_time,
+            require_visible_image, require_windows_image, system_time_to_date_time,
         };
 
         // `ctx` carries the Region this request was signed for, which is the Region whose AMIs
@@ -204,14 +209,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store.materialize_due_transitions();
 
         // "You can only change these settings for Windows AMIs that you own or that have
-        // been shared with you": an id that is not an AMI id is malformed, and an id the
-        // account can see no image of this Region for names nothing this call could
-        // discontinue the feature for, just as an image whose platform is not Windows can
-        // never carry this setting at all — both of which are requests this service does not
-        // serve for the AMI they named rather than a state that would pass, so both are
-        // answered through the one place that rule lives ([`require_windows_image`], the same
-        // reading `EnableFastLaunch` takes, each call naming itself) and BEFORE anything about
-        // a stored configuration is read.
+        // been shared with you": an id that is not an AMI id is malformed, an id the account
+        // can see no image of this Region for names nothing this call could discontinue the
+        // feature for, and an image whose platform is not Windows can never carry this setting
+        // at all — all answered BEFORE anything about a stored configuration is read.
+        //
+        // WHICH CLASS each of those is, is a fact of the OPERATION, recorded by its caller. The
+        // discontinuation RESOLVES the AMI it names the way every other reader of one AMI does,
+        // so an id the account can see no image for is EC2's shared AMI-lookup refusal
+        // ([`crate::state::require_visible_image`], HTTP 400 `InvalidAMIID.NotFound`) — the
+        // answer the recorded contract of THIS call carries — where the enable and the report
+        // fold that resolution into the Fast Launch family's own request validation
+        // ([`require_windows_image`], which answers it for them). What the AMI IS stays the
+        // family's: a non-Windows AMI is refused in the family's one sentence, this call naming
+        // itself, exactly as the enable refuses one.
+        require_visible_image(&store, &region, &input.image_id)?;
         require_windows_image(&store, &region, &input.image_id, FAST_LAUNCH_CALL_DISABLE)?;
 
         if !store.fast_launch_images.contains_key(&input.image_id) {

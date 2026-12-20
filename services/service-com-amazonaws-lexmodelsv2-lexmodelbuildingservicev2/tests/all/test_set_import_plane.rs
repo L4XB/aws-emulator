@@ -88,7 +88,7 @@ fn authorization(signing_name: &str) -> String {
 }
 
 /// One Lex Models V2 call, answered with the status and the parsed body.
-async fn lex(
+pub(crate) async fn lex(
     router: &MultiServiceRouter,
     method: &str,
     uri: &str,
@@ -130,7 +130,7 @@ async fn s3_put(router: &MultiServiceRouter, path: &str, body: &[u8]) -> u16 {
 }
 
 /// Stage `csv` at `key` of the suite's own bucket, creating that bucket first.
-async fn staged(router: &MultiServiceRouter, key: &str, csv: &str) {
+pub(crate) async fn staged(router: &MultiServiceRouter, key: &str, csv: &str) {
     let created = s3_put(router, &format!("/{INPUT_BUCKET}"), b"").await;
     assert!(
         created == 200 || created == 409,
@@ -167,7 +167,7 @@ fn error_code(refused: &Value) -> String {
 }
 
 /// The `importId` `CreateUploadUrl` issues, which `StartImport` is started under.
-async fn issued_import_id(router: &MultiServiceRouter, case: &str) -> String {
+pub(crate) async fn issued_import_id(router: &MultiServiceRouter, case: &str) -> String {
     let (status, issued) = lex(router, "POST", UPLOAD_URL_URI, None).await;
     assert_eq!(
         status, 200,
@@ -177,7 +177,7 @@ async fn issued_import_id(router: &MultiServiceRouter, case: &str) -> String {
 }
 
 /// The `testSetImportResourceSpecification` of one import.
-fn test_set_import(name: &str, modality: &str, key: &str) -> Value {
+pub(crate) fn test_set_import(name: &str, modality: &str, key: &str) -> Value {
     json!({
         "testSetImportResourceSpecification": {
             "testSetName": name,
@@ -197,7 +197,7 @@ fn test_set_import(name: &str, modality: &str, key: &str) -> Value {
 }
 
 /// Start one import and answer the status and body of the answer.
-async fn start_import(
+pub(crate) async fn start_import(
     router: &MultiServiceRouter,
     import_id: &str,
     specification: Value,
@@ -220,7 +220,7 @@ async fn start_import(
 ///
 /// The transition the clock owes is materialised by the next read, so this looks AGAIN
 /// rather than waiting a fixed time for it.
-async fn settled_import(router: &MultiServiceRouter, case: &str, import_id: &str) -> Value {
+pub(crate) async fn settled_import(router: &MultiServiceRouter, case: &str, import_id: &str) -> Value {
     let deadline = Instant::now() + SETTLE_DEADLINE;
     loop {
         let (status, described) =
@@ -268,7 +268,7 @@ async fn ready_test_set(router: &MultiServiceRouter, case: &str, test_set_id: &s
 }
 
 /// The turns `ListTestSetRecords` serves for one test set, every page of them.
-async fn listed_records(
+pub(crate) async fn listed_records(
     router: &MultiServiceRouter,
     case: &str,
     test_set_id: &str,

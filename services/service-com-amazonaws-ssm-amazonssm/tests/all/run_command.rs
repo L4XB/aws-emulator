@@ -783,7 +783,7 @@ async fn a_document_the_region_holds_none_of_or_a_version_it_lacks_is_refused() 
     let (status, created) = call(
         &router,
         "CreateDocument",
-        &json!({"Name": "Restart-Agent", "Content": content}),
+        &json!({"Name": "Restart-Agent", "Content": content, "DocumentType": "Command"}),
     )
     .await;
     assert_eq!(

@@ -203,12 +203,38 @@ impl Call {
             .unwrap_or_default()
     }
 
+    /// The `createdAt` of every result, as the instant its date-time string names.
+    ///
+    /// `SystemMetadata.createdAt` carries `@timestampFormat("date-time")`, so the member is
+    /// a quoted RFC-3339 string on this wire and has to be read back as one: a numeric read
+    /// of it would collapse every result to the same value and assert nothing about the
+    /// order under test.
     fn created_at(&self, case: &str) -> Vec<f64> {
         self.ok(case)["events"]
             .as_array()
             .map(|hits| {
                 hits.iter()
-                    .map(|hit| hit["systemMetadata"]["createdAt"].as_f64().unwrap_or_default())
+                    .map(|hit| {
+                        let rendered = hit["systemMetadata"]["createdAt"]
+                            .as_str()
+                            .unwrap_or_else(|| {
+                                panic!(
+                                    "case {case:?}: createdAt must be a date-time string, got {}",
+                                    hit["systemMetadata"]["createdAt"]
+                                )
+                            });
+                        aws_smithy_types::DateTime::from_str(
+                            rendered,
+                            aws_smithy_types::date_time::Format::DateTime,
+                        )
+                        .unwrap_or_else(|error| {
+                            panic!(
+                                "case {case:?}: createdAt must be an RFC-3339 instant, got \
+                                 {rendered:?} ({error})"
+                            )
+                        })
+                        .as_secs_f64()
+                    })
                     .collect()
             })
             .unwrap_or_default()

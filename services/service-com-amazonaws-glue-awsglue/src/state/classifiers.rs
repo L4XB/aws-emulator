@@ -474,16 +474,36 @@ pub struct CustomEntityTypeEntry {
 /// Only the COMPILE is done here, never a match: the input is bounded by the member's own
 /// modelled `@length` maximum (`NameString`, 255 characters), which the request boundary
 /// applies before this runs, and the program the expression may build is capped at
-/// [`super::MAX_PATTERN_PROGRAM_BYTES`] — the ceiling every other pattern this service
-/// compiles from request text is held to. So nothing a caller sends chooses the work or the
+/// [`MAX_CUSTOM_PATTERN_PROGRAM_BYTES`]. So nothing a caller sends chooses the work or the
 /// memory this does.
 #[must_use]
 pub fn is_usable_custom_pattern(expression: &str) -> bool {
     ::fancy_regex::RegexBuilder::new(expression)
-        .delegate_size_limit(super::MAX_PATTERN_PROGRAM_BYTES)
+        .delegate_size_limit(MAX_CUSTOM_PATTERN_PROGRAM_BYTES)
         .build()
         .is_ok()
 }
+
+/// Ceiling on the size of the program ONE custom pattern compiles to, in bytes.
+///
+/// This is the ceiling of a COMPILE and of nothing else — the expression is never matched
+/// against anything here, and the program is dropped as soon as the question is answered — so
+/// it is set wide enough that no expression the member's own modelled `@length` admits
+/// (`NameString`, 255 characters) is refused for its size. A character class is compiled as
+/// the automaton of every code point it covers, so a sequence of classes a caller may legally
+/// write — the 255-character run of `\d` or `\w` a digit or word classifier is written as —
+/// builds a program of several megabytes while being a perfectly ordinary pattern: measured
+/// against the patterns `tests/all/custom_entity_type_regex_length_bound.rs` sends, such a run
+/// does not fit in 4 MiB and does fit here. The member's modelled maximum is therefore what
+/// bounds this input, and this ceiling is only the backstop that keeps a pathological
+/// expression — one whose nested counted repetitions expand to far more than it spells — from
+/// choosing this process's memory.
+///
+/// Deliberately NOT [`super::MAX_PATTERN_PROGRAM_BYTES`], which bounds a NAME pattern: that
+/// one is compiled AND matched against every stored name, so the work it can buy per request
+/// grows with the store and is held much tighter. These are two different questions about two
+/// different inputs.
+pub const MAX_CUSTOM_PATTERN_PROGRAM_BYTES: usize = 16 * 1024 * 1024;
 
 impl CustomEntityTypeEntry {
     /// Build a stored custom entity type from a `CreateCustomEntityType` request. Every

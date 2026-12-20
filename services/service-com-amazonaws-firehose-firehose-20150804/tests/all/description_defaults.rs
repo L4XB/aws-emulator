@@ -6,8 +6,9 @@
 //! The rules under test: a `DeliveryStreamDescription` member whose default the service
 //! documents is reported with that default materialised, never omitted — so a stream's
 //! server-side-encryption state is always readable (`DISABLED` for a stream that was
-//! never encrypted), and a destination description carries the `S3BackupMode` its own
-//! documentation gives that destination kind; and every instant the description reports
+//! never encrypted), a destination description carries the `S3BackupMode` its own
+//! documentation gives that destination kind, and a record format conversion reports the
+//! `Enabled` state Firehose is acting on; and every instant the description reports
 //! travels as the epoch-seconds number the wire carries a `Timestamp` as, stated at
 //! millisecond resolution.
 //!
@@ -395,6 +396,161 @@ async fn a_destination_description_reports_its_documented_s3_backup_mode() {
             );
         }
     }
+}
+
+/// One create carrying a `DataFormatConversionConfiguration`, and the `Enabled` its
+/// description must report.
+struct ConversionCase {
+    stream: &'static str,
+    /// The `Enabled` the create states, or `None` for a create that leaves it out.
+    enabled: Option<bool>,
+    /// The `Serializer` the output format names, so the rows do not all convert to one
+    /// format.
+    serializer: Value,
+    /// What `DataFormatConversionConfiguration.Enabled` must read after the create.
+    reported: bool,
+}
+
+/// The rows span what the rule generalises over: whether the create STATED the member
+/// (absent, `true`, `false`) and which serializer the configuration names
+/// (`smithy_query(query="shape",shape="Serializer")` declares `ParquetSerDe` and `OrcSerDe`),
+/// since neither reaches the defaulting.
+fn conversion_cases() -> Vec<ConversionCase> {
+    vec![
+        // The row the report cites: `Enabled` left out entirely.
+        ConversionCase {
+            stream: "conversion-enabled-omitted",
+            enabled: None,
+            serializer: json!({ "ParquetSerDe": {} }),
+            reported: true,
+        },
+        ConversionCase {
+            stream: "conversion-enabled-omitted-orc",
+            enabled: None,
+            serializer: json!({ "OrcSerDe": {} }),
+            reported: true,
+        },
+        ConversionCase {
+            stream: "conversion-enabled-stated",
+            enabled: Some(true),
+            serializer: json!({ "ParquetSerDe": {} }),
+            reported: true,
+        },
+        // "Set it to false if you want to disable format conversion while preserving the
+        // configuration details": the configuration is kept and reported as off.
+        ConversionCase {
+            stream: "conversion-disabled",
+            enabled: Some(false),
+            serializer: json!({ "OrcSerDe": {} }),
+            reported: false,
+        },
+    ]
+}
+
+/// RULE: a destination description reports each member whose default the model documents at
+/// the value the service is acting on — so a `DataFormatConversionConfiguration` created
+/// without `Enabled` describes `Enabled` as the documented `true` ("Defaults to `true`. Set
+/// it to `false` if you want to disable format conversion while preserving the configuration
+/// details" — `DataFormatConversionConfiguration$Enabled`) rather than leaving the member
+/// out, while the rest of the configuration is reported as supplied.
+#[tokio::test]
+async fn a_conversion_description_reports_the_enabled_state_the_service_acts_on() {
+    let emulator = Emulator::new();
+    let database = "conversion_db";
+    let table = "events";
+
+    for case in conversion_cases() {
+        let mut conversion = json!({
+            "SchemaConfiguration": {
+                "RoleARN": ROLE_ARN,
+                "DatabaseName": database,
+                "TableName": table,
+                "Region": REGION,
+            },
+            "InputFormatConfiguration": { "Deserializer": { "OpenXJsonSerDe": {} } },
+            "OutputFormatConfiguration": { "Serializer": case.serializer.clone() },
+        });
+        if let Some(enabled) = case.enabled {
+            conversion["Enabled"] = json!(enabled);
+        }
+        let (status, created) = emulator
+            .call(
+                "CreateDeliveryStream",
+                json!({
+                    "DeliveryStreamName": case.stream,
+                    "ExtendedS3DestinationConfiguration": {
+                        "RoleARN": ROLE_ARN,
+                        "BucketARN": BUCKET_ARN,
+                        "DataFormatConversionConfiguration": conversion.clone(),
+                    },
+                }),
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {:?}: create got {created:?}",
+            case.stream
+        );
+
+        let description =
+            describe(&emulator, case.stream).await["Destinations"][0]
+                ["ExtendedS3DestinationDescription"]["DataFormatConversionConfiguration"]
+                .clone();
+        assert_eq!(
+            description["Enabled"],
+            json!(case.reported),
+            "case {:?}: expected Enabled={}, got {:?}",
+            case.stream,
+            case.reported,
+            description["Enabled"]
+        );
+        // The configuration details are preserved whatever `Enabled` says, so the reported
+        // block is the one the create supplied beside the materialised member.
+        for path in [
+            "SchemaConfiguration/DatabaseName",
+            "SchemaConfiguration/TableName",
+        ] {
+            assert_eq!(
+                at(&description, path),
+                at(&conversion, path),
+                "case {:?}: expected {path} to be reported as supplied, got {:?}",
+                case.stream,
+                at(&description, path)
+            );
+        }
+        assert_eq!(
+            at(&description, "OutputFormatConfiguration/Serializer"),
+            &case.serializer,
+            "case {:?}: expected the serializer to be reported as supplied, got {:?}",
+            case.stream,
+            at(&description, "OutputFormatConfiguration/Serializer")
+        );
+    }
+
+    // A destination that configured NO conversion has none to report: the member stays
+    // unset rather than carrying a block with the default in it.
+    let stream = "conversion-not-configured";
+    let (status, created) = emulator
+        .call(
+            "CreateDeliveryStream",
+            json!({
+                "DeliveryStreamName": stream,
+                "ExtendedS3DestinationConfiguration": {
+                    "RoleARN": ROLE_ARN,
+                    "BucketARN": BUCKET_ARN,
+                },
+            }),
+        )
+        .await;
+    assert_eq!(status, 200, "case {stream:?}: create got {created:?}");
+    let description = describe(&emulator, stream).await["Destinations"][0]
+        ["ExtendedS3DestinationDescription"]
+        .clone();
+    assert_eq!(
+        description["DataFormatConversionConfiguration"],
+        Value::Null,
+        "case {stream:?}: expected no conversion block, got {description:?}"
+    );
 }
 
 /// The most a reported epoch-seconds number may be away from a whole millisecond, in

@@ -457,6 +457,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         for (at, action) in actions.iter().enumerate() {
             match bind_element(
                 &*self.engine,
+                ctx,
                 &store,
                 &caller,
                 &region,
@@ -1643,6 +1644,7 @@ fn repeats_an_item(bound: &[Result<Bound, String>]) -> bool {
 #[allow(clippy::too_many_arguments)]
 fn bind_element<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
     engine: &Eng,
+    ctx: &smithy_server_runtime::OperationContext<'_>,
     store: &Store,
     caller: &crate::state::authorization::Caller,
     region: &str,
@@ -1670,6 +1672,21 @@ fn bind_element<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
             .map_err(refused_call)?,
     )
     .map_err(refused_call)?;
+    // Opening the table key of a CUSTOMER managed key is a `kms:Decrypt` this element
+    // performs on that key as the caller, so a caller no authority on the key reaches that
+    // operation for is answered the KMS denial — and the whole transaction is refused, with
+    // NOTHING written ([`crate::state::table_key_use_denial`]).
+    if let Some(denial) = crate::state::table_key_use_denial(
+        engine,
+        ctx,
+        store
+            .active_table(region, &name, now)
+            .map_err(refused_call)?,
+    ) {
+        return Err(ElementRefusal::Call(
+            crate::scaffolded::Scaffolded::access_denied(denial),
+        ));
+    }
 
     let prepared = match action {
         Requested::Put(put) => {

@@ -213,14 +213,13 @@ fn partitions_dynamically(config: &ExtendedS3DestinationConfiguration) -> bool {
 }
 
 /// Whether `config` converts its records to Parquet or ORC: the configuration "Defaults to
-/// `true`", so carrying it is enough unless `Enabled` says otherwise — read the same way the
-/// buffer Firehose applies for such a destination reads it
-/// ([`super::destination_defaults::extended_s3_default_size_in_mbs`]).
+/// `true`", so carrying it is enough unless `Enabled` says otherwise — read through the one
+/// reading of that default ([`super::destination_defaults::conversion_enabled`]).
 fn converts_records(config: &ExtendedS3DestinationConfiguration) -> bool {
     config
         .data_format_conversion_configuration
         .as_ref()
-        .is_some_and(|conversion| conversion.enabled != Some(false))
+        .is_some_and(super::destination_defaults::conversion_enabled)
 }
 
 /// The `BufferingHints` members the dynamic-partitioning floors are stated over, spelled as

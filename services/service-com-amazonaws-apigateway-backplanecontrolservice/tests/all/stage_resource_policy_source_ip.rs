@@ -7,11 +7,13 @@
 //! THE RULES UNDER TEST:
 //!
 //! 1. A condition clause of the api's resource policy written over `aws:SourceIp` is decided
-//!    against the address the request came from, under IAM's own IP-address operators: an
-//!    `IpAddress` grant covers every request from the network it names (a CIDR block, a bare
-//!    address, either IP version) and no other, and a `NotIpAddress` deny refuses every
-//!    request from OUTSIDE it. A request this plane can read no address for leaves such a
-//!    clause undecided, which never grants while it still refuses.
+//!    against the address the request came from — the CONNECTION's own, which for a request
+//!    this plane serves is the loopback it was dispatched over — under IAM's own IP-address
+//!    operators: an `IpAddress` grant covers every request from the network it names (a CIDR
+//!    block, a bare address, either IP version) and no other, and a `NotIpAddress` deny
+//!    refuses every request from OUTSIDE it. An address a client CLAIMS in a forwarded-for
+//!    header of its own decides nothing: the clause is about where the request came from, not
+//!    about what it says about itself.
 //! 2. An `execute-api` authorization refusal reports the method's resource with all but the
 //!    LAST FOUR digits of the account masked by `*`, and closes with the clause naming the
 //!    document class that refused the call — `with an explicit deny in a resource-based
@@ -28,11 +30,11 @@
 //!    document the decision is taken from.
 //!
 //! The rows span what the rules generalise over: the NETWORK a clause names (every address,
-//! a block, a single address, another block, an IPv6 block), the ADDRESS the request came
-//! from (inside the network, outside it, of the other IP version), the OPERATOR the clause is
-//! written under (`IpAddress`, `NotIpAddress`), which document refused the call, and the
-//! SHAPE of the document a round trip is read back through (one statement, several, a
-//! condition, a value carrying characters a JSON string escapes).
+//! the block the connection came from, that address itself, a sibling of it, another block,
+//! an IPv6 network), whether the request CLAIMS an address of its own in a forwarded-for
+//! header, the OPERATOR the clause is written under (`IpAddress`, `NotIpAddress`), which
+//! document refused the call, and the SHAPE of the document a round trip is read back through
+//! (one statement, several, a condition, a value carrying characters a JSON string escapes).
 //!
 //! Everything about the api is written through this service's control plane and every case
 //! drives the real wire path — an HTTP request through the router to the api's own invoke
@@ -69,12 +71,12 @@ const RESOURCE_PATH: &str = "widgets";
 /// The IAM action an invoke of a deployed method asks for.
 const INVOKE_ACTION: &str = "execute-api:Invoke";
 
-/// The request header the address a request came from is recorded in where it reached the
-/// emulator through a forwarder, which is how a row names the address it comes from.
+/// The request header a client can CLAIM an address of its own in, which decides no clause
+/// written over the address the request came from.
 const FORWARDED_FOR: &str = "x-forwarded-for";
 
-/// The address a request that names none came from: this emulator is reached in process or
-/// over the loopback interface.
+/// The address every request this plane serves came from: it is dispatched in process or
+/// over the loopback interface, so that is the connection's own address.
 const LOOPBACK: &str = "127.0.0.1";
 
 /// One api carrying a deployed `AWS_IAM` `GET` behind a `MOCK` integration.
@@ -180,8 +182,8 @@ impl Deployed {
         read.body
     }
 
-    /// One answered invoke signed with the seeded session's credential, coming from
-    /// `address` when a row names one.
+    /// One answered invoke signed with the seeded session's credential, CLAIMING `address`
+    /// in a forwarded-for header when a row names one.
     async fn invoke_from(&self, gateway: &Gateway, address: Option<&str>) -> Invoked {
         let scope = credential(SESSION_KEY_ID);
         let mut headers: Vec<(&str, &str)> = vec![("authorization", scope.as_str())];
@@ -226,20 +228,24 @@ async fn a_source_ip_grant_admits_the_addresses_it_names_and_no_others() {
     // grant there is: each row is decided by its condition alone.
     given_policy(&gateway, Entity::Role, None);
 
-    // Rows differ along the network the grant names and the address the request came from:
-    // every address, the block it came from, the address itself, another block, and an IPv6
-    // network reached from each IP version.
+    // Rows differ along the network the grant names and whether the request claims an
+    // address of its own: every address, the block the connection came from, that address
+    // itself, a sibling of it, another block, and an IPv6 network.
     let rows: &[(&str, &str, Option<&str>, bool)] = &[
-        ("every address", "0.0.0.0/0", Some("203.0.113.9"), true),
-        ("every address, from the loopback", "0.0.0.0/0", None, true),
-        ("the block the request came from", "203.0.113.0/24", Some("203.0.113.9"), true),
-        ("the address itself", "203.0.113.9", Some("203.0.113.9"), true),
-        ("a sibling address of that block", "203.0.113.9", Some("203.0.113.10"), false),
-        ("another block entirely", "198.51.100.0/24", Some("203.0.113.9"), false),
-        ("the block, reached from outside it", "203.0.113.0/24", Some("198.51.100.7"), false),
-        ("the loopback itself", LOOPBACK, None, true),
-        ("an IPv6 network, reached over IPv6", "2001:db8::/32", Some("2001:db8::5"), true),
-        ("an IPv6 network, reached over IPv4", "2001:db8::/32", Some("203.0.113.9"), false),
+        ("every address", "0.0.0.0/0", None, true),
+        ("every address, claiming another", "0.0.0.0/0", Some("203.0.113.9"), true),
+        ("the block the connection came from", "127.0.0.0/8", None, true),
+        ("the address itself", LOOPBACK, None, true),
+        ("a sibling address of that block", "127.0.0.2", None, false),
+        ("another block entirely", "198.51.100.0/24", None, false),
+        (
+            "another block, claimed in a forwarded-for header",
+            "203.0.113.0/24",
+            Some("203.0.113.9"),
+            false,
+        ),
+        ("an IPv6 network", "2001:db8::/32", None, false),
+        ("the IPv6 loopback, reached over IPv4", "::1/128", None, false),
     ];
     for (case, network, address, served) in rows {
         deployed
@@ -275,16 +281,26 @@ async fn a_source_ip_deny_beats_the_identity_grant_and_states_its_own_clause() {
     let method = deployed.method_arn();
     given_policy(&gateway, Entity::Role, Some(&allow(INVOKE_ACTION, &method)));
 
-    // Rows differ along the network the deny is written over and the address the request
-    // came from: inside the network it admits, outside it, and a network naming a single
-    // address.
+    // Rows differ along the network the deny is written over and whether the request claims
+    // an address of its own: the block the connection came from, another block, that address
+    // alone, a sibling of it, and a claimed address that decides nothing.
     let rows: &[(&str, &str, Option<&str>, bool)] = &[
-        ("inside the admitted block", "203.0.113.0/24", Some("203.0.113.9"), true),
-        ("outside the admitted block", "203.0.113.0/24", Some("198.51.100.7"), false),
-        ("the one admitted address", "203.0.113.9", Some("203.0.113.9"), true),
-        ("a sibling of the one admitted address", "203.0.113.9", Some("203.0.113.10"), false),
-        ("the loopback admitted, reached from it", LOOPBACK, None, true),
-        ("the loopback admitted, reached from elsewhere", LOOPBACK, Some("203.0.113.9"), false),
+        ("inside the admitted block", "127.0.0.0/8", None, true),
+        ("outside the admitted block", "203.0.113.0/24", None, false),
+        ("the one admitted address", LOOPBACK, None, true),
+        ("a sibling of the one admitted address", "127.0.0.2", None, false),
+        (
+            "the loopback admitted, with another address claimed in a header",
+            LOOPBACK,
+            Some("203.0.113.9"),
+            true,
+        ),
+        (
+            "another address admitted and claimed in a header",
+            "203.0.113.9",
+            Some("203.0.113.9"),
+            false,
+        ),
     ];
     for (case, network, address, served) in rows {
         deployed

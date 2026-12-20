@@ -11,7 +11,18 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-glue-awsglue.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.glue#GetDataCatalogEncryptionSettingsRequest")]
+// `skip_validation = ["CatalogId"]`: RECORDED, this read serves a `CatalogId` outside the
+// `@length` its modelled type declares (`CatalogIdString`, length 1..255) — the catalog's
+// security configuration is reported for the id the request named whatever that id's width,
+// exactly as the migration status is
+// (`crate::ops::types::get_catalog_import_status_types`). Nothing inside the catalog is
+// resolved by this read, so the size of the id is no precondition of it, and the member is
+// judged by the operation that read it
+// (`crate::ops::get_data_catalog_encryption_settings`).
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.glue#GetDataCatalogEncryptionSettingsRequest",
+    skip_validation = ["CatalogId"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct GetDataCatalogEncryptionSettingsInput {
     pub catalog_id: Option<String>,

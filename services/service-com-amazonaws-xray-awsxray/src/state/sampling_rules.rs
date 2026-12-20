@@ -224,6 +224,47 @@ pub fn validate_sampling_rule_update(
     Ok(())
 }
 
+/// The smallest `SamplingRateBoost$CooldownWindowMinutes` X-Ray accepts on a
+/// rule it stores.
+///
+/// The model declares the member `@range(min: 0)`
+/// (`smithy_query(query="shape",shape="SamplingRateBoost")`), so the boundary
+/// admits zero; the SERVICE requires at least one whole minute, which is
+/// recorded behaviour and is why the check lives here rather than in the model's
+/// own walk. A window of zero would ask for "the time window in which only one
+/// sampling rate boost can be triggered" to be no window at all.
+pub const SAMPLING_RATE_BOOST_COOLDOWN_WINDOW_MINUTES_MIN: i32 = 1;
+
+/// What X-Ray answers a sampling-rule CREATE whose `SamplingRateBoost` asks for
+/// a cooldown window below that floor.
+///
+/// It states the member and the floor and nothing of the REQUEST — neither the
+/// window submitted nor the rule it was submitted for — and the floor it reports
+/// is read from [`SAMPLING_RATE_BOOST_COOLDOWN_WINDOW_MINUTES_MIN`], the bound
+/// the check itself applies, so the sentence cannot drift from it.
+#[must_use]
+pub fn sampling_rate_boost_cooldown_floor_message() -> String {
+    format!(
+        "SamplingRateBoost cooldownWindowMinutes must be greater than or equal to \
+         {SAMPLING_RATE_BOOST_COOLDOWN_WINDOW_MINUTES_MIN}"
+    )
+}
+
+/// Check a submitted `SamplingRateBoost` against what X-Ray accepts of one: its
+/// cooldown window is at least [`SAMPLING_RATE_BOOST_COOLDOWN_WINDOW_MINUTES_MIN`].
+///
+/// `MaxRate` carries the modelled `@range(min: 0, max: 1)` on the member itself,
+/// so the boundary refuses a rate outside it before a handler is reached and it
+/// is not re-checked here.
+pub fn validate_sampling_rate_boost(boost: &SamplingRateBoost) -> Result<(), SamplingRuleRejection> {
+    if boost.cooldown_window_minutes < SAMPLING_RATE_BOOST_COOLDOWN_WINDOW_MINUTES_MIN {
+        return Err(SamplingRuleRejection::Invalid(
+            sampling_rate_boost_cooldown_floor_message(),
+        ));
+    }
+    Ok(())
+}
+
 /// The only `SamplingRule$Version` X-Ray accepts: "the version of the sampling
 /// rule format (`1`)".
 pub const SAMPLING_RULE_FORMAT_VERSION: i32 = 1;
@@ -551,6 +592,12 @@ impl ComAmazonawsXrayAwsxrayState {
         on_arrival: SamplingRuleNameOnArrival,
     ) -> Result<&StoredSamplingRule, SamplingRuleRejection> {
         let name = sampling_rule_name(&rule)?.to_string();
+        // What the rule SAYS is judged before the account is read for the name
+        // it asks for, so a rule X-Ray would not store is refused for what it
+        // says rather than for whether the name is free.
+        if let Some(boost) = rule.sampling_rate_boost.as_ref() {
+            validate_sampling_rate_boost(boost)?;
+        }
         if let Some(holder) = self.sampling_rule_holding_name(region, &name) {
             return Err(SamplingRuleRejection::Invalid(
                 if sampling_rule_refused_by_the_name_read(on_arrival) {
@@ -898,9 +945,14 @@ impl ComAmazonawsXrayAwsxrayState {
             if let Some(attributes) = update.attributes {
                 rule.attributes = Some(attributes);
             }
-            if let Some(sampling_rate_boost) = update.sampling_rate_boost {
-                rule.sampling_rate_boost = Some(sampling_rate_boost);
-            }
+            // The boost is the one member of the update document that is not a
+            // PATCH: `SamplingRateBoost` is the rule's whole boost
+            // configuration, so an update states it in full and a rule carries
+            // exactly the boost the update asked for — none where the update
+            // asked for none. Recorded behaviour: a rule read back after an
+            // update that configured no boost reports no `SamplingRateBoost` at
+            // all, however many earlier updates configured one.
+            rule.sampling_rate_boost = update.sampling_rate_boost;
             stored.modified_at = now;
         }
         // The configuration a service reads changed, so every later

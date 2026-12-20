@@ -382,7 +382,11 @@ async fn a_listing_reports_a_tag_list_whether_or_not_the_document_is_tagged() {
         },
     ];
     for row in &rows {
-        let mut body = json!({ "Name": row.name, "Content": content });
+        let mut body = json!({
+            "Name": row.name,
+            "Content": content,
+            "DocumentType": "Command",
+        });
         if !row.tags.as_array().is_some_and(|tags| tags.is_empty()) {
             body["Tags"] = row.tags.clone();
         }

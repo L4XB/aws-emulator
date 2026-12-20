@@ -42,8 +42,16 @@ fn command_json(description: &str) -> String {
 }
 
 /// `CreateDocument`, asserting it succeeded.
+///
+/// A body in a 2.x schema has to state the document's TYPE — the documented default is the
+/// legacy generation's — so a case that does not state one is served the type its content is
+/// written for.
 async fn create_ok(router: &MultiServiceRouter, case: &str, body: &Value) -> Value {
-    let (status, response) = call(router, "CreateDocument", body).await;
+    let mut body = body.clone();
+    if body.get("DocumentType").is_none() {
+        body["DocumentType"] = json!("Command");
+    }
+    let (status, response) = call(router, "CreateDocument", &body).await;
     assert_eq!(
         status, 200,
         "case {case}: CreateDocument must succeed, got {status} {response}"

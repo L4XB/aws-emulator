@@ -508,7 +508,7 @@ async fn a_function_can_be_named_by_name_or_by_arn_and_an_unknown_one_is_not_fou
         );
         assert_eq!(
             reply.string("message"),
-            Some(absent_function_message(&spelling)),
+            Some(absent_function_message(REGION, &spelling)),
             "case {spelling:?}: the one sentence an absent function is reported with, got {:?}",
             reply.body
         );

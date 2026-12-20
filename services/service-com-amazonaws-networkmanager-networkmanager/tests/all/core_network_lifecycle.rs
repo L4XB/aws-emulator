@@ -250,6 +250,12 @@ pub(crate) async fn create_core_network(emulator: &Emulator, body: Value) -> (u1
     emulator.post("/core-networks", body).await
 }
 
+/// The sentence a second `CreateCoreNetwork` in one global network is refused with: "Each
+/// global network can have one core network" (AWS Cloud WAN documentation), and the service
+/// states that rule in fixed prose that carries nothing of the request.
+pub(crate) const ALREADY_ASSOCIATED: &str =
+    "Global Network ID is already associated with another core network.";
+
 /// How many entries of one list a policy document may carry before it is refused: the
 /// caps `state::MAX_POLICY_EDGE_LOCATIONS` / `MAX_POLICY_SEGMENTS` /
 /// `MAX_POLICY_NETWORK_FUNCTION_GROUPS` / `MAX_POLICY_SEGMENT_ACTIONS` fix, which bound
@@ -650,26 +656,26 @@ async fn a_create_is_idempotent_in_its_client_token() {
     );
 
     // A create carrying no token at all is never deduplicated against one that does, but
-    // this global network already holds its one core network, so it is the quota that
-    // refuses it.
-    let (status, quota) = create_core_network(
+    // this global network is already associated with a core network, so the one-core-network
+    // rule refuses it.
+    let (status, refused) = create_core_network(
         &emulator,
         json!({ "GlobalNetworkId": network_id, "Description": "second" }),
     )
     .await;
     assert_eq!(
-        status, 402,
-        "a second core network in one global network is refused, got {status} with {quota}"
+        status, 400,
+        "a second core network in one global network is refused, got {status} with {refused}"
     );
     assert_eq!(
-        error_code(&quota),
-        "ServiceQuotaExceededException",
-        "expected ServiceQuotaExceededException, got {quota}"
+        error_code(&refused),
+        "ValidationException",
+        "expected ValidationException, got {refused}"
     );
     assert_eq!(
-        quota["LimitCode"],
-        json!("core-networks-per-global-network"),
-        "the refusal must name the quota it enforces, got {quota}"
+        refused["Message"].as_str(),
+        Some(ALREADY_ASSOCIATED),
+        "the refusal must carry the service's fixed sentence, got {refused}"
     );
 
     // The store still holds exactly the first record, with its tags.
@@ -788,6 +794,130 @@ async fn a_core_network_needs_a_parent_and_blocks_its_deletion() {
         json!(1),
         "the stored core network must be counted, got {counts}"
     );
+}
+
+/// How many core networks the global network `network` holds, read through the inventory
+/// that counts them — so "nothing was stored" is observed through an operation rather than
+/// assumed.
+async fn core_networks_counted(emulator: &Emulator, case: &str, network: &str) -> i64 {
+    let (status, counts) = emulator
+        .get(&format!(
+            "/global-networks/{network}/network-resource-count?resourceType={}",
+            escape("core-network")
+        ))
+        .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: GetNetworkResourceCounts expected 200, got {status} with {counts}"
+    );
+    counts["NetworkResourceCounts"][0]["Count"]
+        .as_i64()
+        .unwrap_or_default()
+}
+
+/// A global network is associated with ONE core network: while it holds one, every further
+/// `CreateCoreNetwork` naming it is refused with the service's fixed sentence and stores
+/// nothing, and deleting the one it holds frees it to be associated again.
+///
+/// The rows span what the rule generalises over — what the second create asks for — since
+/// the rule is about the global network's existing association and not about the request:
+/// a bare create, a described one, one carrying a policy document, one carrying tags and one
+/// carrying a client token of its own.
+#[tokio::test]
+async fn a_global_network_is_associated_with_one_core_network_at_a_time() {
+    let emulator = Emulator::new();
+    let document = json!({
+        "version": "2021.12",
+        "core-network-configuration": {
+            "asn-ranges": ["64512-64555"],
+            "edge-locations": [{ "location": "us-west-2" }],
+        },
+    })
+    .to_string();
+
+    for (case, extra) in [
+        ("a bare second create", json!({})),
+        ("a described second create", json!({ "Description": "second" })),
+        (
+            "a second create carrying a policy document",
+            json!({ "PolicyDocument": document }),
+        ),
+        (
+            "a second create carrying tags",
+            json!({ "Tags": [{ "Key": "env", "Value": "test" }] }),
+        ),
+        (
+            "a second create carrying a client token of its own",
+            json!({ "ClientToken": "a-token-no-earlier-create-used" }),
+        ),
+    ] {
+        let network_id = emulator.create_global_network(case).await;
+        let (status, created) = create_core_network(
+            &emulator,
+            json!({ "GlobalNetworkId": network_id, "Description": "the one" }),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the first CreateCoreNetwork expected 200, got {status} with {created}"
+        );
+        let held = created["CoreNetwork"]["CoreNetworkId"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: no CoreNetworkId in {created}"))
+            .to_string();
+
+        let mut request = json!({ "GlobalNetworkId": network_id });
+        if let (Some(target), Some(asked)) = (request.as_object_mut(), extra.as_object()) {
+            for (member, value) in asked {
+                target.insert(member.clone(), value.clone());
+            }
+        }
+        let (status, refused) = create_core_network(&emulator, request.clone()).await;
+        assert_eq!(
+            (status, error_code(&refused), refused["Message"].as_str()),
+            (400, "ValidationException", Some(ALREADY_ASSOCIATED)),
+            "case {case:?}: a second core network must be refused on the association, got {status} with {refused}"
+        );
+        assert_eq!(
+            refused["Fields"][0]["Name"],
+            json!("globalNetworkId"),
+            "case {case:?}: the refusal must name the member that carried the association, got {refused}"
+        );
+
+        // The refusal stored nothing: the global network still holds the first core network
+        // alone, and that record is exactly as its create left it.
+        assert_eq!(
+            core_networks_counted(&emulator, case, &network_id).await,
+            1,
+            "case {case:?}: the refused create must leave one core network in the global network"
+        );
+        let (status, read) = emulator.get(&format!("/core-networks/{held}")).await;
+        assert_eq!(
+            (status, read["CoreNetwork"]["Description"].as_str()),
+            (200, Some("the one")),
+            "case {case:?}: the refused create must leave the stored core network untouched, got {status} with {read}"
+        );
+
+        // Deleting the core network it holds frees the global network: the SAME request is
+        // then served, which is what makes the refusal about the association and nothing else.
+        let (status, deleted) = emulator.delete(&format!("/core-networks/{held}")).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: DeleteCoreNetwork expected 200, got {status} with {deleted}"
+        );
+        let (status, accepted) = create_core_network(&emulator, request).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: after the delete the same create must be served, got {status} with {accepted}"
+        );
+        let minted = accepted["CoreNetwork"]["CoreNetworkId"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: no CoreNetworkId in {accepted}"));
+        assert_ne!(
+            minted, held,
+            "case {case:?}: the create after the delete must mint a core network of its own, got {accepted}"
+        );
+    }
 }
 
 #[tokio::test]

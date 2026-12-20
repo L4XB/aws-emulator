@@ -873,10 +873,6 @@ pub struct CoreNetworkRecord {
     /// The version whose document is in force (the one aliased `LIVE`), or `None` for a
     /// core network created without a policy document.
     pub live_policy_version: Option<i32>,
-    /// The highest `PolicyVersionId` ever minted here. A version is immutable, so its id
-    /// is never reused: the next put takes this plus one even when the version that held
-    /// it has since been deleted.
-    pub policy_version_counter: i32,
     /// The instant the `UPDATING` -> `AVAILABLE` transition the clock owes becomes due,
     /// set by the update that reconfigured this core network — a description the caller
     /// supplied, or the execution that put a policy version in force — and `None` while no
@@ -1000,8 +996,12 @@ impl CoreNetworkRecord {
         now: SystemTime,
         executed: bool,
     ) -> CoreNetworkPolicy {
-        let version_id = self.policy_version_counter.saturating_add(1);
-        self.policy_version_counter = version_id;
+        // The id is allocated from the versions this core network STILL HOLDS, not from a
+        // counter of every version ever minted: an id the history no longer holds names no
+        // version, so the next append takes it again.
+        let version_id = self
+            .latest_policy_version()
+            .map_or(FIRST_POLICY_VERSION, |latest| latest.saturating_add(1));
         // The change set generated with the version: the difference between the policy in
         // force right now and the one being stored.
         let changes = policy_changes(self.topology(), &topology);

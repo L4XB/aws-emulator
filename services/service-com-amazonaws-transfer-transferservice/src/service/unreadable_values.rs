@@ -124,7 +124,11 @@ fn unreadable_member(input: &Schema, body: &[u8]) -> Option<String> {
 /// Read off [`super::input_schemas`], the one list of this service's input shapes, by the shape
 /// NAME each schema carries — so nothing here restates what the model says, and an operation
 /// added to the model reaches this layer by a rebuild.
-fn input_schema(operation: &str) -> Option<&'static Schema> {
+///
+/// Shared with the sibling layer that also reads a request against the input the operation it
+/// names declares ([`super::resource_arn`]), so the two cannot resolve an operation's input
+/// differently.
+pub(super) fn input_schema(operation: &str) -> Option<&'static Schema> {
     let shape = format!("{operation}{INPUT_SHAPE_SUFFIX}");
     super::input_schemas::INPUT_SCHEMAS
         .iter()

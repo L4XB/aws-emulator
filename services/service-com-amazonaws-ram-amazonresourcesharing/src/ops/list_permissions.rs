@@ -14,8 +14,10 @@
 //! kept only when it passes the request's filters:
 //!
 //! * `permissionType` keeps one kind of permission, or both under `ALL`, which is also
-//!   what a request naming no filter gets
-//!   ([`crate::state::permission_type_matches`]);
+//!   what a request naming no filter gets — and the member's own documentation names
+//!   the two populations `AWS` and `LOCAL` beside the `AWS_MANAGED` and
+//!   `CUSTOMER_MANAGED` its type declares, so the filter admits either name for either
+//!   population ([`crate::state::permission_type_matches`]);
 //! * `resourceType` keeps the permissions that apply to that one resource type, matched
 //!   without regard to case or to the separators inside the resource code
 //!   ([`crate::state::resource_type_matches`]), because the member "is not case
@@ -207,16 +209,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
-        // The filter admits one of the modelled `PermissionTypeFilter` values, so a
-        // value that is none of them names no kind of permission to keep.
+        // The filter admits one of the values this service takes for it — the ones
+        // `PermissionTypeFilter` declares and the ones the member's own documentation
+        // names ([`crate::state::PERMISSION_TYPE_FILTER_NAMES`]) — so a value that is
+        // none of them names no kind of permission to keep. This service words that
+        // refusal itself ([`crate::state::invalid_permission_type_filter_message`]),
+        // which is why the member is declared without the value set the shape carries.
         if let Some(requested) = input.permission_type.as_deref() {
-            if !crate::ops::types::PERMISSION_TYPE_FILTER_VALUES.contains(&requested) {
+            if !crate::state::PERMISSION_TYPE_FILTER_NAMES.contains(&requested) {
                 return Err(ListPermissionsErrorModeled::InvalidParameterException(
                     InvalidParameterException {
-                        message: format!(
-                            "permissionType must be one of [{}]",
-                            crate::ops::types::PERMISSION_TYPE_FILTER_VALUES.join(", ")
-                        ),
+                        message: crate::state::invalid_permission_type_filter_message(requested),
                     },
                 )
                 .into());
@@ -245,11 +248,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ([`crate::state::aws_managed_permission_arn`]) — it is shared with this account
         // rather than owned by it. The member declares no default, so a read that names
         // none keeps both populations.
-        let owner_is_self = input
-            .resource_owner
-            .as_deref()
-            .map(|requested| requested == crate::state::RESOURCE_OWNER_SELF);
-        let account = ::engine::emulator_account_id();
+        // The filter and the `resourceOwner` each summary REPORTS read the same
+        // ownership ([`crate::state::permission_resource_owner`]), so every permission a
+        // filtered read reports carries exactly the owner the request asked for.
+        let requested_owner = input.resource_owner.as_deref();
 
         let store = state.lock();
 
@@ -265,8 +267,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if !crate::state::permission_visible_in_region(arn, &region) {
                 continue;
             }
-            if owner_is_self
-                .is_some_and(|wanted| wanted != (crate::state::arn_account(arn) == Some(account)))
+            if requested_owner
+                .is_some_and(|wanted| wanted != crate::state::permission_resource_owner(arn))
             {
                 continue;
             }

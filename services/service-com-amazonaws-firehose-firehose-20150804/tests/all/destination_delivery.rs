@@ -783,8 +783,8 @@ struct DeliveryRow {
     file_extension: Option<&'static str>,
     /// The records put, in order.
     records: Vec<&'static str>,
-    /// What the delivered object's decoded bytes are: the records concatenated, with this
-    /// separator between them.
+    /// What the delivered object's decoded bytes are: the records joined by this separator,
+    /// which goes BETWEEN them and never after the last one.
     separator: &'static str,
 }
 
@@ -1100,17 +1100,7 @@ async fn a_streams_buffer_is_delivered_as_an_object_in_the_destination_bucket() 
             row.case
         );
 
-        let expected: Vec<u8> = row
-            .records
-            .iter()
-            .flat_map(|record| {
-                record
-                    .as_bytes()
-                    .iter()
-                    .copied()
-                    .chain(row.separator.as_bytes().iter().copied())
-            })
-            .collect();
+        let expected: Vec<u8> = row.records.join(row.separator).into_bytes();
         let stored = emulator.object(&bucket, &key).await;
         let decoded = row.compression.decode(&stored);
         assert_eq!(
@@ -1205,7 +1195,9 @@ fn partition_rows() -> Vec<PartitionRow> {
             prefix: "p/!{partitionKeyFromQuery:dept}/",
             records: vec![
                 (r#"{"dept":"sales"}"#, "p/sales/"),
-                // Not JSON at all, so the extraction cannot run on it.
+                // Not JSON at all, so the extraction cannot run on it — the one fault of
+                // this class that is about the record's own bytes, which its error document
+                // states ([`expected_extraction_message`]).
                 ("not json", EXTRACTION_FAILED_PREFIX),
                 // JSON, but the program derives no value for the key the prefix names.
                 (r#"{"other":"value"}"#, EXTRACTION_FAILED_PREFIX),
@@ -1239,6 +1231,18 @@ const EXTRACTION_FAILED_PREFIX: &str = "bad/metadata-extraction-failed/";
 
 /// The `errorCode` the error-output document of such a record names.
 const EXTRACTION_FAILED_CODE: &str = "DynamicPartitioning.MetadataExtractionFailed";
+
+/// The `errorMessage` that document carries beside the code: the failure CLASS states one
+/// sentence for every record whose partition keys could not be determined, except for a
+/// record whose own bytes are not JSON at all — which the extraction could not even read, so
+/// its document states that fault instead.
+fn expected_extraction_message(record: &str) -> &'static str {
+    if serde_json::from_str::<Value>(record).is_ok() {
+        "the partition keys of this record could not be determined"
+    } else {
+        "Non JSON record provided"
+    }
+}
 
 /// The error documents an error-output object holds, one per line.
 fn error_documents(body: &[u8]) -> Vec<Value> {
@@ -1364,6 +1368,17 @@ async fn dynamic_partitioning_writes_each_partition_under_the_prefix_its_keys_de
                         json!(EXTRACTION_FAILED_CODE),
                         "case {:?}: the error document of {record:?} names the failure, \
                          got {document:?}",
+                        row.case
+                    );
+                    // And which of that class's faults this record hit: every document of
+                    // the object is checked against the record IT carries, so one object
+                    // holding records that failed for different reasons states each.
+                    let carried = raw_data(document);
+                    assert_eq!(
+                        document["errorMessage"],
+                        json!(expected_extraction_message(&carried)),
+                        "case {:?}: the error document of {carried:?} states what failed \
+                         for that record, got {document:?}",
                         row.case
                     );
                     assert!(

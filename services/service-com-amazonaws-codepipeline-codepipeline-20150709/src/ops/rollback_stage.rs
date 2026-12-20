@@ -360,6 +360,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 stages: vec![plan],
                 artifact_bucket: target.artifact_bucket,
                 artifact_encryption_key: target.artifact_encryption_key,
+                // A rollback is its OWN execution, so its workers are served its own
+                // artifact-store session rather than the target execution's: the first
+                // call that serves one of them vends it
+                // (`crate::state::vend_artifact_credentials`).
+                artifact_credentials: None,
                 // The stage is not running and the pipeline has a slot, which is what
                 // the refusals above establish, so the rollback runs rather than waits.
                 queued: false,

@@ -8,20 +8,23 @@
 //! The rules pinned here:
 //!
 //! 1. `ListLenses` reports each AWS-official lens from its own catalog row: the row's
-//!    `LensVersion`, `UpdatedAt` at midnight of the day that version names, `CreatedAt` at
-//!    midnight of the day the lens was first published (never later than `UpdatedAt`), and
-//!    the description AWS's lens catalog publishes for it, which is that ROW's own text:
-//!    the catalog's short form (`state::CATALOG_DESCRIPTION_PREFIX` …
-//!    `state::CATALOG_DESCRIPTION_SUFFIX`) over the subject a `LensName` names for the
-//!    lenses AWS describes that way, and the whole paragraph the lens's own documentation
-//!    opens with for the rest. The versions are therefore NOT one value shared by the
-//!    catalog: the lenses report more than one.
+//!    `LensVersion`, the instants AWS published and last revised the lens at (`CreatedAt`
+//!    never later than `UpdatedAt`), and the description AWS's lens catalog publishes for
+//!    it, which is that ROW's own text: the catalog's short form
+//!    (`state::CATALOG_DESCRIPTION_PREFIX` … `state::CATALOG_DESCRIPTION_SUFFIX`) over the
+//!    subject a `LensName` names for the lenses AWS describes that way, and the whole
+//!    paragraph the lens's own documentation opens with for the rest. A row that holds no
+//!    published description or instant reports that member not at all, rather than text
+//!    spelled from the lens's name or an instant read off the day its version names. The
+//!    versions are therefore NOT one value shared by the catalog: the lenses report more
+//!    than one.
 //! 2. Every surface that echoes a lens's identity echoes THAT lens's row: `GetLens`, a
 //!    workload's `ListLensReviews` summary and `GetLensReview`, and a review template's
 //!    `GetReviewTemplateLensReview` all report the same name and version for the same lens,
 //!    beside the partition-global AWS-official `LensArn`.
 //! 3. A lens AWS has revised reports an `UpdatedAt` strictly later than its `CreatedAt`; a
-//!    lens carried at its first published version reports the two instants equal.
+//!    lens carried at its first published version reports the two instants equal, and a lens
+//!    this catalog holds no published instant for reports neither.
 //!
 //! The rows differ along what the rule generalises over: rule 1 runs over the WHOLE
 //! AWS-official catalog (`state::OFFICIAL_LENS_CATALOG`), so every lens is a row whatever
@@ -184,7 +187,7 @@ async fn every_official_lens_is_listed_with_its_own_version_instants_and_descrip
             "case {case:?}: expected the partition-global official ARN, got {summary:?}"
         );
         assert_eq!(
-            text(&summary, "Description"),
+            summary.get("Description").and_then(Value::as_str),
             official.description,
             "case {case:?}: expected the catalog's description of this lens, got {summary:?}"
         );
@@ -192,26 +195,22 @@ async fn every_official_lens_is_listed_with_its_own_version_instants_and_descrip
         let created = summary.get("CreatedAt").and_then(Value::as_f64);
         let updated = summary.get("UpdatedAt").and_then(Value::as_f64);
         // The instants AWS's lens catalog publishes for the lens, where this catalog
-        // carries them — they are the lens's own data, not a reading of its version string
-        // — and the start of the day the version names where it carries only the day.
+        // holds them — they are the lens's own data, not a reading of its version string —
+        // and no instant at all where it holds none.
         assert_eq!(
             updated,
-            Some(match official.revised_at {
-                Some(revised) => instant_epoch_seconds(revised),
-                None => midnight_epoch_seconds(official.version),
-            }),
+            official.revised_at.map(instant_epoch_seconds),
             "case {case:?}: UpdatedAt is the instant the lens was last revised, got {summary:?}"
         );
         assert_eq!(
             created,
-            Some(match official.published_at {
-                Some(published) => instant_epoch_seconds(published),
-                None => midnight_epoch_seconds(official.first_published.unwrap_or(official.version)),
+            official.published_at.map(instant_epoch_seconds).or_else(|| {
+                official.first_published.map(midnight_epoch_seconds)
             }),
             "case {case:?}: CreatedAt is the instant the lens was created, got {summary:?}"
         );
         assert!(
-            created.zip(updated).is_some_and(|(at, then)| at <= then),
+            created.zip(updated).is_none_or(|(at, then)| at <= then),
             "case {case:?}: a lens is created no later than it is revised, got {summary:?}"
         );
 
@@ -262,7 +261,7 @@ async fn every_surface_that_reports_a_lens_reports_that_lens_own_name_and_versio
             "case {case:?}: GetLens must report this lens's own name, got {lens:?}"
         );
         assert_eq!(
-            text(&lens, "Description"),
+            lens.get("Description").and_then(Value::as_str),
             official.description,
             "case {case:?}: GetLens must report the catalog's description, got {lens:?}"
         );
@@ -335,9 +334,12 @@ async fn a_revised_lens_reports_a_later_update_than_its_creation() {
     let summaries = official_summaries(&client, "revisions").await;
 
     // (case, LensAlias, whether the catalog carries a first-publication day of its own)
-    let rows: [(&str, &str, bool); 2] = [
+    let rows: [(&str, &str, bool); 3] = [
         ("revised", "wellarchitected", true),
-        ("never-revised", "sap", false),
+        ("never-revised", "government", false),
+        // A lens this catalog holds no published instant for: it reports neither, so the
+        // two are equal by both being absent.
+        ("no-published-instant", "sap", false),
     ];
     for (case, alias, revised) in rows {
         let official = state::official_lens(alias)

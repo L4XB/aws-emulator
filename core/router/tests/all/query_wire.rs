@@ -81,6 +81,57 @@ pub(crate) fn path_encode(path: &str) -> String {
     encoded
 }
 
+/// A SigV4 `Authorization` header whose credential scope names `service` in `region`, which
+/// is what routes the request and what each handler reads its Region from. The signature is
+/// never checked: these routers run with request authentication off.
+///
+/// Here, ONCE, for the same reason the encoders above are: every suite that calls a service
+/// over its awsQuery wire needs it, and a scope written slightly differently in one suite
+/// routes its request somewhere else. It is also the one copy of this header's text in the
+/// binary this crate links, which a suite that writes its own adds to.
+pub(crate) fn authorization(service: &str, region: &str) -> String {
+    format!(
+        "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20260101/{region}/{service}/aws4_request, \
+         SignedHeaders=host, Signature=0000000000000000000000000000000000000000000000000000000000000000"
+    )
+}
+
+/// Call one awsQuery operation of `service` in `region` — `action` at `version`, with
+/// `members` as its form parameters — and answer the status and body it was served.
+///
+/// The ONE awsQuery call of this test crate ([`authorization`] scopes it, [`form_encode`]
+/// writes its body): a suite that writes its own drifts on the host it addresses, the media
+/// type it declares or the scope it signs for, and every copy of it is a second copy of this
+/// request builder in the binary this crate links. A suite wraps it for the service it
+/// drives — asserting the status its own rows expect — rather than rebuilding the request.
+pub(crate) async fn query(
+    router: &::smithy_server_runtime::MultiServiceRouter,
+    service: &str,
+    region: &str,
+    version: &str,
+    action: &str,
+    members: &[(&str, &str)],
+) -> (u16, String) {
+    let mut body = format!("Action={action}&Version={version}");
+    for (key, value) in members {
+        body.push('&');
+        body.push_str(&form_encode(key));
+        body.push('=');
+        body.push_str(&form_encode(value));
+    }
+    let request = ::http::Request::builder()
+        .method("POST")
+        .uri("/")
+        .header("host", format!("{service}.{region}.amazonaws.com"))
+        .header("content-type", "application/x-www-form-urlencoded")
+        .header("authorization", authorization(service, region))
+        .body(::bytes::Bytes::from(body))
+        .expect("a well-formed request");
+    let response = router.dispatch(request).await;
+    let status = response.status().as_u16();
+    (status, String::from_utf8_lossy(response.body()).to_string())
+}
+
 /// The text of the first `<name>…</name>` element of an XML answer, or `None` when the
 /// answer carries no such element.
 ///

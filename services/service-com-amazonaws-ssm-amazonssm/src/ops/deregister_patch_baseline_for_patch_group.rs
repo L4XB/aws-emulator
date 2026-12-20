@@ -10,10 +10,12 @@
 //! `PatchGroups`, and a patching operation on a node of that group runs against that default.
 //!
 //! A `BaselineId` that could never name a baseline of this endpoint — an ARN of another
-//! service, account or Region — is refused (`InvalidResourceId`). Everything else is served:
-//! this operation models no not-found error, so a group that was registered with no such
-//! baseline is already in the state the call asks for and the values it named are reported
-//! back.
+//! service, account or Region — is refused (`InvalidResourceId`). A value that could name one
+//! but names NO baseline this endpoint holds is refused as the reference it is not
+//! ([`crate::state::INVALID_BASELINE_ARN`]): this operation models no not-found error, so the
+//! refusal travels as `AccessDeniedException` — the baseline a deregister acts on has to be a
+//! baseline there is. A group that IS registered with no such baseline is already in the state
+//! the call asks for, so the pairing it named is reported back and nothing is removed.
 //!
 //! ## Shape of an operation
 //!
@@ -72,6 +74,9 @@
 //!
 //! ## Errors
 //!
+//! * `AccessDeniedException` (HTTP 400, widened in from the service's own errors) — The
+//!   requester doesn't have permissions to perform the requested operation; what a
+//!   `BaselineId` naming no baseline of this endpoint is refused with.
 //! * `InternalServerError` (HTTP 500) — An error occurred on the server side.
 //! * `InvalidResourceId` (HTTP 400) — The resource ID isn't valid. Verify that you entered
 //!   the correct ID and try again.
@@ -90,9 +95,19 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-ssm-amazonssm.json");
 // here — hence the `DeregisterPatchBaselineForPatchGroupError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.ssm#DeregisterPatchBaselineForPatchGroup")]
+//
+// `AccessDeniedException` is widened in through `extra_errors`: this SERVICE models it ("the
+// requester doesn't have permissions to perform the requested operation") though this
+// operation shape does not list it, and it is what a `BaselineId` naming no baseline of this
+// endpoint is refused with — through the modelled shape rather than the scaffold's synthetic
+// one, so the refusal carries the member the model gives it.
+#[smithy_macros::operation_error(
+    "com.amazonaws.ssm#DeregisterPatchBaselineForPatchGroup",
+    extra_errors = ["AccessDeniedException"]
+)]
 #[derive(Debug)]
 pub enum DeregisterPatchBaselineForPatchGroupErrorModeled {
+    AccessDeniedException(AccessDeniedException),
     InternalServerError(InternalServerError),
     InvalidResourceId(InvalidResourceId),
 }
@@ -172,6 +187,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         };
+
+        // A value of the form a baseline is named by still has to name one: the deregister
+        // acts ON a baseline, so a reference this endpoint holds no baseline under names no
+        // pairing that could be taken away and the request is refused for the reference it
+        // carried ([`crate::state::INVALID_BASELINE_ARN`]) rather than answered as a removal
+        // that happened. The operation models no not-found error, so the refusal is the
+        // service's own `AccessDeniedException`.
+        if store.resolve_patch_baseline(&region, &baseline_id).is_none() {
+            return Err(
+                DeregisterPatchBaselineForPatchGroupErrorModeled::AccessDeniedException(
+                    AccessDeniedException {
+                        message: crate::state::INVALID_BASELINE_ARN.to_string(),
+                    },
+                )
+                .into(),
+            );
+        }
 
         // The registration is removed by the baseline the request NAMES: a group registered
         // with another baseline keeps that registration. A group this endpoint holds no such

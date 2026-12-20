@@ -127,10 +127,66 @@ const TAGGING_SURFACE: [&str; 3] = ["ListTagsForResource", "TagResource", "Untag
 /// ([`crate::state::TAGGED_RESOURCE_NOT_FOUND_MESSAGE`]).
 ///
 /// Every other class a tagging call can be refused with keeps the shape the model declares
-/// for it, which is what the framework rendered: nothing recorded shows that layer naming
-/// those differently, so restating them would be a guess.
+/// for it unless the class itself is named differently ([`TAGGING_LAYER_CLASS_SHAPES`]):
+/// nothing recorded shows that layer naming the rest differently, so restating them would be
+/// a guess.
 const TAGGING_LAYER_SHAPES: [(&str, &str); 1] =
     [("ResourceNotFoundException", "NotFoundException")];
+
+/// The modelled shape this service raises for every refusal of an invalid input value, and
+/// the shape the tagging layer answers a refused tag KEY as.
+///
+/// Recorded behaviour: a key in the reserved namespace is answered `BadRequestException` —
+/// the bad-request shape of the SAME shared tagging layer whose not-found shape is
+/// `NotFoundException` above, and which this service's model declares no more than it
+/// declares that one (a handler raises the modelled `InvalidParameterException` to pick the
+/// status and the message of the class).
+const MODELLED_INVALID_PARAMETER_SHAPE: &str = "InvalidParameterException";
+const TAGGING_LAYER_BAD_REQUEST_SHAPE: &str = "BadRequestException";
+
+/// The refusal CLASSES the tagging layer names under a shape of its own but which this
+/// service's model does not tell apart: a class is matched by the one fixed SENTENCE it
+/// states, because the modelled `InvalidParameterException` carries both the reserved tag
+/// key (the layer's `BadRequestException`) and an ARN addressed to the wrong app
+/// environment, which keeps the modelled name — nothing recorded shows that one named
+/// differently.
+///
+/// Both sentences are the tagging plane's own (`crate::state::reserved_tag_keys`), so the
+/// classes cannot drift from the refusals the handlers raise.
+const TAGGING_LAYER_CLASS_SHAPES: [(&str, &str, &str); 2] = [
+    (
+        MODELLED_INVALID_PARAMETER_SHAPE,
+        crate::state::RESERVED_TAG_KEY_SET_MESSAGE,
+        TAGGING_LAYER_BAD_REQUEST_SHAPE,
+    ),
+    (
+        MODELLED_INVALID_PARAMETER_SHAPE,
+        crate::state::RESERVED_TAG_KEY_REMOVE_MESSAGE,
+        TAGGING_LAYER_BAD_REQUEST_SHAPE,
+    ),
+];
+
+/// The shape the tagging layer names the class `resp` carries as, or `None` when the
+/// response carries no class that layer names under a shape of its own
+/// ([`TAGGING_LAYER_CLASS_SHAPES`]).
+///
+/// Read off the rendered BODY, which at this point still carries both the shape the
+/// framework wrote and the `message` the handler raised.
+fn tagging_layer_class_shape(resp: &RtResponse) -> Option<&'static str> {
+    let document: Value = serde_json::from_slice(resp.body().bytes()?).ok()?;
+    let object = document.as_object()?;
+    let rendered = DISCRIMINATOR_MEMBERS
+        .iter()
+        .find_map(|member| object.get(*member).and_then(Value::as_str))
+        .map(shape_name)?;
+    let message = ["message", "Message"]
+        .iter()
+        .find_map(|member| object.get(*member).and_then(Value::as_str))?;
+    TAGGING_LAYER_CLASS_SHAPES
+        .iter()
+        .find(|(modelled, stated, _)| *modelled == rendered && *stated == message)
+        .map(|(_, _, named)| *named)
+}
 
 /// Whether a refusal of the operation `routing_key` names its exception shape on the wire —
 /// that is, whether it is answered by the tagging layer ([`TAGGING_SURFACE`]) rather than by
@@ -143,6 +199,17 @@ fn names_its_shape(routing_key: &str) -> bool {
 /// ([`TAGGING_LAYER_SHAPES`]), in the header and in the body alike, so the two never name two
 /// shapes; a class that layer answers under the modelled name is returned untouched.
 fn as_the_tagging_layer_names_it(resp: RtResponse) -> RtResponse {
+    // The CLASS-level restatement runs first: a class that layer names under its own shape
+    // is told by the sentence the handler raised, and the shape-level table below then has
+    // nothing of it left to match.
+    let resp = match tagging_layer_class_shape(&resp) {
+        Some(named) => ::service_common::error_type_locator::with_restated_error_shape(
+            resp,
+            MODELLED_INVALID_PARAMETER_SHAPE,
+            named,
+        ),
+        None => resp,
+    };
     TAGGING_LAYER_SHAPES
         .iter()
         .fold(resp, |resp, (modelled, named)| {
@@ -615,6 +682,55 @@ mod tests {
                 document.get("message").and_then(Value::as_str),
                 Some("Resource was not found"),
                 "case {code:?} at {status}: the message must survive, got {document:?}"
+            );
+        }
+    }
+
+    /// A class the tagging layer names under a shape of its own is told by the SENTENCE the
+    /// handler raised, not by the modelled shape alone: the two reserved-tag-key sentences
+    /// are answered as that layer's bad-request shape, and every other refusal carrying the
+    /// same modelled shape keeps the modelled name.
+    #[test]
+    fn the_tagging_layer_names_a_reserved_tag_key_as_its_own_bad_request_shape() {
+        // (case, the message the handler raised, the shape the layer answers)
+        for (case, message, named) in [
+            (
+                "a reserved key a write named",
+                crate::state::RESERVED_TAG_KEY_SET_MESSAGE,
+                TAGGING_LAYER_BAD_REQUEST_SHAPE,
+            ),
+            (
+                "a reserved key a removal named",
+                crate::state::RESERVED_TAG_KEY_REMOVE_MESSAGE,
+                TAGGING_LAYER_BAD_REQUEST_SHAPE,
+            ),
+            (
+                "an ARN addressed to another app environment",
+                crate::state::WRONG_SCOPE_MESSAGE,
+                MODELLED_INVALID_PARAMETER_SHAPE,
+            ),
+        ] {
+            let body = format!(
+                r#"{{"__type":"{MODELLED_INVALID_PARAMETER_SHAPE}","message":"{message}"}}"#
+            );
+            let mut resp = RtResponse::new(
+                aws_smithy_runtime_api::http::StatusCode::try_from(400u16).expect("400"),
+                SdkBody::from(body),
+            );
+            resp.headers_mut()
+                .insert(ERROR_TYPE_HEADER, MODELLED_INVALID_PARAMETER_SHAPE);
+            let answered = untyped(resp, true);
+            assert_eq!(
+                answered.headers().get(ERROR_TYPE_HEADER),
+                Some(named),
+                "case {case:?}: the refusal must name {named:?}, got {:?}",
+                answered.headers().get(ERROR_TYPE_HEADER)
+            );
+            let document = decoded(answered.body().bytes().expect("bytes"));
+            assert_eq!(
+                document.get("message").and_then(Value::as_str),
+                Some(message),
+                "case {case:?}: the message must survive, got {document:?}"
             );
         }
     }

@@ -304,6 +304,8 @@ fn selector_segment(segment: Option<&str>) -> Option<Option<u64>> {
 
 /// `2026-01-15T00:00:00Z`, as epoch milliseconds. See [`seeded_catalog`].
 const RELEASED_2026_01_15: i64 = 1_768_435_200_000;
+/// `2026-02-10T00:00:00Z`, as epoch milliseconds.
+const RELEASED_2026_02_10: i64 = 1_770_681_600_000;
 /// `2026-03-02T00:00:00Z`, as epoch milliseconds.
 const RELEASED_2026_03_02: i64 = 1_772_409_600_000;
 /// `2026-05-20T00:00:00Z`, as epoch milliseconds.
@@ -314,8 +316,12 @@ const RELEASED_2026_07_08: i64 = 1_783_468_800_000;
 const RELEASED_2026_09_01: i64 = 1_788_220_800_000;
 /// `2026-10-14T00:00:00Z`, as epoch milliseconds.
 const RELEASED_2026_10_14: i64 = 1_791_936_000_000;
+/// `2026-06-03T00:00:00Z`, as epoch milliseconds.
+const RELEASED_2026_06_03: i64 = 1_780_444_800_000;
 /// `2026-11-02T00:00:00Z`, as epoch milliseconds.
 const RELEASED_2026_11_02: i64 = 1_793_577_600_000;
+/// `2026-12-01T00:00:00Z`, as epoch milliseconds.
+const RELEASED_2026_12_01: i64 = 1_796_083_200_000;
 
 /// The `ExtensionId` of each extension [`seeded_catalog`] publishes, named here so a
 /// release's documentation path ([`documentation_path`]) cannot name an id the catalog does
@@ -325,6 +331,11 @@ const SECRETSMANAGER_EXTENSION: &str = "aws:secretsmanager";
 const PARAMETERSTORE_EXTENSION: &str = "aws:parameterstore";
 /// The third extension the catalog publishes. See [`SECRETSMANAGER_EXTENSION`].
 const LOCALCACHE_EXTENSION: &str = "community:localcache";
+/// The AppConfig extension the catalog publishes: the one whose HTTP interface this
+/// emulator SERVES, through the AppConfig cloud-extension service that answers
+/// `GetConfiguration` and `GetFlag` under this extension's own base path
+/// ([`extension_name`]). See [`SECRETSMANAGER_EXTENSION`].
+const APPCONFIG_EXTENSION: &str = "aws:appconfig";
 
 /// The extensions this service publishes.
 ///
@@ -341,6 +352,54 @@ const LOCALCACHE_EXTENSION: &str = "community:localcache";
 /// model declares.
 pub(super) fn seeded_catalog() -> BTreeMap<String, Extension> {
     [
+        Extension {
+            id: APPCONFIG_EXTENSION.to_string(),
+            display_name: "AWS AppConfig".to_string(),
+            description: Some(
+                "Serves AWS AppConfig configurations and feature flags to the extensions \
+                 running in a profile, from a local cache it keeps current by polling AWS \
+                 AppConfig in the background."
+                    .to_string(),
+            ),
+            versions: vec![
+                ExtensionVersion {
+                    version: "1.0.0".to_string(),
+                    overview: Some(
+                        "Serves AWS AppConfig configurations from a local cache.".to_string(),
+                    ),
+                    documentation_path: Some(documentation_path(APPCONFIG_EXTENSION)),
+                    release_notes: Some("First released version of the extension.".to_string()),
+                    released_at_millis: RELEASED_2026_02_10,
+                    configuration: Some(appconfig_configuration()),
+                },
+                ExtensionVersion {
+                    version: "1.3.0".to_string(),
+                    overview: Some(
+                        "Serves AWS AppConfig configurations from a local cache.".to_string(),
+                    ),
+                    documentation_path: Some(documentation_path(APPCONFIG_EXTENSION)),
+                    release_notes: Some(
+                        "Evaluates a feature flag's variant rules against the request context."
+                            .to_string(),
+                    ),
+                    released_at_millis: RELEASED_2026_06_03,
+                    configuration: Some(appconfig_configuration()),
+                },
+                ExtensionVersion {
+                    version: "2.0.0".to_string(),
+                    overview: Some(
+                        "Serves AWS AppConfig configurations from a local cache.".to_string(),
+                    ),
+                    documentation_path: Some(documentation_path(APPCONFIG_EXTENSION)),
+                    release_notes: Some(
+                        "Serves a feature flag profile's flags as one rendered document."
+                            .to_string(),
+                    ),
+                    released_at_millis: RELEASED_2026_12_01,
+                    configuration: Some(appconfig_configuration()),
+                },
+            ],
+        },
         Extension {
             id: SECRETSMANAGER_EXTENSION.to_string(),
             display_name: "AWS Secrets Manager".to_string(),
@@ -441,6 +500,91 @@ pub(super) fn seeded_catalog() -> BTreeMap<String, Extension> {
     .into_iter()
     .map(|extension| (extension.id.clone(), extension))
     .collect()
+}
+
+/// The configuration schema every released `aws:appconfig` version declares: the poll the
+/// extension keeps its local cache current with, the capability it reads AWS AppConfig
+/// through, and the HTTP interface it serves those reads on.
+///
+/// The capability is the one a deployer approves to let the extension fill its cache, and
+/// its definition names the AppConfig data-plane calls the poll makes; the interface is the
+/// one the extension's `GetConfiguration` and `GetFlag` are reached at, served under the
+/// base path the service assigns from this extension's name.
+fn appconfig_configuration() -> ExtensionConfiguration {
+    ExtensionConfiguration {
+        settings: Some(vec![
+            Setting {
+                id: "pollIntervalSeconds".to_string(),
+                display_name: "Poll interval".to_string(),
+                description: "How often the extension polls AWS AppConfig for a new \
+                              deployed configuration, in seconds."
+                    .to_string(),
+                required: Some(false),
+                active_when: None,
+                definition: SettingDefinition::Integer(IntegerSetting {
+                    default: Some(45),
+                    min: Some(1),
+                    max: Some(86_400),
+                }),
+            },
+            Setting {
+                id: "prefetchList".to_string(),
+                display_name: "Prefetch list".to_string(),
+                description: "The configurations the extension loads into its cache before \
+                              the first read, as application/environment/profile paths \
+                              separated by commas."
+                    .to_string(),
+                required: Some(false),
+                active_when: None,
+                definition: SettingDefinition::String(StringSetting {
+                    default: None,
+                    format: None,
+                    pattern: None,
+                    r#enum: None,
+                    min_length: Some(1),
+                    max_length: Some(2048),
+                }),
+            },
+            Setting {
+                id: "backupDirectory".to_string(),
+                display_name: "Backup directory".to_string(),
+                description: "The directory the extension writes its last served \
+                              configuration to, so a restart serves it before the first \
+                              poll returns."
+                    .to_string(),
+                required: Some(false),
+                active_when: None,
+                definition: SettingDefinition::String(StringSetting {
+                    default: None,
+                    format: Some("filepath".to_string()),
+                    pattern: None,
+                    r#enum: None,
+                    min_length: Some(1),
+                    max_length: Some(255),
+                }),
+            },
+        ]),
+        capabilities: Some(vec![Capability {
+            id: "appconfigdata".to_string(),
+            purpose: "Reads the deployed configurations this extension caches and serves."
+                .to_string(),
+            required: Some(true),
+            definition: CapabilityDefinition::Aws(AwsServiceCapability {
+                services: [(
+                    "appconfigdata".to_string(),
+                    vec![
+                        "StartConfigurationSession".to_string(),
+                        "GetLatestConfiguration".to_string(),
+                    ],
+                )]
+                .into_iter()
+                .collect(),
+            }),
+        }]),
+        interfaces: Some(vec![Interface {
+            id: "httpApi".to_string(),
+        }]),
+    }
 }
 
 /// The configuration schema every released `aws:secretsmanager` version declares.

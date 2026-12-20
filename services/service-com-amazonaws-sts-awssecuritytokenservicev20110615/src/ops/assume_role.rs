@@ -661,6 +661,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .iter()
                 .copied(),
         );
+        // ... and the INSTANT this request is decided at, which every AWS request answers
+        // for, so a trust policy that bounds when the role may be assumed decides this
+        // request from the clock rather than staying undecided
+        // (`crate::state::request_time_conditions`).
+        condition_context.extend(crate::state::request_time_conditions(now));
+        published.extend(
+            crate::state::PUBLISHED_TIME_CONDITION_KEYS
+                .iter()
+                .copied(),
+        );
         // How this service words an assume it will not perform for its caller: the sentence
         // naming the principal, the action and the role it was decided about, and nothing
         // after it — this service states what it refused and never why, so the same sentence

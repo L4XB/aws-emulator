@@ -194,6 +194,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             requested.push(entry);
         }
 
+        // Every certificate the request names has to be one a listener of THIS load balancer
+        // can present: whether the account holds it, where, in which status and over which
+        // key is the certificate-holding service's to report, so it is resolved before
+        // anything is stored and no lock of this service is held across the read.
+        let named: Vec<&str> = input
+            .listeners
+            .iter()
+            .filter_map(|listener| listener.ssl_certificate_id.as_deref())
+            .collect();
+        if let Some(unusable) = crate::state::unusable_certificate(ctx, &region, &named).await {
+            return Err(
+                CreateLoadBalancerListenersErrorModeled::CertificateNotFoundException(
+                    CertificateNotFoundException {
+                        message: Some(crate::state::certificate_not_found_message(unusable)),
+                    },
+                )
+                .into(),
+            );
+        }
+
         let mut guard = state.lock();
         // A load balancer is a regional resource, so the name is resolved in the region
         // this request is signed for.
@@ -255,6 +275,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )));
         }
         record.listeners.extend(additions);
+        // A policy a listener was just given is a policy OF this load balancer, which
+        // `DescribeLoadBalancerPolicies` describes.
+        crate::state::hold_predefined_listener_policies(record);
+
+        // Which certificates this load balancer presents has changed, and the service that
+        // HOLDS them reports its users from the shared directory rather than from this
+        // store: the whole set is re-recorded under the load balancer's own ARN, this
+        // service's store still locked.
+        crate::state::record_certificate_consumers(
+            &*self.engine,
+            &guard,
+            &region,
+            &input.load_balancer_name,
+            ::std::time::SystemTime::now(),
+        );
 
         // The model declares no output members: the answer is the empty
         // `CreateLoadBalancerListenersResult` plus the envelope's `ResponseMetadata`.

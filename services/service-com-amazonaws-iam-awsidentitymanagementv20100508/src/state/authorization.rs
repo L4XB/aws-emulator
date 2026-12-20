@@ -342,6 +342,23 @@ const SECURE_TRANSPORT_TRUE: &str = "true";
 /// See [`SECURE_TRANSPORT_TRUE`].
 const SECURE_TRANSPORT_FALSE: &str = "false";
 
+/// The condition key saying whether ANOTHER AWS service made the request on the calling
+/// principal's behalf: "`aws:ViaAWSService` — whether an AWS service makes a request to
+/// another service on your behalf" (AWS General Reference, *Global condition context keys*),
+/// which is what a `Bool` clause exempting — or confining — service calls compares against.
+///
+/// Like the address and the transport it is a fact of the CONNECTION rather than of the
+/// request's parameters, and this gate knows it exactly: a call another service of this
+/// emulator makes is made under its OWN credential and never carries the caller's identity
+/// forward, so every request decided here is a direct one and the key is answered
+/// [`VIA_AWS_SERVICE_FALSE`] — which is what makes a clause over it decide rather than stay
+/// undecided.
+const VIA_AWS_SERVICE_KEY: &str = "aws:ViaAWSService";
+
+/// The value that key carries for every request this gate decides, as IAM's boolean
+/// literals spell it (see [`VIA_AWS_SERVICE_KEY`]).
+const VIA_AWS_SERVICE_FALSE: &str = "false";
+
 /// The header a proxy in front of this emulator states the SCHEME it forwarded a request
 /// over in, whose FIRST entry is the hop the client itself made — the transport's
 /// counterpart of [`FORWARDED_FOR_HEADER`], read the same way.
@@ -401,6 +418,7 @@ const PUBLISHED_REQUEST_KEYS: &[&str] = &[
     TAG_KEYS_KEY,
     SOURCE_IP_KEY,
     SECURE_TRANSPORT_KEY,
+    VIA_AWS_SERVICE_KEY,
     CURRENT_TIME_KEY,
     EPOCH_TIME_KEY,
 ];
@@ -454,8 +472,9 @@ fn secure_transport(parts: &::http::request::Parts) -> bool {
 }
 
 /// What the CONNECTION a request arrived on contributes to the condition context: the
-/// address it was made from and whether it was encrypted, the two things IAM publishes
-/// about a request's transport rather than about its parameters.
+/// address it was made from, whether it was encrypted, and whether another service made it
+/// on the caller's behalf — what IAM publishes about a request's transport rather than
+/// about its parameters.
 ///
 /// Read once per decision, off the request's own head ([`Self::of`]), so every decision
 /// taken about one request is decided against one reading of the connection it arrived on.
@@ -491,6 +510,10 @@ impl Connection {
                     SECURE_TRANSPORT_FALSE
                 }
                 .to_string(),
+            ),
+            (
+                VIA_AWS_SERVICE_KEY.to_string(),
+                VIA_AWS_SERVICE_FALSE.to_string(),
             ),
         ]
     }

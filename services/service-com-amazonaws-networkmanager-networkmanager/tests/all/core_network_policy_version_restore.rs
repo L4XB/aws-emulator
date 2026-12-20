@@ -644,8 +644,8 @@ async fn a_restore_past_the_history_cap_is_refused_and_appends_nothing() {
         "case {case:?}: a refused restore must append nothing, got {latest}"
     );
 
-    // Deleting a version frees room, so a restore is accepted again — and never reuses the
-    // id of the version that left.
+    // Deleting a version frees room, so a restore is accepted again. The id it takes is one
+    // past the highest the history still holds, and version 2 was not that one.
     let (status, body) = emulator
         .delete(&format!(
             "/core-networks/{core_network_id}/core-network-policy-versions/2"
@@ -663,7 +663,7 @@ async fn a_restore_past_the_history_cap_is_refused_and_appends_nothing() {
     assert_eq!(
         body["CoreNetworkPolicy"]["PolicyVersionId"],
         json!(MAX_POLICY_VERSIONS + 1),
-        "case {case:?}: a version id is never reused, got {body}"
+        "case {case:?}: a version below the newest frees no id, got {body}"
     );
 }
 

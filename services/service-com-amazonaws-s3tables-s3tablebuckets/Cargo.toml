@@ -55,6 +55,11 @@ service-com-amazonaws-kms-trentservice = { workspace = true }
 # carrying the format's own separator or a quote is escaped by the format's
 # implementation rather than by a hand-rolled table.
 csv = "1"
+# The calendar behind a value of a `date` column of a table: the day an ISO-8601 calendar
+# date names (src/state/data_files.rs), read by a maintained date library rather than
+# counted here. No clock and no time zone database is needed, so neither feature is
+# enabled.
+chrono = { version = "0.4", default-features = false, features = ["std"] }
 # Reads how many records one Apache Parquet object of a migration's source holds, out of
 # the footer the format states it in (src/state/migration_source.rs) — by the Apache
 # implementation of the format rather than by a reader written here. Only the metadata is

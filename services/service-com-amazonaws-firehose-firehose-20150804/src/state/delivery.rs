@@ -640,15 +640,27 @@ impl DeliveryFailure {
 }
 
 /// The failure of a record whose PARTITION KEYS could not be determined: the
-/// `MetadataExtraction` program derived none for it (unreadable JSON, a program that does
-/// not compile, an output that is not an object of scalars), or the destination's prefix
-/// names a key nothing produced — including a `partitionKeyFromLambda` key, which only the
-/// metadata a Lambda data transformation returns beside a record supplies and which this
-/// expansion reads no value from ([`expand_prefix`]).
+/// `MetadataExtraction` program derived none for it (a program that does not compile, an
+/// output that is not an object of scalars), or the destination's prefix names a key nothing
+/// produced — including a `partitionKeyFromLambda` key, which only the metadata a Lambda data
+/// transformation returns beside a record supplies and which this expansion reads no value
+/// from ([`expand_prefix`]).
 const METADATA_EXTRACTION_FAILED: DeliveryFailure = DeliveryFailure {
     output_type: "metadata-extraction-failed",
     error_code: "DynamicPartitioning.MetadataExtractionFailed",
     error_message: "the partition keys of this record could not be determined",
+};
+
+/// The one fault of that class that is about the RECORD's own data: the program is handed
+/// each record as JSON, so bytes that are not JSON derive no keys whatever the program says.
+///
+/// Same class — the same output type and the same code, so the records travel in one group
+/// and one object — stated per record ([`RecordFault`]) because the message is what tells a
+/// consumer of the error prefix which of the class's faults this record hit.
+const METADATA_EXTRACTION_NON_JSON: DeliveryFailure = DeliveryFailure {
+    output_type: METADATA_EXTRACTION_FAILED.output_type,
+    error_code: METADATA_EXTRACTION_FAILED.error_code,
+    error_message: "Non JSON record provided",
 };
 
 /// What the `firehose:error-output-type` namespace expands to for a record an HTTP endpoint
@@ -3030,7 +3042,8 @@ async fn objects_of<Eng: Send + Sync + 'static>(
         // is what the error output prefix is for: it is never dropped.
         let mut writing: Vec<(String, Vec<&StoredRecord>)> = Vec::new();
         let mut failed: BTreeMap<DeliveryFailure, Vec<&StoredRecord>> = BTreeMap::new();
-        for group in grouped(target, records.as_ref()).await? {
+        let (groups, extraction_faults) = grouped(target, records.as_ref()).await?;
+        for group in groups {
             match group.keys {
                 GroupKeys::Derived(keys) => {
                     match expand_prefix(&target.prefix, &keys, None, now, target.time_zone) {
@@ -3052,8 +3065,9 @@ async fn objects_of<Eng: Send + Sync + 'static>(
         // Why one particular record failed, by its record id: the data format conversion
         // reads each record against the bound columns, so what failed is a statement about
         // THAT record (its own failure class, and the column and the value it carried there)
-        // rather than one wording for every record of the group.
-        let mut faults: BTreeMap<String, RecordFault> = BTreeMap::new();
+        // rather than one wording for every record of the group — and so is a record whose
+        // own bytes the partition-key extraction could not read ([`grouped`]).
+        let mut faults: BTreeMap<String, RecordFault> = extraction_faults;
         for (prefix, records) in writing {
             let (processed, unprocessable) =
                 processed_records(&records, target, &mut inflation_budget).await;
@@ -3275,7 +3289,8 @@ struct RecordGroup<'r> {
     records: Vec<&'r StoredRecord>,
 }
 
-/// The records of one delivery, grouped into the objects they are written as.
+/// The records of one delivery, grouped into the objects they are written as, with what
+/// failed for ONE record of them where the failure is about that record's own data.
 ///
 /// Without dynamic partitioning there is one group: "Firehose buffers records before
 /// delivering them to the destination", and the buffer is one object. With it, the records
@@ -3288,12 +3303,15 @@ struct RecordGroup<'r> {
 async fn grouped<'r>(
     target: &S3Target,
     records: &'r [StoredRecord],
-) -> Option<Vec<RecordGroup<'r>>> {
+) -> Option<(Vec<RecordGroup<'r>>, BTreeMap<String, RecordFault>)> {
     let Some(query) = target.metadata_extraction_query.clone() else {
-        return Some(vec![RecordGroup {
-            keys: GroupKeys::Derived(BTreeMap::new()),
-            records: records.iter().collect(),
-        }]);
+        return Some((
+            vec![RecordGroup {
+                keys: GroupKeys::Derived(BTreeMap::new()),
+                records: records.iter().collect(),
+            }],
+            BTreeMap::new(),
+        ));
     };
     // The keys each record derived, with the records whose partition would be one beyond the
     // stream's active-partition quota moved to the error output
@@ -3303,15 +3321,33 @@ async fn grouped<'r>(
     // Grouped in a `BTreeMap` so the objects of one flush are built in a deterministic
     // order whatever order the records arrived in.
     let mut groups: BTreeMap<GroupKeys, Vec<&StoredRecord>> = BTreeMap::new();
+    let mut faults: BTreeMap<String, RecordFault> = BTreeMap::new();
     for (record, keys) in records.iter().zip(keys) {
+        // A record the extraction could not even READ states that fault in its own document
+        // while staying in the one group its failure CLASS writes: the error output of one
+        // buffer is one object per class, and the message is what tells a consumer of it
+        // which of the class's faults this record hit.
+        let keys = if keys == GroupKeys::Failed(METADATA_EXTRACTION_NON_JSON) {
+            faults.insert(
+                record.record_id.clone(),
+                RecordFault {
+                    error_code: METADATA_EXTRACTION_NON_JSON.error_code,
+                    message: METADATA_EXTRACTION_NON_JSON.error_message.to_string(),
+                },
+            );
+            GroupKeys::Failed(METADATA_EXTRACTION_FAILED)
+        } else {
+            keys
+        };
         groups.entry(keys).or_default().push(record);
     }
-    Some(
+    Some((
         groups
             .into_iter()
             .map(|(keys, records)| RecordGroup { keys, records })
             .collect(),
-    )
+        faults,
+    ))
 }
 
 /// The partition keys `query` derives from each record, in the records' own order.
@@ -3851,8 +3887,13 @@ fn extract_partition_keys(
             if record.len() > MAX_EXTRACTED_RECORD_BYTES {
                 return failed.clone();
             }
+            let Ok(value) = ::serde_json::from_slice::<::serde_json::Value>(record) else {
+                // Bytes the program could never be handed: the extraction reads each record
+                // as JSON first, so this record derived no keys for a reason that is about
+                // the record itself ([`METADATA_EXTRACTION_NON_JSON`]).
+                return GroupKeys::Failed(METADATA_EXTRACTION_NON_JSON);
+            };
             let derived = (|| {
-                let value: ::serde_json::Value = ::serde_json::from_slice(record).ok()?;
                 let inputs = RcIter::new(::std::iter::empty());
                 let output = filter
                     .run((Ctx::new([], &inputs), Val::from(value)))
@@ -3941,14 +3982,20 @@ async fn processed_records<'r>(
 
 /// The data one object carries when the destination converts nothing: its records in
 /// arrival order, each as the destination's data processing left it, with the delimiter that
-/// processing asks for between them.
+/// processing asks for BETWEEN them.
+///
+/// The delimiter separates the records rather than terminating each one, so an object ends
+/// with its last record's own bytes: a consumer that splits the object on the delimiter reads
+/// exactly the records that were delivered and no empty element after them. That is the same
+/// framing the error output writes its documents in ([`error_payload`]) and the same one a
+/// destination taking event documents is handed ([`splunk::collector_body`]).
 fn concatenated(processed: &[(&StoredRecord, Vec<u8>)], append_delimiter: bool) -> Vec<u8> {
     let mut body = Vec::new();
-    for (_, data) in processed {
-        body.extend_from_slice(data);
-        if append_delimiter {
+    for (position, (_, data)) in processed.iter().enumerate() {
+        if append_delimiter && position > 0 {
             body.extend_from_slice(RECORD_DELIMITER);
         }
+        body.extend_from_slice(data);
     }
     body
 }

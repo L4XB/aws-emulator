@@ -412,6 +412,21 @@ pub fn topic_attribute_change_refusal(
         })
 }
 
+/// The sentence SNS refuses a policy document it cannot READ with, naming the attribute that
+/// carried it and nothing else.
+///
+/// Stated by the POLICY READER rather than by the attribute stage: a document the reader could
+/// not parse is reported before anything about the request's shape is, so the sentence carries no
+/// `Attributes` member frame whichever member the document arrived in — unlike every refusal
+/// about an attribute VALUE's domain, which is framed by that member ([`value_refusal`]).
+/// Recorded evidence: a `Policy` of `[]` answers `400 InvalidParameter` with `Invalid parameter:
+/// Policy Error: null` through `CreateTopic`, the frameless sentence `SetTopicAttributes` answers
+/// it with. The conditions a document that DOES parse is held to — its size, the statements it
+/// carries and the principals one of them names — are judged by this service and stay framed.
+fn policy_parse_refusal(name: &str) -> String {
+    format!("Invalid parameter: {name} Error: null")
+}
+
 /// The sentence a value outside the attribute's own documented domain is refused with,
 /// or `None` when the attribute accepts it.
 ///
@@ -446,9 +461,9 @@ fn value_refusal(
                 return Some(refusal);
             }
             match serde_json::from_str::<TopicPolicyDocument>(value) {
-                // SNS states this one as a sentence of its own — the attribute and the
-                // parse that failed — so only the member it is reported under frames it.
-                Err(_) => Some(member.whole_sentence_refusal(&format!("{name} Error: null"))),
+                // The POLICY READER's own refusal, which is not a refusal of the member
+                // the document arrived in at all ([`policy_parse_refusal`]).
+                Err(_) => Some(policy_parse_refusal(name)),
                 Ok(document) => {
                     if document.statement.len() > MAX_POLICY_STATEMENTS {
                         return Some(too_many_statements_refusal(member));

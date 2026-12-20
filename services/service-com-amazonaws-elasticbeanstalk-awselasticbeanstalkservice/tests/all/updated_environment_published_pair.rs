@@ -4,9 +4,8 @@
 //! this service's awsQuery HTTP surface.
 //!
 //! RULE: the two members an `EnvironmentDescription` publishes an environment's
-//! reachable identity in are ADDRESSES OF THE MACHINE THIS EMULATOR RUNS ON,
-//! carrying neither a port nor a path, because this emulator is what answers an
-//! environment's traffic. `EnvironmentDescription$CNAME` ("the URL to the CNAME
+//! reachable identity in carry neither a scheme nor a path, and this emulator is
+//! what answers for either. `EnvironmentDescription$CNAME` ("the URL to the CNAME
 //! for this environment", target `DNSCname` @length 1..255, from
 //! `smithy_query(query="operation", operation="UpdateEnvironment")`) is the
 //! address this emulator answers the NAME the environment carries for the CNAME
@@ -14,10 +13,9 @@
 //! names hands it over with the name.
 //! `EnvironmentDescription$EndpointURL` ("for load-balanced, autoscaling
 //! environments, the URL to the LoadBalancer. For single-instance environments,
-//! the IP address of the instance") is the address of WHAT ANSWERS behind that
-//! name. Neither names a host in the zone Amazon Web Services serves, which
-//! nothing here is reached at: a request stating either as its host is served the
-//! environment that published it.
+//! the IP address of the instance") is the bare HOST of WHAT ANSWERS behind that
+//! name, carrying no port of its own: a request stating either as its host is
+//! served the environment that published it.
 //!
 //! `UpdateEnvironment` is the response a client reads right after reconfiguring,
 //! and so the first place it caches those values — which is why this suite asserts
@@ -251,9 +249,10 @@ async fn load_balancer_of(emulator: &Emulator, row: &Row) -> Option<String> {
 /// describes with the load balancer `load_balancer` in front of it (if any).
 ///
 /// Spelled out on the VALUES rather than composed from the crate's own builders
-/// wherever the form is the point: an address of the machine this emulator runs
-/// on, the port it answers that address on, and the absence of a scheme and a
-/// path.
+/// wherever the form is the point: the address of the machine this emulator runs
+/// on with the port it answers the name at for the `CNAME`, the bare host of what
+/// answers the environment's traffic for the `EndpointURL`, and no scheme or path
+/// in either.
 fn assert_published_pair(row: &Row, where_from: &str, cname: &str, endpoint: &str, load_balancer: Option<&str>) {
     let case = format!("{}, {where_from}", row.case);
 
@@ -267,10 +266,9 @@ fn assert_published_pair(row: &Row, where_from: &str, cname: &str, endpoint: &st
         cname.len()
     );
 
-    // The EndpointURL: where what answers behind that name is reached, which is a
-    // second address of this emulator's — the environment's own, so no swap moves
-    // it. WHAT is behind it is the inventory the environment's own read reports,
-    // which is asserted beside the pair.
+    // The EndpointURL: the host of what answers behind that name, which is the
+    // environment's own, so no swap moves it. WHAT is behind it is the inventory
+    // the environment's own read reports, which is asserted beside the pair.
     assert_published_address(&case, "EndpointURL", endpoint);
     assert!(
         load_balancer.is_some() || row.single_instance(),
@@ -405,12 +403,11 @@ async fn an_update_publishes_the_name_the_environment_carries() {
             checked.body
         );
 
-        // And both published values are DIALLED as published: a client holding
-        // nothing but one of them opens a connection to it and is answered for the
-        // environment that published it, which runs no application here.
+        // And both published values are REACHED as published: a client holding
+        // nothing but one of them is answered for the environment that published
+        // it, which runs no application here.
         for (member, address) in [("CNAME", &cname), ("EndpointURL", &endpoint)] {
-            let (status, body) =
-                crate::dialled_published_address::dialled_answer(case, address, "/").await;
+            let (status, body) = emulator.dialled_published(case, member, address, "/").await;
             assert_eq!(
                 status, NO_APPLICATION_STATUS,
                 "case {case:?}: dialling the published {member} {address:?} must be \

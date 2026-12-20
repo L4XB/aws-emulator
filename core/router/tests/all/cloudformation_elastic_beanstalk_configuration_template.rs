@@ -34,16 +34,14 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use bytes::Bytes;
 use serde_json::{json, Value};
 use service_com_amazonaws_elasticbeanstalk_awselasticbeanstalkservice as eb;
 use smithy_server_runtime::MultiServiceRouter;
 
-// The awsQuery form encoder and the XML element readers this crate writes ONCE
+// The awsQuery call and the XML element readers this crate writes ONCE
 // (`tests/all/query_wire.rs`): "Nothing new should write another one — call this module."
 use super::query_wire::{
-    block_of, element, elements, form_encode, members_of, opt_element, outputs_of,
-    physical_ids_of,
+    block_of, element, elements, members_of, opt_element, outputs_of, physical_ids_of, query,
 };
 
 /// Elastic Beanstalk's API version, as its model declares it (`version: 2010-12-01`), and
@@ -74,45 +72,6 @@ fn build_router() -> MultiServiceRouter {
     );
     router.register_service(eb::EmulatedService::new(engine));
     router
-}
-
-/// A SigV4 `Authorization` header whose credential scope names `service` in `region`, which
-/// is what routes the request and what each handler reads its Region from. The signature is
-/// never checked: this router runs with request authentication off.
-fn authorization(service: &str, region: &str) -> String {
-    format!(
-        "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20260101/{region}/{service}/aws4_request, \
-         SignedHeaders=host, Signature=0000000000000000000000000000000000000000000000000000000000000000"
-    )
-}
-
-/// Call one awsQuery operation of `service` in `region`, returning its status and body.
-async fn query(
-    router: &MultiServiceRouter,
-    service: &str,
-    region: &str,
-    version: &str,
-    action: &str,
-    members: &[(&str, &str)],
-) -> (u16, String) {
-    let mut body = format!("Action={action}&Version={version}");
-    for (key, value) in members {
-        body.push('&');
-        body.push_str(&form_encode(key));
-        body.push('=');
-        body.push_str(&form_encode(value));
-    }
-    let request = http::Request::builder()
-        .method("POST")
-        .uri("/")
-        .header("host", format!("{service}.{region}.amazonaws.com"))
-        .header("content-type", "application/x-www-form-urlencoded")
-        .header("authorization", authorization(service, region))
-        .body(Bytes::from(body))
-        .expect("a well-formed request");
-    let response = router.dispatch(request).await;
-    let status = response.status().as_u16();
-    (status, String::from_utf8_lossy(response.body()).to_string())
 }
 
 /// Call one CloudFormation operation over its awsQuery wire, signed for `region`, failing the

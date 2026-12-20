@@ -202,9 +202,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The replacement's TARGET then has to be there, under the same reading the create
         // makes: a destination cannot be repointed at a topic Amazon SNS holds nothing
-        // under, because the destination the set already carries would be replaced by one
-        // that could never carry an event. Asked with no lock held, because the answer is
-        // another service's.
+        // under, at a delivery stream Amazon Data Firehose holds nothing under, or at a role
+        // this service cannot act as, because the destination the set already carries would
+        // be replaced by one that could never carry an event. Asked with no lock held,
+        // because the answer is another service's.
         if let Some(fault) = crate::state::event_destination_targets::unreachable_event_destination(
             ctx,
             &region,

@@ -215,6 +215,20 @@ const DECLARED_HANDLERS: &[(&str, &[&str])] = &[
         "AWS::Scheduler::ScheduleGroup",
         &[handler::CREATE, handler::READ, handler::DELETE, handler::LIST],
     ),
+    // A CloudWatch Logs LOG GROUP, which its provider answers for in full: that service
+    // publishes `CreateLogGroup`, `DescribeLogGroups` (which both reads one and enumerates
+    // them), `DeleteLogGroup`, and the calls that change a group in place — its retention
+    // policy, its KMS key and its tags — which is the update handler.
+    ("AWS::Logs::LogGroup", EVERY_HANDLER),
+    // One cell-level filter on a Data Catalog table: created, read, listed and removed through
+    // AWS Lake Formation's own `CreateDataCellsFilter`, `GetDataCellsFilter`,
+    // `ListDataCellsFilter` and `DeleteDataCellsFilter`. Its provider declares NO update
+    // handler — every property of the type carries "Update requires: Replacement", so a filter
+    // selecting different cells is a different filter.
+    (
+        "AWS::LakeFormation::DataCellsFilter",
+        &[handler::CREATE, handler::READ, handler::DELETE, handler::LIST],
+    ),
     // The three types CloudFormation serves ITSELF inside the stack that declares them: no
     // handler package at all, which is what [`NON_PROVISIONABLE_RESOURCE_TYPES`] states.
     ("AWS::CloudFormation::CustomResource", &[]),
@@ -248,6 +262,75 @@ pub fn handler_catalogued_resource_types() -> impl Iterator<Item = &'static str>
 /// it was. A type the catalogue DOES record is held to its row.
 pub fn declares_handler(type_name: &str, handler: &str) -> bool {
     declared_handlers(type_name).is_none_or(|handlers| handlers.contains(&handler))
+}
+
+/// The properties a resource type's provider definition schema declares `required`: the ones
+/// a model of that type cannot be without, in the order the schema lists them (which is the
+/// alphabetical order the type's own reference publishes its properties in).
+///
+/// Catalog source: the `required` list of each type's published resource provider definition
+/// schema, which the "AWS resource and property types reference" of the CloudFormation User
+/// Guide publishes property by property as "Required: Yes".
+///
+/// Two readers, so it lives here once, exactly as the handler block and the identifiers above
+/// are: the registry REPORTS this list as the `required` of the type's schema — a client reads
+/// the registry to learn which properties a resource of the type cannot be created without —
+/// and Cloud Control API REFUSES a model that omits one of them. Held apart, a client could
+/// read one required list off the registry and have that API judge a model by another.
+///
+/// Deliberately PARTIAL, as the handler catalogue is: a type with no row states nothing — the
+/// reader that needs an answer for it falls back on what it knows — while a row states the
+/// whole `required` list of that type's schema, so a type whose schema requires nothing has no
+/// row rather than an empty one.
+const DECLARED_REQUIRED_PROPERTIES: &[(&str, &[&str])] = &[
+    // `AWS::CloudFormation::Stack`: a stack IS the name it answers to for as long as it is
+    // live — CloudFormation's own `CreateStack` declares `StackName` required and no name is
+    // generated for a stack — so that name is the one property a model of the type cannot be
+    // without.
+    ("AWS::CloudFormation::Stack", &["StackName"]),
+    // `AWS::CloudFormation::StackSet`: the reference publishes `PermissionModel` ("describes
+    // how the IAM roles required for stack set operations are created") and `StackSetName`
+    // with "Required: Yes" — a stack set is created under that name and operated through the
+    // roles that model decides, and neither is something CloudFormation picks for it.
+    (
+        "AWS::CloudFormation::StackSet",
+        &["PermissionModel", "StackSetName"],
+    ),
+    // `AWS::CloudWatch::Alarm`: "the arithmetic operation to use when comparing the specified
+    // statistic and threshold" and "the number of periods over which data is compared to the
+    // specified threshold" are the two the schema declares required.
+    (
+        "AWS::CloudWatch::Alarm",
+        &["ComparisonOperator", "EvaluationPeriods"],
+    ),
+    // `AWS::Logs::LogStream`: a log stream is a stream INSIDE one log group, so the group it
+    // belongs to is required; the stream's own name follows the generated-name rule.
+    ("AWS::Logs::LogStream", &["LogGroupName"]),
+    // `AWS::SSM::Parameter`: a parameter IS the value it holds, of the kind it is declared as,
+    // and its name follows the generated-name rule.
+    ("AWS::SSM::Parameter", &["Type", "Value"]),
+    // `AWS::StepFunctions::StateMachine`: the role the state machine executes as is the one
+    // member the schema declares required, the definition being declarable in either of its
+    // forms.
+    ("AWS::StepFunctions::StateMachine", &["RoleArn"]),
+    // The two types that ARE the access policy of an Amazon SQS queue: each is the document and
+    // the queue (or queues) it is installed on, and both schemas declare the document and the
+    // queue property required — a model carrying neither describes no policy on any queue.
+    ("AWS::SQS::QueuePolicy", &["PolicyDocument", "Queues"]),
+    ("AWS::SQS::QueueInlinePolicy", &["PolicyDocument", "Queue"]),
+    // `AWS::SecurityAgent::AgentSpace`: an agent space is addressed by the name it is created
+    // under, so a model without one describes no agent space at all.
+    ("AWS::SecurityAgent::AgentSpace", &["Name"]),
+];
+
+/// The properties `type_name`'s schema declares `required`
+/// ([`DECLARED_REQUIRED_PROPERTIES`]), or `None` for a type whose `required` list this
+/// emulator does not record.
+pub fn declared_required_properties(type_name: &str) -> Option<&'static [&'static str]> {
+    DECLARED_REQUIRED_PROPERTIES
+        .iter()
+        .find(|(name, _)| *name == type_name)
+        .map(|(_, required)| *required)
 }
 
 /// The IDENTIFIERS a resource type's schema declares, for the types whose handler block is
@@ -449,9 +532,60 @@ mod tests {
         }
     }
 
-    /// RULE: a catalogued type is held to its row, and a type the catalogue does not record
-    /// falls open — every handler is taken to be declared for it, so nothing it serves today
-    /// is refused because this catalogue is silent about it.
+    /// RULE: the required-property catalogue names each type once, every row states at least
+    /// one property (a type whose schema requires nothing has no row at all), and a type
+    /// with no row states nothing.
+    ///
+    /// The rows differ along what the rule generalises over: one required property, several,
+    /// and a type the catalogue does not record.
+    #[test]
+    fn the_required_property_catalogue_states_one_list_per_type() {
+        let mut seen: Vec<&str> = Vec::new();
+        for (type_name, required) in DECLARED_REQUIRED_PROPERTIES {
+            assert!(
+                !seen.contains(type_name),
+                "case {type_name:?}: the required-property catalogue carries it twice"
+            );
+            seen.push(type_name);
+            assert!(
+                !required.is_empty(),
+                "case {type_name:?}: a row states the whole required list, so an empty one \
+                 must be no row at all"
+            );
+            let mut sorted = required.to_vec();
+            sorted.sort_unstable();
+            assert_eq!(
+                sorted,
+                *required,
+                "case {type_name:?}: expected the properties in the order the type's \
+                 reference publishes them, got {required:?}"
+            );
+        }
+        let cases: &[(&str, Option<&[&str]>)] = &[
+            ("AWS::Logs::LogStream", Some(&["LogGroupName"])),
+            ("AWS::SSM::Parameter", Some(&["Type", "Value"])),
+            (
+                "AWS::CloudFormation::StackSet",
+                Some(&["PermissionModel", "StackSetName"]),
+            ),
+            // Not recorded: the catalogue states nothing about it.
+            ("AWS::SQS::Queue", None),
+            ("My::Sample::Resource", None),
+            ("", None),
+        ];
+        for (type_name, expected) in cases {
+            let actual = declared_required_properties(type_name);
+            assert_eq!(
+                actual, *expected,
+                "case {type_name:?}: expected the required properties {expected:?}, got \
+                 {actual:?}"
+            );
+        }
+    }
+
+    /// RULE: a catalogued type is held to its handler set, and a type the catalogue does not
+    /// record falls open — every handler is taken to be declared for it, so nothing it serves
+    /// today is refused because this catalogue is silent about it.
     #[test]
     fn only_a_catalogued_type_is_held_to_its_handler_set() {
         // The rows differ along which handler is asked for and whether the type declares it:
@@ -476,10 +610,13 @@ mod tests {
             ("AWS::LakeFormation::TagAssociation", handler::UPDATE, false),
             ("AWS::LakeFormation::TagAssociation", handler::LIST, true),
             ("AWS::Scheduler::ScheduleGroup", handler::UPDATE, false),
+            ("AWS::LakeFormation::DataCellsFilter", handler::UPDATE, false),
+            ("AWS::LakeFormation::DataCellsFilter", handler::LIST, true),
+            ("AWS::Logs::LogGroup", handler::UPDATE, true),
             ("AWS::CloudFormation::WaitCondition", handler::READ, false),
             // Not recorded: every handler falls open.
             ("AWS::SQS::Queue", handler::LIST, true),
-            ("AWS::Logs::LogGroup", handler::UPDATE, true),
+            ("AWS::Logs::LogStream", handler::UPDATE, true),
             ("My::Sample::Resource", handler::CREATE, true),
             ("", handler::DELETE, true),
         ];

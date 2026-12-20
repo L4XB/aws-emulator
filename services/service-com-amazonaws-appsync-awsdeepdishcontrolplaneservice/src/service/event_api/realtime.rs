@@ -537,21 +537,24 @@ async fn served_message(
             // The material the connection carries is judged HERE rather than on the opening
             // handshake: an unauthorized connection is one this endpoint established and
             // then refused, which is what its client observes.
-            let authorized = {
-                let store = context.state.lock();
-                super::authorized(
-                    &store,
-                    &context.calls.engine,
-                    &context.api_id,
-                    super::PlaneCall::Connect,
-                    None,
-                    connection_auth,
-                )
-            };
-            if !authorized {
-                // The connection ends with the refusal: nothing more is served over it.
-                *closed = true;
-                return vec![unauthorized_connection_frame()];
+            match super::decided_call(
+                context,
+                super::PlaneCall::Connect,
+                &super::authorizer::Scoped::of_the_api(),
+                connection_auth,
+            )
+            .await
+            {
+                super::CallDecision::Admitted { .. } => {}
+                super::CallDecision::Unauthorized | super::CallDecision::Denied => {
+                    // The connection ends with the refusal: nothing more is served over it.
+                    *closed = true;
+                    return vec![unauthorized_connection_frame()];
+                }
+                super::CallDecision::Undecided => {
+                    *closed = true;
+                    return vec![undecided_connection_frame()];
+                }
             }
             // Idempotent: a second `connection_init` on one connection is acked again and
             // counts no second connection.
@@ -637,18 +640,37 @@ async fn subscribed(
         .map(PresentedAuth::from_object)
         .filter(PresentedAuth::is_present)
         .unwrap_or_else(|| connection_auth.clone());
+    // WHO is subscribing, by the whole of this plane's decision: the providers the API set up
+    // for a subscribe on this namespace, and then — where it set up a Lambda authorizer for one
+    // — that authorizer's own decision about this very call ([`super::decided_call`]).
+    let identity = match super::decided_call(
+        context,
+        super::PlaneCall::Subscribe,
+        &super::authorizer::Scoped {
+            namespace: Some(&namespace_name),
+            channel: Some(&path),
+        },
+        &auth,
+    )
+    .await
+    {
+        super::CallDecision::Admitted { identity } => identity,
+        super::CallDecision::Unauthorized => return unauthorized_subscribe(subscription_id),
+        // The authorizer JUDGED this subscribe and refused it, so the frame carries the
+        // sentence AppSync words an unauthorized call with rather than the class alone.
+        super::CallDecision::Denied => {
+            return subscribe_error(
+                subscription_id,
+                super::UNAUTHORIZED_ERROR_TYPE,
+                Some(super::UNAUTHORIZED_MESSAGE),
+            )
+        }
+        super::CallDecision::Undecided => {
+            return subscribe_error(subscription_id, BAD_REQUEST_ERROR_TYPE, None)
+        }
+    };
     let code_handlers = {
         let store = context.state.lock();
-        if !super::authorized(
-            &store,
-            &context.calls.engine,
-            &context.api_id,
-            super::PlaneCall::Subscribe,
-            Some(&namespace_name),
-            &auth,
-        ) {
-            return unauthorized_subscribe(subscription_id);
-        }
         // A channel namespace this API does not hold is the UNAUTHORIZED refusal too, for
         // the reason a publish to one is ([`super::publish::publish`]): nothing authorizes
         // a subscribe to a channel that is not there, and the answer discloses neither
@@ -684,7 +706,7 @@ async fn subscribed(
     };
     let run = match (&handler_config, code_handlers) {
         (Some(configured), code) => {
-            let document = subscribe_context(&path, &namespace_name);
+            let document = subscribe_context(&path, &namespace_name, identity.as_ref());
             Some(
                 super::integration::on_subscribe(
                     context,
@@ -696,7 +718,7 @@ async fn subscribed(
             )
         }
         (None, Some(code)) => {
-            let document = subscribe_context(&path, &namespace_name);
+            let document = subscribe_context(&path, &namespace_name, identity.as_ref());
             Some(handlers::evaluate(code, handlers::ON_SUBSCRIBE, document).await)
         }
         (None, None) => None,
@@ -851,16 +873,22 @@ async fn published(
 }
 
 /// The `ctx` a namespace's `onSubscribe` handler is called with: the channel the subscribe
-/// addressed, its segments, the namespace it belongs to and the operation being handled.
-fn subscribe_context(path: &str, namespace: &str) -> Json {
-    json!({
+/// addressed, its segments, the namespace it belongs to and the operation being handled —
+/// and, where the API's Lambda authorizer decided the call, what that authorizer published
+/// about this caller, which the handler reads as `ctx.identity` ([`super::authorizer`]).
+fn subscribe_context(path: &str, namespace: &str, identity: Option<&Json>) -> Json {
+    let mut document = json!({
         "info": {
             "channel": {"path": path, "segments": plane::channel_segments(path)},
             "channelNamespace": {"name": namespace},
             "operation": "SUBSCRIBE",
         },
         "stash": {},
-    })
+    });
+    if let (Some(identity), Some(object)) = (identity, document.as_object_mut()) {
+        object.insert("identity".to_string(), identity.clone());
+    }
+    document
 }
 
 /// What a subscribe this plane cannot record is refused with: the class AppSync's real-time
@@ -915,6 +943,19 @@ fn unauthorized_connection_frame() -> String {
     .to_string()
 }
 
+/// The frame a `connection_init` whose Lambda authorizer could not be INVOKED is refused with:
+/// the same `connection_error` a refused connection reads, carrying the class a call this plane
+/// never judged earns and no sentence of its own — the publish route answers that same class
+/// for the same cause ([`super::publish::PublishRefusal::Undecided`]). The connection is then
+/// closed ([`normal_closure`]).
+fn undecided_connection_frame() -> String {
+    json!({
+        "type": CONNECTION_ERROR,
+        "errors": [super::publish::error_entry(BAD_REQUEST_ERROR_TYPE, None)],
+    })
+    .to_string()
+}
+
 /// The status an unauthorized call earns, which the refusal frame names as its `errorCode`.
 const UNAUTHORIZED_STATUS: u16 = 401;
 
@@ -944,6 +985,12 @@ fn publish_message_refusal(
     use super::publish::{BadPublish, PublishRefusal};
     match refusal {
         PublishRefusal::Unauthorized => (super::UNAUTHORIZED_ERROR_TYPE, None),
+        // A publish the API's authorizer DENIED carries that decision's own sentence, as the
+        // publish route answers it ([`super::publish::PublishRefusal::Denied`]).
+        PublishRefusal::Denied => (
+            super::UNAUTHORIZED_ERROR_TYPE,
+            Some(super::UNAUTHORIZED_MESSAGE.to_string()),
+        ),
         // A publish the namespace's handler VETOED carries the sentence that handler stated:
         // the application worded why it refused the call, and nothing of that is this
         // protocol's to re-word.
@@ -965,6 +1012,9 @@ fn publish_message_refusal(
             BAD_REQUEST_ERROR_TYPE,
             Some(PUBLISH_NAMES_A_CHANNEL.to_string()),
         ),
+        // A publish whose authorizer could not be asked carries the class alone, as the
+        // publish route answers it ([`PublishRefusal::Undecided`]).
+        PublishRefusal::Undecided => (BAD_REQUEST_ERROR_TYPE, None),
     }
 }
 

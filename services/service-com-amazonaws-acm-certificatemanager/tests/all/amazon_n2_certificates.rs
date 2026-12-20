@@ -321,11 +321,14 @@ async fn a_certificate_from_no_amazon_n2_root_reports_neither_member() {
 }
 
 /// RULE: a request whose Amazon N2 parameters are outside the rules they are documented
-/// under is refused with `InvalidParameterException`, and nothing is stored for it.
+/// under is refused with HTTP 400 `ValidationException` under the sentence stating the
+/// rule it broke — a sentence about a PAIRING of members naming the values the request
+/// paired — and nothing is stored for it.
 #[tokio::test]
 async fn an_amazon_n2_request_outside_its_documented_rules_is_refused() {
     // One row per documented rule, each in both the form that breaks it and (above, in
-    // the recording table) a form that satisfies it.
+    // the recording table) a form that satisfies it. The usage rows vary the profile the
+    // request names, so a sentence that interpolates nothing from the request fails them.
     let rows: &[(&str, Value, String)] = &[
         (
             "a root hierarchy beside a private certificate authority",
@@ -336,7 +339,19 @@ async fn an_amazon_n2_request_outside_its_documented_rules_is_refused() {
                 "CertificateAuthorityArn":
                     "arn:aws:acm-pca:us-west-2:000000000000:certificate-authority/12345678-1234-1234-1234-123456789012",
             }),
-            "You cannot specify RootHierarchyType together with CertificateAuthorityArn."
+            "A root hierarchy type cannot be combined with a certificate authority ARN."
+                .to_string(),
+        ),
+        (
+            "the cross-signed root hierarchy beside a private certificate authority",
+            json!({
+                "DomainName": "pca.sfg2.amazon-n2.example.com",
+                "ValidationMethod": "DNS",
+                "RootHierarchyType": "N2_SFG2_AMAZON_MANAGED",
+                "CertificateAuthorityArn":
+                    "arn:aws:acm-pca:us-west-2:000000000000:certificate-authority/22345678-1234-1234-1234-123456789012",
+            }),
+            "A root hierarchy type cannot be combined with a certificate authority ARN."
                 .to_string(),
         ),
         (
@@ -344,12 +359,21 @@ async fn an_amazon_n2_request_outside_its_documented_rules_is_refused() {
             json!({
                 "DomainName": "profile.example.com",
                 "ValidationMethod": "DNS",
-                "CertificateUsage": "CLIENT_AND_SERVER_AUTH",
+                "CertificateUsage": DEFAULT_CERTIFICATE_USAGE,
             }),
             format!(
-                "You can specify CertificateUsage only when RootHierarchyType is {} or {}.",
-                ROOT_HIERARCHY_TYPES[0], ROOT_HIERARCHY_TYPES[1]
+                "Certificate usage {DEFAULT_CERTIFICATE_USAGE} requires an N2 root hierarchy \
+                 type."
             ),
+        ),
+        (
+            "the other usage profile with no root hierarchy at all",
+            json!({
+                "DomainName": "client.profile.example.com",
+                "ValidationMethod": "DNS",
+                "CertificateUsage": CLIENT_AUTH_ONLY,
+            }),
+            format!("Certificate usage {CLIENT_AUTH_ONLY} requires an N2 root hierarchy type."),
         ),
         (
             "client-auth-only on the cross-signed root",
@@ -360,9 +384,9 @@ async fn an_amazon_n2_request_outside_its_documented_rules_is_refused() {
                 "CertificateUsage": CLIENT_AUTH_ONLY,
             }),
             format!(
-                "A CertificateUsage of {CLIENT_AUTH_ONLY} is valid only for a RootHierarchyType \
-                 of {}.",
-                ROOT_HIERARCHY_TYPES[0]
+                "Certificate usage {CLIENT_AUTH_ONLY} is not supported for root hierarchy type \
+                 {}.",
+                ROOT_HIERARCHY_TYPES[1]
             ),
         ),
         (
@@ -408,8 +432,8 @@ async fn an_amazon_n2_request_outside_its_documented_rules_is_refused() {
         );
         assert_eq!(
             error_code(&response),
-            "InvalidParameterException",
-            "case {case}: expected InvalidParameterException, got {response}"
+            "ValidationException",
+            "case {case}: expected ValidationException, got {response}"
         );
         assert_eq!(
             &error_message(&response),

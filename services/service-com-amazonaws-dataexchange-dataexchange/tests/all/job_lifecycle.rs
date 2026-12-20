@@ -81,10 +81,9 @@ const DUE_INSTANT_TOLERANCE_SECONDS: f64 = 1.0;
 /// on. A job whose content is an Amazon S3 object it reads reports that source — the
 /// presigned upload, an asset source key, an asset's own snapshot; the two imports
 /// whose source is neither an object nor an upload report the resource the model names
-/// in its own `JobErrorLimitName` values; an export of NAMED assets reports the asset
-/// its destination names, which the revision does not hold, before any bucket is
-/// reached; and an export of a whole revision reports the destination bucket it cannot
-/// write into.
+/// in its own `JobErrorLimitName` values; an export that names ONE asset reports that
+/// asset, which the revision does not hold, before any destination is reached; and an
+/// export of a whole revision reports the destination bucket it cannot write into.
 ///
 /// The one unknown `Type` is a panic, so a value the model gains fails this suite
 /// instead of passing it silently.
@@ -96,7 +95,6 @@ fn expected_failure(job_type: &str) -> ExpectedJobError {
     };
     match job_type {
         "CREATE_S3_DATA_ACCESS_FROM_S3_BUCKET"
-        | "EXPORT_ASSET_TO_SIGNED_URL"
         | "IMPORT_ASSET_FROM_API_GATEWAY_API"
         | "IMPORT_ASSET_FROM_SIGNED_URL" => unreadable("Amazon S3 object"),
         "IMPORT_ASSETS_FROM_LAKE_FORMATION_TAG_POLICY" => {
@@ -110,8 +108,10 @@ fn expected_failure(job_type: &str) -> ExpectedJobError {
             ..unreadable("Amazon S3 object")
         },
         // The asset the destination of `jobs.rs`'s catalog entry names is one no import
-        // created, and the error states that identity in its own members.
-        "EXPORT_ASSETS_TO_S3" => ExpectedJobError {
+        // created, and the error states that identity in its own members. Both export
+        // job types that name ONE asset read it out of this service's own store, so
+        // neither reaches any object storage before saying the asset is not there.
+        "EXPORT_ASSETS_TO_S3" | "EXPORT_ASSET_TO_SIGNED_URL" => ExpectedJobError {
             message: "The requested resource was not found.".to_string(),
             resource_type: Some("ASSET"),
             names_sources: false,

@@ -24,6 +24,10 @@
 /// exact-integer types, and a division by zero.
 mod checked_arithmetic;
 
+/// The conditions the engine reports in its own words that Athena's engine publishes a class
+/// and a sentence for.
+mod engine_diagnostics;
+
 /// The EXACT-NUMERIC (`DECIMAL`) value a statement projects, read as the digits it has
 /// rather than through the engine's binary double.
 mod exact_decimal;
@@ -1258,9 +1262,16 @@ impl From<rusqlite::Error> for RunFailure {
 
 impl RunFailure {
     /// The message to report as the execution's `StateChangeReason`.
+    ///
+    /// A condition the engine words in its OWN diagnostic that Athena publishes a class and a
+    /// sentence for is reported in Athena's words ([`engine_diagnostics`]); every other
+    /// engine message is the engine's own, with anything path-shaped redacted.
     fn message(&self) -> String {
         match self {
-            Self::Engine(error) => scrub_paths(&error.to_string()),
+            Self::Engine(error) => {
+                let stated = scrub_paths(&error.to_string());
+                engine_diagnostics::restated(&stated).map_or(stated, ToString::to_string)
+            }
             Self::Bound(message) => message.clone(),
         }
     }

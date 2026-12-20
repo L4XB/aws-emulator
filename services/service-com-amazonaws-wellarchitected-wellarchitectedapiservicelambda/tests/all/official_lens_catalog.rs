@@ -310,54 +310,64 @@ async fn list_lenses_reports_every_aws_official_lens() {
             (VERSION_LENGTH.0..=VERSION_LENGTH.1).contains(&version.len()),
             "case {alias:?}: LensVersion is @length{VERSION_LENGTH:?}, got {version:?}"
         );
-        let description = member(summary, "Description");
-        assert!(
-            (DESCRIPTION_LENGTH.0..=DESCRIPTION_LENGTH.1).contains(&description.len()),
-            "case {alias:?}: Description is @length{DESCRIPTION_LENGTH:?}, got {description:?}"
-        );
         // The description must describe THIS lens, as the lens's own catalog row states it:
         // AWS describes some of its lenses in the catalog's short form over the subject the
         // name names and others with the paragraph that lens's documentation opens with, so
-        // the row carries the text rather than a form derived from the name.
+        // the row carries the text rather than a form derived from the name — and a row
+        // that holds no published text reports NO `Description` at all rather than one
+        // spelled here.
         let official = state::official_lens(alias)
             .unwrap_or_else(|| panic!("case {alias:?}: the catalog must carry the lens"));
+        let description = summary.get("Description").and_then(Value::as_str);
         assert_eq!(
             description, official.description,
-            "case {alias:?}: expected the catalog's description of this lens, got \
-             {description:?}"
+            "case {alias:?}: expected the catalog's description of this lens, got {summary:?}"
         );
-        // Whichever form the row takes, it describes the lens's own subject: the short form
-        // names the subject the `LensName` names, the long form opens with the lens's name,
-        // and a row AWS words itself names that subject in AWS's own casing — so the match
-        // is on the subject, not on the name's spelling.
-        let subject = name.strip_suffix(state::LENS_NAME_SUFFIX).unwrap_or(name);
-        assert!(
-            description
-                .to_lowercase()
-                .contains(&subject.to_lowercase()),
-            "case {alias:?}: a lens's description must name the lens's subject {subject:?}, \
-             got {description:?}"
-        );
+        if let Some(description) = description {
+            assert!(
+                (DESCRIPTION_LENGTH.0..=DESCRIPTION_LENGTH.1).contains(&description.len()),
+                "case {alias:?}: Description is @length{DESCRIPTION_LENGTH:?}, got \
+                 {description:?}"
+            );
+            // Whichever form the row takes, it describes the lens's own subject: the short
+            // form names the subject the `LensName` names, the long form opens with the
+            // lens's name, and a row AWS words itself names that subject in AWS's own
+            // casing — so the match is on the subject, not on the name's spelling.
+            let subject = name.strip_suffix(state::LENS_NAME_SUFFIX).unwrap_or(name);
+            assert!(
+                description.to_lowercase().contains(&subject.to_lowercase()),
+                "case {alias:?}: a lens's description must name the lens's subject \
+                 {subject:?}, got {description:?}"
+            );
+        }
 
         // `UpdatedAt` is the instant AWS last revised this lens and `CreatedAt` the instant
-        // it was created, each the row's own published data — so the pair is read back
-        // through the catalog rather than off the day the version names, and `CreatedAt` is
-        // no later: a lens AWS has revised was created before the revision it carries now.
+        // it was created, each the row's own published data — so each is reported where the
+        // row holds it and reported not at all where it does not, never read off the day
+        // the version names, and `CreatedAt` is no later: a lens AWS has revised was
+        // created before the revision it carries now.
         let created = summary.get("CreatedAt").and_then(Value::as_f64);
         let updated = summary.get("UpdatedAt").and_then(Value::as_f64);
         assert!(
-            created.zip(updated).is_some_and(|(at, then)| at <= then),
+            created
+                .zip(updated)
+                .is_none_or(|(at, then)| at <= then),
             "case {alias:?}: a lens is created no later than it is revised, got {summary:?}"
+        );
+        assert_eq!(
+            created,
+            official
+                .created_at()
+                .map(|at| ::aws_smithy_types::DateTime::from(at).as_secs_f64()),
+            "case {alias:?}: CreatedAt must be the creation instant the catalog states, got \
+             {summary:?}"
         );
         let rendered = updated
             .map(::aws_smithy_types::DateTime::from_secs_f64)
-            .and_then(|at| at.fmt(::aws_smithy_types::date_time::Format::DateTime).ok())
-            .unwrap_or_default();
+            .and_then(|at| at.fmt(::aws_smithy_types::date_time::Format::DateTime).ok());
         assert_eq!(
-            rendered,
-            official
-                .revised_at
-                .map_or_else(|| format!("{version}T00:00:00Z"), str::to_string),
+            rendered.as_deref(),
+            official.revised_at,
             "case {alias:?}: UpdatedAt must be the revision instant the catalog states, got \
              {rendered:?}"
         );
@@ -960,39 +970,44 @@ async fn the_catalog_is_internally_consistent() {
         );
 
         // The instants the catalog publishes for the lens: its own data where this catalog
-        // carries it, and the start of the day its version names where it does not. Read
-        // through the same accessors every reader uses, so the summary and the row cannot
-        // drift apart.
-        let rendered = ::aws_smithy_types::DateTime::from(official.updated_at())
-            .fmt(::aws_smithy_types::date_time::Format::DateTime)
-            .unwrap_or_default();
+        // holds it, and none where it does not. Read through the same accessors every
+        // reader uses, so the summary and the row cannot drift apart.
+        let rendered = official.updated_at().and_then(|at| {
+            ::aws_smithy_types::DateTime::from(at)
+                .fmt(::aws_smithy_types::date_time::Format::DateTime)
+                .ok()
+        });
         assert_eq!(
-            rendered,
-            official
-                .revised_at
-                .map_or_else(|| format!("{}T00:00:00Z", official.version), str::to_string),
+            rendered.as_deref(),
+            official.revised_at,
             "case {case:?}: the revision instant must be the one the row states, got \
              {rendered:?}"
         );
 
         // And the lens was created no later than it was last revised: a row that names the
         // instant AWS created the lens reports that instant, one that names only the day it
-        // was first published reports that day, and one that names neither was created at
-        // the version it carries.
-        let created = ::aws_smithy_types::DateTime::from(official.created_at())
-            .fmt(::aws_smithy_types::date_time::Format::DateTime)
-            .unwrap_or_default();
+        // was first published reports that day, and one that names neither reports no
+        // creation instant.
+        let created = official.created_at().and_then(|at| {
+            ::aws_smithy_types::DateTime::from(at)
+                .fmt(::aws_smithy_types::date_time::Format::DateTime)
+                .ok()
+        });
         assert_eq!(
             created,
-            official.published_at.map_or_else(
-                || format!("{}T00:00:00Z", official.first_published.unwrap_or(official.version)),
-                str::to_string
-            ),
+            official.published_at.map(str::to_string).or_else(|| {
+                official
+                    .first_published
+                    .map(|day| format!("{day}T00:00:00Z"))
+            }),
             "case {case:?}: the creation instant must be the one the row states, got \
              {created:?}"
         );
         assert!(
-            official.created_at() <= official.updated_at(),
+            official
+                .created_at()
+                .zip(official.updated_at())
+                .is_none_or(|(at, then)| at <= then),
             "case {case:?}: a lens is created no later than it is revised, got \
              {created:?} and {rendered:?}"
         );

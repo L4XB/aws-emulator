@@ -182,10 +182,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store.materialize_due_transitions();
 
         // "The ID of the Network Access Scope analysis"
-        // (`NetworkInsightsAccessScopeAnalysisId`): an id this account holds no analysis
-        // under has no findings, refused with this resource's own not-found code — the one
-        // wording every READ of this surface answers for an id it cannot resolve, whatever
-        // its form, which is what `DescribeNetworkInsightsAccessScopeAnalyses` answers too.
+        // (`NetworkInsightsAccessScopeAnalysisId`), read in the two ways EC2 tells an
+        // unresolvable id apart. A value outside the ISSUED long id form
+        // ([`crate::state::issued_long_id_is_well_formed`]) — a suffix of another length, an
+        // upper-case or non-hexadecimal suffix, the all-zero placeholder a mint counting from
+        // one can never produce, free text — is no analysis id at all, so EC2 states that the
+        // value of `NetworkInsightsAccessScopeAnalysisId` is not a valid one, the same reading
+        // `DeleteNetworkInsightsAccessScopeAnalysis` takes of this member; a value IN that
+        // form names an analysis this account may once have held, so one it holds none under
+        // is this resource's own not-found code.
+        if !state::issued_long_id_is_well_formed(
+            state::NETWORK_INSIGHTS_ACCESS_SCOPE_ANALYSIS_ID_PREFIX,
+            &input.network_insights_access_scope_analysis_id,
+        ) {
+            return Err(state::invalid_network_insights_access_scope_analysis_id_value(
+                &input.network_insights_access_scope_analysis_id,
+            ));
+        }
         let Some(record) = store
             .network_insights_access_scope_analyses
             .get(&input.network_insights_access_scope_analysis_id)

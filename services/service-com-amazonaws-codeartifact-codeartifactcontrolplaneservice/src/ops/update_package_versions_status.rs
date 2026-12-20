@@ -340,11 +340,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>
         // different format or namespace addresses a DIFFERENT package, and that one is not
         // found — in the sentence the VERSION-addressing operations state for a package
         // absent from the addressed repository.
-        //
-        // The repository's own id is read out before the package is taken mutably out of
-        // the same record: it is what a per-version `NOT_FOUND` names the repository the
-        // version was looked for in.
-        let repository_id = repository.id();
         let key =
             crate::state::package_key(&input.format, input.namespace.as_deref(), &input.package);
         let Some(package) = repository.packages.get_mut(&key) else {
@@ -385,13 +380,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>
             }
             decided.push((
                 version.clone(),
-                decide(
-                    &input,
-                    &repository_id,
-                    &revisions,
-                    package.versions.get(version),
-                    version,
-                ),
+                decide(&input, &revisions, package.versions.get(version), version),
             ));
         }
 
@@ -409,11 +398,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>
             if stopped {
                 failed.insert(
                     version.clone(),
-                    crate::state::package_version_batch::skipped(
-                        &input.package,
-                        &version,
-                        crate::state::package_version_batch::WORK_UPDATED,
-                    ),
+                    crate::state::package_version_batch::skipped(&version),
                 );
                 continue;
             }
@@ -477,9 +462,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>
     }
 }
 
-/// `PackageVersionErrorCode$NOT_FOUND`: the package holds no version of that name.
-const PACKAGE_VERSION_ERROR_NOT_FOUND: &str = "NOT_FOUND";
-
 /// The `ValidationException` message for a `targetStatus` this operation does not move a
 /// version to.
 ///
@@ -493,26 +475,15 @@ const TARGET_STATUS_NOT_ALLOWED_MESSAGE: &str = "Target status is not allowed.";
 /// per-version failure it owes instead.
 ///
 /// `stored` is the record the addressed package holds for that version, `None` when it
-/// holds none; `repository_id` is the id of the repository it was looked for in, which the
-/// `NOT_FOUND` outcome names.
+/// holds none.
 fn decide(
     input: &UpdatePackageVersionsStatusInput,
-    repository_id: &str,
     revisions: &::std::collections::HashMap<String, String>,
     stored: Option<&crate::state::PackageVersion>,
     version: &str,
 ) -> Result<(), PackageVersionError> {
     let Some(stored) = stored else {
-        return Err(version_error(
-            PACKAGE_VERSION_ERROR_NOT_FOUND,
-            crate::state::package_version_not_found_message(
-                repository_id,
-                &input.format,
-                input.namespace.as_deref(),
-                &input.package,
-                version,
-            ),
-        ));
+        return Err(crate::state::package_version_batch::not_found(version));
     };
 
     // A DISPOSED version is terminal: "a disposed package version cannot be restored in
@@ -551,12 +522,8 @@ fn decide(
     if let Some(expected) = revisions.get(version) {
         let held = stored.revision();
         if &held != expected {
-            return Err(version_error(
-                PACKAGE_VERSION_ERROR_MISMATCHED_REVISION,
-                format!(
-                    "Package version {} {} is at revision {}, not the expected revision {}.",
-                    input.package, version, held, expected
-                ),
+            return Err(crate::state::package_version_batch::mismatched_revision(
+                &held, expected,
             ));
         }
     }
@@ -567,10 +534,6 @@ fn decide(
 /// `PackageVersionErrorCode$MISMATCHED_STATUS`: the version is not in the status the
 /// caller's `expectedStatus` pinned.
 const PACKAGE_VERSION_ERROR_MISMATCHED_STATUS: &str = "MISMATCHED_STATUS";
-
-/// `PackageVersionErrorCode$MISMATCHED_REVISION`: the version is not at the revision the
-/// caller's `versionRevisions` entry pinned.
-const PACKAGE_VERSION_ERROR_MISMATCHED_REVISION: &str = "MISMATCHED_REVISION";
 
 /// `PackageVersionErrorCode$NOT_ALLOWED`: the move this call asks for is not one the
 /// version can make — a disposed version, whose assets are gone.

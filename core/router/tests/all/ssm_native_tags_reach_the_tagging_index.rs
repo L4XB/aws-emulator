@@ -466,7 +466,11 @@ async fn create(router: &MultiServiceRouter, region: &str, row: &Row) -> (String
             )
         }
         Kind::Document => {
-            let mut request = json!({ "Name": row.name, "Content": DOCUMENT_CONTENT });
+            let mut request = json!({
+                "Name": row.name,
+                "Content": DOCUMENT_CONTENT,
+                "DocumentType": "Command",
+            });
             if !row.seeded.is_empty() {
                 request["Tags"] = tag_list(row.seeded);
             }

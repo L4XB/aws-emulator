@@ -4,7 +4,8 @@
 //! DB CLUSTER an `AWS::Neptune::DBCluster` declares, the DB cluster parameter group an
 //! `AWS::Neptune::DBClusterParameterGroup` declares, the DB
 //! parameter group an `AWS::Neptune::DBParameterGroup` declares, the subnet group an
-//! `AWS::Neptune::DBSubnetGroup` declares and the global database an
+//! `AWS::Neptune::DBSubnetGroup` declares, the event notification subscription an
+//! `AWS::Neptune::EventSubscription` declares and the global database an
 //! `AWS::Neptune::GlobalCluster` declares. One file of [`super`]'s per-type arms, dispatched
 //! to by its `Provisioner`.
 //!
@@ -25,7 +26,8 @@
 //! against the arm the
 //! Amazon RDS type of the same document already has
 //! ([`super::create_parameter_group`], [`super::create_db_subnet_group`],
-//! [`super::rds_global_clusters::create_global_cluster`]), stating only what is the TYPE's
+//! [`super::rds_global_clusters::create_global_cluster`],
+//! [`super::rds_event_subscriptions::create_subscription`]), stating only what is the TYPE's
 //! rather than the wire's — the type name a property outside the create's catalogue is refused
 //! by, and the SDK name a refusal this type's provider reports carries
 //! ([`NEPTUNE_SDK_SERVICE`]).
@@ -86,6 +88,18 @@ pub(crate) const NEPTUNE_DB_SUBNET_GROUP: &str = "AWS::Neptune::DBSubnetGroup";
 /// `GlobalClusterIdentifier` `DescribeGlobalClusters` and `DeleteGlobalCluster` each address
 /// one by — so this resource's physical id needs no replacing by what the create answered.
 pub(crate) const NEPTUNE_GLOBAL_CLUSTER: &str = "AWS::Neptune::GlobalCluster";
+
+/// `AWS::Neptune::EventSubscription`: the event notification subscription that publishes this
+/// control plane's events to an Amazon SNS topic, whose `Ref` is the subscription name — the
+/// `SubscriptionName` `CreateEventSubscription` takes, and the handle
+/// `DescribeEventSubscriptions`, `ModifyEventSubscription` and `DeleteEventSubscription` each
+/// address one by (`smithy_query(query="operation", operation="CreateEventSubscription")` on
+/// this control plane's model, whose members are `SubscriptionName`, `SnsTopicArn`,
+/// `SourceType`, `SourceIds`, `EventCategories`, `Enabled` and `Tags`). It is the same document
+/// `AWS::RDS::EventSubscription` declares against the same call on the one front door that
+/// serves both control planes, which is why one arm serves both
+/// ([`super::rds_event_subscriptions`]).
+pub(crate) const NEPTUNE_EVENT_SUBSCRIPTION: &str = "AWS::Neptune::EventSubscription";
 
 /// The name a provider of one of these types reports the called service under: `Neptune`, this
 /// control plane's own `sdkId` (`smithy_query(query="service_info")` on

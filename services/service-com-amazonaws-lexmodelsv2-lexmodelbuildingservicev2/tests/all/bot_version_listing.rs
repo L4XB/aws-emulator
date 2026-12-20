@@ -13,8 +13,9 @@
 //!   version the store holds for it, so the listing of a bot nothing else was done to
 //!   already carries the draft, and every entry is read back off the stored record — the
 //!   draft off the bot, a numbered version off the snapshot it was created as;
-//! * the listing is ordered by the version: the working copy first, then the numbered
-//!   versions BY NUMBER, and `Descending` reverses that order;
+//! * the listing is ordered by the version: the numbered versions BY NUMBER and the
+//!   working copy after them, and `Descending` reverses that order, so a descending page
+//!   opens with the working copy;
 //! * the listing is paged: a page holds no more than `maxResults` entries and `nextToken`
 //!   resumes the same total order without losing or repeating an entry;
 //! * the listing is scoped to that bot: a version of another bot is not in it, a bot id
@@ -112,10 +113,10 @@ async fn create_version(router: &MultiServiceRouter, bot_id: &str, extra: Value)
 }
 
 /// The versions a bot carrying `count` numbered versions holds, in the ascending order
-/// this listing returns: the working copy first, then the numbers.
+/// this listing returns: the numbers, then the working copy after all of them.
 fn expected_order(count: u32) -> Vec<String> {
-    let mut expected = vec![state::DRAFT_BOT_VERSION.to_string()];
-    expected.extend((1..=count).map(|number| number.to_string()));
+    let mut expected: Vec<String> = (1..=count).map(|number| number.to_string()).collect();
+    expected.push(state::DRAFT_BOT_VERSION.to_string());
     expected
 }
 

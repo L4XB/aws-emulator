@@ -107,6 +107,114 @@ pub fn mint_artifact_credentials(
     })
 }
 
+/// The artifact-store session the job workers of the execution `execution_id` are served
+/// with: the one that execution already holds, or a freshly minted one recorded against it
+/// and against the jobs it has queued.
+///
+/// A worker is served credentials for the artifact store exactly when the job it performs
+/// touches an artifact ([`super::JobRecord::needs_artifact_credentials`]) — "CodePipeline
+/// returns temporary credentials for the S3 bucket used to store artifacts for the
+/// pipeline, if the action requires access to that S3 bucket for input or output
+/// artifacts" — and the session is a handle on the artifact store of ONE execution, so it
+/// belongs to the execution and every job that execution hands to a worker carries it:
+/// the job a `Custom` action's worker polls for, and the job a function-backed action's
+/// handler is invoked with, which no poll ever reports and which therefore could never be
+/// served by a poll minting one.
+///
+/// It is minted ONCE and reported unchanged afterwards, so a worker polling or re-reading
+/// in a loop is served the same session rather than a fresh one per call; an execution
+/// whose session the clock has ended
+/// ([`super::ComAmazonawsCodepipelineCodepipeline20150709State::due_artifact_credentials`])
+/// holds none again, which is what lets "a long-running job can call `GetJobDetails` again
+/// to obtain new credentials" produce a working session.
+///
+/// `None` for an execution this store no longer holds and for one the credential store
+/// would mint nothing usable for — in which case the credential it had minted is released
+/// rather than left behind ([`mint_artifact_credentials`]).
+pub fn vend_artifact_credentials(
+    state: &::engine::ServiceState<State>,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    execution_id: &str,
+    now: SystemTime,
+) -> Option<crate::ops::types::AWSSessionCredentials> {
+    {
+        let store = state.lock();
+        let record = store.executions.get(execution_id)?;
+        if let Some(held) = &record.artifact_credentials {
+            return Some(held.clone());
+        }
+    }
+    let credentials = mint_artifact_credentials(ctx)?;
+    let recorded = state.lock().set_artifact_credentials(
+        execution_id,
+        credentials.clone(),
+        now + super::ARTIFACT_CREDENTIAL_LIFETIME,
+    );
+    if recorded {
+        Some(credentials)
+    } else {
+        let _ = ctx.credential_store().delete(&credentials.access_key_id);
+        None
+    }
+}
+
+/// The in-flight executions of `pipeline_name` that will hand a job to a worker which
+/// needs the artifact store, and hold no session yet.
+///
+/// An execution needs one exactly when the declaration it pinned carries an action
+/// CodePipeline does not perform itself — one whose `ActionOwner` is `Custom`, whose job a
+/// worker polls for, and one backed by a function this service invokes with the job — that
+/// reads or writes an artifact. A pipeline of actions this service runs itself hands no
+/// job to anybody, so nothing is minted for it.
+pub fn executions_awaiting_artifact_credentials(
+    store: &State,
+    pipeline_name: &str,
+) -> Vec<String> {
+    let Some(pipeline) = store.pipelines.get(pipeline_name) else {
+        return Vec::new();
+    };
+    store
+        .executions_by_pipeline
+        .get(pipeline_name)
+        .into_iter()
+        .flatten()
+        .filter_map(|id| store.executions.get(id))
+        .filter(|record| {
+            record.artifact_credentials.is_none()
+                && !super::execution::is_terminal_status(&record.status)
+        })
+        .filter(|record| {
+            pipeline
+                .declaration_at(Some(record.pipeline_version))
+                .is_some_and(hands_a_job_to_a_worker)
+        })
+        .map(|record| record.pipeline_execution_id.clone())
+        .collect()
+}
+
+/// Whether `declaration` carries an action whose job CodePipeline hands to a worker and
+/// which reads or writes an artifact (see
+/// [`executions_awaiting_artifact_credentials`]).
+fn hands_a_job_to_a_worker(declaration: &crate::ops::types::PipelineDeclaration) -> bool {
+    declaration
+        .stages
+        .iter()
+        .flat_map(|stage| stage.actions.iter())
+        .any(|action| {
+            let handed_over = action.action_type_id.owner == super::ACTION_OWNER_CUSTOM
+                || action.action_type_id.provider == super::driver::PROVIDER_LAMBDA;
+            let touches_artifacts = action
+                .input_artifacts
+                .as_ref()
+                .is_some_and(|artifacts| !artifacts.is_empty())
+                || action
+                    .output_artifacts
+                    .as_ref()
+                    .is_some_and(|artifacts| !artifacts.is_empty());
+            handed_over && touches_artifacts
+        })
+}
+
 /// The `ActionExecutionStatus` an action reaches when its worker reports success, from
 /// the model's enum (`smithy_query query="shape" shape="ActionExecutionStatus"` ->
 /// `InProgress`, `Abandoned`, `Succeeded`, `Failed`).

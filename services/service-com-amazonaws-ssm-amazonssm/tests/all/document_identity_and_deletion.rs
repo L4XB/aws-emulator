@@ -68,8 +68,16 @@ fn command_with_step(action: &str, precondition: Option<&str>) -> String {
 }
 
 /// `CreateDocument` with `body`, returning `(status, body)`.
+///
+/// A body in a 2.x schema has to state the document's TYPE — the documented default is the
+/// legacy generation's — so a case that does not state one is served the type its content is
+/// written for.
 async fn create(router: &MultiServiceRouter, body: &Value) -> (u16, Value) {
-    call(router, "CreateDocument", body).await
+    let mut body = body.clone();
+    if body.get("DocumentType").is_none() {
+        body["DocumentType"] = json!("Command");
+    }
+    call(router, "CreateDocument", &body).await
 }
 
 /// `CreateDocument`, asserting it succeeded, and returning its `DocumentDescription`.

@@ -649,7 +649,51 @@ impl<Op: Operation, Eng: Send + Sync + 'static> ErasedOperation for Gated<Op, En
         req: &'r RtRequest,
         ctx: &'r OperationContext<'r>,
     ) -> BoxFuture<'r, RtResponse> {
-        Box::pin(async move {
+        // Everything this gate is about the OPERATION is these three values — the action's
+        // own name, the input schema the request is read against, and the read that builds
+        // that input — so they are handed over and the sequence itself
+        // ([`gated_request`]) is ONE body for every operation of this service rather than
+        // one per operation. The crate is linked into a binary that links every service of
+        // this workspace, so a body compiled per operation is paid for in every one of
+        // them; the shared validation walk is written this way for the same reason
+        // (`service_common::validation::read_input`).
+        gated_request(
+            &*self.engine,
+            svc,
+            req,
+            ctx,
+            Op::NAME,
+            Op::INPUT_SCHEMA,
+            submitted_violations::<Op>,
+        )
+    }
+
+    fn auth_schemes(&self) -> Option<&'static [&'static str]> {
+        // The wrapper is not an operation of its own: the request is signed as the MODEL
+        // says for the operation it names, so authentication is decided by the modelled
+        // operation this wrapper stands in front of.
+        None
+    }
+}
+
+/// The gate's whole sequence, with everything about the operation handed over: `name` is the
+/// operation's own name ([`smithy_server_runtime::Operation::NAME`]), `input_schema` the
+/// schema its input is read against, and `violations` the read that collects what refuses the
+/// request before its handler runs ([`submitted_violations`], instantiated for the operation
+/// at the one call site above).
+///
+/// Nothing in this body is about the operation TYPE, which is the whole point of it: it is
+/// compiled once rather than once per operation.
+fn gated_request<'r, Eng: Send + Sync + 'static>(
+    engine: &'r Eng,
+    svc: &'r dyn Service,
+    req: &'r RtRequest,
+    ctx: &'r OperationContext<'r>,
+    name: &'static str,
+    input_schema: &'static ::aws_smithy_schema::Schema,
+    violations: fn(&dyn ServerHttpProtocol, &RtRequest) -> Vec<Violation>,
+) -> BoxFuture<'r, RtResponse> {
+    Box::pin(async move {
             // IAM's decision, taken before the operation reads or writes anything: the
             // action is this operation's own name under this service's prefix, and the
             // resource is the one the REQUEST names. A refused request never reaches the
@@ -663,7 +707,7 @@ impl<Op: Operation, Eng: Send + Sync + 'static> ErasedOperation for Gated<Op, En
             if names_no_resource(&resource) {
                 return ::service_common::front_door::unauthorized_response();
             }
-            if let Err(denial) = authorize(&*self.engine, ctx, Op::NAME, &resource) {
+            if let Err(denial) = authorize(engine, ctx, name, &resource) {
                 // The protocol is read, used and dropped inside this one statement:
                 // `&dyn ErasedServiceDefinition` is not `Sync`, so holding it across the
                 // await below would make this future non-`Send`.
@@ -676,7 +720,7 @@ impl<Op: Operation, Eng: Send + Sync + 'static> ErasedOperation for Gated<Op, En
             // parsed (`crate::service::query_value_reading`), ahead of the constraint
             // refusals below for that reason, and after IAM's decision above because AWS
             // authorizes the caller before it reads the request.
-            if crate::service::query_value_reading::unreadable_query_value(Op::INPUT_SCHEMA, req) {
+            if crate::service::query_value_reading::unreadable_query_value(input_schema, req) {
                 return svc.definition().refusal_response(
                     ProtocolError::Invalid(Vec::new()),
                     Some(Refused {
@@ -700,7 +744,7 @@ impl<Op: Operation, Eng: Send + Sync + 'static> ErasedOperation for Gated<Op, En
             // declines is left to the walk behind the delegate exactly as before, and the
             // violations are the framework's own, so nothing is refused here that it would
             // accept.
-            let refused = submitted_violations::<Op>(svc.definition().protocol(), req);
+            let refused = violations(svc.definition().protocol(), req);
             if !refused.is_empty() {
                 // The MAPS this service states a whole-map clause at ANOTHER member's name,
                 // read back from the body because the clause quotes the value the member
@@ -715,14 +759,14 @@ impl<Op: Operation, Eng: Send + Sync + 'static> ErasedOperation for Gated<Op, En
                 let grouped = ::service_common::submitted_collections::stated_map_value_clauses(
                     &refused,
                     req,
-                    &[Op::INPUT_SCHEMA],
+                    &[input_schema],
                     // The expression a requirement sentence of this service renders is the
                     // model's own, as every other clause of this service renders one.
                     str::to_string,
                     ::service_common::submitted_collections::in_submitted_order,
                 );
                 if let Some(stated) = crate::service::stated_refusal(
-                    Some(Op::NAME),
+                    Some(name),
                     &refused,
                     &maps,
                     &|path| grouped.get(path).cloned(),
@@ -742,7 +786,7 @@ impl<Op: Operation, Eng: Send + Sync + 'static> ErasedOperation for Gated<Op, En
             // the constraint pass above, so a request that breaks a bound the boundary checks
             // is still refused for that first.
             if ::service_common::validation_message::element_constraint_set(
-                &[Op::INPUT_SCHEMA],
+                &[input_schema],
                 crate::state::ENVIRONMENT_VARIABLES_MEMBER,
             )
             .is_some()
@@ -762,7 +806,7 @@ impl<Op: Operation, Eng: Send + Sync + 'static> ErasedOperation for Gated<Op, En
                     );
                 }
             }
-            let delegate = svc.definition().routing_table().get(Op::NAME);
+            let delegate = svc.definition().routing_table().get(name);
             match delegate {
                 Some(operation) => operation.run(svc, req, ctx).await,
                 // Unreachable in practice: this wrapper is only reachable under the key the
@@ -770,15 +814,7 @@ impl<Op: Operation, Eng: Send + Sync + 'static> ErasedOperation for Gated<Op, En
                 // response rather than inventing one.
                 None => svc.definition().routing_error_response(req),
             }
-        })
-    }
-
-    fn auth_schemes(&self) -> Option<&'static [&'static str]> {
-        // The wrapper is not an operation of its own: the request is signed as the MODEL
-        // says for the operation it names, so authentication is decided by the modelled
-        // operation this wrapper stands in front of.
-        None
-    }
+    })
 }
 
 /// Every violation that refuses `req` before `Op`'s handler runs, each carrying the value
@@ -804,8 +840,25 @@ fn submitted_violations<Op: Operation>(
     protocol: &dyn ServerHttpProtocol,
     req: &RtRequest,
 ) -> Vec<Violation> {
+    // The READ is the only thing here about the input type, so it is the only thing compiled
+    // per operation: what the walk's answer is then made into is [`stated_violations`], one
+    // body for every operation of this service.
     let (refused, _lists) =
         ::service_common::validation::refusing_violations_with_mapped_echoes::<Op>(protocol, req);
+    // Only the WALK above is per operation; what is then done with what it found is one body.
+    stated_violations(refused, req)
+}
+
+/// The walk's answer as the violations this gate refuses with: bounded to the ceiling one
+/// refusal states, each map quoted in the order the REQUEST wrote its entries, and each value
+/// the walk rendered put back in place of its summary.
+///
+/// Nothing here is about the input TYPE ([`submitted_violations`] says why), so it is compiled
+/// once however many operations reach it.
+fn stated_violations(
+    refused: Vec<(Violation, SubmittedEcho)>,
+    req: &RtRequest,
+) -> Vec<Violation> {
     let (walked, echoes): (Vec<Violation>, Vec<SubmittedEcho>) = refused
         .into_iter()
         .take(::service_common::validation::MAX_VIOLATIONS)

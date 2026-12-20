@@ -86,8 +86,7 @@
 //! ([`OfficialLens::published_at`], [`OfficialLens::revised_at`]) rather than a reading of
 //! the day a `LensVersion` names: AWS publishes and revises a lens at an instant of its own,
 //! which no other member of the summary states, and a lens it revised without moving the
-//! version string still reports a later `UpdatedAt`. A row this catalog carries no published
-//! instant for reports the start of the day its version names, so the pair is never missing.
+//! version string still reports a later `UpdatedAt`.
 //!
 //! The descriptions are the ones AWS's lens catalog publishes, each held as its ROW's own
 //! text rather than spelled from the row's name: AWS describes some of its lenses in the
@@ -100,6 +99,20 @@
 //! a paragraph carries the WHOLE of it, to its last sentence, because a paragraph cut short
 //! reads as that lens's whole description. The framework lens carries its own published
 //! sentence ([`super::FRAMEWORK_LENS_DESCRIPTION`]).
+//!
+//! ## A row reports only the published data it HOLDS
+//!
+//! Every member of a `LensSummary` is optional (`smithy_query(query="shape",
+//! shape="LensSummary")`), and a lens's description and its two instants are data AWS
+//! publishes about the LENS: none of them can be computed from another member. So a row that
+//! holds one reports it, and a row that holds none reports NOTHING for it
+//! ([`OfficialLens::description`], [`OfficialLens::created_at`],
+//! [`OfficialLens::updated_at`]) — never a description spelled over the lens's `LensName`
+//! and never an instant read off the day its `LensVersion` names, because a value composed
+//! here from another member is this emulator's text about the lens rather than AWS's, and a
+//! client cannot tell the two apart. It is the same reading [`lens_metadata`] takes for a
+//! published alias this catalog carries no row for: what the catalog does not hold is
+//! omitted rather than guessed at.
 //!
 //! The catalog is extensible by construction: adding a lens AWS publishes is adding a row
 //! here and its alias to [`super::AWS_OFFICIAL_LENS_ALIASES`].
@@ -346,7 +359,12 @@ pub struct OfficialLens {
     /// paragraph carries that paragraph to its last sentence, never its opening sentence
     /// alone, and a lens published in the catalog's short form carries that (see this
     /// module's docs).
-    pub description: &'static str,
+    ///
+    /// `None` for a lens whose published description this catalog does not hold, whose
+    /// summary therefore reports no `Description` at all: the text AWS publishes about a
+    /// lens cannot be derived from anything else the row states, so there is nothing to
+    /// report rather than something to compose.
+    pub description: Option<&'static str>,
     /// The release of this lens's CONTENT the per-question documents it publishes are
     /// served under ([`lens_question_document_path`]), `YYYY-MM-DDTHH-MM-SS` as a document
     /// address spells an instant, and `None` for a lens whose question content is this
@@ -406,30 +424,32 @@ impl OfficialLens {
         }
     }
 
-    /// When this lens was last revised: the instant [`Self::revised_at`] states, and the
-    /// start of the day [`Self::version`] names for a row this catalog carries no published
-    /// instant for.
+    /// When this lens was last revised: the instant [`Self::revised_at`] states, and `None`
+    /// for a row this catalog carries no published instant for.
     ///
     /// `LensSummary$UpdatedAt` is "The date and time when the lens was last updated", which
     /// is a fact about the LENS rather than about its version string, so it is read from
     /// this row's own data — and from the row rather than from the clock: a lens nobody
-    /// changed must report the same instants to every caller.
-    pub fn updated_at(&self) -> SystemTime {
-        self.revised_at
-            .map_or_else(|| midnight_utc(self.version), instant_utc)
+    /// changed must report the same instants to every caller. A row that states no instant
+    /// has none to report: the day the version string names is the day that VERSION was
+    /// published, not an instant AWS publishes as the lens's revision (see this module's
+    /// docs).
+    pub fn updated_at(&self) -> Option<SystemTime> {
+        self.revised_at.map(instant_utc)
     }
 
-    /// When this lens was created: the instant [`Self::published_at`] states, and the start
-    /// of the day [`Self::first_published`] (else [`Self::version`]) names for a row this
-    /// catalog carries no published instant for.
+    /// When this lens was created: the instant [`Self::published_at`] states, the start of
+    /// the day [`Self::first_published`] names for a row that states the DAY AWS first
+    /// published the lens but not the instant, and `None` for a row this catalog carries
+    /// neither for.
     ///
-    /// Never later than [`Self::updated_at`]: a lens is created before it is revised, which
-    /// is what makes the pair readable as "this lens was revised after it was published".
-    pub fn created_at(&self) -> SystemTime {
-        self.published_at.map_or_else(
-            || midnight_utc(self.first_published.unwrap_or(self.version)),
-            instant_utc,
-        )
+    /// Never later than [`Self::updated_at`] where both are held: a lens is created before
+    /// it is revised, which is what makes the pair readable as "this lens was revised after
+    /// it was published".
+    pub fn created_at(&self) -> Option<SystemTime> {
+        self.published_at
+            .map(instant_utc)
+            .or_else(|| self.first_published.map(midnight_utc))
     }
 
     /// The `LensSummary` `ListLenses` reports this lens as.
@@ -449,9 +469,13 @@ impl OfficialLens {
             lens_alias: Some(self.alias.to_string()),
             lens_name: Some(self.name.to_string()),
             lens_type: Some(LENS_TYPE_AWS_OFFICIAL.to_string()),
-            description: Some(self.description.to_string()),
-            created_at: Some(super::whole_second_timestamp(self.created_at())),
-            updated_at: Some(super::whole_second_timestamp(self.updated_at())),
+            // The published data this row HOLDS, and nothing where it holds none: each of
+            // these three members is AWS's own data about the lens, so none of them is
+            // composed here from the lens's name or from the day its version names (see
+            // this module's docs).
+            description: self.description.map(str::to_string),
+            created_at: self.created_at().map(super::whole_second_timestamp),
+            updated_at: self.updated_at().map(super::whole_second_timestamp),
             lens_version: Some(self.version.to_string()),
             owner: Some(AWS_OFFICIAL_LENS_OWNER.to_string()),
             // AWS's own lenses are published content: their content IS the version they
@@ -581,8 +605,13 @@ pub fn framework_lens() -> &'static OfficialLens {
 
 /// When the framework lens was last revised — the instant [`FRAMEWORK_LENS`] states, which
 /// is what that lens's summary reports as its `UpdatedAt`.
+///
+/// That row states its revision instant, so the epoch below is unreachable; it is here
+/// because [`OfficialLens::updated_at`] answers `None` for a row that states none.
 pub fn framework_lens_published_at() -> SystemTime {
-    framework_lens().updated_at()
+    framework_lens()
+        .updated_at()
+        .unwrap_or(SystemTime::UNIX_EPOCH)
 }
 
 /// The AWS-official Well-Architected Framework lens, as this catalog carries it: the lens
@@ -602,7 +631,7 @@ pub const FRAMEWORK_LENS: OfficialLens = OfficialLens {
     // the version it carries was published, AWS having revised the catalog entry since.
     published_at: Some("2019-09-13T20:13:30Z"),
     revised_at: Some("2026-10-01T11:23:33Z"),
-    description: FRAMEWORK_LENS_DESCRIPTION,
+    description: Some(FRAMEWORK_LENS_DESCRIPTION),
     // The release of the framework lens's content the documents it publishes per question
     // are served under: the instant that release was published, which is the day
     // `FRAMEWORK_LENS_VERSION` names at the hour of day AWS released it.
@@ -656,7 +685,7 @@ pub const OFFICIAL_LENS_CATALOG: &[OfficialLens] = &[
         // the version names.
         published_at: Some("2024-03-21T19:50:10Z"),
         revised_at: Some("2024-03-21T19:50:10Z"),
-        description: "Best practices for Connected Mobility workload",
+        description: Some("Best practices for Connected Mobility workload"),
         content_release: None,
         questions: CONNECTED_MOBILITY_LENS_QUESTIONS,
     },
@@ -676,8 +705,9 @@ pub const OFFICIAL_LENS_CATALOG: &[OfficialLens] = &[
         // publications — rather than in the short form [`CATALOG_DESCRIPTION_PREFIX`]
         // spells: a row's description is that lens's own published text, carried to its
         // last sentence, so a row states it rather than deriving it from the name.
-        description:
+        description: Some(
             "The Container Build Lens will focus specifically on the container design and build process. Topics such as best practices for container orchestration architecture design principals and general best practices in software development are considered out of scope for this lens. These topics are addressed in other AWS publications. See the Resources sections under Pillars of the Well-Architected Framework for more information.",
+        ),
         content_release: None,
         questions: CONTAINER_BUILD_LENS_QUESTIONS,
     },
@@ -695,8 +725,9 @@ pub const OFFICIAL_LENS_CATALOG: &[OfficialLens] = &[
         // The WHOLE paragraph AWS's lens catalog publishes about this lens, both of its
         // sentences: a row carries its lens's published text to its last word, because a
         // paragraph cut back to its first sentence reads as the whole description.
-        description:
+        description: Some(
             "The Data Analytics Lens contains insights that AWS has gathered from real-world case studies, and helps you learn the key design elements of well-architected analytics workloads along with recommendations for improvement. The document is intended for IT architects, developers, and team members who build and operate analytics systems.",
+        ),
         content_release: None,
         questions: ANALYTICS_LENS_QUESTIONS,
     },
@@ -715,8 +746,9 @@ pub const OFFICIAL_LENS_CATALOG: &[OfficialLens] = &[
         // lens catalog publishes about what the lens follows and what it provides — rather
         // than in the short form [`CATALOG_DESCRIPTION_PREFIX`] spells: a row's description
         // is that lens's own published text, carried to its last sentence.
-        description:
+        description: Some(
             "The DevOps Lens for the AWS Well-Architected Framework follows the AWS DevOps Sagas as featured in the Well-Architected DevOps Guidance whitepaper. This lens provides a focused approach to integrating DevOps principles and practices into your organization and AWS workloads.",
+        ),
         content_release: None,
         questions: DEVOPS_LENS_QUESTIONS,
     },
@@ -739,8 +771,9 @@ pub const OFFICIAL_LENS_CATALOG: &[OfficialLens] = &[
         // [`CATALOG_DESCRIPTION_PREFIX`] spells over the lens's name, and carried to its
         // last sentence, because a paragraph cut back to its opening sentence reads as the
         // lens's whole description.
-        description:
+        description: Some(
             "The Financial Services Industry Lens identifies best practices for security, data privacy, and resiliency that are intended to address the requirements of financial institutions based on our experience working with financial institutions worldwide. It provides guidance on guardrails for technology teams to implement and confidently use AWS to build and deploy applications. This Lens describes the process of building transparency and auditability into your AWS environment. It also offers suggestions for controls to help you expedite adoption of new services into your environment while managing the cost of your IT services.",
+        ),
         content_release: None,
         questions: FINANCIAL_SERVICES_LENS_QUESTIONS,
     },
@@ -758,7 +791,7 @@ pub const OFFICIAL_LENS_CATALOG: &[OfficialLens] = &[
         revised_at: Some("2025-04-16T17:47:48Z"),
         // The description AWS's lens catalog publishes for this lens: its own wording,
         // which is neither the catalog's short form over the lens's name nor a paragraph.
-        description: "Best practices for developing generative AI workloads on AWS",
+        description: Some("Best practices for developing generative AI workloads on AWS"),
         content_release: None,
         questions: GENERATIVE_AI_LENS_QUESTIONS,
     },
@@ -769,17 +802,14 @@ pub const OFFICIAL_LENS_CATALOG: &[OfficialLens] = &[
         // not this catalog's content revision.
         version: "2024-03-26",
         first_published: None,
-        // The instants AWS's lens catalog publishes for this lens are not among the data
-        // this catalog carries for it, so its row reports the day its version names.
-        published_at: None,
-        revised_at: None,
-        // NO published description is held for this lens: the paragraph its own
-        // documentation opens with is not among the data this catalog carries, so the row
-        // stands in the catalog's short form over the subject its name names
-        // ([`CATALOG_DESCRIPTION_PREFIX`]) rather than prose written here, which would be
-        // text nobody publishes for the lens. A PLACEHOLDER, not AWS's text — replace it
-        // with the published paragraph when that text is available.
-        description: "Best practices for Government workload",
+        // The instants AWS's lens catalog publishes for this lens: published once and not
+        // revised since, on an earlier day than the one its version names.
+        published_at: Some("2024-03-21T18:30:54Z"),
+        revised_at: Some("2024-03-21T18:30:54Z"),
+        // This catalog does not hold the text AWS publishes about this lens, so its row
+        // describes it with nothing: the short form over the subject its name names would be
+        // text composed here rather than AWS's (see this module's docs).
+        description: None,
         content_release: None,
         questions: GOVERNMENT_LENS_QUESTIONS,
     },
@@ -791,11 +821,12 @@ pub const OFFICIAL_LENS_CATALOG: &[OfficialLens] = &[
         // The day AWS publishes the Healthcare Industry lens at.
         version: "2024-06-27",
         first_published: None,
-        // The instants AWS's lens catalog publishes for this lens are not among the data
-        // this catalog carries for it, so its row reports the day its version names.
-        published_at: None,
-        revised_at: None,
-        description: "Best practices for Healthcare Industry workload",
+        // The instants AWS's lens catalog publishes for this lens: published once and not
+        // revised since, at a time of day inside the day its version names.
+        published_at: Some("2024-06-27T16:11:09Z"),
+        revised_at: Some("2024-06-27T16:11:09Z"),
+        // The text AWS publishes about this lens is not among the data this catalog holds.
+        description: None,
         content_release: None,
         questions: HEALTHCARE_LENS_QUESTIONS,
     },
@@ -804,11 +835,11 @@ pub const OFFICIAL_LENS_CATALOG: &[OfficialLens] = &[
         name: "IoT Lens",
         version: AUTHORED_CONTENT_REVISION,
         first_published: None,
-        // The instants AWS's lens catalog publishes for this lens are not among the data
-        // this catalog carries for it, so its row reports the day its version names.
+        // Neither the instants nor the text AWS's lens catalog publishes for this lens are
+        // among the data this catalog holds, so its row reports neither.
         published_at: None,
         revised_at: None,
-        description: "Best practices for IoT workload",
+        description: None,
         content_release: None,
         questions: IOT_LENS_QUESTIONS,
     },
@@ -817,11 +848,11 @@ pub const OFFICIAL_LENS_CATALOG: &[OfficialLens] = &[
         name: "Machine Learning Lens",
         version: AUTHORED_CONTENT_REVISION,
         first_published: None,
-        // The instants AWS's lens catalog publishes for this lens are not among the data
-        // this catalog carries for it, so its row reports the day its version names.
+        // Neither the instants nor the text AWS's lens catalog publishes for this lens are
+        // among the data this catalog holds, so its row reports neither.
         published_at: None,
         revised_at: None,
-        description: "Best practices for Machine Learning workload",
+        description: None,
         content_release: None,
         questions: MACHINE_LEARNING_LENS_QUESTIONS,
     },
@@ -830,14 +861,11 @@ pub const OFFICIAL_LENS_CATALOG: &[OfficialLens] = &[
         name: "Mergers and Acquisitions Lens",
         version: AUTHORED_CONTENT_REVISION,
         first_published: None,
-        // The instants AWS's lens catalog publishes for this lens are not among the data
-        // this catalog carries for it, so its row reports the day its version names.
+        // Neither the instants nor the text AWS's lens catalog publishes for this lens are
+        // among the data this catalog holds, so its row reports neither.
         published_at: None,
         revised_at: None,
-        // NO published description is held for this lens, so the row stands in the catalog's
-        // short form over the subject its name names ([`CATALOG_DESCRIPTION_PREFIX`]) rather
-        // than prose written here. A PLACEHOLDER, not AWS's text.
-        description: "Best practices for Mergers and Acquisitions workload",
+        description: None,
         content_release: None,
         questions: MERGERS_AND_ACQUISITIONS_LENS_QUESTIONS,
     },
@@ -846,11 +874,11 @@ pub const OFFICIAL_LENS_CATALOG: &[OfficialLens] = &[
         name: "Migration Lens",
         version: AUTHORED_CONTENT_REVISION,
         first_published: None,
-        // The instants AWS's lens catalog publishes for this lens are not among the data
-        // this catalog carries for it, so its row reports the day its version names.
+        // Neither the instants nor the text AWS's lens catalog publishes for this lens are
+        // among the data this catalog holds, so its row reports neither.
         published_at: None,
         revised_at: None,
-        description: "Best practices for Migration workload",
+        description: None,
         content_release: None,
         questions: MIGRATION_LENS_QUESTIONS,
     },
@@ -859,11 +887,11 @@ pub const OFFICIAL_LENS_CATALOG: &[OfficialLens] = &[
         name: "SAP Lens",
         version: AUTHORED_CONTENT_REVISION,
         first_published: None,
-        // The instants AWS's lens catalog publishes for this lens are not among the data
-        // this catalog carries for it, so its row reports the day its version names.
+        // Neither the instants nor the text AWS's lens catalog publishes for this lens are
+        // among the data this catalog holds, so its row reports neither.
         published_at: None,
         revised_at: None,
-        description: "Best practices for SAP workload",
+        description: None,
         content_release: None,
         questions: SAP_LENS_QUESTIONS,
     },
@@ -872,11 +900,11 @@ pub const OFFICIAL_LENS_CATALOG: &[OfficialLens] = &[
         name: "SaaS Lens",
         version: AUTHORED_CONTENT_REVISION,
         first_published: None,
-        // The instants AWS's lens catalog publishes for this lens are not among the data
-        // this catalog carries for it, so its row reports the day its version names.
+        // Neither the instants nor the text AWS's lens catalog publishes for this lens are
+        // among the data this catalog holds, so its row reports neither.
         published_at: None,
         revised_at: None,
-        description: "Best practices for SaaS workload",
+        description: None,
         content_release: None,
         questions: SAAS_LENS_QUESTIONS,
     },
@@ -886,11 +914,11 @@ pub const OFFICIAL_LENS_CATALOG: &[OfficialLens] = &[
         // The day AWS publishes the Serverless lens at.
         version: "2020-02-04",
         first_published: None,
-        // The instants AWS's lens catalog publishes for this lens are not among the data
-        // this catalog carries for it, so its row reports the day its version names.
+        // Neither the instants nor the text AWS's lens catalog publishes for this lens are
+        // among the data this catalog holds, so its row reports neither.
         published_at: None,
         revised_at: None,
-        description: "Best practices for Serverless workload",
+        description: None,
         // A lens whose question set is this emulator's own publishes no per-question
         // document here, so there is no content release to address one under.
         content_release: None,

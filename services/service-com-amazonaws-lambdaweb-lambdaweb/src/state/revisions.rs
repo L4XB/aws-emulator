@@ -44,9 +44,8 @@ pub fn resolve_revision_id<'a>(key: &FunctionKey, value: &'a str) -> Option<&'a 
 /// a request addressed it by, which `functionName` lets a caller write as the name or as
 /// the ARN. A sub-resource refusal reports the sub-resource the request named and the
 /// function the lookup resolved, so the sentence does not change with the addressing
-/// form; echoing the caller's identifier back is the choice of the FUNCTION-absent
-/// sentence alone ([`super::function_not_found_message`]), which has no resolved record
-/// to name.
+/// form; naming the function by its ARN is the choice of the FUNCTION-absent sentence
+/// alone ([`super::function_not_found_message`]), which has no resolved record to name.
 ///
 /// The model fixes the status (404), the code and `message` being `@required`, but not
 /// the text, so the sentence is the service's recorded behaviour. One function serves

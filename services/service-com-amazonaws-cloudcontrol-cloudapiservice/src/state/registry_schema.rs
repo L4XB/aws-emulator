@@ -28,12 +28,20 @@
 //!
 //! [`TYPE_SCHEMAS`] is a catalogue: one row per resource type, carrying the properties whose
 //! VALUE this stage judges — each with the JSON `type` the schema declares and the constraint
-//! keywords it states for it ([`Constraint`]) — and the properties that schema declares
-//! `required`. Catalog source: the `properties` and `required` of each type's resource
-//! provider schema, as CloudFormation publishes it (`DescribeType`). Where a schema
+//! keywords it states for it ([`Constraint`]). Catalog source: the `properties` of each type's
+//! resource provider schema, as CloudFormation publishes it (`DescribeType`). Where a schema
 //! republishes a value set or a bound the OWNING service's own API publishes — a parameter's
 //! tiers, a log group's retention catalogue, an alarm's evaluation periods — the row reads
 //! that service's own published set rather than restating it, so the two cannot drift apart.
+//!
+//! WHICH properties that schema declares `required` is not stated here either: that list is
+//! read from the workspace's own record of it
+//! ([`::service_common::cfn_provisioning::declared_required_properties`]), the same record the
+//! CloudFormation registry reports as the `required` of the type's schema — so a client reads
+//! one required list off the registry and this stage judges its model by that same list. That
+//! keyword is therefore answered for every type the record carries a list for, whether or not
+//! the table above judges the VALUE of any property of it: the presence of a required property
+//! needs nothing else of the schema to be known.
 //!
 //! WHICH properties a type declares at all is not stated here: that set belongs to the type's
 //! provider, the module that reads a model of the type property by property, and is read from
@@ -264,9 +272,6 @@ impl PropertySchema {
 struct TypeSchema {
     /// The type, as a request names it (`TypeName`).
     type_name: &'static str,
-    /// The properties its schema declares `required`: the ones a model of the type cannot
-    /// be without, in the order the schema lists them.
-    required: &'static [&'static str],
     /// EVERY property its schema declares, for a type NO provider of this emulator reads a
     /// model of property by property — a type whose resources live in this service's own
     /// store. Empty for a type a provider stands behind, whose declared set is that
@@ -320,10 +325,6 @@ const TYPE_SCHEMAS: &[TypeSchema] = &[
     // threshold the alarm compares against is a number rather than text.
     TypeSchema {
         type_name: "AWS::CloudWatch::Alarm",
-        // "The arithmetic operation to use when comparing the specified statistic and
-        // threshold" and "the number of periods over which data is compared to the specified
-        // threshold" are the two the schema declares `required`.
-        required: &["ComparisonOperator", "EvaluationPeriods"],
         declared_properties: &[],
         properties: &[
             PropertySchema {
@@ -375,9 +376,6 @@ const TYPE_SCHEMAS: &[TypeSchema] = &[
     // document and a list of documents.
     TypeSchema {
         type_name: "AWS::Logs::LogGroup",
-        // A log group is the name it answers to, and the schema declares even that optional:
-        // "if you don't specify a name, CloudFormation generates a unique physical ID".
-        required: &[],
         declared_properties: &[],
         properties: &[
             PropertySchema {
@@ -430,9 +428,6 @@ const TYPE_SCHEMAS: &[TypeSchema] = &[
     // group's own type, and the stream's own name.
     TypeSchema {
         type_name: "AWS::Logs::LogStream",
-        // A stream is always IN a group, so the group's name is the one property the schema
-        // declares `required`; the stream's own name follows the generated-name rule.
-        required: &["LogGroupName"],
         declared_properties: &[],
         properties: &[
             PropertySchema {
@@ -460,9 +455,6 @@ const TYPE_SCHEMAS: &[TypeSchema] = &[
     // create — and the tiers AWS Systems Manager publishes for a parameter.
     TypeSchema {
         type_name: "AWS::SSM::Parameter",
-        // A parameter IS the value it holds, under the type that value is stored as: the two
-        // the schema declares `required`.
-        required: &["Type", "Value"],
         declared_properties: &[],
         properties: &[
             PropertySchema {
@@ -516,9 +508,6 @@ const TYPE_SCHEMAS: &[TypeSchema] = &[
     // Functions publishes, read from that service's own model.
     TypeSchema {
         type_name: "AWS::StepFunctions::StateMachine",
-        // A state machine runs AS a role, so the role's ARN is the one property the schema
-        // declares `required` — the definition being declarable in either of its forms.
-        required: &["RoleArn"],
         declared_properties: &[],
         properties: &[
             PropertySchema {
@@ -559,9 +548,6 @@ const TYPE_SCHEMAS: &[TypeSchema] = &[
     // timestamps and the group's state, all of which EventBridge Scheduler computes.
     TypeSchema {
         type_name: SCHEDULE_GROUP,
-        // "If you don't specify a name, CloudFormation generates a unique physical ID": the
-        // schema declares no property required.
-        required: &[],
         // The type's PROVIDER states the declared set ([`super::native`]).
         declared_properties: &[],
         properties: &[PropertySchema {
@@ -575,15 +561,13 @@ const TYPE_SCHEMAS: &[TypeSchema] = &[
         }],
     },
     // The two types that ARE the access policy of an Amazon SQS queue: each is the document
-    // and the queue (or queues) it is installed on, and nothing else. Both schemas declare the
-    // document and the queue property `required` — a model carrying neither describes no policy
-    // on any queue — and declare the queue property as the url it carries: a list of them for
-    // the type that names several, one string for the type that names one. `PolicyDocument` is
+    // and the queue (or queues) it is installed on, and nothing else. Each declares the queue
+    // property as the url it carries: a list of them for the type that names several, one
+    // string for the type that names one. `PolicyDocument` is
     // declared as an object OR the JSON text of one, which is two types rather than the one
     // this stage's `type` keyword judges, so its value is left to the type's own handler.
     TypeSchema {
         type_name: QUEUE_POLICY,
-        required: &["PolicyDocument", "Queues"],
         // The type's PROVIDER states the declared set ([`super::native`]).
         declared_properties: &[],
         properties: &[PropertySchema {
@@ -594,7 +578,6 @@ const TYPE_SCHEMAS: &[TypeSchema] = &[
     },
     TypeSchema {
         type_name: QUEUE_INLINE_POLICY,
-        required: &["PolicyDocument", "Queue"],
         declared_properties: &[],
         properties: &[PropertySchema {
             property: "Queue",
@@ -608,7 +591,6 @@ const TYPE_SCHEMAS: &[TypeSchema] = &[
     // declaration may carry.
     TypeSchema {
         type_name: AGENT_SPACE,
-        required: &["Name"],
         declared_properties: &["AgentSpaceId", "CreatedAt", "Description", "Name", "Tags", "UpdatedAt"],
         properties: &[
             PropertySchema {
@@ -661,29 +643,49 @@ const ROOT: &str = "#";
 /// properties it must carry, then the properties it may carry at all. Within the first, the
 /// properties are judged in the order the type's row publishes them.
 pub fn model_validation_failure(type_name: &str, model: &Value) -> Option<String> {
+    let properties = model.as_object()?;
     let schema = TYPE_SCHEMAS
         .iter()
-        .find(|schema| schema.type_name == type_name)?;
-    let properties = model.as_object()?;
-    let value_failure = schema.properties.iter().find_map(|property| {
-        properties
-            .get(property.property)
-            .and_then(|value| property.failure(value))
+        .find(|schema| schema.type_name == type_name);
+    let value_failure = schema.and_then(|schema| {
+        schema.properties.iter().find_map(|property| {
+            properties
+                .get(property.property)
+                .and_then(|value| property.failure(value))
+        })
     });
     if value_failure.is_some() {
         return value_failure;
     }
-    if let Some(missing) = schema
-        .required
+    // The properties the type's schema declares `required`, read from the workspace's own
+    // record of that list ([`required_properties`]) rather than from a row of the table above:
+    // the list the CloudFormation registry publishes as the type's `required` is what a client
+    // reads to learn what a resource of the type cannot be created without, so a model that
+    // omits one of them is refused for every type that list is recorded for — whether or not
+    // this stage judges the VALUE of any of that type's properties.
+    if let Some(missing) = required_properties(type_name)
         .iter()
         .find(|required| !properties.contains_key(**required))
     {
         return Some(required_failure(missing));
     }
+    let schema = schema?;
     properties
         .keys()
         .find(|property| !schema.declares(property))
         .map(|extraneous| extraneous_failure(extraneous))
+}
+
+/// The properties the registry schema of `type_name` declares `required`: the ones a model of
+/// the type cannot be without, in the order the schema lists them.
+///
+/// Read from the workspace's own record of that list
+/// ([`::service_common::cfn_provisioning::declared_required_properties`]) rather than held
+/// again here, so the list the CloudFormation registry publishes as the type's `required` and
+/// the list this stage holds a model to are one. A type that record states nothing for
+/// requires nothing of a model.
+fn required_properties(type_name: &str) -> &'static [&'static str] {
+    ::service_common::cfn_provisioning::declared_required_properties(type_name).unwrap_or_default()
 }
 
 /// How the model validator states a property the model must carry and does not: the key it
@@ -717,7 +719,9 @@ pub fn property_left_to_the_service(type_name: &str, property: &str) -> bool {
     TYPE_SCHEMAS
         .iter()
         .find(|schema| schema.type_name == type_name)
-        .is_some_and(|schema| schema.declares(property) && !schema.required.contains(&property))
+        .is_some_and(|schema| {
+            schema.declares(property) && !required_properties(type_name).contains(&property)
+        })
 }
 
 /// How the model validator states a property the type's schema does not declare: a schema
@@ -1274,7 +1278,7 @@ mod tests {
             }
             // And every required key is a property the type declares: a key no model could
             // satisfy without being refused as extraneous would be a rule nothing can pass.
-            for required in schema.required {
+            for required in required_properties(schema.type_name) {
                 assert!(
                     schema.declares(required),
                     "case {:?}: {required:?} is required and not declared",

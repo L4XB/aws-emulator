@@ -179,11 +179,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
             // "The ID of the instance for which to get the public endorsement key"
             // (`$InstanceId`), resolved through the crate's reading of a request-named
-            // instance an operation LOOKS UP: a value outside the form EC2 issues is
-            // `InvalidInstanceID.Malformed`, and every id inside it the account holds no
-            // instance under is `InvalidInstanceID.NotFound`.
+            // instance an operation draws NO distinction on: this operation's validator tells
+            // only "this id names no instance I can read a key from" from "this instance has
+            // no NitroTPM", so every id it cannot resolve — a value outside the form EC2
+            // issues, and a well-formed id the account holds no instance under — is
+            // `InvalidInstanceID.Malformed`, and the not-found half is never reached.
             let instance =
-                state::require_looked_up_instance_record(&store, &region, &input.instance_id)?;
+                state::require_resolved_instance_record(&store, &region, &input.instance_id)?;
             let instance_id = instance.instance_id.clone();
             // A NitroTPM is presented to the guest only where the instance TYPE offers the
             // device and the AMI is "configured for NitroTPM support" (`Image$TpmSupport`):

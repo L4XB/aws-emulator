@@ -214,6 +214,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .into());
                 };
                 if let Some(version) = filter.blueprint_version.as_deref() {
+                    // The filter names the VERSION it selects projects by, so a version its
+                    // blueprint never had is reported as that version not being found —
+                    // where `GetBlueprint`, whose version pin selects which cut of ONE
+                    // blueprint to report, is refused for the blueprint instead. Do not
+                    // unify the two: each states the sentence Amazon Textract states for it.
                     if blueprint.version(version).is_none() {
                         return Err(ListProjectsErrorModeled::ResourceNotFoundException(
                             intelligence::blueprint_version_not_found(),

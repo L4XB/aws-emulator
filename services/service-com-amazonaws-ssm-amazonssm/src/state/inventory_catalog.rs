@@ -593,3 +593,37 @@ pub fn invalid_filter_key_type_name_message(type_name: &str, key: &str) -> Strin
         type_name_rules()
     )
 }
+
+/// The published type a refusal of a sub-type read names as the example of a parent type
+/// ([`invalid_parent_type_name_message`]), as the service's own sentence spells it.
+pub const PARENT_TYPE_EXAMPLE: &str = "AWS:ComplianceItem";
+
+/// Whether `type_name` is a type a SUB-TYPE schema may be read of: a type whose sub-types
+/// Systems Manager would publish, which is a type Systems Manager publishes at all
+/// ([`is_published_type`]).
+///
+/// A name of the caller's OWN namespace is the one flat set of attributes its items state
+/// ([`super::custom_inventory`]) and nothing is nested under it, so it is the parent of no
+/// sub-type schema whatever its spelling.
+#[must_use]
+pub fn is_parent_type_name(type_name: &str) -> bool {
+    is_published_type(type_name)
+}
+
+/// How this service refuses a SUB-TYPE schema read whose `TypeName` is no parent type
+/// ([`is_parent_type_name`]).
+///
+/// RECORDED BEHAVIOUR: the sentence is fixed text around the type name the request carried —
+/// what such a caller has to change — and states what the member has to name, with the
+/// published type the service names as its example ([`PARENT_TYPE_EXAMPLE`]). It is not
+/// [`invalid_type_name_message`], which states the NAMING rules and is what a name that names
+/// no inventory type at all is refused with: the name here is a type name, and what is wrong
+/// with it is that no sub-type schema hangs under it.
+#[must_use]
+pub fn invalid_parent_type_name_message(type_name: &str) -> String {
+    format!(
+        "Invalid typeName specified: {type_name}. In order to get sub inventory type schema, \
+         the specified typeName has to be a valid parent type, for example, \
+         {PARENT_TYPE_EXAMPLE}."
+    )
+}

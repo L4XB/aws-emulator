@@ -12,7 +12,9 @@
 //! buffer rather than written through — format conversion to Parquet or ORC, and dynamic
 //! partitioning.
 
-use crate::ops::types::{BufferingHints, ExtendedS3DestinationConfiguration};
+use crate::ops::types::{
+    BufferingHints, DataFormatConversionConfiguration, ExtendedS3DestinationConfiguration,
+};
 
 /// `BufferingHints$SizeInMBs` when the configuration names none: "The default value is 5."
 pub const DEFAULT_SIZE_IN_MBS: i32 = 5;
@@ -41,22 +43,35 @@ pub const ASSEMBLED_OBJECT_SIZE_IN_MBS: i32 = 128;
 /// about is the wait one attempt really takes.
 pub const SPLUNK_ACKNOWLEDGMENT_TIMEOUT_IN_SECONDS: i32 = 180;
 
+/// Whether a record format conversion a destination carries is in force: its documented
+/// default.
+///
+/// "Defaults to `true`. Set it to `false` if you want to disable format conversion while
+/// preserving the configuration details" (`DataFormatConversionConfiguration$Enabled`), so a
+/// configuration that states nothing converts and only `false` switches it off. Read here
+/// once by everything that acts on the state the destination is in — the buffer Firehose
+/// applies to it, the configuration rules it has to satisfy, the delivery path that writes
+/// its objects and the description a client reads it back from — so a client cannot be told
+/// one thing and served another.
+#[must_use]
+pub fn conversion_enabled(conversion: &DataFormatConversionConfiguration) -> bool {
+    conversion.enabled != Some(false)
+}
+
 /// The buffer size Firehose applies to an extended Amazon S3 destination whose create named
 /// no `SizeInMBs`.
 ///
 /// [`ASSEMBLED_OBJECT_SIZE_IN_MBS`] where the destination's objects are assembled from the
-/// whole buffer — a `DataFormatConversionConfiguration` in force ("convert data from the
-/// JSON format to the Parquet or ORC format before writing it to Amazon S3", which
-/// "Defaults to `true`" unless `Enabled` says otherwise) or an enabled
-/// `DynamicPartitioningConfiguration` ("creates smaller data sets from the streaming data
-/// by partitioning it based on partition keys") — and the documented
+/// whole buffer — a `DataFormatConversionConfiguration` in force ([`conversion_enabled`]) or
+/// an enabled `DynamicPartitioningConfiguration` ("creates smaller data sets from the
+/// streaming data by partitioning it based on partition keys") — and the documented
 /// [`DEFAULT_SIZE_IN_MBS`] for every other such destination.
 #[must_use]
 pub fn extended_s3_default_size_in_mbs(config: &ExtendedS3DestinationConfiguration) -> i32 {
     let converts = config
         .data_format_conversion_configuration
         .as_ref()
-        .is_some_and(|conversion| conversion.enabled != Some(false));
+        .is_some_and(conversion_enabled);
     let partitions = config
         .dynamic_partitioning_configuration
         .as_ref()

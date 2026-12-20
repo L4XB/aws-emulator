@@ -311,7 +311,11 @@ async fn a_document_version_listing_serves_the_newest_version_first() {
         let (status, parsed) = document_call(
             &router,
             "CreateDocument",
-            &json!({"Name": name, "Content": content("version 1")}),
+            &json!({
+                "Name": name,
+                "Content": content("version 1"),
+                "DocumentType": "Command",
+            }),
         )
         .await;
         assert_eq!(

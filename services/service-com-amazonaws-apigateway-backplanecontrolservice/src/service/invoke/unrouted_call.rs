@@ -37,7 +37,7 @@ use smithy_server_runtime::OperationContext;
 use super::super::resource_policy;
 use super::{
     access_denied, carries_sigv4_credential, execute_api_authorization, invalid_signature,
-    most_specific_match, sigv4_access_key_id, sigv4_authentication, source_address_of,
+    most_specific_match, sigv4_access_key_id, sigv4_authentication, source_address,
     GatewayRefusal, MESSAGE_MEMBER, MISSING_AUTHENTICATION_TOKEN,
 };
 use crate::state::DeploymentEntry;
@@ -145,7 +145,7 @@ pub(super) fn refusal<Eng: Send + Sync + 'static>(
     let verb = req.method().to_ascii_uppercase();
     // The address the request came from, read off the connection by the one reader this plane
     // keeps of it, so a clause over the network is decided here as it is for a served method.
-    let source_ip = source_address_of(req);
+    let source_ip = source_address();
     let call = resource_policy::Call {
         region: unrouted.region,
         api_id: unrouted.api_id,

@@ -166,13 +166,47 @@ async fn attach_vpc(
     .await
 }
 
-/// `EnableTransitGatewayRouteTablePropagation` of `attachment_id` into `route_table_id`.
+/// Look at `attachment_id` AGAIN until it reports `available`, or a deadline far past the
+/// service's own transition span passes: a propagation is in force as soon as the attachment it
+/// propagates from carries traffic, so an enable whose answer is asserted below is made of an
+/// attachment that has settled. The CONDITION is waited for, never a span.
+async fn poll_until_attachment_is_in_service(
+    case: &str,
+    router: &MultiServiceRouter,
+    attachment_id: &str,
+) {
+    let deadline = tokio::time::Instant::now() + poll_deadline();
+    loop {
+        let body = ok_body(
+            case,
+            router,
+            "DescribeTransitGatewayAttachments",
+            &[param("TransitGatewayAttachmentIds.1", attachment_id)],
+        )
+        .await;
+        let state = element(&body, "state");
+        if state.as_deref() == Some(TRANSIT_GATEWAY_ATTACHMENT_STATE_AVAILABLE) {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "case {case:?}: expected {attachment_id} to reach \
+             {TRANSIT_GATEWAY_ATTACHMENT_STATE_AVAILABLE}, still reporting {state:?}"
+        );
+        tokio::time::sleep(poll_interval()).await;
+    }
+}
+
+/// `EnableTransitGatewayRouteTablePropagation` of `attachment_id` into `route_table_id`, made
+/// once that attachment is in service, so the enable answers the settled state of a propagation
+/// that is in force at the call.
 async fn enable_propagation(
     case: &str,
     router: &MultiServiceRouter,
     route_table_id: &str,
     attachment_id: &str,
 ) {
+    poll_until_attachment_is_in_service(case, router, attachment_id).await;
     let body = ok_body(
         case,
         router,
@@ -185,8 +219,9 @@ async fn enable_propagation(
     .await;
     assert_eq!(
         element(&body, "state").as_deref(),
-        Some(PROPAGATION_STATE_ENABLING),
-        "case {case:?}: an enable answers the transient state of the move it started, got {body}"
+        Some(PROPAGATION_STATE_ENABLED),
+        "case {case:?}: an enable of an attachment in service answers the settled state of the \
+         propagation it put in force, got {body}"
     );
 }
 

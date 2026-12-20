@@ -431,17 +431,23 @@ impl IdentityCertificateRecord {
     }
 
     /// The modelled `IdentityCertificate` view of this record.
-    pub fn view(&self) -> crate::ops::types::IdentityCertificate {
+    ///
+    /// `certificate_expiry_time` is the validity the service that HOLDS the ACM
+    /// certificate records for it ([`certificate_expiry_time`]), read by the caller
+    /// rather than decided here. An association whose preparation FAILED reports none:
+    /// there is no prepared certificate behind it whose validity SES could be reporting.
+    pub fn view(
+        &self,
+        certificate_expiry_time: Option<SystemTime>,
+    ) -> crate::ops::types::IdentityCertificate {
         crate::ops::types::IdentityCertificate {
             from_address: Some(self.from_address.clone()),
             status: Some(self.status.as_str().to_string()),
             certificate_arn: Some(self.certificate_arn.clone()),
-            // "The timestamp after which the certificate is no longer valid" is the
-            // validity of the ACM certificate this association names, which belongs
-            // to that service's state and not to this one: SES reads it from the
-            // certificate rather than deciding it, so no expiry is reported here
-            // rather than one being made up.
-            certificate_expiry_time: None,
+            certificate_expiry_time: (self.status != CertificateStatus::Failed)
+                .then_some(certificate_expiry_time)
+                .flatten()
+                .map(::aws_smithy_types::DateTime::from),
         }
     }
 }
@@ -468,9 +474,16 @@ pub struct EmailIdentityRecord {
     pub region: Option<String>,
     /// Address or domain.
     pub identity_kind: IdentityKind,
-    /// `VerificationStatus`.
+    /// `VerificationStatus`: where THIS identity's own verification process stands.
     pub verification_status: SesStatus,
-    /// `VerifiedForSendingStatus` / `SendingEnabled`.
+    /// Whether this identity's OWN verification authorises sending from it.
+    ///
+    /// What `VerifiedForSendingStatus` / `SendingEnabled` reports is not this flag but
+    /// the authority DERIVED from the account's identities
+    /// ([`super::ComAmazonawsSesv2SimpleemailserviceV2State::verified_for_sending`]):
+    /// an address is sendable from its own completed verification OR from the verified
+    /// domain identity above it, since verifying a domain is what authorises the
+    /// addresses in it.
     pub verified_for_sending: bool,
     /// `FeedbackForwardingStatus`.
     pub feedback_forwarding: bool,

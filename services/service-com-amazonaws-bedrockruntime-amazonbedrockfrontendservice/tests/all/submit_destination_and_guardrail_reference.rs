@@ -364,8 +364,8 @@ fn reference_rows() -> Vec<ReferenceRow> {
             message: version_constraint_envelope("0"),
         },
         ReferenceRow {
-            // A number past the digits the vocabulary admits still CARRIES an
-            // admissible version, so it names a revision this guardrail never cut.
+            // A number past the digits the published expression admits IS a version
+            // number, so it names a revision this guardrail never cut.
             case: "the published id and a version past the published digits",
             identifier: GUARDRAIL_ID.to_string(),
             version: "100000000",

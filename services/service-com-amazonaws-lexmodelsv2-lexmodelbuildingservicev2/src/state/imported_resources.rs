@@ -389,7 +389,16 @@ impl ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
             let Some(intent_name) = intent.text("name") else {
                 continue;
             };
-            let intent_id = self.mint_intent_id();
+            let intent_id = if intent.text("parentIntentSignature").as_deref()
+                == Some(FALLBACK_INTENT_SIGNATURE)
+            {
+                // The fallback intent of a locale carries the id the service reserves for
+                // it whichever path created the locale, so an imported locale addresses
+                // its fallback intent the same way a created one does.
+                FALLBACK_INTENT_ID.to_string()
+            } else {
+                self.mint_intent_id()
+            };
             let archived_slots = archive.slots(&intent);
             if archived_slots.len() > SLOTS_PER_INTENT_QUOTA {
                 return Err(vec![intent_quota_reason(
@@ -441,7 +450,9 @@ impl ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
                     multiple_values_setting: slot.shape("multipleValuesSetting"),
                     sub_slot_setting,
                     creation_date_time: now,
-                    last_updated_date_time: now,
+                    // An imported slot has been created, not updated, so it carries no
+                    // instant of a last update, the way a created one does not.
+                    last_updated_date_time: None,
                 });
             }
             let mut intent_confirmation_setting = intent.shape("intentConfirmationSetting");
@@ -528,8 +539,15 @@ impl ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
             );
         }
         for intent in records.intents {
-            self.intents
-                .insert(versioned_key(&intent.bot_version, &intent.intent_id), intent);
+            self.intents.insert(
+                intent_key(
+                    &intent.bot_id,
+                    &intent.bot_version,
+                    &intent.locale_id,
+                    &intent.intent_id,
+                ),
+                intent,
+            );
         }
         for slot in records.slots {
             self.slots

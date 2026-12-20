@@ -663,3 +663,73 @@ async fn a_refusal_is_worded_the_same_way_in_either_framing() {
         );
     }
 }
+
+/// A body the framing's own codec cannot read at all is answered in THAT framing's error
+/// envelope: a framework-level failure is rendered through the protocol the REQUEST named,
+/// not through whichever one the service declares first.
+///
+/// The rows span both framings this model declares, each sent a payload its own codec
+/// refuses — the one answer class that never reaches a handler, and so the one whose envelope
+/// is chosen by the layer in front of the handler rather than by the handler's own serializer.
+#[tokio::test]
+async fn a_body_the_codec_cannot_read_is_answered_in_its_own_framings_envelope() {
+    // (case, the framing, the bytes its codec refuses, the media type the answer must carry)
+    let rows: [(&str, Framing, Vec<u8>, &str); 2] = [
+        (
+            "a truncated JSON object",
+            Framing::AwsJson,
+            b"{\"S3BucketArn\"".to_vec(),
+            JSON_MEDIA_TYPE,
+        ),
+        (
+            // A lone CBOR break: a terminator with no container to close.
+            "a CBOR break with nothing to close",
+            Framing::RpcV2Cbor,
+            vec![0xff],
+            CBOR_MEDIA_TYPE,
+        ),
+    ];
+
+    let router = service();
+
+    for (case, framing, payload, media_type) in rows {
+        let operation = "CreateLocationS3";
+        let request = match framing {
+            Framing::AwsJson => http::Request::builder()
+                .method("POST")
+                .uri("/")
+                .header("content-type", JSON_MEDIA_TYPE)
+                .header("x-amz-target", format!("{SERVICE_LABEL}.{operation}"))
+                .header("authorization", AUTHORIZATION)
+                .body(bytes::Bytes::from(payload))
+                .expect("build the awsJson request"),
+            Framing::RpcV2Cbor => http::Request::builder()
+                .method("POST")
+                .uri(format!("/service/{SERVICE_LABEL}/operation/{operation}"))
+                .header(SMITHY_PROTOCOL.0, SMITHY_PROTOCOL.1)
+                .header("content-type", CBOR_MEDIA_TYPE)
+                .header("accept", CBOR_MEDIA_TYPE)
+                .header("authorization", AUTHORIZATION)
+                .body(bytes::Bytes::from(payload))
+                .expect("build the rpc-v2-cbor request"),
+        };
+
+        let response = router.dispatch(request).await;
+        let status = response.status().as_u16();
+        let content_type = response
+            .headers()
+            .get("content-type")
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default()
+            .to_string();
+        assert_eq!(
+            status, 400,
+            "case {case:?}: a body {framing:?}'s codec cannot read is refused, got {status}"
+        );
+        assert_eq!(
+            content_type, media_type,
+            "case {case:?}: expected the {framing:?} error envelope ({media_type}), got \
+             {content_type:?}"
+        );
+    }
+}

@@ -23,13 +23,17 @@
 //!
 //! **The version names a revision or it does not.** The published version
 //! vocabulary is [`PUBLISHED_VERSION_PATTERN`] — a decimal version number, the
-//! working revision, or the enforced one — matched the way a `@pattern`
-//! requirement is matched, over the value rather than anchored to it, so a value
-//! CARRYING an admissible version names a revision and is answered by whether that
-//! revision was ever cut. A value that carries none is reported by WHAT it is: a
-//! version NUMBER the vocabulary does not admit (one written from zero) is a member
+//! working revision, or the enforced one — and the WHOLE submitted value is read
+//! against it, because a version reference is the value itself and not something
+//! found inside one: a value that IS a decimal version number names a revision and
+//! is answered by whether that revision was ever cut, whatever its digit count, since
+//! how many revisions an account has cut is a fact of the account and not of the
+//! reference. A value that is no such number is reported by WHAT it is: a version
+//! NUMBER written from zero is a member
 //! outside its constraint, reported in the per-member envelope that names the
-//! member, the value and the pattern; a value that is no version reference at all is
+//! member, the value and the pattern; a value carrying anything but digits — a word,
+//! a number with a separator or a suffix, a named revision in the wrong case — is no
+//! version reference at all and is
 //! the service's own sentence for an input it cannot read
 //! ([`super::INVALID_REQUEST_MESSAGE`]).
 //!
@@ -64,43 +68,35 @@ pub enum VersionReading {
     Unreadable,
 }
 
+/// The named revisions the published vocabulary admits beside a version NUMBER: the
+/// working revision the control plane writes to and the account-enforced one, spelled
+/// as [`PUBLISHED_VERSION_PATTERN`] names them.
+const NAMED_REVISIONS: &[&str] = &[super::guardrail_registry::DRAFT_VERSION, "ENFORCED"];
+
 /// What `value` is as a guardrail version.
 ///
-/// The vocabulary is matched over the value, not anchored to it, which is how a
-/// `@pattern` requirement is satisfied: a value is admitted where an admissible
-/// version occurs anywhere inside it. A decimal version number is therefore
-/// admitted whenever its digits carry one — every run of digits that does not
-/// begin with zero IS one, so only a number written entirely from zero carries
-/// none.
+/// The WHOLE value is read, because a version reference is the value itself: a value
+/// is a version NUMBER only where every character of it is a decimal digit, and a
+/// named revision only where it is that word. A number is read for what it names
+/// whatever its digit count — which revisions were cut is a fact of the account, not
+/// of the reference — and only a number written entirely from zero names none.
 #[must_use]
 pub fn read_version(value: &str) -> VersionReading {
-    if carries_a_published_version(value) {
+    if NAMED_REVISIONS.contains(&value) {
         return VersionReading::NamesARevision;
     }
-    // What the value IS decides how it is reported: a run of decimal digits is a
-    // version NUMBER, so it is a member outside its own constraint; anything else
-    // addresses no revision in any form.
+    // What the value IS decides how it is reported: a value made of decimal digits is
+    // a version NUMBER — naming a revision unless it is written from zero, which the
+    // published vocabulary admits no version written from — and a value carrying
+    // anything else addresses no revision in any form.
     if !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()) {
-        return VersionReading::OutsideThePattern;
+        return if value.starts_with('0') {
+            VersionReading::OutsideThePattern
+        } else {
+            VersionReading::NamesARevision
+        };
     }
     VersionReading::Unreadable
-}
-
-/// Whether an admissible version occurs anywhere in `value`.
-///
-/// Matched with the pattern ITSELF ([`PUBLISHED_VERSION_PATTERN`]), compiled once
-/// by the linear-time engine this crate matches every other published pattern with,
-/// so the vocabulary has one statement and a match cannot drift from it. The pattern
-/// carries no anchors, which is what makes a value CARRYING an admissible version
-/// admitted — the semantics of a `@pattern` requirement.
-fn carries_a_published_version(value: &str) -> bool {
-    static PUBLISHED: ::std::sync::OnceLock<::regex::Regex> = ::std::sync::OnceLock::new();
-    PUBLISHED
-        .get_or_init(|| {
-            ::regex::Regex::new(PUBLISHED_VERSION_PATTERN)
-                .expect("the published version vocabulary is a valid regex")
-        })
-        .is_match(value)
 }
 
 /// Whether `value` addresses a guardrail of the Region a request served in
@@ -131,10 +127,11 @@ pub fn addresses_a_guardrail_of(value: &str, region: &str) -> bool {
 mod tests {
     use super::*;
 
-    /// RULE: a guardrail version is read as the vocabulary the service publishes —
-    /// a value carrying an admissible version names a revision, a version number
-    /// outside the vocabulary is a member outside its constraint, and anything else
-    /// is no version reference at all.
+    /// RULE: a guardrail version is read as the WHOLE value against the vocabulary
+    /// the service publishes — a value that IS a decimal version number names a
+    /// revision whatever its digit count, a number written from zero is a member
+    /// outside its constraint, and a value carrying anything but digits is no version
+    /// reference at all.
     #[test]
     fn a_guardrail_version_is_read_against_the_published_vocabulary() {
         // (case, value, the reading owed)
@@ -171,6 +168,11 @@ mod tests {
                 VersionReading::OutsideThePattern,
             ),
             (
+                "a number written with a leading zero",
+                "01",
+                VersionReading::OutsideThePattern,
+            ),
+            (
                 "a word that is no version",
                 "latest",
                 VersionReading::Unreadable,
@@ -183,7 +185,22 @@ mod tests {
             (
                 "a version written with a point",
                 "v1.0",
-                VersionReading::NamesARevision,
+                VersionReading::Unreadable,
+            ),
+            (
+                "a number with a separator",
+                "1.0",
+                VersionReading::Unreadable,
+            ),
+            (
+                "a named revision with a number after it",
+                "DRAFT2",
+                VersionReading::Unreadable,
+            ),
+            (
+                "a number with a sign",
+                "-1",
+                VersionReading::Unreadable,
             ),
             ("no version at all", "", VersionReading::Unreadable),
         ];

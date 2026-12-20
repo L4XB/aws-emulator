@@ -34,13 +34,11 @@
 //! verdict. The first check is owed one of this group's check spacings after checking begins
 //! ([`first_check_due_at`]) and every later one comes one spacing after the last
 //! ([`health_check_interval`]), so the run of consecutive checks a verdict takes takes that many
-//! spacings — and that whole run is spaced to fit inside the span this emulator keeps a target's
-//! FIRST verdict inside ([`VERDICT_WITHIN`]), because the verdict a client is waiting on is a
-//! transition this emulator owes it: a caller polling a chain of such transitions is not left
-//! waiting out a cadence that would put the first verdict minutes away.
-//! The cadence a request asked for bounds that spacing from above and is reported back unchanged;
-//! the counts stay counts, so what a READ reports is untouched either way and the spacing is
-//! observable only in the timing of the verdicts. WHY those checks failed
+//! spacings — and that spacing is the cadence the CALLER asked for, held inside the range
+//! `HealthCheckIntervalSeconds` documents, so a client that configured ten-second checks and two
+//! consecutive failures is told its target is unhealthy after two checks ten seconds apart and
+//! not sooner. A group no caller asked a cadence of is spaced by the span this emulator settles
+//! its own transitions in instead. WHY those checks failed
 //! is reported with the verdict ([`CheckFailure`]): a check the target answered with a status
 //! its group's `Matcher` does not accept is the model's own `Target.ResponseCodeMismatch`, one
 //! that came back with an error or with an answer that is no response at all is its
@@ -125,52 +123,56 @@ pub fn deregistration_delay(group: &TargetGroupRecord) -> Duration {
 }
 
 /// The span between two health checks of one registration of `group`: the cadence the CALLER
-/// The span between two health checks of one registration of `group`: the spacing that puts the
-/// VERDICT those checks decide inside the span this emulator keeps a target's first verdict inside
-/// ([`verdict_spacing`], [`VERDICT_WITHIN`]), and for a group no caller asked a cadence of the span
-/// this emulator owes a transition of its own ([`SETTLE_AFTER`]) where that is sooner.
+/// asked for, and for a group no caller asked a cadence of the span this emulator owes a
+/// transition of its own ([`SETTLE_AFTER`]).
 ///
-/// WHY the cadence a request asked for is not the spacing. An `unhealthy` verdict is a THRESHOLD of
-/// consecutive failing checks — `UnhealthyThresholdCount`, 2 to 10 of them — made one
-/// `HealthCheckIntervalSeconds` apart, and that member's own range is "5-300": so the SHORTEST
-/// first verdict any storable pair asks for is two checks five seconds apart, which is already
-/// further out than a client polling for that verdict waits. No cadence a target group can
-/// legitimately carry is therefore shorter than the spacing above, and this answers the spacing for
-/// every one of them; a group nobody configured a cadence for is spaced by the span this emulator
-/// settles its own transitions in instead, which is shorter still.
+/// `HealthCheckIntervalSeconds` is "the approximate amount of time, in seconds, between health
+/// checks of an individual target", and a verdict is a RUN of consecutive checks —
+/// `UnhealthyThresholdCount` of them, "the number of consecutive health check failures required
+/// before considering a target unhealthy" — so a cadence the caller configured is the span the
+/// checks are really made at, and the run that decides a verdict takes that many of them. A
+/// client that asked for ten-second checks and two consecutive failures is told its target is
+/// unhealthy after two checks ten seconds apart and not sooner: the wait IS the configured
+/// cadence, which is why a caller configures it, and a verdict reached before the checks it is
+/// counted from could have been made is a verdict about nothing.
 ///
-/// The counts stay counts either way — as many checks are made, in the same order, each judged by
-/// what it found — and what a READ reports is untouched: `HealthCheckIntervalSeconds` answers the
-/// value the write stored, and the documented default for a group no caller configured one on,
-/// because those are the values AWS carries it at. The divergence is in the TIMING of the
-/// verdicts alone, and the return to `healthy` the passing checks later decide comes at the same
-/// spacing as the failing ones.
+/// The configured value is held inside the member's own documented range ("the range is 5–300
+/// seconds") for the same reason [`health_check_timeout`] is: the span is arithmetic on the
+/// clock, so it is held to what a target group could legitimately carry rather than to whatever
+/// number a store happens to hold. A group no caller asked a cadence of keeps the span this
+/// emulator settles its own transitions in, so a client that asked for nothing is not made to
+/// wait out the published default; what a READ reports is untouched either way —
+/// `HealthCheckIntervalSeconds` answers the value the write stored, and the documented default
+/// for a group no caller configured one on.
 pub fn health_check_interval(group: &TargetGroupRecord) -> Duration {
-    let spacing = verdict_spacing(group);
     if group.health_check.interval_configured {
-        return spacing;
+        return configured_cadence(group);
     }
-    SETTLE_AFTER.min(spacing)
+    SETTLE_AFTER
 }
 
-/// The longest two checks of `group` may be apart if the run of consecutive FAILING checks that
-/// decides an `unhealthy` verdict about one of its registrations is to fit inside
-/// [`VERDICT_WITHIN`]: that span over the number of checks the run takes.
+/// The cadence `group` CARRIES, as a span: its `HealthCheckIntervalSeconds` held inside the
+/// range that member documents ([`MIN_HEALTH_CHECK_INTERVAL_SECONDS`],
+/// [`MAX_HEALTH_CHECK_INTERVAL_SECONDS`]).
 ///
-/// Never zero, because the span it divides is never zero and the count it divides it by is
-/// bounded: a registration is still reported `initial` to a caller acting straight after the call
-/// that began checking on it, and no check of it has been made then either.
-///
-/// The run is the group's `UnhealthyThresholdCount` — "the number of consecutive health check
-/// failures required before considering a target unhealthy" — which is the count that holds a
-/// registration in `initial` while nothing answers it, and so the one that decides how far away
-/// the verdict a client is waiting for is. It is read exactly as the probe counting those checks
-/// reads it ([`TargetProbe::counted`], where a threshold under one still takes one check), so the
-/// span this yields bounds the run that probe really requires whatever number the group carries.
-fn verdict_spacing(group: &TargetGroupRecord) -> Duration {
-    let checks = group.health_check.unhealthy_threshold.max(1).unsigned_abs();
-    VERDICT_WITHIN / checks
+/// Never zero, because the floor it is held to is not: a registration is still reported
+/// `initial` to a caller acting straight after the call that began checking on it, and no check
+/// of it has been made then either.
+fn configured_cadence(group: &TargetGroupRecord) -> Duration {
+    let seconds = group.health_check.interval_seconds.clamp(
+        MIN_HEALTH_CHECK_INTERVAL_SECONDS,
+        MAX_HEALTH_CHECK_INTERVAL_SECONDS,
+    );
+    Duration::from_secs(seconds.unsigned_abs().into())
 }
+
+/// The shortest cadence `HealthCheckIntervalSeconds` may be written at ("the range is 5–300
+/// seconds"), which is the range a write of it is refused outside.
+const MIN_HEALTH_CHECK_INTERVAL_SECONDS: i32 = 5;
+
+/// The longest cadence that member may be written at; see
+/// [`MIN_HEALTH_CHECK_INTERVAL_SECONDS`].
+const MAX_HEALTH_CHECK_INTERVAL_SECONDS: i32 = 300;
 
 /// When the FIRST health check of a registration whose health checking begins at `now` comes
 /// due: one spacing of this group's checks after it ([`health_check_interval`]).
@@ -192,46 +194,6 @@ fn verdict_spacing(group: &TargetGroupRecord) -> Duration {
 pub fn first_check_due_at(group: &TargetGroupRecord, now: SystemTime) -> SystemTime {
     due_at(now, health_check_interval(group))
 }
-
-/// How long the run of consecutive failing checks that decides an `unhealthy` verdict may hold
-/// that verdict back: the span this emulator settles a transition its own clock owes in
-/// ([`SETTLE_AFTER`]).
-///
-/// The emulator's OWN span, not an AWS one: nothing AWS publishes bounds how far away a verdict
-/// is, and the two members that decide it reach minutes at the top of their ranges — a target
-/// group at the longest cadence and the most consecutive failures the threshold admits would
-/// leave every registration of it `initial` for the better part of an hour.
-///
-/// It is a span of this emulator's own, the one it keeps a target's FIRST verdict inside, and it
-/// is read against the whole run rather than against one check because the verdict and the
-/// registration's move out of `initial` are the same transition: a client asks
-/// `DescribeTargetHealth` whether its target is reachable and waits for the state it moves to, so
-/// a run of checks that is still going minutes later leaves that client waiting on a cadence
-/// rather than on a verdict. That is what keeps a chain of clock-owed steps a client polls
-/// through — a rollout that registers a target, waits for its first verdict and then registers the
-/// next one — from settling inside any one caller's budget. The series of host counts the same
-/// checks feed is published on a span of this emulator's own for exactly that reason
-/// ([`super::host_counts`]).
-///
-/// Long enough that the workload behind a registration — a container another emulated service's
-/// scheduler has just started, whose own program starts its servers — is listening by the time the
-/// FIRST of those checks is made, which is this span over the run's own length: a verdict reached
-/// before that workload could have come up would be a verdict about the emulator's own scheduling
-/// rather than about the target. And short enough that a client polling for it observes it.
-///
-/// It bounds the SPACING of the checks alone: which verdict they reach, and how many of them it
-/// takes, are untouched, and so is every value a read of the group reports — including
-/// `HealthCheckIntervalSeconds` itself, which answers the cadence the write stored even where
-/// this spaces the checks closer together. The divergence is therefore observable only in the
-/// TIMING of the verdicts, never in a read.
-///
-/// The run it is read against is the FAILING one, which is the run that holds a verdict back from
-/// a client: a registration nothing answers stays `initial` for the whole of it, while the return
-/// to `healthy` follows at the same spacing once the checks pass again —
-/// `HealthyThresholdCount` of them. Reading it against the larger of the two thresholds instead
-/// would space the checks of every group closer still for the sake of a verdict no client is
-/// waiting on.
-const VERDICT_WITHIN: Duration = Duration::from_secs(3);
 
 /// How long one health check of a registration of `group` waits for an answer: the group's own
 /// `HealthCheckTimeoutSeconds` — "the amount of time, in seconds, during which no response from
@@ -1209,7 +1171,6 @@ mod tests {
     /// cadence, the stored `(HealthyThresholdCount, UnhealthyThresholdCount)`, and the spacing
     /// the rule gives it.
     type CadenceCase = (&'static str, bool, i32, (i32, i32), Duration);
-
     /// The most consecutive checks `HealthCheckThresholdCount` may ask for ("the range is
     /// 2-10"), which the rows below take as the longest run a group's threshold can state.
     const MAX_HEALTH_CHECK_THRESHOLD_COUNT: i32 = 10;
@@ -1220,23 +1181,22 @@ mod tests {
     const MIN_HEALTH_CHECK_INTERVAL_SECONDS: i32 = 5;
     const MAX_HEALTH_CHECK_INTERVAL_SECONDS: i32 = 300;
 
-    /// RULE: the span between two checks of a registration is the spacing that puts the whole
-    /// run of consecutive failing checks an `unhealthy` verdict takes inside the span this
-    /// emulator keeps a target's first verdict inside ([`VERDICT_WITHIN`]) — for EVERY cadence
-    /// `HealthCheckIntervalSeconds` admits, because the shortest of them is already further out
-    /// than that — and, for a group no caller asked a cadence of, the span this emulator owes a
-    /// transition of its own where that is sooner. The FIRST of those checks is owed inside the
-    /// span too, and never at the instant checking begins; the whole run is inside the span a
-    /// client polling for the verdict waits ([`A_POLLING_CLIENT_WAITS`]), which is the bound this
-    /// rule exists for and is stated independently of the constant above.
+    /// RULE: the span between two checks of a registration is the cadence the CALLER asked for,
+    /// held inside the range `HealthCheckIntervalSeconds` documents, and for a group no caller
+    /// asked a cadence of the span this emulator owes a transition of its own. The FIRST of those
+    /// checks is owed one such spacing into the checking and never at the instant it begins, so a
+    /// caller acting straight after the call that began it still reads the transient state.
     ///
     /// The rows span what the rule generalises over: whether the cadence was asked for at
     /// all, each published bound of the member, one value past each of them, a figure no write
     /// could have stored, and — crossed with those — how many consecutive failing checks the
-    /// group's threshold makes the verdict's run, from the fewest it admits to the most, one
-    /// past the range the member publishes, and a count no write could have stored.
+    /// group's threshold makes the verdict's run, which the SPACING does not depend on.
     #[test]
-    fn the_cadence_is_the_spacing_the_verdicts_own_span_gives_it() {
+    fn the_cadence_is_the_one_the_caller_asked_for() {
+        /// The cadence of `seconds` as the span the checks are made at.
+        const fn spaced(seconds: u64) -> Duration {
+            Duration::from_secs(seconds)
+        }
         let rows: [CadenceCase; 13] = [
             (
                 "no cadence asked for, left at the documented default",
@@ -1258,7 +1218,7 @@ mod tests {
                 true,
                 MIN_HEALTH_CHECK_INTERVAL_SECONDS,
                 (2, 2),
-                VERDICT_WITHIN / 2,
+                spaced(5),
             ),
             (
                 "the shortest cadence the member admits, at the most failing checks the \
@@ -1266,58 +1226,58 @@ mod tests {
                 true,
                 MIN_HEALTH_CHECK_INTERVAL_SECONDS,
                 (2, MAX_HEALTH_CHECK_THRESHOLD_COUNT),
-                VERDICT_WITHIN / 10,
+                spaced(5),
             ),
             (
                 "a ten-second cadence at the fewest failing checks the threshold asks for",
                 true,
                 10,
                 (2, 2),
-                VERDICT_WITHIN / 2,
+                spaced(10),
             ),
             (
                 "the longest cadence the member admits",
                 true,
                 MAX_HEALTH_CHECK_INTERVAL_SECONDS,
                 (2, 2),
-                VERDICT_WITHIN / 2,
+                spaced(300),
             ),
             (
                 "one second under the shortest",
                 true,
                 MIN_HEALTH_CHECK_INTERVAL_SECONDS - 1,
                 (2, 2),
-                VERDICT_WITHIN / 2,
+                spaced(5),
             ),
             (
                 "one second over the longest, at the documented default thresholds",
                 true,
                 MAX_HEALTH_CHECK_INTERVAL_SECONDS + 1,
                 (5, 2),
-                VERDICT_WITHIN / 2,
+                spaced(300),
             ),
             (
                 "a twenty-second cadence at the most failing checks the threshold admits",
                 true,
                 20,
                 (2, MAX_HEALTH_CHECK_THRESHOLD_COUNT),
-                VERDICT_WITHIN / 10,
+                spaced(20),
             ),
-            ("a cadence of no time at all", true, 0, (2, 2), VERDICT_WITHIN / 2),
-            ("a cadence no write could have stored", true, -7, (2, 2), VERDICT_WITHIN / 2),
+            ("a cadence of no time at all", true, 0, (2, 2), spaced(5)),
+            ("a cadence no write could have stored", true, -7, (2, 2), spaced(5)),
             (
                 "a threshold no write could have stored",
                 true,
                 30,
                 (0, -3),
-                VERDICT_WITHIN,
+                spaced(30),
             ),
             (
                 "a threshold past the range the member publishes",
                 true,
                 30,
                 (2, 1_000),
-                VERDICT_WITHIN / 1_000,
+                spaced(30),
             ),
         ];
         for (case, asked_for, stored, (healthy, unhealthy), expected) in rows {
@@ -1331,67 +1291,33 @@ mod tests {
                 interval, expected,
                 "case {case:?}: expected the checks {expected:?} apart, got {interval:?}"
             );
-            // The invariant the second bound exists for: the whole run of consecutive failing
-            // checks an `unhealthy` verdict takes is inside the span this emulator keeps a
-            // target's first verdict inside — counted the way the probe counts it, so the
-            // invariant holds for whatever number the group carries.
-            let checks = unhealthy.max(1);
-            let run = interval * checks.unsigned_abs();
-            assert!(
-                run <= VERDICT_WITHIN,
-                "case {case:?}: {checks} checks {interval:?} apart take {run:?}, past the \
-                 {VERDICT_WITHIN:?} a verdict is owed inside"
-            );
-            // And the same run against an ABSOLUTE bound, stated here and derived from no
-            // constant of the implementation: what the rule is FOR is that a client polling for
-            // the verdict observes it, so the figure a row is held to is the span such a client
-            // waits ([`A_POLLING_CLIENT_WAITS`]). A spacing put back on the cadence the member
-            // admits — five seconds and up, two to ten checks to a verdict — breaks this row
-            // whatever [`VERDICT_WITHIN`] is set to.
-            assert!(
-                run <= A_POLLING_CLIENT_WAITS,
-                "case {case:?}: {checks} checks {interval:?} apart take {run:?}, past the \
-                 {A_POLLING_CLIENT_WAITS:?} a client polling for the verdict waits"
-            );
-            // And the FIRST of them is owed inside that span too, and never at the instant
+            // The FIRST of them is owed one spacing into the checking, and never at the instant
             // checking begins: a caller acting straight after the call that began it still
             // reads the transient state ([`first_check_due_at`]).
-            let began = SystemTime::now();
+            let began = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
             let first = first_check_due_at(&group, began);
             let owed = first
                 .duration_since(began)
                 .expect("the first check is owed after checking begins");
-            assert!(
-                owed > Duration::ZERO && owed <= A_POLLING_CLIENT_WAITS,
-                "case {case:?}: expected the first check owed inside \
-                 {A_POLLING_CLIENT_WAITS:?} of checking beginning and never at that instant, \
-                 got {owed:?}"
+            assert_eq!(
+                owed, interval,
+                "case {case:?}: expected the first check one spacing of {interval:?} into the \
+                 checking, got {owed:?}"
             );
         }
     }
 
-    /// How long a client polling `DescribeTargetHealth` for a registration's first verdict waits
-    /// for it — the figure the rows above and the run below are held to.
-    ///
-    /// Stated here, as a span of its own, and deliberately derived from NO constant of the
-    /// implementation: the rule is about what such a client observes, so a test that read the
-    /// bound off [`VERDICT_WITHIN`] would hold for any value that constant took, this emulator's
-    /// old twenty seconds included. Generous against the span the code actually keeps a verdict
-    /// inside, because what it pins is the ORDER OF MAGNITUDE — seconds, not the minutes the
-    /// cadence and threshold members reach between them.
-    const A_POLLING_CLIENT_WAITS: Duration = Duration::from_secs(5);
-
-    /// RULE: a registration nothing answers reaches its `unhealthy` verdict within the span a
-    /// client polling for it waits ([`A_POLLING_CLIENT_WAITS`]), whatever health-check schedule
-    /// its target group was created with — the checks are MADE, each at the instant the group's
-    /// own schedule owes it, and the verdict is the one the last of them decides.
+    /// RULE: a registration nothing answers reaches its `unhealthy` verdict on the schedule its
+    /// own target group carries — the checks are MADE, each at the instant that schedule owes it,
+    /// and the verdict the last of them decides lands `UnhealthyThresholdCount` spacings after
+    /// checking began, never sooner.
     ///
     /// Driven on stored instants rather than on the wall clock: each check is folded in at the
     /// instant the registration's own `checks_due_at` names, so what this measures is the
     /// SCHEDULE and never how fast this host runs. The rows span the ends of both members'
     /// published ranges and a group no caller asked a cadence of.
     #[test]
-    fn a_verdict_is_reached_within_the_span_a_polling_client_waits_for_it() {
+    fn a_verdict_lands_on_the_schedule_its_target_group_carries() {
         let rows: [ScheduleCase; 5] = [
             ("the shortest cadence the member admits", true, 5, 2),
             ("the longest cadence the member admits", true, 300, 2),
@@ -1431,32 +1357,38 @@ mod tests {
                 },
             );
             group.begin_health_checking(begun);
-            // Every check the group's own schedule owes, folded at the instant it owes it, until
-            // the registration leaves `initial` or the span runs out. Bounded by the checks a
-            // verdict can take, so a schedule that never reaches one ends this loop.
-            let deadline = due_at(begun, A_POLLING_CLIENT_WAITS);
-            let mut at = begun;
+            // The run the verdict takes, and the instant the schedule puts its last check at.
+            let spacing = health_check_interval(&group);
+            let checks = unhealthy.max(1).unsigned_abs();
+            let verdict_at = due_at(begun, spacing * checks);
+            // Every check that run takes, folded at the instant the schedule owes it.
             let mut made = 0_u32;
-            while made <= MAX_HEALTH_CHECK_THRESHOLD_COUNT.unsigned_abs() {
+            let mut at = begun;
+            while made < checks {
                 let target = group.targets.get(&key).expect("the registration is held");
                 at = target.checks_due_at;
-                if at > deadline {
-                    break;
-                }
                 group.observed_check(&key, Some(failed), at);
                 made += 1;
                 let target = group.targets.get(&key).expect("the registration is held");
-                if group.health_of(target, at).state.as_deref() == Some(UNHEALTHY_STATE) {
-                    break;
-                }
+                let reported = group.health_of(target, at);
+                let expected = if made < checks {
+                    // Short of the run, the load balancer has not determined the health yet.
+                    Some(INITIAL_STATE)
+                } else {
+                    Some(UNHEALTHY_STATE)
+                };
+                assert_eq!(
+                    reported.state.as_deref(),
+                    expected,
+                    "case {case:?}: with {made} of the {checks} checks the verdict takes in, \
+                     expected {expected:?}, got {reported:?}"
+                );
             }
-            let target = group.targets.get(&key).expect("the registration is held");
-            let reported = group.health_of(target, deadline);
             assert_eq!(
-                reported.state.as_deref(),
-                Some(UNHEALTHY_STATE),
-                "case {case:?}: expected the verdict in within {A_POLLING_CLIENT_WAITS:?} of \
-                 checking beginning, {made} check(s) later at {:?} in; got {reported:?}",
+                at, verdict_at,
+                "case {case:?}: expected the verdict's last check {:?} into the checking, got \
+                 it {:?} in",
+                verdict_at.duration_since(begun).unwrap_or_default(),
                 at.duration_since(begun).unwrap_or_default()
             );
         }

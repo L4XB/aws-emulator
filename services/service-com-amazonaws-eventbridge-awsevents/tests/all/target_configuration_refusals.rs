@@ -240,10 +240,14 @@ fn configuration_rows() -> Vec<Row> {
             stored: vec![],
         },
         Row {
+            // A class EventBridge invokes by calling its service, so the entry names
+            // the role that call is made as: what this row is refused for is the
+            // block alone.
             case: "a Batch job queue target carrying no BatchParameters",
             targets: json!([{
                 "Id": "batch-1",
                 "Arn": format!("arn:aws:batch:{REGION}:{account}:job-queue/nightly"),
+                "RoleArn": format!("arn:aws:iam::{account}:role/events-invoke"),
             }]),
             refused: Some(must_be_specified("BatchParameters", "batch-1")),
             stored: vec![],
@@ -253,6 +257,7 @@ fn configuration_rows() -> Vec<Row> {
             targets: json!([{
                 "Id": "warehouse",
                 "Arn": format!("arn:aws:redshift:{REGION}:{account}:cluster:reports"),
+                "RoleArn": format!("arn:aws:iam::{account}:role/events-invoke"),
             }]),
             refused: Some(must_be_specified("RedshiftDataParameters", "warehouse")),
             stored: vec![],

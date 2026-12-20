@@ -2,9 +2,9 @@
 
 //! @op EnableTransitGatewayRouteTablePropagation
 //! IMPLEMENTED: makes the attachment the request names propagate its routes into the
-//! propagation route table it names, leaving the propagation in the transient state of an
-//! enable with the clock owing it `enabled`, and answers with the propagation as it now
-//! stands. This is the ONLY file to touch for this operation.
+//! propagation route table it names, and answers with the propagation as it now stands —
+//! already `enabled` for an attachment in service, since nothing is left for such a pair to
+//! wait out. This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!

@@ -67,6 +67,17 @@
 //! — HTTP's own `Content-MD5`, if the client sent one, is checked against the same
 //! digest. The job's own execution then reads those bytes (`crate::ops::start_job`).
 //!
+//! ## The export plane
+//!
+//! The other half of the same arrangement: an export of one asset to a signed URL
+//! publishes a URL its caller GETs the exported copy from, and that URL is a presigned
+//! promise in exactly the way an upload URL is. It is signed by `StartJob` for the path
+//! space `crate::state::parse_download_path` owns — the same `/v1/jobs` space, one
+//! segment deeper than any modelled route — so the same two seams carry it:
+//! [`Service::can_handle`] claims a request to it, and [`Service::override_routing_error`]
+//! serves it through [`export_plane`], which answers the content of the asset the job's
+//! details name. See that module for what admits such a request.
+//!
 //! ## How an answer that carries no content is framed
 //!
 //! A sixth seam, `override_protocol`, is one this service DOES take, for one framing
@@ -97,6 +108,7 @@
 
 mod boundary_refusal;
 mod error_message_member;
+mod export_plane;
 mod pattern_length;
 mod upload_plane;
 
@@ -121,6 +133,9 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// operation, because an upload writes the one store the operations read, not a
     /// second copy.
     upload: upload_plane::UploadPlane<Eng>,
+    /// Serves one request to a download URL an export published, through the same seam
+    /// and over a clone of the same shared engine as [`Self::upload`].
+    export: export_plane::ExportPlane<Eng>,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -130,7 +145,8 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     pub fn new(engine: Arc<Eng>) -> Self {
         Self {
             entry: crate::ServiceDefinition::new(Arc::clone(&engine)),
-            upload: upload_plane::UploadPlane::new(engine),
+            upload: upload_plane::UploadPlane::new(Arc::clone(&engine)),
+            export: export_plane::ExportPlane::new(engine),
         }
     }
 }
@@ -259,6 +275,7 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // one that is served: a GET of a path this service publishes is this service's to
         // refuse as a method. See the module docs.
         crate::state::parse_upload_path(parts.uri.path()).is_some()
+            || crate::state::parse_download_path(parts.uri.path()).is_some()
     }
 
     fn override_operation(
@@ -313,8 +330,11 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // A request to an upload URL this service handed out is exactly that case by
         // construction — the path is not in the model — so this is where such a URL is
         // served, and where a request presenting no authority to write to it is refused
-        // (see [`upload_plane`]). Anything else keeps the framework's default.
-        self.upload.serve(req)
+        // (see [`upload_plane`]). The download URL an export publishes is served the same
+        // way (see [`export_plane`]). Anything else keeps the framework's default.
+        self.upload
+            .serve(req)
+            .or_else(|| self.export.serve(req))
     }
 
     fn override_framework_error(

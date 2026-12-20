@@ -9,9 +9,11 @@
 //! request the caller has to fix, while the same value given to `SetTopicAttributes` through
 //! its `AttributeName`/`AttributeValue` pair is refused with `Invalid parameter: ` and the
 //! sentence alone. Whether the sentence itself NAMES the attribute does not decide it: the
-//! frame says where the value came from, which the sentence says either way.** Either way the
-//! refusal is `400 InvalidParameter` and the records are left as they were — the create makes
-//! no topic at all.
+//! frame says where the value came from, which the sentence says either way — bar the one
+//! refusal that is not the attribute stage's at all, a `Policy` document the POLICY READER
+//! could not read, which that reader states ahead of anything about the request's shape and so
+//! reads the same through either member.** Either way the refusal is `400 InvalidParameter` and
+//! the records are left as they were — the create makes no topic at all.
 //!
 //! It is the same rule this emulator already holds a SUBSCRIPTION attribute's refusal to
 //! (`Subscribe`'s `Attributes` map against `SetSubscriptionAttributes`' named pair), read here
@@ -58,6 +60,11 @@ struct Row {
     /// The sentence, without the `Invalid parameter: ` opening every refusal of this class
     /// carries.
     sentence: &'static str,
+    /// Whether the `Attributes` MAP frames this sentence: it frames every refusal of an
+    /// attribute VALUE's own domain, and none of a document the POLICY READER could not read
+    /// at all — that refusal is stated before the request's shape is, so it reads the same
+    /// whichever member carried the document.
+    framed: bool,
 }
 
 /// The source of the catalog below: each attribute's domain is the one
@@ -75,6 +82,7 @@ const ROWS: &[Row] = &[
         attribute: "TracingConfig",
         value: "Sampled",
         sentence: "Invalid tracing config value: Sampled",
+        framed: true,
     },
     Row {
         case: "a tracing mode SNS does not define, spelled in another case",
@@ -82,6 +90,7 @@ const ROWS: &[Row] = &[
         attribute: "TracingConfig",
         value: "active",
         sentence: "Invalid tracing config value: active",
+        framed: true,
     },
     Row {
         case: "a throughput scope SNS does not define, on the kind of topic that carries it",
@@ -89,6 +98,7 @@ const ROWS: &[Row] = &[
         attribute: "FifoThroughputScope",
         value: "Partition",
         sentence: "Invalid FifoThroughputScope: Partition",
+        framed: true,
     },
     // ...and the conditions whose sentence NAMES the attribute, which SNS frames by the member
     // even so (recorded evidence: a `MaximumMessageSize` of `1023` through `CreateTopic` answers
@@ -102,6 +112,7 @@ const ROWS: &[Row] = &[
         attribute: "MaximumMessageSize",
         value: "1023",
         sentence: "MaximumMessageSize: 1023 is not an integer between 1024 and 1048576 bytes",
+        framed: true,
     },
     Row {
         case: "a signature version SNS does not publish",
@@ -109,19 +120,29 @@ const ROWS: &[Row] = &[
         attribute: "SignatureVersion",
         value: "3",
         sentence: "SignatureVersion: Invalid value '[3]'. Must be 1 or 2.",
+        framed: true,
     },
+    // ...and the one condition the `Attributes` map does NOT frame: a `Policy` the policy
+    // reader could not read at all, which that reader states before anything about the
+    // request's shape (recorded evidence: a `Policy` of `[]` through `CreateTopic` answers
+    // `Invalid parameter: Policy Error: null`, the same sentence `SetTopicAttributes` answers
+    // it with).
     Row {
         case: "an access policy that is not a policy document",
         fifo: false,
         attribute: "Policy",
         value: "[]",
         sentence: "Policy Error: null",
+        framed: false,
     },
 ];
 
 /// The whole message a row expects from a call that carried the value in an `Attributes` MAP.
 fn through_the_map(row: &Row) -> String {
-    format!("Invalid parameter: Attributes Reason: {}", row.sentence)
+    if row.framed {
+        return format!("Invalid parameter: Attributes Reason: {}", row.sentence);
+    }
+    through_the_name(row)
 }
 
 /// The whole message a row expects from the call that was given the attribute BY NAME.

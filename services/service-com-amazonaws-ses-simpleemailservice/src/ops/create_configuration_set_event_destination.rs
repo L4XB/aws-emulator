@@ -196,10 +196,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // The destination's TARGET then has to be there: the topic an `SNSDestination`
-        // names is Amazon SNS's resource, so it is resolved against Amazon SNS before
-        // anything is stored, and a destination naming a topic Amazon SNS holds nothing
-        // under is refused instead of being attached to a target no event could ever
-        // reach. Asked with no lock held, because the answer is another service's.
+        // names and the stream a `KinesisFirehoseDestination` names are other services'
+        // resources, so they are resolved against the services that own them — and the
+        // role a destination is published UNDER is taken on before its target resolves —
+        // before anything is stored, so a destination whose target no event could ever
+        // reach is refused instead of being attached. Asked with no lock held, because the
+        // answer is another service's.
         if let Some(fault) = crate::state::event_destination_targets::unreachable_event_destination(
             ctx,
             &region,

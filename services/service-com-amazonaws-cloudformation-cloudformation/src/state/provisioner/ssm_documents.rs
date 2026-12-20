@@ -129,6 +129,10 @@ pub(in crate::state) const DOCUMENT_UPDATE_METHOD: &str = "UpdateMethod";
 /// See [`DOCUMENT_UPDATE_METHOD`].
 pub(in crate::state) const DOCUMENT_UPDATE_METHOD_REPLACE: &str = "Replace";
 
+/// The `DocumentType` a declaration that states none describes: "Default: Command" (the
+/// resource reference for this type).
+const DEFAULT_DOCUMENT_TYPE: &str = "Command";
+
 /// The members `GetDocument` reports a document's own properties under, as
 /// `(property, member)`: that read answers them FLAT, each under the very name the type
 /// declares the property by. `Attachments` is not among them — the read reports the
@@ -167,6 +171,13 @@ pub(super) async fn create_ssm_document(
         DOCUMENT_MEMBERS,
         &resource.physical_resource_id,
     );
+    // "DocumentType — The type of document to create. … Default: Command" (the resource
+    // reference for this type): a declaration that states none describes a COMMAND document,
+    // and the type is a member the create needs for a body past the legacy schema, so
+    // CloudFormation's own default is what reaches that call rather than nothing at all.
+    request
+        .entry("DocumentType".to_string())
+        .or_insert_with(|| Value::String(DEFAULT_DOCUMENT_TYPE.to_string()));
     let tags = tags_of(&resource.properties, propagated);
     if !tags.is_empty() {
         request.insert("Tags".to_string(), tags_as_list(&tags, UPPER_CASED_TAG));

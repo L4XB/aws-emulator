@@ -166,19 +166,18 @@ async fn a_persistent_app_ui_id_reaches_the_lookup_up_to_the_width_its_surface_s
     }
 }
 
-/// RULE 2 on the members a presigned-URL read carries BESIDE the id: the id is resolved
-/// first, so every one of them — each modelled interface type, an application selector at its
-/// modelled maximum, past it, and carrying a character its `@pattern` does not admit — is
-/// answered with the does-not-exist refusal of the id the request named.
+/// RULE 2 on the members a presigned-URL read carries BESIDE the id: a member the request
+/// itself got wrong is answered for before the id is resolved — an absent
+/// `PersistentAppUIType` names no interface whatever the account holds — while every member
+/// the request got RIGHT leaves the id's own does-not-exist refusal in place: each modelled
+/// interface type, an application selector at its modelled maximum, past it, and carrying a
+/// character its `@pattern` does not admit.
 #[tokio::test]
 async fn the_presigned_url_read_resolves_its_id_before_the_members_beside_it() {
     let emr = Emr::new();
     let id = id_of_length("p-", 15);
 
-    let mut requests: Vec<(String, Value)> = vec![(
-        "the bare unknown id".to_string(),
-        json!({ "PersistentAppUIId": &id }),
-    )];
+    let mut requests: Vec<(String, Value)> = Vec::new();
     for ui_type in PERSISTENT_APP_UI_TYPES {
         requests.push((
             format!("the unknown id with the type {ui_type}"),
@@ -221,9 +220,9 @@ async fn the_presigned_url_read_resolves_its_id_before_the_members_beside_it() {
         );
     }
 
-    // The other side of that boundary: a TYPE outside the modelled value set is refused for
-    // the member it came in on, whatever the id resolves to, because no value of it names an
-    // interface this call could open.
+    // The other side of that boundary: a TYPE outside the modelled value set, and a request
+    // naming no type at all, are refused for the member they came in on — before the id is
+    // resolved, because no value of that member names an interface this call could open.
     for outside in ["SPARK", "shs"] {
         let case = format!("the unknown id with the type {outside:?}");
         let (status, payload) = emr
@@ -239,4 +238,17 @@ async fn the_presigned_url_read_resolves_its_id_before_the_members_beside_it() {
             "case {case:?}: expected the type's own refusal, got {payload}"
         );
     }
+    let case = "the unknown id with no type at all";
+    let (status, payload) = emr
+        .call(
+            "GetPersistentAppUIPresignedURL",
+            json!({ "PersistentAppUIId": &id }),
+        )
+        .await;
+    assert_refused(case, status, &payload, REQUEST_VALIDATION);
+    assert_eq!(
+        error_message(&payload),
+        "PersistentAppUIType is not valid.",
+        "case {case:?}: expected the type's own refusal, got {payload}"
+    );
 }

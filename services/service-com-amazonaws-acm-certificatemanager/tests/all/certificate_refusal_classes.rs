@@ -62,9 +62,9 @@ const NOT_ONE_CERTIFICATE: &str = "The certificate field contains more than one 
                                    this field.";
 
 /// The sentence ACM answers for a `PrivateKey` body it cannot read as an unencrypted
-/// PEM private key — the same form as the one for the other two bodies an import
-/// carries.
-const PRIVATE_KEY_NOT_PEM: &str = "The private key is not PEM-encoded or is not valid.";
+/// PEM private key: what the member carried was not a private key, whichever way it
+/// failed to be one.
+const PRIVATE_KEY_NOT_PEM: &str = "Passed PEM was not a private key.";
 
 /// The one sentence ACM reports when `UpdateCertificateOptions` is asked to direct
 /// issuance work — a validation method, an export opt-in — for a certificate that is

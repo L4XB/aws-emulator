@@ -294,10 +294,12 @@ async fn a_second_put_under_one_id_replaces_the_configuration() {
 
 /// RULE: a delete removes the configuration — a read of it is then refused with
 /// the sentence this service states that class with and a listing no longer
-/// carries it — and the operation is `@idempotent`, so a delete of one this
-/// account does not hold leaves the same state and reports success.
+/// carries it — and a delete addressed to a configuration this account does not
+/// hold in the Region the request was sent to is refused with that same class:
+/// the `@idempotent` trait makes the call safe to retry, not a success for a
+/// configuration that is not there.
 #[tokio::test]
-async fn a_delete_removes_the_configuration_and_repeats_without_effect() {
+async fn a_delete_removes_the_configuration_and_then_finds_nothing_to_delete() {
     let emulator = Emulator::new();
     let case = "a deleted configuration";
     let id = "deleted-lens";
@@ -312,9 +314,32 @@ async fn a_delete_removes_the_configuration_and_repeats_without_effect() {
     };
     put(&emulator, REGION, &row).await;
 
-    for attempt in ["the first delete", "the same delete again"] {
+    // (the attempt, whether this service holds the configuration when it is made)
+    for (attempt, held) in [("the first delete", true), ("the same delete again", false)] {
         let deleted = emulator.delete_storage_lens_configuration(REGION, id).await;
-        assert_served(&deleted, "DeleteStorageLensConfiguration", attempt);
+        if held {
+            assert_served(&deleted, "DeleteStorageLensConfiguration", attempt);
+        } else {
+            assert_eq!(
+                deleted.status, 404,
+                "case {attempt:?}: expected the delete of a configuration this account does not \
+                 hold to be refused, got {status} {body}",
+                status = deleted.status,
+                body = deleted.body
+            );
+            assert_eq!(
+                deleted.error_code.as_deref(),
+                Some("NotFoundException"),
+                "case {attempt:?}: expected the not-found class the operation models, got \
+                 {code:?}",
+                code = deleted.error_code
+            );
+            assert_eq!(
+                deleted.message(),
+                "The specified Storage Lens configuration does not exist.",
+                "case {attempt:?}: expected the sentence this service states that class with"
+            );
+        }
         let read = emulator.get_storage_lens_configuration(REGION, id).await;
         assert_eq!(
             read.status, 404,
@@ -364,10 +389,38 @@ async fn a_configuration_is_reachable_only_in_its_home_region() {
         status = read.status,
         body = read.body
     );
+    assert_eq!(
+        read.message(),
+        "The specified Storage Lens configuration does not exist.",
+        "case {case:?}: expected the sentence this service states that class with"
+    );
+    // Nor does a DELETE sent to another Region reach it: the id resolves to
+    // nothing there, which is what the refusal says.
+    let deleted = emulator
+        .delete_storage_lens_configuration(OTHER_REGION, id)
+        .await;
+    assert_eq!(
+        deleted.status, 404,
+        "case {case:?}: expected a delete in another Region to be refused, got {status} {body}",
+        status = deleted.status,
+        body = deleted.body
+    );
+    assert_eq!(
+        deleted.message(),
+        "The specified Storage Lens configuration does not exist.",
+        "case {case:?}: expected the sentence this service states that class with"
+    );
     let elsewhere = listed(&emulator, OTHER_REGION, case).await;
     assert!(
         elsewhere.is_empty(),
         "case {case:?}: expected the listing of another Region to be empty, got {elsewhere:?}"
+    );
+    // And the configuration itself is untouched by either call.
+    let home = listed(&emulator, REGION, case).await;
+    assert_eq!(
+        home.len(),
+        1,
+        "case {case:?}: expected the home Region to still hold its configuration, got {home:?}"
     );
 
     // The same id, put in the other Region, is a second configuration with its

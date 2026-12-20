@@ -1143,7 +1143,8 @@ async fn the_prose_configuration_rules_are_refused() {
         );
     }
 
-    // A blueprint schema must be a document the Textract Blueprint schema admits.
+    // A blueprint schema must be a document the Textract Blueprint schema admits. None of
+    // these is a JSON object at all, so each is refused with that detail line.
     for schema_value in ["not json at all", "[1,2,3]", "\"a string\"", "42"] {
         let (status, body) = call(
             &router,

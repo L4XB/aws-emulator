@@ -21,7 +21,10 @@
 //! refused, and so is one that names either BESIDE the Amazon Web Services owned key,
 //! which uses neither. The reader dates the configuration either way
 //! (`lastModifiedDate`, "The date when encryption configuration is last updated"), since
-//! the account has held one since its record came into being.
+//! the account has held one since its record came into being. `configurationDetails` is
+//! "the status information of the Key Management Service (KMS) key and the KMS access
+//! role", so it is reported only by a configuration that HOLDS those two and left out
+//! where the Amazon Web Services owned key is in force.
 //!
 //! The table spans what that rule generalises over rather than one recorded request:
 //! which type is selected, whether the key and the role are supplied, absent or blank,
@@ -200,10 +203,10 @@ impl Emulator {
     }
 }
 
-/// The `configurationDetails` a configuration in force reports: "To use a customer
-/// managed KMS key, the value of `configurationStatus` must be `HEALTHY`", and the
-/// modelled `errorCode` / `errorMessage` report why a key or a role is `UNHEALTHY`, so a
-/// configuration that applies carries neither
+/// The `configurationDetails` a customer managed configuration in force reports: "To use
+/// a customer managed KMS key, the value of `configurationStatus` must be `HEALTHY`", and
+/// the modelled `errorCode` / `errorMessage` report why a key or a role is `UNHEALTHY`, so
+/// a configuration that applies carries neither
 /// (`smithy_query(query="shape",shape="ConfigurationDetails")`).
 fn healthy() -> Value {
     json!({ "configurationStatus": "HEALTHY" })
@@ -218,6 +221,9 @@ struct AcceptedUpdate {
     body: Value,
     /// The `encryptionType`, `kmsKeyArn` and `kmsAccessRoleArn` the reader must report.
     expected: (Value, Value, Value),
+    /// The `configurationDetails` the reader must report, `Value::Null` for a
+    /// configuration that holds no customer managed key whose health it could describe.
+    expected_details: Value,
 }
 
 /// Every accepted row of the table, each applied to an account whose configuration has
@@ -235,11 +241,13 @@ fn accepted_updates() -> Vec<AcceptedUpdate> {
             case: "the AWS owned key, which uses no key and no role".to_string(),
             body: json!({ "encryptionType": AWS_OWNED }),
             expected: (json!(AWS_OWNED), Value::Null, Value::Null),
+            expected_details: Value::Null,
         },
         AcceptedUpdate {
             case: "the AWS owned key with blank members, which supply nothing".to_string(),
             body: json!({ "encryptionType": AWS_OWNED, "kmsKeyArn": "", "kmsAccessRoleArn": "" }),
             expected: (json!(AWS_OWNED), Value::Null, Value::Null),
+            expected_details: Value::Null,
         },
         AcceptedUpdate {
             case: "a customer managed key with its access role".to_string(),
@@ -249,6 +257,7 @@ fn accepted_updates() -> Vec<AcceptedUpdate> {
                 "kmsAccessRoleArn": role,
             }),
             expected: (json!(CUSTOMER_MANAGED), json!(key), json!(role)),
+            expected_details: healthy(),
         },
         AcceptedUpdate {
             case: "a multi-Region customer managed key under a role with a path".to_string(),
@@ -262,6 +271,7 @@ fn accepted_updates() -> Vec<AcceptedUpdate> {
                 json!(multi_region),
                 json!(other_role),
             ),
+            expected_details: healthy(),
         },
         AcceptedUpdate {
             // 2048 is the published maximum length of both members.
@@ -276,6 +286,7 @@ fn accepted_updates() -> Vec<AcceptedUpdate> {
                 json!(longest_key),
                 json!(longest_role),
             ),
+            expected_details: healthy(),
         },
     ]
 }
@@ -288,6 +299,7 @@ async fn update_encryption_configuration_records_what_describe_reports() {
         case,
         body,
         expected,
+        expected_details,
     } in accepted_updates()
     {
         // A fresh emulator per row: each row starts from an account whose configuration
@@ -316,8 +328,8 @@ async fn update_encryption_configuration_records_what_describe_reports() {
         );
         assert_eq!(
             read.member("configurationDetails"),
-            healthy(),
-            "case {case:?}: expected a healthy configuration, got {read:?}"
+            expected_details,
+            "case {case:?}: expected {expected_details:?}, got {read:?}"
         );
         assert!(
             read.last_modified_date().is_some(),
@@ -351,10 +363,13 @@ async fn an_unwritten_configuration_reports_the_aws_owned_key() {
             (json!(AWS_OWNED), Value::Null, Value::Null),
             "case {attempt:?}: expected the AWS owned key and no key or role, got {read:?}"
         );
+        // `configurationDetails` is "the status information of the Key Management Service
+        // (KMS) key and the KMS access role" — this account holds neither, so there is
+        // nothing for the member to report and the body carries none of it.
         assert_eq!(
             read.member("configurationDetails"),
-            healthy(),
-            "case {attempt:?}: expected a healthy configuration, got {read:?}"
+            Value::Null,
+            "case {attempt:?}: expected no KMS health block, got {read:?}"
         );
         let reported = read.last_modified_date().unwrap_or_else(|| {
             panic!("case {attempt:?}: expected a modification date, got {read:?}")
@@ -553,7 +568,8 @@ async fn each_update_replaces_the_whole_selection() {
     let role = role_arn("iot-kms-access");
     let other_role = role_arn("iot-core-kms");
 
-    // (case, the body sent, what the reader must report afterwards)
+    // (case, the body sent, what the reader must report afterwards, the
+    // `configurationDetails` it must report with it)
     let steps = [
         (
             "a customer managed key with its access role",
@@ -563,6 +579,7 @@ async fn each_update_replaces_the_whole_selection() {
                 "kmsAccessRoleArn": role,
             }),
             (json!(CUSTOMER_MANAGED), json!(key), json!(role)),
+            healthy(),
         ),
         (
             "another key and another role replace both",
@@ -576,11 +593,14 @@ async fn each_update_replaces_the_whole_selection() {
                 json!(other_key),
                 json!(other_role),
             ),
+            healthy(),
         ),
         (
             "the AWS owned key drops the key and the role",
             json!({ "encryptionType": AWS_OWNED }),
             (json!(AWS_OWNED), Value::Null, Value::Null),
+            // With the key and the role dropped, the health block goes with them.
+            Value::Null,
         ),
         (
             "the customer managed key is selected again",
@@ -590,6 +610,7 @@ async fn each_update_replaces_the_whole_selection() {
                 "kmsAccessRoleArn": role,
             }),
             (json!(CUSTOMER_MANAGED), json!(key), json!(role)),
+            healthy(),
         ),
     ];
 
@@ -600,7 +621,7 @@ async fn each_update_replaces_the_whole_selection() {
             .last_modified_date()
             .expect("the unwritten configuration is dated"),
     );
-    for (case, body, expected) in steps {
+    for (case, body, expected, expected_details) in steps {
         let updated = emulator.update_configuration(&body).await;
         assert_eq!(
             updated.status, 200,
@@ -612,6 +633,11 @@ async fn each_update_replaces_the_whole_selection() {
             read.selection(),
             expected,
             "case {case:?}: expected {expected:?}, got {read:?}"
+        );
+        assert_eq!(
+            read.member("configurationDetails"),
+            expected_details,
+            "case {case:?}: expected {expected_details:?}, got {read:?}"
         );
         let dated = read
             .last_modified_date()

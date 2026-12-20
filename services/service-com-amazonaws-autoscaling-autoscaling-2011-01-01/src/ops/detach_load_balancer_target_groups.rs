@@ -246,6 +246,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .collect();
         group.target_group_arns = Some(remaining);
         group.traffic_sources = Some(kept_traffic_sources);
+        // The create's attachment of each of these has ENDED, so a later `Attach*` of the
+        // same target group is that call's attachment rather than the create's
+        // ([`crate::state::StoredGroup::attached_at_create`]).
+        for arn in &requested {
+            group.attached_at_create.remove(arn);
+        }
 
         crate::state::audit(
             ctx.parts(),

@@ -26,8 +26,19 @@ tracing = { workspace = true }
 bigdecimal = "0.4"
 # `page_tokens`: the one way the emulator's services tell a continuation token they
 # ISSUED from one a caller built, which is what the three paginated listings here
-# resume a page from.
+# resume a page from. Also `iam_authorization` — the ONE evaluation of IAM policy
+# documents against an action on a resource, so every service that enforces
+# authorization decides alike — `iam_role` for which IAM entity a principal ARN names,
+# and `validation` for the violations a request is refused on
+# (`src/service/authorization.rs`, `src/service/validation.rs`).
 service-common = { path = "../common" }
+# The two services the authorization gate reads the caller and its permissions through:
+# STS resolves the access key id a request presents to the principal it speaks for, and
+# IAM holds the identity-based policy documents and the permissions boundary in force on
+# that principal. Read through those services' own accessors, so a document their
+# operations wrote takes effect on the next request.
+service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
+service-com-amazonaws-sts-awssecuritytokenservicev20110615 = { workspace = true }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

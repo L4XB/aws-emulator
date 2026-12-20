@@ -452,70 +452,46 @@ async fn the_listing_reports_the_stores_of_the_global_network_it_names_one_page_
     let emulator = Emulator::new();
     let first = emulator.create_global_network("first").await;
     let second = emulator.create_global_network("second").await;
+    let third = emulator.create_global_network("third").await;
 
-    // Three stores in one global network and one in another: the listing scoped to a global
-    // network reports that network's stores and no other's, and the unscoped listing reports
-    // every one.
-    let mut in_first: Vec<String> = Vec::new();
-    for index in 0..3 {
+    // One store in each of three global networks — a global network holds a single store —
+    // so the listing scoped to a global network reports that network's store and no other's,
+    // while the unscoped listing reports every one.
+    let mut every: Vec<String> = Vec::new();
+    for (index, network) in [&first, &second, &third].into_iter().enumerate() {
         let (status, created) = create(
             &emulator,
-            &first,
-            json!({ "Description": format!("first-{index}") }),
+            network,
+            json!({ "Description": format!("store-{index}") }),
         )
         .await;
         assert_eq!(
             status, 200,
-            "the stores of the first global network: expected 200, got {status} with {created}"
+            "the store of global network {index}: expected 200, got {status} with {created}"
         );
-        in_first.push(id_of("first", &created));
+        every.push(id_of("one per global network", &created));
     }
-    let (status, created) = create(&emulator, &second, json!({})).await;
-    assert_eq!(
-        status, 200,
-        "the store of the second global network: expected 200, got {status} with {created}"
-    );
-    let in_second = id_of("second", &created);
-
-    let ids_of = |body: &Value| -> Vec<String> {
-        body["ContextStores"]
-            .as_array()
-            .unwrap_or_else(|| panic!("no ContextStores in {body}"))
-            .iter()
-            .map(|store| {
-                store["ContextStoreId"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_string()
-            })
-            .collect()
-    };
+    every.sort();
 
     for (case, query, expected) in [
-        ("every store", String::new(), {
-            let mut all = in_first.clone();
-            all.push(in_second.clone());
-            all.sort();
-            all
-        }),
+        ("every store", String::new(), every.clone()),
         (
             "the first global network",
             format!("globalNetworkId={first}"),
-            in_first.clone(),
+            vec![every[0].clone()],
         ),
         (
             "the second global network",
             format!("globalNetworkId={second}"),
-            vec![in_second.clone()],
+            vec![every[1].clone()],
         ),
         // The empty string names no global network, so it selects nothing away: the reading
         // this service gives every optional reference.
-        ("an empty selector", "globalNetworkId=".to_string(), {
-            let mut all = in_first.clone();
-            all.push(in_second.clone());
-            all.sort();
-            all
-        }),
+        (
+            "an empty selector",
+            "globalNetworkId=".to_string(),
+            every.clone(),
+        ),
     ] {
         let (status, body) = list_stores(&emulator, &query).await;
         assert_eq!(
@@ -523,7 +499,7 @@ async fn the_listing_reports_the_stores_of_the_global_network_it_names_one_page_
             "case {case:?}: ListContextStores expected 200, got {status} with {body}"
         );
         assert_eq!(
-            ids_of(&body),
+            ids_of_stores(&body),
             expected,
             "case {case:?}: the listing must report the stores of its scope, got {body}"
         );
@@ -533,30 +509,27 @@ async fn the_listing_reports_the_stores_of_the_global_network_it_names_one_page_
         );
     }
 
-    // One store per page: following the tokens walks every store of the global network
-    // exactly once, and the last page carries no token.
+    // One store per page: following the tokens walks every store exactly once, and the last
+    // page carries no token.
     let mut walked: Vec<String> = Vec::new();
-    let mut query = format!("globalNetworkId={first}&maxResults=1");
+    let mut query = "maxResults=1".to_string();
     loop {
         let (status, page) = list_stores(&emulator, &query).await;
         assert_eq!(
             status, 200,
             "the paged listing: expected 200, got {status} with {page}"
         );
-        walked.extend(ids_of(&page));
+        walked.extend(ids_of_stores(&page));
         match page["NextToken"].as_str() {
             Some(token) => {
-                query = format!(
-                    "globalNetworkId={first}&maxResults=1&nextToken={}",
-                    escape(token)
-                );
+                query = format!("maxResults=1&nextToken={}", escape(token));
             }
             None => break,
         }
     }
     assert_eq!(
-        walked, in_first,
-        "following the tokens must walk every store of the global network exactly once"
+        walked, every,
+        "following the tokens must walk every store exactly once"
     );
 
     // A token no listing of this service minted names no position in it.
@@ -1049,7 +1022,7 @@ async fn every_page_of_one_context_listing_is_served_from_the_version_its_first_
 }
 
 #[tokio::test]
-async fn an_associate_is_refused_unless_the_gateway_is_registered_and_observed_by_no_other_store() {
+async fn an_associate_is_refused_unless_the_gateway_is_registered_and_not_already_observed() {
     let emulator = Emulator::new();
     let fixture = fixture(&emulator, "associate-refusals").await;
 
@@ -1163,37 +1136,21 @@ async fn an_associate_is_refused_unless_the_gateway_is_registered_and_observed_b
         "the refused repeat must leave the association the first call stored exactly as it was"
     );
 
-    // "A transit gateway … can't be associated with more than one context store": a second
-    // store in the same global network is refused the gateway the first one observes.
-    let (status, created) = create(&emulator, &fixture.network, json!({})).await;
+    // A transit gateway "can't be associated with more than one context store" — and no
+    // second store can even ask for this one: a global network is associated with a single
+    // context store, so the create of another against the same global network is refused and
+    // the store observing the gateway stays the only store that could reach it.
+    let (status, refused) = create(&emulator, &fixture.network, json!({})).await;
     assert_eq!(
-        status, 200,
-        "the second store: expected 200, got {status} with {created}"
-    );
-    let second = id_of("the second store", &created);
-    await_available(&emulator, "the second store", &second).await;
-    let (status, conflict) = associate(
-        &emulator,
-        &second,
-        json!({ "TransitGatewayArn": shared }),
-    )
-    .await;
-    assert_eq!(
-        status, 409,
-        "a gateway another store observes: expected 409, got {status} with {conflict}"
+        (status, error_code(&refused)),
+        (402, "ServiceQuotaExceededException"),
+        "a second store in one global network must be refused, got {status} with {refused}"
     );
     assert_eq!(
-        (
-            error_code(&conflict),
-            conflict["ResourceType"].as_str(),
-            conflict["ResourceId"].as_str()
-        ),
-        (
-            "ConflictException",
-            Some(CONTEXT_STORE_ASSOCIATION_KIND),
-            Some(format!("{}/{shared}", fixture.store).as_str())
-        ),
-        "the conflict must name the association that already holds the gateway, got {conflict}"
+        get_association(&emulator, &fixture.store, &shared).await.1
+            ["ContextStoreAssociation"]["CreatedAt"],
+        first["ContextStoreAssociation"]["CreatedAt"],
+        "the refused create must leave the association the first call stored exactly as it was"
     );
 
     // "You must disassociate all transit gateways from the context store before you can
@@ -1245,24 +1202,22 @@ async fn an_associate_is_refused_unless_the_gateway_is_registered_and_observed_b
 #[tokio::test]
 async fn a_refusal_about_a_context_store_association_names_the_store_and_the_gateways() {
     let emulator = Emulator::new();
-    let fixture = fixture(&emulator, "association-wording").await;
-
-    // A second store in the same global network, so the store id the refusals name varies.
-    let (status, created) = create(&emulator, &fixture.network, json!({})).await;
-    assert_eq!(
-        status, 200,
-        "the second store: expected 200, got {status} with {created}"
-    );
-    let other = id_of("the second store", &created);
-    await_available(&emulator, "the second store", &other).await;
+    let subject = fixture(&emulator, "association-wording").await;
+    // A second store in its OWN global network — a global network is associated with a
+    // single context store — so the store id the refusals name varies.
+    let elsewhere = fixture(&emulator, "association-wording-elsewhere").await;
+    let fixture = subject;
+    let other = elsewhere.store.clone();
 
     // Three gateways observed by the first store and one by the second: a gateway can be
-    // associated with one store only, so each row needs its own.
+    // associated with one store only, so each row needs its own, and a gateway is registered
+    // with the global network of the store that observes it.
     let many: Vec<String> = (1..=3).map(gateway_arn).collect();
     let lone = gateway_arn(4);
-    for arn in many.iter().chain(std::iter::once(&lone)) {
+    for arn in &many {
         peer(&emulator, arn, &fixture, arn).await;
     }
+    peer(&emulator, &lone, &elsewhere, &lone).await;
     for (store, arn) in many
         .iter()
         .map(|arn| (&fixture.store, arn))
@@ -1379,9 +1334,11 @@ async fn a_change_listing_is_refused_until_the_store_holds_context_data() {
     let emulator = Emulator::new();
     let fixture = fixture(&emulator, "context-changes").await;
 
-    // A second store beside it, so one store holding context data is shown not to answer for
+    // A second store, in its own global network since a global network is associated with a
+    // single context store, so one store holding context data is shown not to answer for
     // another.
-    let (status, created) = create(&emulator, &fixture.network, json!({})).await;
+    let bare_network = emulator.create_global_network("context-changes-bare").await;
+    let (status, created) = create(&emulator, &bare_network, json!({})).await;
     assert_eq!(
         status, 200,
         "the second store: expected 200, got {status} with {created}"
@@ -1493,8 +1450,11 @@ async fn every_operation_that_addresses_a_context_store_answers_an_unknown_id_as
 
     // A store that was created and then deleted names nothing just as one that never existed
     // does, so its id is one more row of the same table; the widths span the published bounds
-    // of the modelled `ContextStoreId` pattern (`^context-store-([0-9a-f]{8,17})$`).
-    let (status, created) = create(&emulator, &network, json!({})).await;
+    // of the modelled `ContextStoreId` pattern (`^context-store-([0-9a-f]{8,17})$`). It is
+    // created in its own global network, since a global network is associated with a single
+    // context store.
+    let transient_network = emulator.create_global_network("not-found-transient").await;
+    let (status, created) = create(&emulator, &transient_network, json!({})).await;
     assert_eq!(
         status, 200,
         "the store to delete: expected 200, got {status} with {created}"
@@ -1660,15 +1620,16 @@ async fn call_operation(
 #[tokio::test]
 async fn a_store_that_is_not_available_takes_no_change_and_reports_no_contexts() {
     let emulator = Emulator::new();
-    let network = emulator.create_global_network("pending").await;
     let gateway = gateway_arn(4);
 
-    // Each row gets a store of its OWN, called the instant its create answered: a store
-    // answered by its create is `PENDING`, because the span the clock owes it has not
+    // Each row gets a store of its OWN, in a global network of its own since a global network
+    // is associated with a single context store, called the instant its create answered: a
+    // store answered by its create is `PENDING`, because the span the clock owes it has not
     // elapsed, and every operation that documents "the context store must be in the AVAILABLE
     // state" refuses one. Nothing here sleeps or asserts on how long anything took.
     for case in not_available_cases() {
         let NotAvailableCase { operation, status } = case;
+        let network = emulator.create_global_network(operation).await;
         let (created_status, created) = create(&emulator, &network, json!({})).await;
         assert_eq!(
             created_status, 200,
@@ -1815,20 +1776,13 @@ async fn one_client_token_holds_a_single_context_store_and_the_quota_bounds_the_
         "a reused token must not have stored a second store, got {listed}"
     );
 
-    // The quota bounds how many stores one global network can be made to hold; the cap comes
-    // from the service's own constant, so this test cannot drift from it.
-    for index in 1..MAX_CONTEXT_STORES_PER_GLOBAL_NETWORK {
-        let (status, body) = create(
-            &emulator,
-            &network,
-            json!({ "Description": index.to_string() }),
-        )
-        .await;
-        assert_eq!(
-            status, 200,
-            "store {index} of the cap: expected 200, got {status} with {body}"
-        );
-    }
+    // The store stored under the token is the one store the global network is associated
+    // with, so a create carrying no token at all — never deduplicated against one that does —
+    // is refused for the store already held rather than answered with a second one.
+    assert_eq!(
+        MAX_CONTEXT_STORES_PER_GLOBAL_NETWORK, 1,
+        "the suite is written for a global network that holds a single context store"
+    );
     let (status, refused) = create(&emulator, &network, json!({ "Description": "one too many" }))
         .await;
     assert_eq!(
@@ -1838,9 +1792,125 @@ async fn one_client_token_holds_a_single_context_store_and_the_quota_bounds_the_
     assert_eq!(
         (
             error_code(&refused),
+            refused["Message"].as_str(),
             refused["ResourceId"].as_str()
         ),
-        ("ServiceQuotaExceededException", Some(network.as_str())),
-        "the quota refusal must name its global network, got {refused}"
+        (
+            "ServiceQuotaExceededException",
+            Some(MAXIMUM_RESOURCES_EXCEEDED),
+            Some(network.as_str())
+        ),
+        "the refusal must carry the service's fixed sentence, got {refused}"
+    );
+
+    // The refusal stored nothing: the global network still lists the one store it held.
+    let (status, listed) = list_stores(&emulator, &format!("globalNetworkId={network}")).await;
+    assert_eq!(
+        (status, ids_of_stores(&listed)),
+        (200, vec![id.clone()]),
+        "the refused create must leave the store the global network held, got {listed}"
     );
 }
+
+/// A global network is associated with ONE context store: while it holds one, every further
+/// `CreateContextStore` naming it is refused with the service's fixed sentence and mints
+/// nothing, and deleting the store it holds frees it to hold another.
+///
+/// The rows span what the rule generalises over — what the second create asks for — since the
+/// rule is about the store the global network already holds and not about the request.
+#[tokio::test]
+async fn a_global_network_holds_one_context_store_at_a_time() {
+    let emulator = Emulator::new();
+
+    for (case, asked) in [
+        ("a bare second create", json!({})),
+        (
+            "a described second create",
+            json!({ "Description": "second" }),
+        ),
+        (
+            "a second create carrying tags",
+            json!({ "Tags": [tag("Name", "second")] }),
+        ),
+        (
+            "a second create carrying a client token of its own",
+            json!({ "ClientToken": "a-token-no-earlier-create-used" }),
+        ),
+    ] {
+        let network = emulator.create_global_network(case).await;
+        let (status, created) = create(&emulator, &network, json!({ "Description": "the one" })).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the first CreateContextStore expected 200, got {status} with {created}"
+        );
+        let held = id_of(case, &created);
+
+        let (status, refused) = create(&emulator, &network, asked.clone()).await;
+        assert_eq!(
+            (status, error_code(&refused), refused["Message"].as_str()),
+            (
+                402,
+                "ServiceQuotaExceededException",
+                Some(MAXIMUM_RESOURCES_EXCEEDED)
+            ),
+            "case {case:?}: a second store must be refused, got {status} with {refused}"
+        );
+
+        // Nothing was minted: the global network still lists the one store it holds, exactly
+        // as its create stored it.
+        let (status, listed) = list_stores(&emulator, &format!("globalNetworkId={network}")).await;
+        assert_eq!(
+            (status, ids_of_stores(&listed)),
+            (200, vec![held.clone()]),
+            "case {case:?}: the refused create must leave one store in the global network, got {listed}"
+        );
+        assert_eq!(
+            store_of(case, &get(&emulator, &held).await.1)["Description"].as_str(),
+            Some("the one"),
+            "case {case:?}: the refused create must leave the stored store untouched"
+        );
+
+        // Deleting the store it holds frees the global network: the SAME request is then
+        // served, which is what makes the refusal about the store held and nothing else.
+        await_available(&emulator, case, &held).await;
+        let (status, removed) = delete(&emulator, &held).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: DeleteContextStore expected 200, got {status} with {removed}"
+        );
+        let (status, accepted) = create(&emulator, &network, asked).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: after the delete the same create must be served, got {status} with {accepted}"
+        );
+        assert_ne!(
+            id_of(case, &accepted),
+            held,
+            "case {case:?}: the create after the delete must mint a store of its own, got {accepted}"
+        );
+    }
+}
+
+/// The `ContextStoreId`s a `ListContextStores` response reports, in the order it reports
+/// them.
+fn ids_of_stores(body: &Value) -> Vec<String> {
+    body["ContextStores"]
+        .as_array()
+        .map(|stores| {
+            stores
+                .iter()
+                .map(|store| {
+                    store["ContextStoreId"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string()
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The sentence a `CreateContextStore` is refused with once the global network holds the one
+/// context store it is associated with: the service's fixed prose, carrying nothing of the
+/// request or of the store already held.
+const MAXIMUM_RESOURCES_EXCEEDED: &str = "Maximum allowed resources exceeded.";

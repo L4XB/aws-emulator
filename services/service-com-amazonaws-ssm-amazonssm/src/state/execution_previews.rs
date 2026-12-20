@@ -227,6 +227,21 @@ pub const UNDETERMINED_ACTIONS: &[&str] = &[
     "aws:runCommand",
 ];
 
+/// Whether `action` is one of the Automation actions the action reference publishes: the API
+/// call ([`ACTION_EXECUTE_AWS_API`]) and the three catalogues above, which between them name
+/// every action that reference documents.
+///
+/// What an action DOES is classified above; this answers only whether the reference names it
+/// at all, which is what a runbook body is held to
+/// (`crate::state::step_plugins::is_published_step_action`).
+#[must_use]
+pub fn is_published_automation_action(action: &str) -> bool {
+    action == ACTION_EXECUTE_AWS_API
+        || MUTATING_ACTIONS.contains(&action)
+        || NON_MUTATING_ACTIONS.contains(&action)
+        || UNDETERMINED_ACTIONS.contains(&action)
+}
+
 /// The `ImpactType` running `step` would have on the targeted resources.
 ///
 /// The step's action decides it: the catalogues above classify the actions the Automation

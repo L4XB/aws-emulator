@@ -404,7 +404,7 @@ const REQUEST_HEADERS_MEMBER: &str = "requestHeaders";
 /// ([`super::mapping_template::utilities::whole_match`], where the anchoring and the compiled
 /// budget are explained). An expression past that budget — or one that is not a pattern at all
 /// — yields no verdict, and admits no token.
-fn validated(expression: &str, token: &str) -> bool {
+pub(crate) fn validated(expression: &str, token: &str) -> bool {
     super::mapping_template::utilities::whole_match(expression, token).unwrap_or(false)
 }
 
@@ -412,7 +412,7 @@ fn validated(expression: &str, token: &str) -> bool {
 /// (`ttlOverride`) where it stated one, else the window the API configured
 /// (`authorizerResultTtlInSeconds`). "The default is 0 seconds, which disables caching", so a
 /// negative or absent value is no window at all.
-fn cacheable_window(answer: &Json, configured: i32) -> Duration {
+pub(crate) fn cacheable_window(answer: &Json, configured: i32) -> Duration {
     let seconds = answer
         .get(TTL_OVERRIDE_MEMBER)
         .and_then(Json::as_i64)

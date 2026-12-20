@@ -639,12 +639,18 @@ pub struct FrontDoor {
 }
 
 impl FrontDoor {
-    /// Wrap one operation, already constructed from the shared engine. Its front door
-    /// answers the fixed sentence.
-    pub fn new<O: Operation + ErasedOperation + 'static>(operation: O) -> Self {
+    /// The door itself, with the operation already ERASED and its reads already taken.
+    ///
+    /// Every constructor below is generic in the operation, so its body is compiled once per
+    /// operation of every service that wraps one — several thousand bodies in the one
+    /// integration-test binary of this workspace, which links every service crate at once and
+    /// inlines nothing. So the body is HERE, once, not generic in anything: what a constructor
+    /// does per operation is box it and take its three reads ([`OperationWalks::of`]), and
+    /// then state the one choice that constructor is about.
+    fn behind(operation: Box<dyn ErasedOperation>, walks: OperationWalks) -> Self {
         Self {
-            operation: Box::new(operation),
-            walks: OperationWalks::of::<O>(),
+            operation,
+            walks,
             wording: None,
             applied: None,
             answer: None,
@@ -654,22 +660,21 @@ impl FrontDoor {
         }
     }
 
+    /// Wrap one operation, already constructed from the shared engine. Its front door
+    /// answers the fixed sentence.
+    pub fn new<O: Operation + ErasedOperation + 'static>(operation: O) -> Self {
+        Self::behind(Box::new(operation), OperationWalks::of::<O>())
+    }
+
     /// Wrap one operation whose front door states `wording`'s clauses instead of the
     /// fixed sentence.
     pub fn worded<O: Operation + ErasedOperation + 'static>(
         operation: O,
         wording: BodyWording,
     ) -> Self {
-        Self {
-            operation: Box::new(operation),
-            walks: OperationWalks::of::<O>(),
-            wording: Some(wording),
-            applied: None,
-            answer: None,
-            report: None,
-            uri_wording: None,
-            uri_answer: None,
-        }
+        let mut door = Self::behind(Box::new(operation), OperationWalks::of::<O>());
+        door.wording = Some(wording);
+        door
     }
 
     /// Wrap one operation whose front door words a refused body with `report`, which reads
@@ -679,16 +684,9 @@ impl FrontDoor {
         operation: O,
         report: BodyReport,
     ) -> Self {
-        Self {
-            operation: Box::new(operation),
-            walks: OperationWalks::of::<O>(),
-            wording: None,
-            applied: None,
-            answer: None,
-            report: Some(report),
-            uri_wording: None,
-            uri_answer: None,
-        }
+        let mut door = Self::behind(Box::new(operation), OperationWalks::of::<O>());
+        door.report = Some(report);
+        door
     }
 
     /// Measure a body member whose model publishes a wider expression against the class
@@ -707,16 +705,9 @@ impl FrontDoor {
         operation: O,
         answer: BodyAnswer,
     ) -> Self {
-        Self {
-            operation: Box::new(operation),
-            walks: OperationWalks::of::<O>(),
-            wording: None,
-            applied: None,
-            answer: Some(answer),
-            report: None,
-            uri_wording: None,
-            uri_answer: None,
-        }
+        let mut door = Self::behind(Box::new(operation), OperationWalks::of::<O>());
+        door.answer = Some(answer);
+        door
     }
 
     /// Word a refusal of a value THIS operation carries outside its body with `wording`
@@ -1252,25 +1243,33 @@ impl FrontDoorTable {
 
     /// Serve `operation` behind this table's front door, under its modelled name.
     pub fn serve<O: Operation + ErasedOperation + 'static>(&mut self, operation: O) -> &mut Self {
-        let door = match (self.wording, self.answer, self.report) {
-            (_, Some(answer), _) => FrontDoor::answering(operation, answer),
-            (_, None, Some(report)) => FrontDoor::reporting(operation, report),
-            (Some(wording), None, None) => FrontDoor::worded(operation, wording),
-            (None, None, None) => FrontDoor::new(operation),
-        };
-        let door = match self.uri_wording {
-            Some(wording) => door.wording_uri(wording),
-            None => door,
-        };
-        let door = match self.uri_answer {
-            Some(answer) => door.answering_uri(answer),
-            None => door,
-        };
-        let door = match self.applied {
-            Some(applied) => door.applying(applied),
-            None => door,
-        };
-        self.table.add_operation(O::NAME, Box::new(door));
+        // Per operation: the name, the erased operation and its three reads. What is then
+        // DONE with them is one body for the whole workspace ([`Self::serve_behind_the_door`]),
+        // for the reason [`FrontDoor::behind`] states.
+        self.serve_behind_the_door(O::NAME, Box::new(operation), OperationWalks::of::<O>())
+    }
+
+    /// The table's own half of [`Self::serve`], generic in nothing: the door this table's
+    /// choices make, added under `name`.
+    fn serve_behind_the_door(
+        &mut self,
+        name: &'static str,
+        operation: Box<dyn ErasedOperation>,
+        walks: OperationWalks,
+    ) -> &mut Self {
+        let mut door = FrontDoor::behind(operation, walks);
+        // The same precedence the doors are built with: an answer states a refused body
+        // whole, then a report words one, then a wording states its clauses.
+        match (self.wording, self.answer, self.report) {
+            (_, Some(answer), _) => door.answer = Some(answer),
+            (_, None, Some(report)) => door.report = Some(report),
+            (Some(wording), None, None) => door.wording = Some(wording),
+            (None, None, None) => {}
+        }
+        door.uri_wording = self.uri_wording;
+        door.uri_answer = self.uri_answer;
+        door.applied = self.applied;
+        self.table.add_operation(name, Box::new(door));
         self
     }
 

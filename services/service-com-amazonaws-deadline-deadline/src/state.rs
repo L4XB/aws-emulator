@@ -1557,6 +1557,14 @@ impl Job {
                     // dated here and attributed to the service itself.
                     self.updated_at = Some(at);
                     self.updated_by = Some(SERVICE_PRINCIPAL.to_string());
+                    // Work nothing can run is work that will never run, so the service
+                    // cancels it, and the job describes THAT: a task nothing can ever run is
+                    // not moved into a run by an update either (`Task::updatable_to`), so the
+                    // cancellation moves none of the job's tasks and its tally states the
+                    // status asked for with none of them updated and every one skipped (see
+                    // `Job::record_tasks_updated`). A job that holds no task has no work to
+                    // cancel, so it keeps the account of the placement itself.
+                    self.record_tasks_updated(TASK_RUN_STATUS_CANCELED, SERVICE_PRINCIPAL, at);
                 }
                 self.reconcile_due_at = None;
             }

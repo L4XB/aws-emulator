@@ -416,6 +416,157 @@ async fn a_request_this_data_source_cannot_act_on_publishes_none_of_its_events()
     }
 }
 
+/// An event's `time` is read as the RFC 3339 timestamp it is — in EVERY form that standard
+/// admits, `Z` and a numeric UTC offset alike — so the envelope the rule's queue receives
+/// carries the INSTANT the text named, in UTC; and a `time` naming no instant in any of those
+/// forms is refused with the sentence AWS words that refusal in, closing on the path of the
+/// offending value from the request's own root.
+///
+/// The rows differ along which zone form the text closes with, the sign of the offset, whether
+/// the civil part carries a fractional second, and — for the refusal — the way the value fails
+/// to name an instant and which event of the request carries it.
+#[tokio::test]
+async fn an_events_time_is_published_as_the_instant_it_names_in_every_rfc3339_form() {
+    let router = emulator();
+    let bus = given_bus(&router, "timed").await;
+    let queue = given_queue(&router, "timed-queue").await;
+    given_rule(&router, &bus, "timed-rule", &queue, MATCHED_SOURCE).await;
+    let role = given_role(&router, "appsync-timed", Some(&allowing(&bus))).await;
+    let api = create_api(&router, "timed", &bus, &role).await;
+
+    // (case, the `time` the event states, the instant the delivered envelope carries)
+    let delivered: [(&str, &str, &str); 6] = [
+        (
+            "a UTC instant closed by Z",
+            "2022-01-10T05:00:10Z",
+            "2022-01-10T05:00:10Z",
+        ),
+        (
+            "a positive numeric offset in the hh:mm form",
+            "2022-01-10T07:00:10+02:00",
+            "2022-01-10T05:00:10Z",
+        ),
+        (
+            "a negative numeric offset in the hh:mm form",
+            "2022-01-09T21:00:10-08:00",
+            "2022-01-10T05:00:10Z",
+        ),
+        (
+            "a zero numeric offset",
+            "2022-01-10T05:00:10+00:00",
+            "2022-01-10T05:00:10Z",
+        ),
+        (
+            "an offset in the hhmm form",
+            "2022-01-10T07:30:10+0230",
+            "2022-01-10T05:00:10Z",
+        ),
+        (
+            "an offset beside a fractional second",
+            "2022-01-10T07:00:10.250+02:00",
+            "2022-01-10T05:00:10Z",
+        ),
+    ];
+    for (index, (case, stated, named)) in delivered.iter().enumerate() {
+        let detail = json!({"orderId": format!("H-{index}")});
+        let events = vec![json!({
+            "source": MATCHED_SOURCE,
+            "detailType": DETAIL_TYPE,
+            "detail": detail,
+            "time": stated,
+        })];
+        let answered = publish(case, &api, &events).await;
+        assert_eq!(
+            answered["errors"].as_array(),
+            None,
+            "case {case:?}: a time RFC 3339 admits is published, got {answered}"
+        );
+        let envelope = delivered_envelope(case, &router, &queue.url, &detail).await;
+        assert_eq!(
+            envelope["time"].as_str(),
+            Some(*named),
+            "case {case:?}: expected the delivered envelope to carry {named:?} for {stated:?}, \
+             got {envelope}"
+        );
+    }
+
+    let good = json!({"source": MATCHED_SOURCE, "detailType": DETAIL_TYPE, "detail": {"n": 1}});
+    // (case, the events the mutation is handed, the index the refusal names)
+    let refused: Vec<(&str, Vec<Value>, usize)> = vec![
+        ("text that is no timestamp at all", vec![timed("half past two")], 0),
+        ("a date with no time part", vec![timed("2022-01-10")], 0),
+        (
+            "an offset whose hours field is past the range",
+            vec![timed("2022-01-10T07:00:10+24:00")],
+            0,
+        ),
+        (
+            "the time of the second event of the request",
+            vec![good.clone(), timed("yesterday")],
+            1,
+        ),
+    ];
+    for (case, events, index) in &refused {
+        let answered = publish(case, &api, events).await;
+        let error = &answered["errors"][0];
+        let expected = format!(
+            "The time value is not in correct time format for $[events][{index}][time]. \
+             Please use RFC3339 timestamp format"
+        );
+        assert_eq!(
+            error["message"].as_str(),
+            Some(expected.as_str()),
+            "case {case:?}: expected {expected:?}, got {answered}"
+        );
+        assert_eq!(
+            error["errorType"].as_str(),
+            Some(REQUEST_ERROR_TYPE),
+            "case {case:?}: expected the error type of a request the data source cannot act \
+             on, got {answered}"
+        );
+        assert_eq!(
+            answered["data"]["publish"],
+            Value::Null,
+            "case {case:?}: a field that did not resolve carries no value, got {answered}"
+        );
+    }
+}
+
+/// One well-formed event stating `at` as the time it concerns.
+fn timed(at: &str) -> Value {
+    json!({
+        "source": MATCHED_SOURCE,
+        "detailType": DETAIL_TYPE,
+        "detail": {"orderId": "H-refused"},
+        "time": at,
+    })
+}
+
+/// The envelope the queue at `url` receives for the event whose `detail` is `detail`, waited
+/// for by looking again rather than by waiting a fixed time.
+async fn delivered_envelope(
+    case: &str,
+    router: &MultiServiceRouter,
+    url: &str,
+    detail: &Value,
+) -> Value {
+    let deadline = tokio::time::Instant::now() + DELIVERY_DEADLINE;
+    loop {
+        if let Some(envelope) = received_envelopes(case, router, url)
+            .await
+            .into_iter()
+            .find(|envelope| &envelope["detail"] == detail)
+        {
+            return envelope;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "case {case:?}: the event carrying {detail} must reach the rule's queue"
+        );
+        tokio::time::sleep(POLL_SPACING).await;
+    }
+}
+
 /// RULE: the members the OWNING service judges per entry — an event's `source`, `detailType`
 /// and `detail` — are forwarded as the request states them, so an entry that service fails is
 /// reported on ITS OWN row of `Entries`, carrying the code and the sentence that service
@@ -1582,6 +1733,16 @@ async fn delivered_before_sentinel(
 
 /// The `detail` of every event ONE read of the queue at `url` reports.
 async fn received_details(case: &str, router: &MultiServiceRouter, url: &str) -> Vec<Value> {
+    received_envelopes(case, router, url)
+        .await
+        .iter()
+        .map(|envelope| envelope["detail"].clone())
+        .collect()
+}
+
+/// The whole event ENVELOPE of every message ONE read of the queue at `url` reports — what a
+/// consumer of the rule's target receives, `time` and all.
+async fn received_envelopes(case: &str, router: &MultiServiceRouter, url: &str) -> Vec<Value> {
     let (status, received) = sqs(
         router,
         "ReceiveMessage",
@@ -1598,11 +1759,10 @@ async fn received_details(case: &str, router: &MultiServiceRouter, url: &str) ->
         .unwrap_or_default()
         .iter()
         .map(|message| {
-            let body: Value = message["Body"]
+            message["Body"]
                 .as_str()
                 .and_then(|text| serde_json::from_str(text).ok())
-                .unwrap_or(Value::Null);
-            body["detail"].clone()
+                .unwrap_or(Value::Null)
         })
         .collect()
 }

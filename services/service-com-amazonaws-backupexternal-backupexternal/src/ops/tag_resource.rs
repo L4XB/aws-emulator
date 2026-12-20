@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op TagResource
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `TagResource`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`TagResource::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! MERGES the request's tags into the tag set the addressed resource holds and persists
+//! them: a key the request names takes the request's value, every stored key it does not
+//! name keeps its own, and every later read of that resource reports exactly that set.
 //!
 //! ## Shape of an operation
 //!
@@ -76,10 +71,27 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-backupexternal-backupex
 // here — hence the `TagResourceError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.backupexternal#TagResource")]
+// `ResourceNotFoundException`, `ConflictException`, `ValidationException` and
+// `InternalServerException` are widened in through `extra_errors`: this MODEL declares the
+// service's common errors on the SERVICE shape rather than on each operation, so an
+// operation reaches the ones it answers that way (the shapes live in
+// `types/shared_types.rs`).
+#[smithy_macros::operation_error(
+    "com.amazonaws.backupexternal#TagResource",
+    extra_errors = [
+        "ResourceNotFoundException",
+        "ConflictException",
+        "ValidationException",
+        "InternalServerException"
+    ]
+)]
 #[derive(Debug)]
 pub enum TagResourceErrorModeled {
     ServiceQuotaExceededException(ServiceQuotaExceededException),
+    ResourceNotFoundException(ResourceNotFoundException),
+    ConflictException(ConflictException),
+    ValidationException(ValidationException),
+    InternalServerException(InternalServerException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -133,18 +145,73 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `TagResource` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(TagResourceErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("TagResource"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            TagResourceError::from(TagResourceErrorModeled::InternalServerException(
+                store_unavailable(),
+            ))
+        })?;
+        let region = crate::state::request_region(ctx.parts());
+        let now = ::service_common::clock::now(&*self.engine);
+
+        // A tag key identifies at most one tag, so the tags a request carries are read keyed
+        // by key: one naming a key twice adds one tag holding its last value.
+        let requested: ::std::collections::BTreeMap<String, String> =
+            input.tags.into_iter().collect();
+
+        // A tag KEY is the one constrained leaf the validating walk in front of this handler
+        // reports nothing about, so `TagKey`'s own constraints are applied here, before
+        // anything is stored, exactly as every other operation of this service that takes an
+        // `AwsTagMap` applies them ([`crate::state::tag_key_refusal`]). The map's own
+        // `@length` and its VALUES' constraints are the walk's, so nothing of them is
+        // re-applied.
+        if let Some(refusal) =
+            crate::state::tag_key_refusal(crate::state::TAGS_MEMBER_PATH, &requested)
+        {
+            return Err(TagResourceErrorModeled::ValidationException(refusal).into());
+        }
+
+        let mut store = state.lock();
+        // `TaggableResourceArn` admits every kind of resource this service holds, and the
+        // appliance is the only kind this emulator mints: an ARN naming anything else names
+        // no resource, exactly as an appliance ARN that was never minted does.
+        let Some(appliance) = store.appliance_mut(&region, &input.resource_arn) else {
+            return Err(TagResourceErrorModeled::ResourceNotFoundException(
+                taggable_resource_not_found(&input.resource_arn),
+            )
+            .into());
+        };
+        // The status the clock already owes the appliance is materialised before the
+        // request is judged against it, so a delete whose span has passed is seen as the
+        // deletion it is.
+        appliance.settle(now);
+
+        // An appliance that is on its way out, or already gone, holds no tags a caller can
+        // change: the request conflicts with the state it stands in, as it does for every
+        // other mutation of one.
+        if appliance.is_leaving() {
+            return Err(TagResourceErrorModeled::ConflictException(appliance_state_conflict(
+                &appliance.arn,
+                &appliance.management_status,
+                "a resource can be tagged only before it is deleted",
+            ))
+            .into());
+        }
+
+        // The whole tag set has to stay expressible as the modelled `AwsTagMap` every read
+        // reports it in, so a merge that would leave the resource holding more tags than
+        // that map admits ([`crate::state::MAX_TAGS`]) is refused and NOTHING of it is
+        // stored — not even the keys that would have fitted.
+        if appliance.tag_count_after_merge(&requested) > crate::state::MAX_TAGS {
+            return Err(TagResourceErrorModeled::ServiceQuotaExceededException(
+                tag_quota_exceeded(&appliance.arn, crate::state::MAX_TAGS),
+            )
+            .into());
+        }
+
+        // "Adds or updates tags on the specified resource": the request's tags are merged
+        // into the stored set by key, so a key the request does not name keeps its value and
+        // a repeat of this `@idempotent` request leaves the same set behind as the first.
+        appliance.merge_tags(requested);
+        Ok(TagResourceOutput {})
     }
 }

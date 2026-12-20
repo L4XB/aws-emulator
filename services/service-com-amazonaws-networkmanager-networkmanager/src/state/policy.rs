@@ -10,9 +10,11 @@ use super::*;
 /// Only the document's SHAPE is judged here, which is what every operation that accepts a
 /// policy document has to agree on: it must parse as JSON, its root must be an object,
 /// the `version` and `core-network-configuration` the schema requires must be present and
-/// of the right type, and a `segments` list, when given, must be a list of objects that
-/// each name themselves, and no list may carry more entries than its cap allows, so a
-/// stored document expands into a bounded topology. The deeper semantics of the document
+/// of the right type, a `segments` list, when given, must be a list of objects that
+/// each name themselves, no list may carry more entries than its cap allows, so a
+/// stored document expands into a bounded topology, and the Regions the configuration's
+/// `edge-locations` claim must be DISTINCT, since a core network holds at most one edge per
+/// Region. The deeper semantics of the document
 /// (which segments may share routes, which attachments map where) belong to the operations
 /// that act on a policy.
 ///
@@ -132,18 +134,25 @@ pub fn validate_policy_document(document: &str) -> Result<(), Vec<CoreNetworkPol
 
     // The per-value lengths the shapes this topology is reported through allow. Capping
     // them is what bounds the derived topology in BYTES as well as in entries.
-    for (index, entry) in root
+    //
+    // The `location` values are also a SET: a core network holds at most one edge per
+    // Region, so the entry that names a Region an earlier entry of this same list already
+    // claimed configures no second edge and is refused, naming the position that claimed it
+    // first. That position is found by looking back over the entries already walked rather
+    // than by building an index of them: the list is capped at [`MAX_POLICY_EDGE_LOCATIONS`],
+    // so the look-back is bounded by that cap and needs no container of its own.
+    let edge_locations = root
         .get(POLICY_CONFIGURATION)
         .and_then(::serde_json::Value::as_object)
         .and_then(|configuration| configuration.get(POLICY_EDGE_LOCATIONS))
         .and_then(::serde_json::Value::as_array)
-        .map_or(&[][..], Vec::as_slice)
+        .map_or(&[][..], Vec::as_slice);
+    for (index, entry) in edge_locations
         .iter()
         .enumerate()
         .take(MAX_POLICY_EDGE_LOCATIONS)
     {
-        let path =
-            format!("$.{POLICY_CONFIGURATION}.{POLICY_EDGE_LOCATIONS}[{index}].{POLICY_LOCATION}");
+        let path = edge_location_path(index);
         match entry
             .get(POLICY_LOCATION)
             .and_then(::serde_json::Value::as_str)
@@ -155,7 +164,22 @@ pub fn validate_policy_document(document: &str) -> Result<(), Vec<CoreNetworkPol
                 ),
                 &path,
             )),
-            Some(location) => check_policy_location(&path, location, &mut errors),
+            Some(location) => {
+                check_policy_location(&path, location, &mut errors);
+                let claimed = edge_locations[..index].iter().position(|earlier| {
+                    earlier
+                        .get(POLICY_LOCATION)
+                        .and_then(::serde_json::Value::as_str)
+                        == Some(location)
+                });
+                if let Some(first) = claimed {
+                    errors.push(policy_error(
+                        POLICY_ERROR_LOCATION_ALREADY_USED,
+                        format!("{path}: already used at {}", edge_location_path(first)),
+                        &path,
+                    ));
+                }
+            }
         }
     }
 
@@ -390,15 +414,19 @@ pub fn validate_policy_document(document: &str) -> Result<(), Vec<CoreNetworkPol
 /// The modelled `CoreNetworkPolicyException` (HTTP 400) reporting the problems
 /// [`validate_policy_document`] found, so every operation that takes a policy document
 /// refuses a bad one the same way.
+///
+/// The `Message` is the service's FIXED sentence for a document it would not take — it
+/// names nothing of the document, because which node is at fault travels in the `Errors`
+/// list, one entry per offending node with that node's own `Path`.
 pub fn policy_rejection(errors: Vec<CoreNetworkPolicyError>) -> CoreNetworkPolicyException {
     CoreNetworkPolicyException {
-        message: format!(
-            "the core network policy document is not valid: {} problem(s) found",
-            errors.len()
-        ),
+        message: INCORRECT_POLICY.to_string(),
         errors: Some(errors),
     }
 }
+
+/// See [`policy_rejection`].
+const INCORRECT_POLICY: &str = "Incorrect policy.";
 
 /// What a `CoreNetwork` reports about the policy in force on it, kept in the COMPACT form
 /// the document describes: a segment or group that restricts itself to no edge location is
@@ -2089,6 +2117,17 @@ pub const POLICY_ERROR_TOO_MANY_ENTRIES: &str = "TOO_MANY_ENTRIES";
 /// is reported through allows ([`MAX_POLICY_LOCATION_CHARS`],
 /// [`MAX_POLICY_NAME_CHARS`]).
 pub const POLICY_ERROR_INVALID_VALUE: &str = "INVALID_VALUE";
+/// See [`POLICY_ERROR_INVALID_JSON`]; raised for the `edge-locations` entry that names a
+/// Region an earlier entry of the same list already claimed, since a core network holds at
+/// most one edge per Region.
+pub const POLICY_ERROR_LOCATION_ALREADY_USED: &str = "LOCATION_ALREADY_USED";
+
+/// The JSON path of the `location` of the `edge-locations` entry at `index` of a document's
+/// `core-network-configuration`, which is both where a refusal about that entry is reported
+/// and what a repeat of its Region names as the position that claimed it first.
+pub(super) fn edge_location_path(index: usize) -> String {
+    format!("$.{POLICY_CONFIGURATION}.{POLICY_EDGE_LOCATIONS}[{index}].{POLICY_LOCATION}")
+}
 
 /// One entry of a `CoreNetworkPolicyException`'s `Errors` list.
 pub(super) fn policy_error(code: &str, message: String, path: &str) -> CoreNetworkPolicyError {

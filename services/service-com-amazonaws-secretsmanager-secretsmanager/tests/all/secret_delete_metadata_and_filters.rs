@@ -15,8 +15,8 @@
 //!   NAMED — ARN, Name and DeletionDate — while creating nothing; without the
 //!   flag the same call is `ResourceNotFoundException`;
 //! * a `ListSecrets` filter selects by a prefix of what its key names — of any
-//!   WORD of it, and ignoring case, for the two keys that search text
-//!   (`description` and `all`) — its plain values are alternatives, each of its
+//!   WORD of it, and ignoring case, for `description`, which `all` searches for
+//!   anywhere in an attribute — its plain values are alternatives, each of its
 //!   `!`-prefixed values excludes what it matches, and `all` requires every word
 //!   of one value;
 //! * separate `ListSecrets` filters are ANDed, so a scoping `name` filter beside

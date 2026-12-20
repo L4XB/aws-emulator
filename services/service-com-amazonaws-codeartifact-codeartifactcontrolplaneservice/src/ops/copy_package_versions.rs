@@ -13,12 +13,18 @@
 //! * each named version is decided on its own and reported in ONE of the two modelled
 //!   maps, because this operation answers 200 with a per-version outcome: a version the
 //!   source side does not hold is `NOT_FOUND`, a version whose stored revision is
-//!   not the one `versionRevisions` pinned is `MISMATCHED_REVISION`, a version the
-//!   destination already holds is `ALREADY_EXISTS` unless `allowOverwrite` is set, and a
-//!   destination package whose origin configuration blocks new versions is `NOT_ALLOWED`;
+//!   not the one `versionRevisions` pinned is `MISMATCHED_REVISION`, and a version the
+//!   destination already holds at a DIFFERENT revision is `ALREADY_EXISTS` unless
+//!   `allowOverwrite` is set. A version the destination already holds at the source's own
+//!   revision holds exactly what the copy would write, so a copy that does not allow
+//!   overwriting succeeds for it at that unchanged revision without writing anything; and a
+//!   package's origin configuration is not consulted on the destination side at all, because
+//!   its `publish` and `upstream` restrictions cover publishing into the package and
+//!   ingesting it from an upstream source, and a copy between two repositories of the domain
+//!   is neither;
 //! * the batch is applied WHOLE or not at all ([`crate::state::package_version_batch`]): one
 //!   named version that cannot be copied stops the call, so nothing is written in the
-//!   destination and every version that could have been copied is reported `SKIPPED`;
+//!   destination and every other named version is reported `SKIPPED`;
 //! * a copied version is the SOURCE record, assets and provenance included: its
 //!   `origin.domainEntryPoint.repositoryName` keeps naming the repository the version was
 //!   originally published to, because "if a package version exists in a repository and is
@@ -34,8 +40,10 @@
 //!   upstream chain, nearest first, so a version only an upstream repository holds is copied
 //!   with the same per-version reporting, and the whole call is refused
 //!   `ResourceNotFoundException` only when neither the source repository nor any repository
-//!   it reaches holds the package at all; with the flag absent or false the source
-//!   repository's own records are the only place searched.
+//!   it reaches holds the package at all; with the flag absent or false — or with the source
+//!   repository's own record of the package blocking upstream ingestion, which is what a
+//!   package created by a direct publish carries — the source repository's own records are
+//!   the only place searched.
 //!
 //! ## Shape of an operation
 //!
@@ -147,9 +155,10 @@
 #[allow(unused_imports)]
 use super::types::*;
 
-/// One entry of the `failedVersions` map: the modelled error code and why — the one entry
-/// builder every batch package-version operation of this service reports through.
-use crate::state::package_version_batch::version_error;
+/// The per-version `failedVersions` entries, each carrying the sentence this service states
+/// for ITS modelled code — the one place every batch package-version operation builds them
+/// ([`crate::state::package_version_batch`]).
+use crate::state::package_version_batch::{already_exists, mismatched_revision, not_found as version_not_found, skipped};
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -390,19 +399,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyPackageVersio
             // setting is false" (`CopyPackageVersionsRequest$includeFromUpstream`). They come
             // back in the priority order a package resolution walks them in, so the version a
             // nearer repository holds is the one copied.
-            let upstreams: Vec<String> = if input.include_from_upstream.unwrap_or(false) {
+            //
+            // The SOURCE repository's own record of the package decides whether anything
+            // upstream is reachable through it at all: the `upstream` restriction
+            // "determines if new versions of the package can be added to the repository from
+            // an external connection or upstream source"
+            // (`PutPackageOriginConfiguration`), so a package it blocks resolves out of the
+            // chain — the same rule a read through the repository endpoint follows. A package
+            // the source repository does not hold at all carries no restriction, so the chain
+            // is searched.
+            let upstream_ingestion_allowed = domain
+                .repositories
+                .get(&input.source_repository)
+                .and_then(|repository| {
+                    repository.package(&input.format, input.namespace.as_deref(), &input.package)
+                })
+                .is_none_or(crate::state::Package::upstream_allowed);
+            let upstreams: Vec<String> = if input.include_from_upstream.unwrap_or(false)
+                && upstream_ingestion_allowed
+            {
                 domain.upstream_chain(&input.source_repository)
             } else {
                 Vec::new()
             };
-            // The SOURCE repository's own internal id, read off its record: the repository a
-            // per-version `NOT_FOUND` names is the one the versions were looked for in,
-            // which for a copy is the source.
-            let source_repository_id = domain
-                .repositories
-                .get(&input.source_repository)
-                .map(crate::state::Repository::id)
-                .unwrap_or_default();
             // Where this copy may find the package, NEAREST FIRST: the source repository's
             // own records, then each reachable upstream's. A repository that does not hold
             // the package contributes nothing to the search rather than ending it.
@@ -449,19 +468,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyPackageVersio
                     .iter()
                     .find_map(|package| package.versions.get(version))
                 else {
-                    failed.insert(
-                        version.clone(),
-                        version_error(
-                            PACKAGE_VERSION_ERROR_NOT_FOUND,
-                            crate::state::package_version_not_found_message(
-                                &source_repository_id,
-                                &input.format,
-                                input.namespace.as_deref(),
-                                &input.package,
-                                version,
-                            ),
-                        ),
-                    );
+                    failed.insert(version.clone(), version_not_found(version));
                     continue;
                 };
 
@@ -476,17 +483,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyPackageVersio
                 {
                     let held = stored.revision();
                     if *pinned != held {
-                        failed.insert(
-                            version.clone(),
-                            version_error(
-                                PACKAGE_VERSION_ERROR_MISMATCHED_REVISION,
-                                format!(
-                                    "Package version {} {} is at revision {}, not the \
-                                     specified revision {}.",
-                                    input.package, version, held, pinned
-                                ),
-                            ),
-                        );
+                        failed.insert(version.clone(), mismatched_revision(&held, pinned));
                         continue;
                     }
                 }
@@ -516,65 +513,74 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyPackageVersio
         };
         let held = destination.packages.get(&key);
         let destination_holds_package = held.is_some();
-        // Origin control decides whether the destination package accepts a new version at
-        // all; `PackageVersionErrorCode$NOT_ALLOWED` is the per-version channel for that
-        // refusal. A package the destination does not hold yet is created with the default
-        // configuration, which allows it.
-        let publish_blocked = held.is_some_and(|package| !package.publish_allowed());
-        let held_versions: ::std::collections::BTreeSet<String> = held
-            .map(|package| package.versions.keys().cloned().collect())
-            .unwrap_or_default();
+        // How many versions the destination already holds, for the ceiling below. The
+        // per-version records themselves are read inside the loop, off the borrow `held`
+        // already is, so the decision costs no second copy of the destination's revisions.
+        //
+        // Origin control is NOT read here: the `publish` and `upstream` restrictions decide
+        // whether a version may be published directly into the package or ingested into it
+        // from an upstream source, and a copy between two repositories of the domain is
+        // neither of those, so it is not a thing those controls cover.
+        let held_version_count = held.map_or(0, |package| package.versions.len());
 
+        // A named version the destination already holds decides the copy's answer for it, and
+        // `allowOverwrite` decides whether the comparison is made at all: with the flag set
+        // the named version is written whatever the destination holds.
+        let allow_overwrite = input.allow_overwrite.unwrap_or(false);
+        // The versions the destination already holds AT THE SOURCE'S REVISION: the copy they
+        // ask for has already happened, so there is nothing to write for them and nothing to
+        // refuse — they are reported as they stand.
+        let mut unchanged: Vec<(String, SuccessfulPackageVersionInfo)> = Vec::new();
         let mut to_write: Vec<(String, crate::state::PackageVersion)> = Vec::new();
+        // How many of the versions to write the destination does not hold yet — the count the
+        // per-package ceiling is checked against, taken while its records are in hand.
+        let mut added = 0usize;
         for (version, record) in candidates {
-            if publish_blocked {
-                failed.insert(
-                    version,
-                    version_error(
-                        PACKAGE_VERSION_ERROR_NOT_ALLOWED,
-                        format!(
-                            "Copying into package {} is blocked by its package origin \
-                             configuration in repository {}.",
-                            input.package, input.destination_repository
-                        ),
-                    ),
-                );
+            let destination_record = held.and_then(|package| package.versions.get(&version));
+            if let Some(stored) = destination_record.filter(|_| !allow_overwrite) {
+                // A revision identifies a version's CONTENT, so a destination version at the
+                // source's revision holds exactly what the copy would write: the call
+                // succeeds at that unchanged revision without writing anything, which is what
+                // makes a re-run of a promotion idempotent.
+                let destination_revision = stored.revision();
+                if destination_revision == record.revision() {
+                    unchanged.push((
+                        version,
+                        SuccessfulPackageVersionInfo {
+                            revision: Some(destination_revision),
+                            status: Some(stored.status.clone()),
+                        },
+                    ));
+                    continue;
+                }
+                // "Set to true to overwrite a package version that already exists in the
+                // destination repository. If set to false and the package version already
+                // exists in the destination repository, the package version is returned in
+                // the failedVersions field of the response with an ALREADY_EXISTS error
+                // code." The conflict is DIFFERING content: the destination holds another
+                // revision of that version, which only `allowOverwrite` replaces.
+                failed.insert(version.clone(), already_exists(&version));
                 continue;
             }
-            // "Set to true to overwrite a package version that already exists in the
-            // destination repository. If set to false and the package version already
-            // exists in the destination repository, the package version is returned in the
-            // failedVersions field of the response with an ALREADY_EXISTS error code."
-            if held_versions.contains(&version) && !input.allow_overwrite.unwrap_or(false) {
-                failed.insert(
-                    version.clone(),
-                    version_error(
-                        PACKAGE_VERSION_ERROR_ALREADY_EXISTS,
-                        format!(
-                            "Package version {} {} already exists in repository {}.",
-                            input.package, version, input.destination_repository
-                        ),
-                    ),
-                );
-                continue;
+            if destination_record.is_none() {
+                added = added.saturating_add(1);
             }
             to_write.push((version, record));
         }
 
         // One named version that cannot be copied stops the whole call: the batch is
         // all-or-nothing ([`crate::state::package_version_batch`]), so nothing is written in
-        // the destination and every version that could have been copied is reported
-        // `SKIPPED` instead of being materialized.
+        // the destination and every OTHER named version — the ones that would have been
+        // written and the ones the destination already held alike — is reported `SKIPPED`
+        // rather than as an outcome the stopped call stands behind.
         if !failed.is_empty() {
-            for (version, _) in to_write.drain(..) {
-                failed.insert(
-                    version.clone(),
-                    crate::state::package_version_batch::skipped(
-                        &input.package,
-                        &version,
-                        crate::state::package_version_batch::WORK_COPIED,
-                    ),
-                );
+            let not_acted_on: Vec<String> = to_write
+                .drain(..)
+                .map(|(version, _)| version)
+                .chain(unchanged.drain(..).map(|(version, _)| version))
+                .collect();
+            for version in not_acted_on {
+                failed.insert(version.clone(), skipped(&version));
             }
         }
 
@@ -595,18 +601,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyPackageVersio
                     "package",
                 ));
             }
-            let added = to_write
-                .iter()
-                .filter(|(version, _)| !held_versions.contains(version))
-                .count();
-            if held_versions.len() + added > crate::state::MAX_PACKAGE_VERSIONS_PER_PACKAGE {
+            if held_version_count + added > crate::state::MAX_PACKAGE_VERSIONS_PER_PACKAGE {
                 return Err(quota_exceeded(
                     format!(
                         "Cannot copy {} versions of package {}: the package would hold {} versions, \
                          more than the maximum of {}.",
                         added,
                         input.package,
-                        held_versions.len() + added,
+                        held_version_count + added,
                         crate::state::MAX_PACKAGE_VERSIONS_PER_PACKAGE
                     ),
                     &input.package,
@@ -636,7 +638,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyPackageVersio
         }
 
         let mut successful: ::std::collections::HashMap<String, SuccessfulPackageVersionInfo> =
-            ::std::collections::HashMap::new();
+            unchanged.into_iter().collect();
         // Which versions the copy wrote, and whether each one came to exist in the
         // destination or replaced a version it already held — the state change each write
         // announces, recorded below off the stored records.
@@ -730,21 +732,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyPackageVersio
         Ok(output)
     }
 }
-
-/// `PackageVersionErrorCode$NOT_FOUND`: the source repository holds no such version.
-const PACKAGE_VERSION_ERROR_NOT_FOUND: &str = "NOT_FOUND";
-
-/// `PackageVersionErrorCode$MISMATCHED_REVISION`: the source version is not at the
-/// revision the caller's `versionRevisions` pinned.
-const PACKAGE_VERSION_ERROR_MISMATCHED_REVISION: &str = "MISMATCHED_REVISION";
-
-/// `PackageVersionErrorCode$ALREADY_EXISTS`: the destination already holds that version
-/// and the request did not allow overwriting it.
-const PACKAGE_VERSION_ERROR_ALREADY_EXISTS: &str = "ALREADY_EXISTS";
-
-/// `PackageVersionErrorCode$NOT_ALLOWED`: the destination package's origin configuration
-/// refuses a new version.
-const PACKAGE_VERSION_ERROR_NOT_ALLOWED: &str = "NOT_ALLOWED";
 
 /// The `ValidationExceptionReason` a refused member carries: the request reached the
 /// service and one of its fields failed a rule the model cannot express.

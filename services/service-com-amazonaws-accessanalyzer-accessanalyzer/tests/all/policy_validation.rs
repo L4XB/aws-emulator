@@ -2089,3 +2089,388 @@ async fn the_wrong_condition_finding_names_the_action_and_the_key_it_read() {
     }
 }
 
+// ---------------------------------------------------------------------------
+// The checks over the data type a condition OPERATOR requires of its values.
+//
+// The rule these rows span: IAM's condition operators are typed, so a value the
+// operator's own type cannot read is compared to nothing — the clause then binds
+// nothing its author meant — and the checks report that as a WARNING naming the type
+// the operator requires. The rows differ along what the rule generalises over: the
+// three typed operator families, the spellings each family takes (the plain
+// comparison, its negation, the `…IfExists` suffix and a set qualifier), the JSON type
+// the value is written as, a single value against an array of them, and the operator
+// families whose values have no type of their own and so draw nothing.
+// ---------------------------------------------------------------------------
+
+/// The issue codes the type checks report, one per data type a value can fail to be.
+const TYPE_MISMATCH_DATE: &str = "TYPE_MISMATCH_DATE";
+const TYPE_MISMATCH_BOOLEAN: &str = "TYPE_MISMATCH_BOOLEAN";
+const TYPE_MISMATCH_NUMBER: &str = "TYPE_MISMATCH_NUMBER";
+
+/// Every code those checks can report, so a case can assert that nothing ELSE hit.
+const TYPE_MISMATCH_CODES: &[&str] = &[
+    TYPE_MISMATCH_DATE,
+    TYPE_MISMATCH_BOOLEAN,
+    TYPE_MISMATCH_NUMBER,
+];
+
+/// One condition-typing case: a `Condition` block, and the code the values in it draw.
+type TypingCase = (&'static str, &'static str, Option<&'static str>);
+
+/// The cases, grouped by the operator family they are about.
+const TYPING_CASES: &[TypingCase] = &[
+    // --- the date family ---------------------------------------------------------
+    (
+        "a date bound given a word",
+        r#"{"DateLessThan":{"aws:CurrentTime":"someday"}}"#,
+        Some(TYPE_MISMATCH_DATE),
+    ),
+    (
+        "a date bound given an ISO 8601 instant",
+        r#"{"DateLessThan":{"aws:CurrentTime":"2024-01-01T00:00:00Z"}}"#,
+        None,
+    ),
+    (
+        "a date bound given a calendar date",
+        r#"{"DateGreaterThan":{"aws:CurrentTime":"2024-01-01"}}"#,
+        None,
+    ),
+    (
+        "a date bound given epoch seconds",
+        r#"{"DateEquals":{"aws:CurrentTime":1700000000}}"#,
+        None,
+    ),
+    (
+        "a date bound given epoch seconds as text",
+        r#"{"DateLessThanEquals":{"aws:CurrentTime":"1700000000"}}"#,
+        None,
+    ),
+    (
+        "a negated date comparison given a word",
+        r#"{"DateNotEquals":{"aws:CurrentTime":"never"}}"#,
+        Some(TYPE_MISMATCH_DATE),
+    ),
+    (
+        "an IfExists date bound given a word",
+        r#"{"DateLessThanIfExists":{"aws:TokenIssueTime":"whenever"}}"#,
+        Some(TYPE_MISMATCH_DATE),
+    ),
+    (
+        "a set-qualified date bound whose list holds one word",
+        r#"{"ForAnyValue:DateLessThan":{"aws:CurrentTime":["2024-01-01T00:00:00Z","soon"]}}"#,
+        Some(TYPE_MISMATCH_DATE),
+    ),
+    (
+        "a date bound given a boolean",
+        r#"{"DateLessThan":{"aws:CurrentTime":true}}"#,
+        Some(TYPE_MISMATCH_DATE),
+    ),
+    (
+        "a date bound given a spelling that is no point in time",
+        r#"{"DateLessThan":{"aws:CurrentTime":"NaN"}}"#,
+        Some(TYPE_MISMATCH_DATE),
+    ),
+    // --- the Bool family ---------------------------------------------------------
+    (
+        "a Bool condition given an integer",
+        r#"{"Bool":{"aws:ViaAWSService":7}}"#,
+        Some(TYPE_MISMATCH_BOOLEAN),
+    ),
+    (
+        "a Bool condition given the string true",
+        r#"{"Bool":{"aws:ViaAWSService":"true"}}"#,
+        None,
+    ),
+    (
+        "a Bool condition given a JSON boolean",
+        r#"{"Bool":{"aws:SecureTransport":false}}"#,
+        None,
+    ),
+    (
+        "a Bool condition spelled in upper case",
+        r#"{"Bool":{"aws:SecureTransport":"TRUE"}}"#,
+        None,
+    ),
+    (
+        "a Bool condition given a word",
+        r#"{"Bool":{"aws:SecureTransport":"yes"}}"#,
+        Some(TYPE_MISMATCH_BOOLEAN),
+    ),
+    (
+        "an IfExists Bool condition given a boolean",
+        r#"{"BoolIfExists":{"aws:SecureTransport":"false"}}"#,
+        None,
+    ),
+    // --- the numeric family ------------------------------------------------------
+    (
+        "a numeric bound given a word",
+        r#"{"NumericLessThan":{"aws:EpochTime":"next-century"}}"#,
+        Some(TYPE_MISMATCH_NUMBER),
+    ),
+    (
+        "a numeric bound given a JSON number",
+        r#"{"NumericLessThan":{"s3:max-keys":10}}"#,
+        None,
+    ),
+    (
+        "a numeric bound given a number as text",
+        r#"{"NumericEquals":{"s3:max-keys":"5"}}"#,
+        None,
+    ),
+    (
+        "a numeric bound given a negative decimal",
+        r#"{"NumericLessThanEquals":{"s3:max-keys":"-3.5"}}"#,
+        None,
+    ),
+    (
+        "a numeric bound that overflows to infinity",
+        r#"{"NumericGreaterThan":{"s3:max-keys":"1e400"}}"#,
+        Some(TYPE_MISMATCH_NUMBER),
+    ),
+    (
+        "a numeric bound given a boolean",
+        r#"{"NumericLessThan":{"s3:max-keys":true}}"#,
+        Some(TYPE_MISMATCH_NUMBER),
+    ),
+    (
+        "a numeric bound given an empty string",
+        r#"{"NumericLessThan":{"s3:max-keys":""}}"#,
+        Some(TYPE_MISMATCH_NUMBER),
+    ),
+    // --- the families whose values have no type of their own ----------------------
+    (
+        "a string comparison, which reads any text",
+        r#"{"StringEquals":{"aws:PrincipalOrgID":"o-abc123"}}"#,
+        None,
+    ),
+    (
+        "a presence test, which reads no value at all",
+        r#"{"Null":{"aws:TokenIssueTime":"true"}}"#,
+        None,
+    ),
+    (
+        "an IP address condition",
+        r#"{"IpAddress":{"aws:SourceIp":"203.0.113.0/24"}}"#,
+        None,
+    ),
+    (
+        "an ARN comparison",
+        r#"{"ArnLike":{"aws:PrincipalArn":"arn:aws:iam::123456789012:role/app"}}"#,
+        None,
+    ),
+    (
+        "an operator the policy grammar does not define",
+        r#"{"Whenever":{"aws:CurrentTime":"someday"}}"#,
+        None,
+    ),
+];
+
+/// An identity policy whose one statement carries `condition`.
+fn conditioned_identity_policy(condition: &str) -> String {
+    format!(
+        r#"{{"Version":"2012-10-17","Statement":[{{"Effect":"Allow","Action":"iam:GetRole","Resource":"arn:aws:iam::123456789012:role/app","Condition":{condition}}}]}}"#
+    )
+}
+
+/// The findings reported under one issue code, in the order they were reported.
+fn findings_under<'r>(reply: &'r Reply, issue_code: &str) -> Vec<&'r Value> {
+    reply
+        .findings()
+        .into_iter()
+        .filter(|finding| string(finding, "issueCode") == issue_code)
+        .collect()
+}
+
+/// Assert that `reply` reports the type-mismatch code `expected` exactly once and no other
+/// type-mismatch code at all.
+fn assert_only_type_mismatch(case: &str, reply: &Reply, expected: Option<&str>) {
+    for code in TYPE_MISMATCH_CODES {
+        let reported = findings_under(reply, code).len();
+        let wanted = usize::from(expected == Some(*code));
+        assert_eq!(
+            reported,
+            wanted,
+            "case {case:?}: expected {wanted} {code} finding(s), got {reported} (all codes: {:?})",
+            reply.issue_codes()
+        );
+    }
+}
+
+/// Every typed operator family reports a value its own type cannot read, and the families
+/// whose values have no type report nothing.
+#[tokio::test]
+async fn a_condition_value_of_the_wrong_type_is_reported_for_its_operator() {
+    let emulator = Emulator::new();
+    for (case, condition, expected) in TYPING_CASES {
+        let document = conditioned_identity_policy(condition);
+        let reply = validate(&emulator, &document, IDENTITY).await;
+        assert_eq!(
+            reply.status,
+            200,
+            "case {case:?}: expected HTTP 200, got {} ({})",
+            reply.status,
+            reply.code()
+        );
+        assert_only_type_mismatch(case, &reply, *expected);
+        if let Some(code) = expected {
+            let finding = reply
+                .finding(code)
+                .unwrap_or_else(|| panic!("case {case:?}: the {code} finding is reported"));
+            assert_eq!(
+                string(finding, "findingType"),
+                WARNING,
+                "case {case:?}: expected {code} to be reported as a {WARNING}, got {:?}",
+                string(finding, "findingType")
+            );
+        }
+    }
+}
+
+/// The sentence each type-mismatch finding carries, and where it points.
+///
+/// The boolean and numeric sentences name the condition operator as the REQUEST spells it,
+/// and every finding is located at the value the check read, not at the statement.
+#[tokio::test]
+async fn the_type_mismatch_finding_names_the_operator_and_points_at_the_value() {
+    let emulator = Emulator::new();
+    // (case, condition, issue code, the sentence, the document text the span covers, the
+    // condition key the value stands under)
+    let cases = [
+        (
+            "a date bound given a word",
+            r#"{"DateLessThan":{"aws:CurrentTime":"someday"}}"#,
+            TYPE_MISMATCH_DATE,
+            "The date condition operator is used with an invalid value. Specify a valid date using YYYY-MM-DD or other ISO 8601 date/time format.",
+            "\"someday\"",
+            "aws:CurrentTime",
+        ),
+        (
+            "a Bool condition given an integer",
+            r#"{"Bool":{"aws:ViaAWSService":7}}"#,
+            TYPE_MISMATCH_BOOLEAN,
+            "Add a valid Boolean value (true or false) for the condition operator Bool.",
+            "7",
+            "aws:ViaAWSService",
+        ),
+        (
+            // The operator in the sentence is the one the request carries, suffix and all.
+            "an IfExists Bool condition given a word",
+            r#"{"BoolIfExists":{"aws:ViaAWSService":"maybe"}}"#,
+            TYPE_MISMATCH_BOOLEAN,
+            "Add a valid Boolean value (true or false) for the condition operator BoolIfExists.",
+            "\"maybe\"",
+            "aws:ViaAWSService",
+        ),
+        (
+            "a numeric bound given a word",
+            r#"{"NumericLessThan":{"aws:EpochTime":"next-century"}}"#,
+            TYPE_MISMATCH_NUMBER,
+            "Add a valid numeric value for the condition operator NumericLessThan.",
+            "\"next-century\"",
+            "aws:EpochTime",
+        ),
+    ];
+    for (case, condition, code, sentence, covered, condition_key) in cases {
+        let document = conditioned_identity_policy(condition);
+        let reply = validate(&emulator, &document, IDENTITY).await;
+        let finding = reply.finding(code).unwrap_or_else(|| {
+            panic!(
+                "case {case:?}: expected a {code} finding, got {:?}",
+                reply.issue_codes()
+            )
+        });
+        assert_eq!(
+            string(finding, "findingDetails"),
+            sentence,
+            "case {case:?}: expected the {code} sentence {sentence:?}, got {:?}",
+            string(finding, "findingDetails")
+        );
+        let locations = finding
+            .get("locations")
+            .and_then(Value::as_array)
+            .unwrap_or_else(|| panic!("case {case:?}: locations is a required member"));
+        assert_eq!(
+            locations.len(),
+            1,
+            "case {case:?}: expected one location, got {locations:?}"
+        );
+        // The operator is read off the row's own `Condition` text, so the expected path is
+        // not a second copy of it.
+        let operator = condition
+            .split('"')
+            .nth(1)
+            .unwrap_or_else(|| panic!("case {case:?}: the Condition names an operator"));
+        assert_eq!(
+            locations[0].get("path"),
+            Some(&json!([
+                {"key": "Statement"},
+                {"index": 0},
+                {"key": "Condition"},
+                {"key": operator},
+                {"key": condition_key},
+            ])),
+            "case {case:?}: expected the path of the value, got {:?}",
+            locations[0].get("path")
+        );
+        let span = locations[0].get("span").expect("a span");
+        assert_eq!(
+            slice(&document, span),
+            covered,
+            "case {case:?}: expected the span to cover {covered:?}, got {:?}",
+            slice(&document, span)
+        );
+    }
+}
+
+/// The same rule in a role trust policy, which is validated as a resource policy of the
+/// `AWS::IAM::AssumeRolePolicyDocument` resource type.
+#[tokio::test]
+async fn a_trust_policy_is_checked_for_condition_value_types_too() {
+    let emulator = Emulator::new();
+    let cases: &[TypingCase] = &[
+        (
+            "an epoch bound given a word",
+            r#"{"NumericLessThan":{"aws:EpochTime":"next-century"}}"#,
+            Some(TYPE_MISMATCH_NUMBER),
+        ),
+        (
+            "an epoch bound given a number",
+            r#"{"NumericLessThan":{"aws:EpochTime":1700000000}}"#,
+            None,
+        ),
+        (
+            "a date bound given a word",
+            r#"{"DateLessThan":{"aws:CurrentTime":"someday"}}"#,
+            Some(TYPE_MISMATCH_DATE),
+        ),
+        (
+            "a Bool condition given an integer",
+            r#"{"Bool":{"aws:ViaAWSService":7}}"#,
+            Some(TYPE_MISMATCH_BOOLEAN),
+        ),
+    ];
+    for (case, condition, expected) in cases {
+        let document = format!(
+            r#"{{"Version":"2012-10-17","Statement":[{{"Effect":"Allow","Principal":{{"Service":"ec2.amazonaws.com"}},"Action":"sts:AssumeRole","Condition":{condition}}}]}}"#
+        );
+        let reply = validate_with(
+            &emulator,
+            json!({
+                "policyDocument": document,
+                "policyType": RESOURCE,
+                "validatePolicyResourceType": "AWS::IAM::AssumeRolePolicyDocument",
+            }),
+            "",
+        )
+        .await;
+        assert_eq!(
+            reply.status,
+            200,
+            "case {case:?}: expected HTTP 200, got {} ({})",
+            reply.status,
+            reply.code()
+        );
+        assert_only_type_mismatch(case, &reply, *expected);
+    }
+}
+

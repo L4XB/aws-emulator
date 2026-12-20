@@ -40,30 +40,15 @@
 //! and is reached, not edited, through the one `definition` method below. You
 //! do not write it; editing the entry would let this file drift from the model.
 
+pub mod management_events;
 pub mod refusal;
 
 use smithy_server_runtime::{
-    http, ErasedOperation, OperationRoutingTable, Refusal, Refused, Service,
+    http, ErasedOperation, ErasedServiceDefinition, Refusal, Refused, Service,
 };
 use std::sync::Arc;
 
-use refusal::StatingItsOwnRefusals;
-
-/// Wire one `crate::ops::<module>::<Operation>` per line into `table`, each wrapped in
-/// [`StatingItsOwnRefusals`] and keyed by its operation shape name — the routing key
-/// `ServerHttpProtocol::routing_key` resolves and the generated table is keyed by.
-macro_rules! wrap_operations {
-    ($table:expr, $engine:expr, $($module:ident :: $operation:ident),+ $(,)?) => {
-        $(
-            $table.add_operation(
-                stringify!($operation),
-                ::std::boxed::Box::new(StatingItsOwnRefusals::new(
-                    crate::ops::$module::$operation::new(::std::sync::Arc::clone(&$engine)),
-                )) as ::std::boxed::Box<dyn ErasedOperation>,
-            );
-        )+
-    };
-}
+use management_events::AuditedDefinition;
 
 /// The `com-amazonaws-datasync-fmrsservice` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
@@ -71,13 +56,10 @@ macro_rules! wrap_operations {
 /// Generic over the engine type `Eng` so this file names no concrete engine; the
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
-    entry: crate::ServiceDefinition<Eng>,
-    /// The same modelled operations the generated table holds, each wrapped in
-    /// [`StatingItsOwnRefusals`]. Keyed by the routing key the protocol resolves — the key
-    /// the generated table uses — and built from the SAME shared engine, so a wrapped
-    /// operation reads and writes the one store. Held on the service because
-    /// [`Service::override_operation`] hands back a borrow of `self`.
-    stating_its_own_refusals: OperationRoutingTable,
+    /// The generated entry, routing through the AUDITED table every request this service
+    /// serves is resolved through ([`management_events`]); identity, the protocol and every
+    /// framework-level error renderer are the generated entry's untouched.
+    entry: AuditedDefinition<crate::ServiceDefinition<Eng>>,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -88,68 +70,22 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         // EVERY modelled operation is wrapped, rather than the few whose refusals a
         // report happens to name: how this service words a refused request is a fact
         // about the service, so an operation left out would word one refusal class two
-        // ways depending on which operation was called.
-        let mut stating_its_own_refusals = OperationRoutingTable::new();
-        wrap_operations!(
-            stating_its_own_refusals,
-            engine,
-            cancel_task_execution::CancelTaskExecution,
-            create_agent::CreateAgent,
-            create_location_azure_blob::CreateLocationAzureBlob,
-            create_location_efs::CreateLocationEfs,
-            create_location_fsx_lustre::CreateLocationFsxLustre,
-            create_location_fsx_ontap::CreateLocationFsxOntap,
-            create_location_fsx_open_zfs::CreateLocationFsxOpenZfs,
-            create_location_fsx_windows::CreateLocationFsxWindows,
-            create_location_hdfs::CreateLocationHdfs,
-            create_location_nfs::CreateLocationNfs,
-            create_location_object_storage::CreateLocationObjectStorage,
-            create_location_s3::CreateLocationS3,
-            create_location_smb::CreateLocationSmb,
-            create_task::CreateTask,
-            delete_agent::DeleteAgent,
-            delete_location::DeleteLocation,
-            delete_task::DeleteTask,
-            describe_agent::DescribeAgent,
-            describe_location_azure_blob::DescribeLocationAzureBlob,
-            describe_location_efs::DescribeLocationEfs,
-            describe_location_fsx_lustre::DescribeLocationFsxLustre,
-            describe_location_fsx_ontap::DescribeLocationFsxOntap,
-            describe_location_fsx_open_zfs::DescribeLocationFsxOpenZfs,
-            describe_location_fsx_windows::DescribeLocationFsxWindows,
-            describe_location_hdfs::DescribeLocationHdfs,
-            describe_location_nfs::DescribeLocationNfs,
-            describe_location_object_storage::DescribeLocationObjectStorage,
-            describe_location_s3::DescribeLocationS3,
-            describe_location_smb::DescribeLocationSmb,
-            describe_task::DescribeTask,
-            describe_task_execution::DescribeTaskExecution,
-            list_agents::ListAgents,
-            list_locations::ListLocations,
-            list_tags_for_resource::ListTagsForResource,
-            list_task_executions::ListTaskExecutions,
-            list_tasks::ListTasks,
-            start_task_execution::StartTaskExecution,
-            tag_resource::TagResource,
-            untag_resource::UntagResource,
-            update_agent::UpdateAgent,
-            update_location_azure_blob::UpdateLocationAzureBlob,
-            update_location_efs::UpdateLocationEfs,
-            update_location_fsx_lustre::UpdateLocationFsxLustre,
-            update_location_fsx_ontap::UpdateLocationFsxOntap,
-            update_location_fsx_open_zfs::UpdateLocationFsxOpenZfs,
-            update_location_fsx_windows::UpdateLocationFsxWindows,
-            update_location_hdfs::UpdateLocationHdfs,
-            update_location_nfs::UpdateLocationNfs,
-            update_location_object_storage::UpdateLocationObjectStorage,
-            update_location_s3::UpdateLocationS3,
-            update_location_smb::UpdateLocationSmb,
-            update_task::UpdateTask,
-            update_task_execution::UpdateTaskExecution,
-        );
+        // ways depending on which operation was called. Every one of them is also RECORDED
+        // as a management event of the account ([`management_events::audited_table`]), which
+        // is a property of serving a control-plane call and not of any one operation, with
+        // the audited call INSIDE the refusal wording so a record reports the operation's
+        // own input and outcome.
+        //
+        // The audited table is what the ENTRY answers with, so every layer that resolves an
+        // operation for a request — the router itself included — reaches it: no request can
+        // be served by a path that words a refusal some other way, and none by a path that
+        // records nothing.
+        let audited = management_events::audited_table(&engine);
         Self {
-            entry: crate::ServiceDefinition::new(Arc::clone(&engine)),
-            stating_its_own_refusals,
+            entry: AuditedDefinition::new(
+                crate::ServiceDefinition::new(Arc::clone(&engine)),
+                audited,
+            ),
         }
     }
 }
@@ -184,15 +120,15 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
-        // Serve the operation the generated routing table names, through the wrapper that
-        // words a refused request the way this service words one (see
-        // [`refusal::StatingItsOwnRefusals`]). The routing DECISION is not overridden: the
-        // key is resolved by the model's own protocol, and a request the generated table
-        // cannot serve is declined here so the framework's routing-error path stays exactly
-        // as it was.
-        let operation = self.definition().protocol().routing_key(req).ok()?;
-        self.definition().routing_table().get(operation)?;
-        self.stating_its_own_refusals.get(operation)
+        // Nothing to override: the table this service's ENTRY answers with is already the
+        // one whose rows record each call as a management event of the account and word a
+        // refused request the way this service words one
+        // ([`management_events::audited_table`]). So the router's own resolution through
+        // `definition().routing_table()` reaches those very rows, and a request this service
+        // claims but whose key that table does not hold still reaches the framework's
+        // routing-error path exactly as before.
+        let _ = req;
+        None
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
@@ -238,5 +174,75 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // consume it on `None`.
         let _ = error;
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// This service's Smithy model, as it ships beside this crate. Read at test time rather
+    /// than embedded: it is megabytes of JSON that no non-test build needs.
+    const MODEL_PATH: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/smithy-model/com-amazonaws-datasync-fmrsservice.json"
+    );
+
+    /// RULE applied to the whole surface: every operation the generated table serves is served
+    /// through the AUDITED table ([`management_events::audited_table`]), under the same key
+    /// that table is keyed by — so every call this service serves is recorded as a management
+    /// event of it and worded by [`refusal::StatingItsOwnRefusals`].
+    ///
+    /// It is the audited table that this service's ENTRY answers with, so a row missing from
+    /// it is not merely unrecorded: nothing resolves that key at all and the request reaches
+    /// the framework's routing-error path instead of the handler the model generated. The
+    /// names therefore come from the MODEL rather than from a second hand-written list, so an
+    /// operation added to the model and not to that table fails here instead of silently
+    /// becoming unroutable.
+    #[test]
+    fn every_served_operation_is_served_audited_with_this_services_refusal_wording() {
+        let model = ::std::fs::read_to_string(MODEL_PATH)
+            .expect("the model that generated this crate ships beside it");
+        let model: ::serde_json::Value =
+            ::serde_json::from_str(&model).expect("the model that generated this crate is JSON");
+        let shapes = model["shapes"]
+            .as_object()
+            .expect("a Smithy model declares shapes");
+        let operations: Vec<&str> = shapes
+            .iter()
+            .filter(|(_, shape)| shape["type"] == "operation")
+            .filter_map(|(id, _)| id.rsplit('#').next())
+            .collect();
+        assert!(
+            !operations.is_empty(),
+            "case \"the model's surface\": a service model declares operations"
+        );
+
+        // The GENERATED table, read off a definition of its own: what this service's own
+        // entry answers with is the audited table, so the operations the model generated a
+        // handler for are counted here instead.
+        let generated = crate::ServiceDefinition::new(Arc::new(::engine::InMemoryEngine::new()));
+        let service = EmulatedService::new(Arc::new(::engine::InMemoryEngine::new()));
+        let mut served = 0_usize;
+        for operation in operations {
+            if generated.routing_table().get(operation).is_none() {
+                // An operation the model binds and this crate generated no handler for is
+                // served by nothing, so there is nothing to wrap.
+                continue;
+            }
+            served += 1;
+            assert!(
+                service.entry.routing_table().get(operation).is_some(),
+                "case {operation:?}: every operation the generated table serves is served \
+                 audited behind StatingItsOwnRefusals; this one is missing from the audited \
+                 table, so nothing resolves its key — its calls would reach the routing-error \
+                 path instead of its handler, and would be recorded nowhere"
+            );
+        }
+        assert!(
+            served >= 20,
+            "case \"the served surface\": expected every generated operation to be checked, \
+             got {served}"
+        );
     }
 }

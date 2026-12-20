@@ -59,10 +59,15 @@ impl InvalidPaginationToken {
     /// `ValidationExceptionReason$INVALID_PAGINATION_TOKEN`.
     pub const REASON: &'static str = "INVALID_PAGINATION_TOKEN";
 
-    /// What that reason means, as the model documents it — a token that cannot be
-    /// read, has expired, or was minted for another request, and what the caller
-    /// does about it.
-    pub const MESSAGE: &'static str = "The nextToken is malformed or expired, or doesn't match the original request. Start again from the first page.";
+    /// The sentence the service refuses such a token with: wholly fixed text, with
+    /// the token itself never quoted back.
+    ///
+    /// NOT the model's documentation of [`Self::REASON`] ("the `nextToken` is
+    /// malformed or expired, or doesn't match the original request. Start again from
+    /// the first page."): that prose says what the reason MEANS, which a caller reads
+    /// off the `reason` member it is documentation for, while the message is the
+    /// sentence the service states on the wire.
+    pub const MESSAGE: &'static str = "Invalid or expired pagination token";
 }
 
 /// One page of `items`: at most `page_size` of them starting where `next_token` left

@@ -318,6 +318,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // not use leaves nothing this read could decrypt: the KMS fault is reported
             // rather than the item ([`crate::state::check_table_key_accessible`]).
             crate::state::check_table_key_accessible(&*self.engine, table).map_err(lift)?;
+            // Opening the table key of a CUSTOMER managed key is a `kms:Decrypt` this read
+            // performs on that key as the caller, so a caller no authority on the key
+            // reaches that operation for is answered the KMS denial rather than the item
+            // ([`crate::state::table_key_use_denial`]).
+            if let Some(denial) = crate::state::table_key_use_denial(&*self.engine, ctx, table) {
+                return Err(crate::scaffolded::Scaffolded::access_denied(denial));
+            }
             // A refusal about the value the `Key` carried is stated as the SENTENCE it
             // is: a READ states a clause about a value it was handed outside the
             // `<N> validation error(s) detected: ` envelope, which is the same split this

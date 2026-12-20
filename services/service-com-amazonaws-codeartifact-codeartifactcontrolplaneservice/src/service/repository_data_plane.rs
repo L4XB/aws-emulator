@@ -765,6 +765,24 @@ pub fn publish_blocked() -> Served {
     )
 }
 
+/// The refusal a publish the package's associated package GROUP blocks earns: the same
+/// envelope and status [`publish_blocked`] uses, carrying the sentence this service states
+/// for that control ([`crate::state::PUBLISH_BLOCKED_BY_PACKAGE_GROUP_MESSAGE`]).
+///
+/// A group's `PUBLISH` restriction is a DOMAIN-level control over every package its pattern
+/// covers, where the package's own origin configuration is per package, so the two are
+/// reported apart — and this one is worded identically on the control plane and on every
+/// repository endpoint, because it is one control.
+pub fn group_publish_blocked() -> Served {
+    Served::json(
+        400,
+        &json!({
+            "success": false,
+            "error": crate::state::PUBLISH_BLOCKED_BY_PACKAGE_GROUP_MESSAGE
+        }),
+    )
+}
+
 // ---------------------------------------------------------------------------
 // What a plane records about what it did
 // ---------------------------------------------------------------------------

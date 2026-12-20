@@ -271,6 +271,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // The upload the URL this call announces names, where it announced one:
                 // it accepts the content from now until the expiry announced with it.
                 upload: plan.upload,
+                // Nothing is published for a job that has not run; an export publishes
+                // its download when its execution finishes (`crate::ops::start_job`).
+                download: None,
                 created_at,
                 updated_at: created_at,
             };
@@ -325,14 +328,11 @@ pub const DETAILS_MEMBER_FOR_TYPE: &[(&str, &str)] = &[
     ("IMPORT_ASSET_FROM_SIGNED_URL", "ImportAssetFromSignedUrl"),
 ];
 
-/// How long a URL this operation hands out stays valid, in seconds.
-///
-/// This model publishes no validity for either URL member, so the window is this
-/// emulator's choice: long enough that a client can upload within it, short enough
-/// that the expiry is a real deadline rather than a formality. The upload plane
-/// refuses a PUT past the instant announced with the URL, so this is the window a
-/// client actually has.
-const UPLOAD_URL_VALIDITY_SECONDS: u64 = 3600;
+/// How long a URL this operation hands out stays valid, in seconds: the window every
+/// presigned URL this service publishes carries
+/// (`crate::state::SIGNED_URL_VALIDITY_SECONDS`), so an upload target and the download
+/// an export publishes are held to the same deadline.
+const UPLOAD_URL_VALIDITY_SECONDS: u64 = crate::state::SIGNED_URL_VALIDITY_SECONDS;
 
 /// What the request asked the job to do, resolved against the model's
 /// `Type` <-> `Details` correspondence.

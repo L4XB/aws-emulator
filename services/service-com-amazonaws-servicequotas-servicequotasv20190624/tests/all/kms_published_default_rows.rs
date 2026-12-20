@@ -61,8 +61,16 @@ pub(crate) struct PublishedRow {
     /// per-operation request-rate class; `None` for a row that counts a plane instead,
     /// which publishes neither a window nor a usage metric.
     pub(crate) throttled_api: Option<&'static str>,
+    /// The sentence AWS publishes for the quota, or [`UNPUBLISHED_SENTENCE`] for a row whose
+    /// own sentence no source available here states, which therefore publishes none.
     pub(crate) description: &'static str,
 }
+
+/// What [`PublishedRow::description`] holds for a row that publishes NO sentence: the
+/// recorded listing states a quota under its code without stating the sentence published
+/// there, and this catalog words none for it, so the served row carries no `Description` at
+/// all and this suite pins its absence.
+pub(crate) const UNPUBLISHED_SENTENCE: &str = "";
 
 /// The requests per second AWS publishes the KMS rate quotas of [`KMS_ROWS`] at, as a SET:
 /// two pairs of those rows share a value, so this is what the table spans rather than one
@@ -92,7 +100,8 @@ pub(crate) const PUBLISHED_PER_OPERATION_RATES_PER_SECOND: &[f64] =
 ///
 /// `pub(crate)` so the suite that asserts the per-operation class over the served listing
 /// (`default_quota_published_codes.rs`) reads the one list rather than keeping a copy.
-pub(crate) const SHARED_KEY_SPEC_RATE_CODES: &[&str] = &["L-AE57B391", "L-2AC98190"];
+pub(crate) const SHARED_KEY_SPEC_RATE_CODES: &[&str] =
+    &["L-AE57B391", "L-FCE4492D", "L-2AC98190", "L-DC14942D"];
 
 /// The quotas this catalog publishes for [`KMS`], each under the `QuotaCode` AWS
 /// publishes it as.
@@ -256,10 +265,34 @@ pub(crate) const KMS_ROWS: &[PublishedRow] = &[
         value: 1000.0,
         adjustable: true,
         throttled_api: Some("CryptographicOperationsRsa"),
-        description: "Maximum cryptographic operations per second with RSA KMS keys. This \
-                      shared quota applies to every request that uses an RSA KMS key for a \
-                      cryptographic operation. When you reach this quota, KMS rejects this \
-                      type of request for the remainder of the interval.",
+        description: "Maximum requests per second for cryptographic operations with RSA KMS \
+                      keys. This shared quota applies to Encrypt, Decrypt, ReEncrypt, Sign and \
+                      Verify requests with RSA KMS keys. When you reach this quota, KMS rejects \
+                      this type of request for the remainder of the interval.",
+    },
+    // The same class for ECC and SM2 keys, and the data-key-pair rate of a second key spec:
+    // two codes the recorded listing states a quota under, each the second row of its class.
+    PublishedRow {
+        quota_code: "L-DC14942D",
+        quota_name: "Cryptographic operations (ECC & SM2) request rate",
+        value: 1000.0,
+        adjustable: true,
+        throttled_api: Some("CryptographicOperationsEccSm2"),
+        // The recorded listing states no sentence for this row, and the operations a shared
+        // quota's sentence names are the key kind's own, so the row publishes none.
+        description: UNPUBLISHED_SENTENCE,
+    },
+    PublishedRow {
+        quota_code: "L-FCE4492D",
+        quota_name: "GenerateDataKeyPair (RSA_4096) request rate",
+        value: 4.0,
+        adjustable: true,
+        throttled_api: Some("GenerateDataKeyPair-RSA_4096"),
+        description: "Maximum requests per second to generate RSA_4096 data key pairs. This \
+                      shared quota applies to GenerateDataKeyPair and \
+                      GenerateDataKeyPairWithoutPlaintext requests for RSA_4096 data key \
+                      pairs. When you reach this quota, KMS rejects this type of request for \
+                      the remainder of the interval.",
     },
     // The `DeleteAlias` and `ScheduleKeyDeletion` rates, published under the codes the
     // recorded listing states for them.
@@ -275,7 +308,7 @@ pub(crate) const KMS_ROWS: &[PublishedRow] = &[
     PublishedRow {
         quota_code: "L-88313D4A",
         quota_name: "ScheduleKeyDeletion request rate",
-        value: 5.0,
+        value: 15.0,
         adjustable: true,
         throttled_api: Some("ScheduleKeyDeletion"),
         description: "Maximum ScheduleKeyDeletion requests per second. When you reach this \
@@ -299,8 +332,10 @@ fn expected_record(row: &PublishedRow, region: &str) -> Value {
         "Unit": "None",
         "Adjustable": row.adjustable,
         "GlobalQuota": false,
-        "Description": row.description,
     });
+    if row.description != UNPUBLISHED_SENTENCE {
+        record["Description"] = json!(row.description);
+    }
     // Every quota KMS publishes as a per-second RATE carries the one-second window its own
     // name states; the ones a single operation's call count meters carry that series too,
     // while a rate SHARED across the requests that use one kind of key publishes no series.

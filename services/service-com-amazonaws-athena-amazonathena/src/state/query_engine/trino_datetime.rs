@@ -177,7 +177,11 @@ fn read_iso8601(context: &Context<'_>, read: Read) -> ::rusqlite::Result<Value> 
         ValueRef::Blob(bytes) => String::from_utf8_lossy(bytes).into_owned(),
     };
     let Some(instant) = iso8601_instant(&text) else {
-        return Err(refused(not_a_value(&text, read)));
+        // A text of this FORM whose calendar field is outside that field's own range is
+        // refused for the FIELD rather than as a text that names no value at all.
+        return Err(refused(
+            out_of_range_field(&text).unwrap_or_else(|| not_a_value(&text, read)),
+        ));
     };
     Ok(Value::Text(match read {
         Read::Timestamp => timestamp_text(instant),
@@ -185,6 +189,136 @@ fn read_iso8601(context: &Context<'_>, read: Read) -> ::rusqlite::Result<Value> 
         // all: a value of that type carries none.
         Read::Date => day_text(instant.date()),
     }))
+}
+
+/// What Athena's message for an ARGUMENT a reading cannot take opens with: the class a text of
+/// this form whose calendar field is outside that field's own range belongs to.
+///
+/// A different class from [`INVALID_LITERAL`], and a different mistake: the text IS of the
+/// form this reading takes, and the value one of its fields states is not a value that field
+/// has. A client branches on the class, so the two are reported apart. The one class name the
+/// crate holds for it ([`super::trino_math::INVALID_FUNCTION_ARGUMENT`]), so every reading
+/// that refuses an argument names it alike.
+const INVALID_FUNCTION_ARGUMENT: &str = super::trino_math::INVALID_FUNCTION_ARGUMENT;
+
+/// One calendar field of an ISO 8601 text, as a refusal about it names it: the field's own
+/// name and the range it is held to.
+///
+/// The names and the ranges are the ones Athena's engine publishes for the fields of a
+/// date/time value — `monthOfYear` in `[1,12]`, `hourOfDay` in `[0,23]`, `minuteOfHour` and
+/// `secondOfMinute` in `[0,59]` — and the day of the month is held to the length of the month
+/// the text states ([`days_in_month`]), which is the range that field has in that month.
+struct CalendarField {
+    /// The field's own name, as a refusal about it spells it.
+    name: &'static str,
+    /// The smallest value the field takes.
+    low: u32,
+    /// The largest value it takes.
+    high: u32,
+    /// The value this text stated for it.
+    stated: u32,
+}
+
+impl CalendarField {
+    /// Whether the value this text stated is one the field takes.
+    fn in_range(&self) -> bool {
+        (self.low..=self.high).contains(&self.stated)
+    }
+}
+
+/// Athena's message for the FIRST field of `text` whose value that field does not take, and
+/// `None` for a text that is not of this form at all or whose every field is in range.
+///
+/// The fields are judged from the largest down, which is the order a date/time value's fields
+/// are built in: a text naming a month that does not exist is refused for the month, whatever
+/// its day says.
+fn out_of_range_field(text: &str) -> Option<String> {
+    let fields = calendar_fields(text.trim())?;
+    let offending = fields.into_iter().find(|field| !field.in_range())?;
+    Some(format!(
+        "{INVALID_FUNCTION_ARGUMENT}: Cannot parse \"{}\": Value {} for {} must be in the \
+         range [{},{}]",
+        text.trim(),
+        offending.stated,
+        offending.name,
+        offending.low,
+        offending.high
+    ))
+}
+
+/// The calendar fields `text` states, in the order they are judged, or `None` for a text that
+/// is not of this form — one whose day is not three numbers separated by `-`, or whose time of
+/// day is not numbers separated by `:`. Such a text names no value of this type at all, which
+/// is the other refusal ([`not_a_value`]).
+///
+/// The text is read for its fields only AFTER the date library has refused it
+/// ([`iso8601_instant`], which is what parses an ISO 8601 text here and stays the only parser
+/// of one): that library answers whether a text names an instant, not WHICH field of it is out
+/// of range and what range that field has, which is what a refusal about an argument states.
+/// The calendar itself is still the library's — the length of a month is asked of it
+/// ([`days_in_month`]) rather than derived here.
+fn calendar_fields(text: &str) -> Option<Vec<CalendarField>> {
+    let (dated, timed) = dated_and_timed(text)?;
+    let [year, month, day] = *dated.split('-').collect::<Vec<&str>>().as_slice() else {
+        return None;
+    };
+    let year: i32 = year.parse().ok()?;
+    let month: u32 = month.parse().ok()?;
+    let day: u32 = day.parse().ok()?;
+    let mut fields = vec![
+        CalendarField {
+            name: "monthOfYear",
+            low: 1,
+            high: 12,
+            stated: month,
+        },
+        CalendarField {
+            name: "dayOfMonth",
+            low: 1,
+            // The length of the month the text states, where that month exists; a month that
+            // does not is the offending field above, and the day beside it is never reached.
+            high: days_in_month(year, month),
+            stated: day,
+        },
+    ];
+    let Some(timed) = timed else {
+        return Some(fields);
+    };
+    // The time of day is written as its fields separated by `:`, the last of which may carry
+    // the fraction of a second after a point — a field of its own, which this reading holds to
+    // no range: every fraction a text can write is a fraction of a second.
+    let (whole, _) = timed.split_once('.').unwrap_or((timed, ""));
+    for (name, high, stated) in whole
+        .split(':')
+        .zip(["hourOfDay", "minuteOfHour", "secondOfMinute"])
+        .zip([23u32, 59, 59])
+        .map(|((stated, name), high)| (name, high, stated))
+    {
+        fields.push(CalendarField {
+            name,
+            low: 0,
+            high,
+            stated: stated.parse().ok()?,
+        });
+    }
+    Some(fields)
+}
+
+/// How many days the month `month` of the year `year` has, and the longest a month can be for
+/// a month outside the calendar's own range — such a month is itself the offending field, so
+/// the day beside it is never judged against this.
+///
+/// Read off the calendar rather than from a table written here: the day before the first of
+/// the following month is the last day of this one, which is what the date library answers.
+fn days_in_month(year: i32, month: u32) -> u32 {
+    let (next_year, next_month) = if month == 12 {
+        (year.saturating_add(1), 1)
+    } else {
+        (year, month.saturating_add(1))
+    };
+    NaiveDate::from_ymd_opt(next_year, next_month, 1)
+        .and_then(|first| first.pred_opt())
+        .map_or(31, |last| last.day())
 }
 
 /// The instant an ISO 8601 text names, or `None` for a text that names none.
@@ -195,21 +329,36 @@ fn read_iso8601(context: &Context<'_>, read: Read) -> ::rusqlite::Result<Value> 
 /// the text states (see the module docs). A text that states only the day names the start of
 /// that day, which is the instant a timestamp of a date is.
 fn iso8601_instant(text: &str) -> Option<NaiveDateTime> {
-    let text = text.trim();
-    let (dated, timed) = match text.split_once(['T', 't', ' ']) {
-        Some((dated, timed)) => (dated, Some(timed)),
-        None => (text, None),
-    };
-    let day = NaiveDate::parse_from_str(dated.trim(), "%Y-%m-%d").ok()?;
+    let (dated, timed) = dated_and_timed(text)?;
+    let day = NaiveDate::parse_from_str(dated, "%Y-%m-%d").ok()?;
     let Some(timed) = timed else {
         return Some(day.and_time(NaiveTime::MIN));
     };
-    let timed = without_zone(timed.trim())?;
     let time = NaiveTime::parse_from_str(timed, "%H:%M:%S%.f")
         .or_else(|_| NaiveTime::parse_from_str(timed, "%H:%M"))
         .or_else(|_| NaiveTime::parse_from_str(timed, "%H"))
         .ok()?;
     Some(day.and_time(time))
+}
+
+/// The two halves an ISO 8601 text is read in: the calendar day, and the time of day with the
+/// zone it may close with removed — `None` for that half where the text states only a day.
+/// `None` for a text whose tail is no zone at all ([`without_zone`]), which is a text of no
+/// such form.
+///
+/// ONE place decides what counts as a text of this form, so the reading that answers the
+/// instant ([`iso8601_instant`]) and the one that names the field out of its range
+/// ([`calendar_fields`]) cannot come to different answers about the same text.
+fn dated_and_timed(text: &str) -> Option<(&str, Option<&str>)> {
+    let text = text.trim();
+    let (dated, timed) = match text.split_once(['T', 't', ' ']) {
+        Some((dated, timed)) => (dated, Some(timed)),
+        None => (text, None),
+    };
+    match timed {
+        None => Some((dated.trim(), None)),
+        Some(timed) => Some((dated.trim(), Some(without_zone(timed.trim())?))),
+    }
 }
 
 /// The time of day with the ZONE a text may close with split off, or `None` where what

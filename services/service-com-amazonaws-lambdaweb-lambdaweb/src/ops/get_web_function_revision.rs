@@ -203,7 +203,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(function) = state.addressed_function(&region, &input.function_name) else {
             return Err(GetWebFunctionRevisionErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
-                    message: crate::state::function_not_found_message(&input.function_name),
+                    message: crate::state::function_not_found_message(
+                        &region,
+                        &input.function_name,
+                    ),
                     resource_id: None,
                     resource_type: None,
                 },

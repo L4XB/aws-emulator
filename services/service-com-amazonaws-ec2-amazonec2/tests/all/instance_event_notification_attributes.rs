@@ -417,27 +417,18 @@ async fn describing_changes_nothing_a_later_caller_sees() {
 // The deregister
 // ---------------------------------------------------------------------------
 
-/// The attribute a deregister answers with: the tag keys it took OUT of the registration, as
-/// a set, beside the mode the registration is LEFT in — derived from the row rather than
-/// written out twice.
-fn removed(keys: &[&str], left: &Registration) -> Registration {
-    let mut answer = Registration::of(keys);
-    answer.include_all = left.include_all;
-    answer
-}
-
 /// The rule: a deregister removes exactly the tag keys it names from the Region's
-/// registration, leaves every other key where it is, and answers the keys it removed — which
-/// the registration no longer holds, so only the describe reports what is left.
+/// registration, leaves every other key where it is, and answers the registration AS IT IS
+/// LEFT — so the key it took out is absent from its own response, and a describe of the
+/// Region reports exactly what that response carried.
 ///
 /// The rows differ along what the rule generalises over: how many keys of how many the
-/// request names, a key nothing registered, the same key named twice, keys with punctuation
-/// and non-ASCII keys, and a registration in the include-all mode, whose mode naming keys
-/// must not turn off.
+/// request names, the same key named twice, keys with punctuation and non-ASCII keys, and a
+/// registration in the include-all mode, whose mode naming keys must not turn off.
 #[tokio::test]
-async fn a_deregister_removes_the_keys_it_names_and_answers_the_keys_it_removed() {
+async fn a_deregister_removes_the_keys_it_names_and_answers_the_registration_it_leaves() {
     // (case, what is registered first, the keys the deregister names, what is left)
-    let cases: [(&str, Vec<Param>, &[&str], Registration); 7] = [
+    let cases: [(&str, Vec<Param>, &[&str], Registration); 6] = [
         (
             "one of three keys",
             register_keys(&["Name", "Stage", "Owner"]),
@@ -463,20 +454,15 @@ async fn a_deregister_removes_the_keys_it_names_and_answers_the_keys_it_removed(
             Registration::empty(),
         ),
         (
-            "a key nothing registered",
-            register_keys(&["Name"]),
-            &["Absent"],
-            Registration::of(&["Name"]),
-        ),
-        (
             "the same key named twice in one request",
             register_keys(&["cost.center/team-1", "aws:cloudformation:stack-name"]),
             &["cost.center/team-1", "cost.center/team-1"],
             Registration::of(&["aws:cloudformation:stack-name"]),
         ),
         (
-            // The include-all mode holds no individual key, so naming keys removes none —
-            // and the mode is not what naming keys asks about, so it stays on.
+            // The include-all mode has every tag key of the Region registered and holds no
+            // individual key, so naming keys removes none — and the mode is not what naming
+            // keys asks about, so it stays on.
             "a non-ASCII key against the include-all mode",
             register_all(),
             &["Eigentümer"],
@@ -489,13 +475,20 @@ async fn a_deregister_removes_the_keys_it_names_and_answers_the_keys_it_removed(
         let (router, engine) = super::ec2_query::emulator();
         register(&router, case, REGION, &seed).await;
 
-        let expected = removed(keys, &left);
         let answered = deregister(&router, case, REGION, &register_keys(keys)).await;
         assert_eq!(
             answered.sorted(),
-            expected.sorted(),
-            "case {case:?}: expected {DEREGISTER} to answer {expected:?}, got {answered:?}"
+            left.sorted(),
+            "case {case:?}: expected {DEREGISTER} to answer the registration it leaves, \
+             {left:?}, got {answered:?}"
         );
+        for key in keys {
+            assert!(
+                !answered.keys.iter().any(|held| held == key),
+                "case {case:?}: the deregistered key {key:?} must be absent from the \
+                 response, got {answered:?}"
+            );
+        }
         assert_registration(&router, case, REGION, &left).await;
 
         // A registration with nothing left in it is one nothing has registered in, so the
@@ -510,34 +503,131 @@ async fn a_deregister_removes_the_keys_it_names_and_answers_the_keys_it_removed(
     }
 }
 
+/// One row of the absent-key refusal table: the case, what is registered first, the keys the
+/// deregister names, and the extra form fields the request carries.
+type AbsentKeyRow = (
+    &'static str,
+    Vec<Param>,
+    &'static [&'static str],
+    Vec<Param>,
+);
+
+/// The rule: a tag key the Region's registration does not hold is one there is no
+/// registration of to take out, so the deregister is REFUSED —
+/// `InvalidNotificationAttributeInstanceTagNotFound`, stated on its own with no `<Message>`
+/// element — and nothing is written, including the keys the same request named that ARE
+/// registered.
+///
+/// The rows differ along what the rule generalises over: a Region that has registered other
+/// keys, one that has registered nothing at all, a request that names an absent key beside a
+/// registered one, a repeat of a deregister that already took the key out, and a dry run
+/// (which is refused with the reason the request would have been refused for).
+#[tokio::test]
+async fn deregistering_a_key_the_region_has_not_registered_is_refused() {
+    // (case, what is registered first, the keys the deregister names, extra form fields)
+    let cases: [AbsentKeyRow; 5] = [
+        (
+            "a key nothing registered, beside other registered keys",
+            register_keys(&["Name", "Stage"]),
+            &["Absent"],
+            Vec::new(),
+        ),
+        (
+            "any key, in a Region nothing has registered in",
+            Vec::new(),
+            &["Name"],
+            Vec::new(),
+        ),
+        (
+            "an absent key named beside a registered one",
+            register_keys(&["Name"]),
+            &["Name", "Eigentümer"],
+            Vec::new(),
+        ),
+        (
+            "a key an earlier deregister already took out",
+            register_keys(&["Name", "cost.center/team-1"]),
+            &["cost.center/team-1"],
+            Vec::new(),
+        ),
+        (
+            "a dry run of a deregister of an absent key",
+            register_keys(&["Name"]),
+            &["Absent"],
+            vec![param("DryRun", "true")],
+        ),
+    ];
+
+    for (case, seed, keys, extra) in cases {
+        let (router, engine) = super::ec2_query::emulator();
+        let registered = if seed.is_empty() {
+            Registration::empty()
+        } else {
+            register(&router, case, REGION, &seed).await
+        };
+        // The repeat row takes the key out first, so the call under test names a key the
+        // registration no longer holds.
+        let registered = if case.starts_with("a key an earlier deregister") {
+            deregister(&router, case, REGION, &register_keys(keys)).await
+        } else {
+            registered
+        };
+
+        let mut params = register_keys(keys);
+        params.extend(extra);
+        let (status, body) = call(&router, REGION, DEREGISTER, &params).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400 from {DEREGISTER}, got {status} with body \
+             {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            ec2::state::INVALID_NOTIFICATION_ATTRIBUTE_INSTANCE_TAG_NOT_FOUND,
+            "case {case:?}: expected {}, got body {body}",
+            ec2::state::INVALID_NOTIFICATION_ATTRIBUTE_INSTANCE_TAG_NOT_FOUND
+        );
+        assert!(
+            super::ec2_query::element(&body, "Message").is_none(),
+            "case {case:?}: this code is stated on its own, so the envelope carries no \
+             <Message> element, got body {body}"
+        );
+        // Nothing was written: the Region still holds exactly what it did, including any
+        // registered key the refused request also named.
+        assert_registration(&router, case, REGION, &registered).await;
+        let stored_expected = usize::from(registered != Registration::empty());
+        assert_eq!(
+            stored_regions(&engine),
+            stored_expected,
+            "case {case:?}: a refused deregister writes nothing, expected \
+             {stored_expected} entr(y/ies) for {registered:?}"
+        );
+    }
+}
+
 /// `IncludeAllTagsOfInstance=false` deregisters ALL tag keys ("Specify `false` to deregister
-/// all tag keys"), whichever mode the Region's registration is in, and answers the keys it
-/// took out.
+/// all tag keys"), whichever mode the Region's registration is in, and answers the
+/// registration it leaves behind — which holds nothing at all.
 ///
 /// The rows are the states a registration can be in: individual keys, the include-all mode,
 /// and a Region nothing has registered in at all.
 #[tokio::test]
 async fn deregistering_all_tag_keys_empties_the_registration_whichever_mode_it_is_in() {
-    // (case, what is registered first, the keys the deregister must answer with)
-    let cases: [(&str, Vec<Param>, &[&str]); 4] = [
-        (
-            "two individually registered keys",
-            register_keys(&["Name", "Stage"]),
-            &["Name", "Stage"],
-        ),
-        ("one individually registered key", register_keys(&["Name"]), &["Name"]),
-        // The include-all mode holds no individual key, so there is none to report.
-        ("the include-all mode", register_all(), &[]),
-        ("a Region nothing has registered in", Vec::new(), &[]),
+    // (case, what is registered first)
+    let cases: [(&str, Vec<Param>); 4] = [
+        ("two individually registered keys", register_keys(&["Name", "Stage"])),
+        ("one individually registered key", register_keys(&["Name"])),
+        ("the include-all mode", register_all()),
+        ("a Region nothing has registered in", Vec::new()),
     ];
 
-    for (case, seed, answered_keys) in cases {
+    for (case, seed) in cases {
         let (router, engine) = super::ec2_query::emulator();
         if !seed.is_empty() {
             register(&router, case, REGION, &seed).await;
         }
 
-        let expected = Registration::of(answered_keys);
+        let expected = Registration::empty();
         let answered = deregister(&router, case, REGION, &deregister_all()).await;
         assert_eq!(
             answered.sorted(),

@@ -800,8 +800,18 @@ pub fn is_arn_form(value: &str) -> bool {
 }
 
 /// AWS's `ResourceNotFoundException` message for a web function this store does
-/// not hold, naming it by `identifier` — the value the request addressed it by,
-/// verbatim, whether that was the name or the ARN.
+/// not hold, naming the absent function by its ARN.
+///
+/// The sentence's one variable part is the FUNCTION ARN, whichever form the request
+/// addressed the function in: a request that named it by the bare name is answered with
+/// the ARN that name denotes in the Region the call acts in ([`function_arn`], which
+/// mints it from that Region and the account the emulator serves), and a request that
+/// named it by an ARN is answered with the ARN it named. So the identifier in the
+/// sentence is always a fully qualified resource name a client can correlate or
+/// re-resolve, never a bare name whose Region and account are left implicit.
+///
+/// `region` is the Region the call acts in — the Region the addressed function would
+/// belong to ([`request_region`], or the Region of the key a handler already resolved).
 ///
 /// The model fixes the status (404), the code and `message` being `@required`, but
 /// not the text, so the sentence is the service's recorded behaviour: AWS reports
@@ -811,8 +821,13 @@ pub fn is_arn_form(value: &str) -> bool {
 /// function that is gone reports the FUNCTION as absent rather than the
 /// sub-resource or an empty answer. One function serves every such branch so the
 /// wording cannot drift between them.
-pub fn function_not_found_message(identifier: &str) -> String {
-    format!("The function {identifier} does not exist.")
+pub fn function_not_found_message(region: &str, identifier: &str) -> String {
+    let named = if is_arn_form(identifier) {
+        identifier.to_string()
+    } else {
+        function_arn(region, identifier)
+    };
+    format!("The function {named} does not exist.")
 }
 
 /// Why `name` is not a legal `functionName`, or `None` when it is.

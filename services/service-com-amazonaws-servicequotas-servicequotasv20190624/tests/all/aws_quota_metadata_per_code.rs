@@ -441,8 +441,14 @@ const ROWS: &[Row] = &[
         value: 10.0,
         unit: "None",
         adjustable: true,
+        // The sentence the recorded listing states under this code, which words the plane by
+        // the CONCURRENT generative AI completion requests an account may have in the Region
+        // and names what they are used for; the shortened text pinned here before was a
+        // re-wording of the row's own name.
         description: Some(
-            "The maximum number of in-flight completion requests allowed per account",
+            "The maximum number of concurrent generative AI completion requests allowed per \
+             account in the current Region. These requests are used for code generation and \
+             Spark troubleshooting in AWS Glue.",
         ),
         period: None,
         meter: None,

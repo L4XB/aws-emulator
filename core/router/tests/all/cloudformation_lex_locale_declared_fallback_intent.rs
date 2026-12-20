@@ -361,7 +361,9 @@ struct Row {
     bot_name: &'static str,
     /// `(localeId, the intents the locale declares, in the declared order)`.
     locales: Vec<(&'static str, Vec<Value>)>,
-    /// The description the declaration configures on the fallback intent, where it does.
+    /// The description the fallback intent of each locale must carry once the stack has
+    /// settled: the one the declaration configures, and otherwise the one the service itself
+    /// writes on the intent it provisions into every locale.
     fallback_description: Option<&'static str>,
 }
 
@@ -430,13 +432,14 @@ fn rows() -> Vec<Row> {
             fallback_description: Some("the fallback the template configures"),
         },
         // The negative row: a locale that declares NO fallback intent still holds the one its
-        // own service provisioned into it, and nothing is reconciled.
+        // own service provisioned into it, carrying the service's own description for it, and
+        // nothing is reconciled.
         Row {
             case: "a locale declaring no fallback intent",
             stack_name: "lex-no-fallback-declared",
             bot_name: "NoFallbackDeclaredBot",
             locales: vec![("en_US", vec![caller_intent("CheckBalance")])],
-            fallback_description: None,
+            fallback_description: Some("Default intent when no other intent matches"),
         },
     ]
 }
@@ -524,7 +527,8 @@ async fn a_declared_fallback_intent_is_reconciled_into_the_locale_that_already_h
                 described.get("description").and_then(Value::as_str),
                 row.fallback_description,
                 "case {case:?}: locale {locale_id}'s fallback intent must carry the description \
-                 the declaration configured, got {described}"
+                 the declaration configured, or the service's own where it configured none, got \
+                 {described}"
             );
 
             // Every caller-declared intent of the locale is its own record, read back under its

@@ -8,12 +8,12 @@
 //! and the `EndpointURL` beside it, "for load-balanced, autoscaling environments,
 //! the URL to the LoadBalancer. For single-instance environments, the IP address
 //! of the instance" (`smithy_query(query="operation",
-//! operation="DescribeEnvironments")`) — is an address THIS EMULATOR answers that
-//! value's traffic on, stated as the authority a client dials and nothing else
-//! (the shared reading of that form, [`assert_published_address`]), and answered
-//! FOR THAT ENVIRONMENT. A client reads the value, opens a connection to it and
+//! operation="DescribeEnvironments")`) — is a value THIS EMULATOR answers that
+//! traffic for, in the form that member publishes and nothing else
+//! (the shared reading of those forms, [`assert_published_address`]), and answered
+//! FOR THAT ENVIRONMENT. A client reads the value, opens a connection for it and
 //! asks the application for a path under it, so a scheme or a path inside it makes
-//! that use invalid, and an address this emulator does not answer reaches no
+//! that use invalid, and a value this emulator does not answer for reaches no
 //! environment at all even when the control-plane read succeeded.
 //!
 //! The rule is held here as the invariants that follow from it, over DRAWN
@@ -22,18 +22,20 @@
 //! inventory the `EndpointURL` names (behind the documented default load
 //! balancer, and a single instance with none):
 //!
-//! * FORM: every published value is such an address ([`assert_published_address`]).
-//! * IDENTITY: it reads back, through the very resolution a request arriving at
-//!   that address is served by, as the environment that published it; the two
+//! * FORM: every published value takes the form its member publishes
+//!   ([`assert_published_address`]).
+//! * IDENTITY: it reads back, through the very resolution a request arriving with
+//!   that value is served by, as the environment that published it; the two
 //!   members of one environment are two values, and no two of the drawn launches
 //!   publish one value — otherwise a client holding a published address would be
 //!   served somebody else's application.
 //! * INDEPENDENCE of the socket the whole environment plane is served on: neither
 //!   member carries the authority of that socket, its port, or the plane address a
 //!   client holding only this emulator's own authority reaches the environment by —
-//!   each is the address of the socket opened for the NAME the environment carries
-//!   or for the environment ITSELF. The second test holds that by publishing ONE
-//!   launch on TWO emulators: each publishes an address of its own, answered by its
+//!   the `CNAME` is the address of the socket opened for the NAME the environment
+//!   carries, and the `EndpointURL` the host of what answers the environment's own
+//!   traffic. The second test holds that by publishing ONE
+//!   launch on TWO emulators: each publishes a value of its own, answered by its
 //!   own store for the environment that published it, and neither folds in the
 //!   other emulator's addressing or its own plane socket.
 //!
@@ -239,8 +241,14 @@ fn environment_answering(emulator: &Emulator, address: &str) -> Option<String> {
             .and_then(|(environment_id, _)| store.environments.get(environment_id))
             .filter(|environment| !environment.is_terminated())
     };
+    // And the reading a request STATING a published host is served by: the ONE
+    // reading this service asks of a host (`state::environment_answering_published_host`)
+    // — what the host NAMES, which for a load-balanced environment's `EndpointURL`
+    // is the load balancer in front of it.
+    let host_it_states = || eb::state::environment_answering_published_host(&store, address);
     carrying_the_name
         .or_else(at_its_own_address)
+        .or_else(host_it_states)
         .or_else(|| eb::state::environment_serving_published_cname(&store, address))
         .or_else(|| eb::state::environment_at_load_balancer_address(&store, address))
         .or_else(|| eb::state::environment_at_instance_address(&store, address))
@@ -261,9 +269,8 @@ fn port_of(case: &str, what: &str, authority: &str) -> String {
 }
 
 /// INVARIANT: whatever prefix a launch takes, in whatever Region, and whatever
-/// the environment is made of, each member it publishes is an address of this
-/// machine that this emulator answers for exactly that environment, and no two of
-/// them are one value.
+/// the environment is made of, each member it publishes is a value this emulator
+/// answers for exactly that environment, and no two of them are one value.
 #[tokio::test]
 async fn every_drawn_launch_publishes_hosts_that_name_it_alone() {
     let launches = drawn_launches();
@@ -332,21 +339,25 @@ async fn every_drawn_launch_publishes_hosts_that_name_it_alone() {
         let plane_port = port_of(case, "the environment plane's socket", &authority);
 
         for (member, value) in [("CNAME", &cname), ("EndpointURL", &endpoint)] {
-            // FORM: an address a client dials and appends nothing to.
+            // FORM: the form that member publishes, which a client appends nothing
+            // to.
             assert_published_address(case, member, value);
             // INDEPENDENCE of the socket the WHOLE environment plane is served on:
-            // the value is answered on a socket opened for what it names, so its
-            // port is not the plane's — and it is not the plane address a client
-            // holding only this emulator's own authority reaches the environment
-            // by, which carries that socket and a path naming the Region and the
-            // prefix, or the environment.
-            assert_ne!(
-                port_of(case, member, value),
-                plane_port,
-                "case {case}: the published {member} {value:?} is answered on the socket opened \
-                 for what it names, not on the port the whole environment plane is served on \
-                 ({authority:?})"
-            );
+            // the `CNAME` is answered on a socket opened for the name it carries,
+            // so its port is not the plane's, and the `EndpointURL` carries no port
+            // at all — and neither is the plane address a client holding only this
+            // emulator's own authority reaches the environment by, which carries
+            // that socket and a path naming the Region and the prefix, or the
+            // environment.
+            if !member.ends_with(crate::lifecycle::ENDPOINT_MEMBER) {
+                assert_ne!(
+                    port_of(case, member, value),
+                    plane_port,
+                    "case {case}: the published {member} {value:?} is answered on the socket \
+                     opened for what it names, not on the port the whole environment plane is \
+                     served on ({authority:?})"
+                );
+            }
             for (what, address) in [
                 ("the plane address of its name", &plane_address),
                 ("its own plane address", &own_plane_address),
@@ -365,13 +376,13 @@ async fn every_drawn_launch_publishes_hosts_that_name_it_alone() {
                 "case {case}: the published {member} {value:?} must be answered for the \
                  environment that published it"
             );
-            // And it is DIALABLE as published: a real connection to the socket the
-            // value names is answered by this emulator, which for an environment
-            // that deploys no application is the plane's own answer for a request
-            // it has no upstream for. The dial is the one
-            // `dialled_published_address.rs` owns.
-            let (status, body) =
-                crate::dialled_published_address::dialled_answer(case, value, "/").await;
+            // And it is REACHED as published: a real connection, to the socket the
+            // value names where it carries one and to the one this emulator serves
+            // the plane on for a host a client resolved here, is answered by this
+            // emulator — which for an environment that deploys no application is
+            // the plane's own answer for a request it has no upstream for. The dial
+            // is the one `dialled_published_address.rs` owns.
+            let (status, body) = emulator.dialled_published(case, member, value, "/").await;
             assert_eq!(
                 status, NO_APPLICATION_STATUS,
                 "case {case}: a request stating the published {member} {value:?} must be answered \
@@ -401,10 +412,10 @@ const SHARED_ENVIRONMENT: &str = "pair-invariant-shared";
 /// See [`SHARED_ENVIRONMENT`].
 const SHARED_PREFIX: &str = "pair-invariant-shared-site";
 
-/// The other half of the invariant: what an environment publishes is an address
-/// of the emulator SERVING it — the socket opened for the name it carries, and
-/// the one opened for the environment itself — so two emulators that each make
-/// the same launch publish each their own addresses, each answered by their own
+/// The other half of the invariant: what an environment publishes belongs to the
+/// emulator SERVING it — the socket opened for the name it carries, and the host
+/// of what answers its own traffic — so two emulators that each make
+/// the same launch publish each their own values, each answered by their own
 /// store for the environment that published it, and neither folds in the socket
 /// the whole environment plane is served on or anything of the other emulator's
 /// addressing.
@@ -475,15 +486,17 @@ async fn each_emulator_publishes_the_socket_it_answers_the_launch_on() {
         for (member, value) in [("CNAME", cname), ("EndpointURL", endpoint)] {
             assert_published_address(case, member, value);
             // INDEPENDENCE of the socket the WHOLE environment plane is served on:
-            // the value is answered on the socket opened for what it names, so its
-            // port is not the plane's.
-            assert_ne!(
-                port_of(case, member, value),
-                port,
-                "case {case:?}: emulator {ordinal}'s published {member} {value:?} is answered on \
-                 the socket opened for what it names, not on the port its whole environment plane \
-                 is served on ({authority:?})"
-            );
+            // the `CNAME` is answered on the socket opened for the name it names,
+            // so its port is not the plane's; the `EndpointURL` carries no port.
+            if !member.ends_with(crate::lifecycle::ENDPOINT_MEMBER) {
+                assert_ne!(
+                    port_of(case, member, value),
+                    port,
+                    "case {case:?}: emulator {ordinal}'s published {member} {value:?} is answered \
+                     on the socket opened for what it names, not on the port its whole environment \
+                     plane is served on ({authority:?})"
+                );
+            }
             // Answered by the emulator that published it, for the environment that
             // published it …
             assert_eq!(

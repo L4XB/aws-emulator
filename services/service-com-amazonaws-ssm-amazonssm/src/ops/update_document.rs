@@ -345,6 +345,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // FROZEN generation mints no version either way, so that is refused here from what
         // the body declares ([`crate::state::parse_updated_document_content`]), as it is
         // above from the generation the document is already written in.
+        //
+        // The format and the type decide the body together, as they do at a create: a pairing
+        // that cannot hold is refused as its own fault — the request's members, or the content
+        // that could never be the document the type names
+        // ([`crate::state::document_format_rejection`]).
+        match crate::state::document_format_rejection(&record.document_type, &document_format) {
+            None => {}
+            Some(crate::state::FormatRejection::Format(why)) => {
+                return Err(crate::scaffolded::Scaffolded::validation(why))
+            }
+            Some(crate::state::FormatRejection::Content(why)) => {
+                return Err(UpdateDocumentErrorModeled::InvalidDocumentContent(
+                    InvalidDocumentContent { message: Some(why) },
+                )
+                .into())
+            }
+        }
         let parsed = crate::state::parse_updated_document_content(
             &input.content,
             &document_format,

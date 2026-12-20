@@ -104,7 +104,16 @@ pub fn decision<Eng: Send + Sync + 'static>(
             Vec::new()
         }
     };
-    let inspected = waf_edge::InspectedRequest::of_http(req, uri_path, query_string, body);
+    // The connection the load balancer accepted this request on: a request this plane
+    // serves arrived through the emulator's front door, so it came from this machine
+    // rather than from any address a client claims in a forwarded-for header.
+    let inspected = waf_edge::InspectedRequest::of_http(
+        req,
+        uri_path,
+        query_string,
+        body,
+        waf_edge::IN_PROCESS_CLIENT_IP,
+    );
     let Some(decided) = waf_edge::decide(engine, load_balancer_arn, &inspected) else {
         // No web ACL is in front of this load balancer — or the wafv2 service is not
         // mounted in this process at all, so no binding can exist.

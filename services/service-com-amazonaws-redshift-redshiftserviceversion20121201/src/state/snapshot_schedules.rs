@@ -591,16 +591,18 @@ pub fn snapshot_schedule_quota_message() -> String {
 /// of the OPERATION. Neither sentence ends in a period.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SnapshotScheduleNotFoundWording {
-    /// `Schedule '<ScheduleIdentifier>' not found` — what the operations that
-    /// DEREFERENCE a schedule answer: the change to the schedule's definitions
-    /// (`ModifySnapshotSchedule`) and the cluster write that associates a
-    /// cluster with one (`ModifyClusterSnapshotSchedule`). The identifier is
-    /// single-quoted inside the sentence.
+    /// `Schedule '<ScheduleIdentifier>' not found` — what the CLUSTER write that
+    /// associates a cluster with a schedule (`ModifyClusterSnapshotSchedule`)
+    /// answers. The identifier is single-quoted inside the sentence.
     QuotedScheduleThenNotFound,
     /// `Schedule not found for schedule identifier <ScheduleIdentifier>` — what
     /// the operation whose TARGET is the schedule itself,
     /// `DeleteSnapshotSchedule`, answers.
     ScheduleNotFoundForIdentifier,
+    /// `No snapshot schedule found for schedule identifier <ScheduleIdentifier>`
+    /// — what the change to a schedule's own definitions
+    /// (`ModifySnapshotSchedule`) answers.
+    NoSnapshotScheduleForIdentifier,
 }
 
 /// Why a request naming a `ScheduleIdentifier` this account holds no snapshot
@@ -622,6 +624,9 @@ pub fn snapshot_schedule_not_found_message(
         }
         SnapshotScheduleNotFoundWording::ScheduleNotFoundForIdentifier => {
             format!("Schedule not found for schedule identifier {identifier}")
+        }
+        SnapshotScheduleNotFoundWording::NoSnapshotScheduleForIdentifier => {
+            format!("No snapshot schedule found for schedule identifier {identifier}")
         }
     }
 }

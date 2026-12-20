@@ -83,7 +83,7 @@ const CATEGORY_BUILD: &str = "Build";
 const PROVIDER_CODE_BUILD: &str = "CodeBuild";
 
 /// The `provider` of an action whose work is an invocation of a Lambda function.
-const PROVIDER_LAMBDA: &str = "Lambda";
+pub(super) const PROVIDER_LAMBDA: &str = "Lambda";
 
 /// The configuration key naming the bucket an Amazon S3 source action reads
 /// (CodePipeline's action-structure reference for the Amazon S3 source action).
@@ -164,6 +164,22 @@ pub async fn advance<Eng: Send + Sync + 'static>(
     pipeline_name: &str,
 ) {
     let region = super::request_region(&ctx.parts().headers);
+    // The artifact-store session this pipeline's in-flight executions serve their job
+    // workers with, vended BEFORE anything is stepped: a job this service hands to a
+    // handler of its own carries the session at the instant it is handed over, and the
+    // step that hands it over is performed by the clock as readily as by a request —
+    // which reaches no credential store — so the session is vended by the calls that do
+    // reach one. An execution that already holds one is vended nothing.
+    if let Some(state) = super::service_state(engine) {
+        let now = SystemTime::now();
+        let awaiting = {
+            let store = state.lock();
+            super::executions_awaiting_artifact_credentials(&store, pipeline_name)
+        };
+        for execution_id in awaiting {
+            super::vend_artifact_credentials(&state, ctx, &execution_id, now);
+        }
+    }
     advance_in_region(engine, ctx.callback(), &region, pipeline_name).await;
 }
 
@@ -935,6 +951,10 @@ fn start_action(
     let stage_name = record.stages[stage].name.clone();
     let artifact_bucket = record.artifact_bucket.clone();
     let artifact_encryption_key = record.artifact_encryption_key.clone();
+    // The artifact-store session the workers of THIS execution are served with, as the
+    // execution holds it: every job it hands over carries that one session (see
+    // [`super::PipelineExecutionRecord::artifact_credentials`]).
+    let artifact_session = record.artifact_credentials.clone();
     let execution_id = record.pipeline_execution_id.clone();
     // The artifact store this execution writes to, as the DECLARATION states it: the
     // bucket alone is on the record, and a job worker also needs the customer managed
@@ -1093,6 +1113,7 @@ fn start_action(
                 )
             })
             .collect();
+        let needs_artifact_session = !job_inputs.is_empty() || !job_outputs.is_empty();
         let job = super::JobRecord {
             pipeline_name,
             pipeline_arn,
@@ -1106,6 +1127,10 @@ fn start_action(
             output_artifacts: job_outputs,
             configuration: config,
             encryption_key: artifact_encryption,
+            // The session the worker reads and writes those artifacts with, for a job
+            // that touches one at all: the execution's, so a poll reports what the
+            // execution holds rather than minting a second session for the same store.
+            artifact_credentials: needs_artifact_session.then_some(artifact_session).flatten(),
             ..super::JobRecord::new(random_uuid_v4(), declared.action_type_id.clone(), now)
         };
         super::enqueue_job_into(context.jobs, &declared.action_type_id, job);
@@ -1223,6 +1248,12 @@ fn start_action(
         // ("PollForJobs is valid only for action types with Custom in the owner field",
         // which this action's owner is not).
         let job_id = random_uuid_v4();
+        // The session the function reads and writes this job's artifacts with, for a job
+        // that touches one at all: the execution's, handed over WITH the job, because the
+        // function is invoked once and reads the event it was invoked with.
+        let dispatched_session = (!inputs.is_empty() || !outputs.is_empty())
+            .then_some(artifact_session)
+            .flatten();
         let dispatched = super::JobRecord {
             pipeline_name: pipeline_name.clone(),
             pipeline_arn: pipeline_arn.clone(),
@@ -1241,7 +1272,8 @@ fn start_action(
                 .map(|(name, location)| super::job_artifact(name, location))
                 .collect(),
             configuration: config.clone(),
-            encryption_key: artifact_encryption,
+            encryption_key: artifact_encryption.clone(),
+            artifact_credentials: dispatched_session.clone(),
             status: super::JOB_STATUS_IN_PROGRESS.to_string(),
             ..super::JobRecord::new(job_id.clone(), declared.action_type_id.clone(), now)
         };
@@ -1256,6 +1288,8 @@ fn start_action(
             job_id,
             inputs,
             outputs,
+            artifact_credentials: dispatched_session,
+            encryption_key: artifact_encryption,
         });
     }
 
@@ -2055,23 +2089,29 @@ async fn artifact_data_key(
         .map_err(|error| service_error_detail(&error))
 }
 
-/// One artifact write, carrying the server-side encryption the artifact store's
-/// customer managed key asks for.
+/// One object this service writes, carrying the server-side encryption CodePipeline
+/// performs it with.
 ///
-/// The members are S3's own (`PutObjectRequest$ServerSideEncryption` and
-/// `$SSEKMSKeyId`), so the object a later `HeadObject`/`GetObject` reports is reported
-/// as encrypted under exactly the key the store declares. A write with no key declared
-/// names neither member and inherits whatever the bucket's own default configuration is.
+/// Every object CodePipeline writes is encrypted with AWS KMS: "CodePipeline uses
+/// server-side encryption with Amazon Web Services KMS" for the artifacts of its artifact
+/// store, and the key that encryption is performed under is the customer managed key the
+/// write's own declaration names — the artifact store's `encryptionKey`, or the
+/// `KMSEncryptionKeyARN` an Amazon S3 deploy action resolved — and, where no declaration
+/// names one, this account's Amazon Web Services managed key for Amazon S3.
+///
+/// The members are S3's own (`PutObjectRequest$ServerSideEncryption` and `$SSEKMSKeyId`),
+/// so the object a later `HeadObject`/`GetObject` reports is reported as encrypted under
+/// exactly that key. `SSEKMSKeyId` is optional, and SSE-KMS naming no key of its own is
+/// the Amazon Web Services managed key for the service: naming no key is what asks for it,
+/// so this writes the member only where a declaration named a key, rather than spelling a
+/// key id of its own.
 fn encrypted_put(
     request: ::aws_sdk_s3::operation::put_object::builders::PutObjectFluentBuilder,
     encryption: Option<&str>,
 ) -> ::aws_sdk_s3::operation::put_object::builders::PutObjectFluentBuilder {
-    match encryption {
-        Some(key_id) => request
-            .server_side_encryption(::aws_sdk_s3::types::ServerSideEncryption::AwsKms)
-            .ssekms_key_id(key_id),
-        None => request,
-    }
+    request
+        .server_side_encryption(::aws_sdk_s3::types::ServerSideEncryption::AwsKms)
+        .set_ssekms_key_id(encryption.map(str::to_string))
 }
 
 /// CodePipeline's own detail for a failure it does not surface the cause of: the fixed
@@ -2247,15 +2287,21 @@ async fn run_job(
             job_id,
             inputs,
             outputs,
+            artifact_credentials,
+            encryption_key,
             ..
         } => {
             run_lambda_invoke(
                 &lambda_client(callback, region),
-                function_name,
-                user_parameters.as_deref(),
-                job_id,
-                inputs,
-                outputs,
+                &HandedOverJob {
+                    function_name,
+                    user_parameters: user_parameters.as_deref(),
+                    job_id,
+                    inputs,
+                    outputs,
+                    artifact_credentials: artifact_credentials.as_ref(),
+                    encryption_key: encryption_key.as_ref(),
+                },
             )
             .await
         }
@@ -2756,14 +2802,38 @@ async fn run_code_commit_source(
 /// also means no call to this service waits for a function run: a client's
 /// `StartPipelineExecution` is answered while the functions of the executions already in
 /// flight are still running, exactly as it is on the real service.
+/// The JOB a Lambda action's function is handed: what the event CodePipeline publishes
+/// for such an action carries, as the dispatch resolved each part of it.
+struct HandedOverJob<'a> {
+    /// The function the action's configuration names.
+    function_name: &'a str,
+    /// `UserParameters`, the configuration value the event carries verbatim.
+    user_parameters: Option<&'a str>,
+    /// The id the function reports its result for.
+    job_id: &'a str,
+    /// The artifacts the function is handed, by declared name.
+    inputs: &'a [(String, ArtifactRef)],
+    /// The artifact locations the function is to write, by declared name.
+    outputs: &'a [(String, ArtifactRef)],
+    /// The artifact-store session the function reads and writes them with.
+    artifact_credentials: Option<&'a crate::ops::types::AWSSessionCredentials>,
+    /// The customer managed key the artifact store declares, where it declares one.
+    encryption_key: Option<&'a crate::ops::types::EncryptionKey>,
+}
+
 async fn run_lambda_invoke(
     lambda: &::aws_sdk_lambda::Client,
-    function_name: &str,
-    user_parameters: Option<&str>,
-    job_id: &str,
-    inputs: &[(String, ArtifactRef)],
-    outputs: &[(String, ArtifactRef)],
+    handed_over: &HandedOverJob<'_>,
 ) -> JobOutcome {
+    let &HandedOverJob {
+        function_name,
+        user_parameters,
+        job_id,
+        inputs,
+        outputs,
+        artifact_credentials,
+        encryption_key,
+    } = handed_over;
     let artifact_list = |artifacts: &[(String, ArtifactRef)]| {
         artifacts
             .iter()
@@ -2792,15 +2862,46 @@ async fn run_lambda_invoke(
             ::serde_json::Value::String(parameters.to_string()),
         );
     }
+    let mut data = ::serde_json::Map::new();
+    data.insert(
+        "actionConfiguration".to_string(),
+        ::serde_json::json!({"configuration": action_configuration}),
+    );
+    data.insert(
+        "inputArtifacts".to_string(),
+        ::serde_json::Value::Array(artifact_list(inputs)),
+    );
+    data.insert(
+        "outputArtifacts".to_string(),
+        ::serde_json::Value::Array(artifact_list(outputs)),
+    );
+    // What the handler needs to READ and WRITE those artifacts, as `JobData` carries it
+    // for every worker of a job: the artifact-store session, for a job that touches an
+    // artifact at all, and the customer managed key the store declares, where it declares
+    // one. A member the service has nothing to report for is absent rather than empty —
+    // `JobData$encryptionKey` is "optional and might not be present", and a job whose
+    // action reads and writes no artifact is served no session.
+    if let Some(credentials) = artifact_credentials {
+        data.insert(
+            "artifactCredentials".to_string(),
+            ::serde_json::json!({
+                "accessKeyId": credentials.access_key_id,
+                "secretAccessKey": credentials.secret_access_key,
+                "sessionToken": credentials.session_token,
+            }),
+        );
+    }
+    if let Some(key) = encryption_key {
+        data.insert(
+            "encryptionKey".to_string(),
+            ::serde_json::json!({"id": key.id, "type": key.r#type}),
+        );
+    }
     let event = ::serde_json::json!({
         "CodePipeline.job": {
             "id": job_id,
             "accountId": ::engine::emulator_account_id(),
-            "data": {
-                "actionConfiguration": {"configuration": action_configuration},
-                "inputArtifacts": artifact_list(inputs),
-                "outputArtifacts": artifact_list(outputs),
-            },
+            "data": data,
         }
     });
     let invoked = lambda

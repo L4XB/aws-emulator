@@ -307,6 +307,7 @@ async fn a_document_display_name_outside_its_constraints_states_the_member_alone
         &json!({
             "Name": existing,
             "Content": command_content("the document an update aims at"),
+            "DocumentType": "Command",
             "DisplayName": "A Legal Display Name",
         }),
     )
@@ -477,6 +478,7 @@ async fn malformed_json_content_is_refused_with_the_parsers_position() {
         &json!({
             "Name": existing,
             "Content": command_content("the document a malformed update aims at"),
+            "DocumentType": "Command",
             "DocumentFormat": "JSON",
         }),
     )

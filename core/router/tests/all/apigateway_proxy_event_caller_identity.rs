@@ -12,7 +12,8 @@
 //!
 //! > A Lambda proxy integration's event (payload format `1.0`) carries a `requestContext`
 //! > whose `identity` object says who made the call: `sourceIp` is the address the request
-//! > arrived from — always present, and never the unspecified address — and `userAgent` is the
+//! > arrived from — the CONNECTION's own, always present, and never the unspecified address nor
+//! > an address the client CLAIMS in a forwarded-for header — and `userAgent` is the
 //! > user agent the request declared. For a method whose authorization AUTHENTICATES a
 //! > principal (`authorizationType` `AWS_IAM`, decided from the request's SigV4 credential),
 //! > the same object names that principal: `accessKey` is the key the request signed with,
@@ -24,8 +25,8 @@
 //! The rows span what that rule generalises over: WHICH method answered (one whose
 //! `authorizationType` is `AWS_IAM`, one whose is `NONE`), WHICH credential signed the request
 //! (an IAM user's own long-term access key, a key no identity registry holds, none at all) and
-//! WHAT the request says about the address it came from (no forwarded header, a chain of hops,
-//! a single hop written with surrounding spaces).
+//! WHAT the request CLAIMS about the address it came from (no forwarded header, a chain of
+//! hops, a single hop written with surrounding spaces), which decides nothing.
 //!
 //! Assembling the router costs stack, so it runs on an explicitly sized thread for the same
 //! reason the sibling `apigateway_iam_authorized_invoke` suite does.
@@ -431,8 +432,8 @@ struct Row {
     case: &'static str,
     path: &'static str,
     signer: Signer,
-    /// The `X-Forwarded-For` the request carries, or `None` for a request no forwarder
-    /// recorded an address for.
+    /// The `X-Forwarded-For` the request CLAIMS, or `None` for a request claiming nothing;
+    /// either way the address the event reports is the connection's own.
     forwarded: Option<&'static str>,
     source_ip: &'static str,
     expected: Expected,
@@ -452,7 +453,7 @@ const ROWS: &[Row] = &[
         path: IAM_PATH,
         signer: Signer::IamUsersOwnKey,
         forwarded: Some("203.0.113.7, 198.51.100.2"),
-        source_ip: "203.0.113.7",
+        source_ip: "127.0.0.1",
         expected: Expected::TheIamUser,
     },
     Row {
@@ -460,7 +461,7 @@ const ROWS: &[Row] = &[
         path: IAM_PATH,
         signer: Signer::IamUsersOwnKey,
         forwarded: Some("  198.51.100.77  "),
-        source_ip: "198.51.100.77",
+        source_ip: "127.0.0.1",
         expected: Expected::TheIamUser,
     },
     Row {
@@ -468,7 +469,7 @@ const ROWS: &[Row] = &[
         path: IAM_PATH,
         signer: Signer::UnregisteredKey,
         forwarded: Some("192.0.2.33"),
-        source_ip: "192.0.2.33",
+        source_ip: "127.0.0.1",
         expected: Expected::TheAccountsOwnIdentity,
     },
     Row {
@@ -484,7 +485,7 @@ const ROWS: &[Row] = &[
         path: OPEN_PATH,
         signer: Signer::Nothing,
         forwarded: Some("198.51.100.9, 203.0.113.1"),
-        source_ip: "198.51.100.9",
+        source_ip: "127.0.0.1",
         expected: Expected::Nobody,
     },
 ];

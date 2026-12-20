@@ -120,14 +120,15 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<Eng>) -> Self {
-        // EVERY operation of the model, because `BadRequest` is a service-COMMON error:
-        // the constraint refusal each one owes is the same refusal, so none of them may
-        // answer it in a different envelope. The list is hand-maintained (see the
-        // `TO CONSOLIDATE` note on `InModelledEnvelope`): an operation added to the model
-        // and not added here would fall back to the framework's envelope, so the
-        // `no_operation_answers_a_foreign_validation_exception` test in
-        // `tests/all/constraint_refusals.rs` names every operation the model declares and
-        // is what catches the omission.
+        // EVERY operation of the model — all 68 of them (SOURCE
+        // `smithy_query(query="list_operations")`) — because `BadRequest` is a
+        // service-COMMON error: the constraint refusal each one owes is the same refusal,
+        // so none of them may answer it in a different envelope. The list is
+        // hand-maintained (see the `TO CONSOLIDATE` note on `InModelledEnvelope`): an
+        // operation added to the model and not added here would fall back to the
+        // framework's envelope, so the `no_operation_answers_a_foreign_validation_exception`
+        // test in `tests/all/constraint_refusals.rs` names every operation the model
+        // declares and is what catches the omission.
         let mut in_modelled_envelope = OperationRoutingTable::new();
         wrap_operations!(
             in_modelled_envelope,
@@ -138,23 +139,34 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             copy_snapshot_and_update_volume::CopySnapshotAndUpdateVolume,
             create_and_attach_s3_access_point::CreateAndAttachS3AccessPoint,
             create_backup::CreateBackup,
+            create_cluster_peer::CreateClusterPeer,
             create_data_repository_association::CreateDataRepositoryAssociation,
             create_data_repository_task::CreateDataRepositoryTask,
             create_file_cache::CreateFileCache,
             create_file_system::CreateFileSystem,
             create_file_system_from_backup::CreateFileSystemFromBackup,
+            create_snapmirror_policy::CreateSnapmirrorPolicy,
+            create_snapmirror_relationship::CreateSnapmirrorRelationship,
             create_snapshot::CreateSnapshot,
+            create_snapshot_policy::CreateSnapshotPolicy,
             create_storage_virtual_machine::CreateStorageVirtualMachine,
+            create_storage_virtual_machine_peer::CreateStorageVirtualMachinePeer,
             create_volume::CreateVolume,
             create_volume_from_backup::CreateVolumeFromBackup,
             delete_backup::DeleteBackup,
+            delete_cluster_peer::DeleteClusterPeer,
             delete_data_repository_association::DeleteDataRepositoryAssociation,
             delete_file_cache::DeleteFileCache,
             delete_file_system::DeleteFileSystem,
+            delete_snapmirror_policy::DeleteSnapmirrorPolicy,
+            delete_snapmirror_relationship::DeleteSnapmirrorRelationship,
             delete_snapshot::DeleteSnapshot,
+            delete_snapshot_policy::DeleteSnapshotPolicy,
             delete_storage_virtual_machine::DeleteStorageVirtualMachine,
+            delete_storage_virtual_machine_peer::DeleteStorageVirtualMachinePeer,
             delete_volume::DeleteVolume,
             describe_backups::DescribeBackups,
+            describe_cluster_peers::DescribeClusterPeers,
             describe_data_repository_associations::DescribeDataRepositoryAssociations,
             describe_data_repository_tasks::DescribeDataRepositoryTasks,
             describe_file_caches::DescribeFileCaches,
@@ -162,7 +174,11 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             describe_file_systems::DescribeFileSystems,
             describe_s3_access_point_attachments::DescribeS3AccessPointAttachments,
             describe_shared_vpc_configuration::DescribeSharedVpcConfiguration,
+            describe_snapmirror_policies::DescribeSnapmirrorPolicies,
+            describe_snapmirror_relationships::DescribeSnapmirrorRelationships,
+            describe_snapshot_policies::DescribeSnapshotPolicies,
             describe_snapshots::DescribeSnapshots,
+            describe_storage_virtual_machine_peers::DescribeStorageVirtualMachinePeers,
             describe_storage_virtual_machines::DescribeStorageVirtualMachines,
             describe_volumes::DescribeVolumes,
             detach_and_delete_s3_access_point::DetachAndDeleteS3AccessPoint,
@@ -173,12 +189,17 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             start_misconfigured_state_recovery::StartMisconfiguredStateRecovery,
             tag_resource::TagResource,
             untag_resource::UntagResource,
+            update_cluster_peer::UpdateClusterPeer,
             update_data_repository_association::UpdateDataRepositoryAssociation,
             update_file_cache::UpdateFileCache,
             update_file_system::UpdateFileSystem,
             update_shared_vpc_configuration::UpdateSharedVpcConfiguration,
+            update_snapmirror_policy::UpdateSnapmirrorPolicy,
+            update_snapmirror_relationship::UpdateSnapmirrorRelationship,
             update_snapshot::UpdateSnapshot,
+            update_snapshot_policy::UpdateSnapshotPolicy,
             update_storage_virtual_machine::UpdateStorageVirtualMachine,
+            update_storage_virtual_machine_peer::UpdateStorageVirtualMachinePeer,
             update_volume::UpdateVolume,
         );
         Self {
@@ -219,21 +240,37 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
 /// hand-maintained list in `wrap_operations!` below is not: `OperationRoutingTable`
 /// exposes only `add_operation` / `get`, so this crate cannot walk the generated table to
 /// wrap whatever it holds. Both live under `vendor/`, which a service crate may not edit.
-struct InModelledEnvelope<O> {
-    operation: O,
+///
+/// NOT generic over the operation: the only part of the refusal that depends on the
+/// operation's own input TYPE is the walk that builds it, which is held as the plain
+/// function pointer [`RefusalFinder`]. So one `run` body serves all 68 operations instead
+/// of being instantiated once per operation — the test binary that links every service of
+/// this emulator pays for each such copy.
+struct InModelledEnvelope {
+    /// What refuses this operation's request before its handler runs, as the walk over its
+    /// own input shape finds it.
+    refusal: RefusalFinder,
+    /// The operation this one wraps, served for every request it does not refuse.
+    operation: Box<dyn ErasedOperation>,
 }
 
-impl<O> InModelledEnvelope<O> {
-    /// Wrap one operation, already constructed from the shared engine.
-    fn new(operation: O) -> Self {
-        Self { operation }
+/// The walk that finds the refusal one operation's request earns, reduced to a function
+/// pointer: `validation::refusal_for::<O>`, the one piece of this wrapper that is generic
+/// over the operation's input type.
+type RefusalFinder = fn(&dyn ServerHttpProtocol, &RtRequest) -> Option<String>;
+
+impl InModelledEnvelope {
+    /// Wrap one operation, already constructed from the shared engine, with the refusal
+    /// walk over its own input shape.
+    fn new<O: Operation + ErasedOperation + 'static>(operation: O) -> Self {
+        Self {
+            refusal: validation::refusal_for::<O>,
+            operation: Box::new(operation),
+        }
     }
 }
 
-impl<O> ErasedOperation for InModelledEnvelope<O>
-where
-    O: Operation + ErasedOperation,
-{
+impl ErasedOperation for InModelledEnvelope {
     fn run<'r>(
         &'r self,
         svc: &'r dyn Service,
@@ -246,7 +283,7 @@ where
             // protocol itself is.
             let refusal = {
                 let protocol: &dyn ServerHttpProtocol = svc.definition().protocol();
-                validation::refusal_for::<O>(protocol, req)
+                (self.refusal)(protocol, req)
                     .and_then(|message| validation::bad_request(protocol, message))
             };
             if let Some(refusal) = refusal {
@@ -314,12 +351,17 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // paths from disagreeing: a value outside a declared constraint is this service's
         // `BadRequest` either way. An authentication refusal is not this service's to
         // reword, so it keeps the framework's 403.
+        //
+        // The seam is handed the violations ALONE — not the operation whose input they are
+        // about — so the one clause that is stated off the model (a constraint broken by a
+        // collection's elements, whose set lives on that operation's input schema) keeps
+        // the framework's per-element clause here rather than a guessed set.
         let Refusal::Invalid(violations) = refusal else {
             return None;
         };
         Some(Refused {
             code: validation::BAD_REQUEST.to_string(),
-            message: validation::refusal_message(violations)?,
+            message: validation::refusal_message(&[], violations)?,
         })
     }
 

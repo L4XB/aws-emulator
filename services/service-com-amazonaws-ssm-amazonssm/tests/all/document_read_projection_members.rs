@@ -41,10 +41,43 @@ use crate::parameter_store::{call, router, ACCOUNT, REGION};
 /// (`smithy_query(query="shape", shape="PlatformType")`).
 const PLATFORM_TYPES: &[&str] = &["Windows", "Linux", "MacOS"];
 
+/// The AppConfig configuration SCHEMA a configuration document of this suite is validated
+/// against: a configuration cannot be created without naming the document that validates it.
+const REQUIRED_SCHEMA: &str = "ProjectionRequiredAppConfigSchema";
+
+/// Create [`REQUIRED_SCHEMA`] if this suite has not created it yet. A second create of the one
+/// name is refused `DocumentAlreadyExists`, which is the state this needs either way, so the
+/// answer is not asserted.
+async fn required_schema(router: &MultiServiceRouter) {
+    let _ = call(
+        router,
+        "CreateDocument",
+        &json!({
+            "Name": REQUIRED_SCHEMA,
+            "Content": r#"{"$schema":"http://json-schema.org/draft-07/schema#","type":"object"}"#,
+            "DocumentType": "ApplicationConfigurationSchema",
+        }),
+    )
+    .await;
+}
+
 /// `CreateDocument` with `body`, asserting it succeeded, and returning the
 /// `DocumentDescription` it reported.
+///
+/// A body in a 2.x schema has to state the document's TYPE — the documented default is the
+/// legacy generation's — so a case that does not state one is served the type its content is
+/// written for. An AppConfig CONFIGURATION cannot be created without naming the document that
+/// validates it, so a case that names none is served [`REQUIRED_SCHEMA`].
 async fn create_ok(router: &MultiServiceRouter, case: &str, body: &Value) -> Value {
-    let (status, response) = call(router, "CreateDocument", body).await;
+    let mut body = body.clone();
+    if body.get("DocumentType").is_none() {
+        body["DocumentType"] = json!("Command");
+    }
+    if body["DocumentType"] == json!("ApplicationConfiguration") && body.get("Requires").is_none() {
+        required_schema(router).await;
+        body["Requires"] = json!([{ "Name": REQUIRED_SCHEMA }]);
+    }
+    let (status, response) = call(router, "CreateDocument", &body).await;
     assert_eq!(
         status, 200,
         "case {case:?}: CreateDocument must succeed, got {status} {response}"

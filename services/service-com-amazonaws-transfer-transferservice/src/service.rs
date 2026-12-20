@@ -71,6 +71,7 @@
 mod clause_order;
 mod error_message_member;
 mod input_schemas;
+mod resource_arn;
 mod unreadable_values;
 
 use service_common::validation_message;
@@ -114,7 +115,8 @@ fn member_name(path: &str) -> String {
 
 /// Render ONE ARN-pattern violation the way Transfer states it: `Invalid <Member>
 /// ARN` — the member whose ARN was rejected, and nothing of the value that was
-/// rejected.
+/// rejected — or, for the member whose value is the RESOURCE itself rather than an
+/// attribute of one, the class and the rejected value ([`resource_arn`]).
 ///
 /// `None` for every other violation class, including a pattern on a member that is
 /// not an ARN: those keep this service's generic constraint wording below.
@@ -135,7 +137,17 @@ fn arn_constraint_clause(violation: &Violation) -> Option<String> {
     if ::service_common::validation::list_of_element(&violation.path).is_some() {
         return None;
     }
-    Some(format!("Invalid {} ARN", member_name(&violation.path)))
+    let member = member_name(&violation.path);
+    // The member whose value is the RESOURCE rather than an attribute of one states the
+    // class and echoes the value instead, since there is no other member for it to name
+    // ([`resource_arn`], which decides that refusal where the request — and so the whole
+    // submitted value — is still in hand, and is therefore what answers it in practice).
+    if member == resource_arn::RESOURCE_ARN_MEMBER {
+        return Some(resource_arn::invalid_arn(
+            violation.value.as_deref().unwrap_or_default(),
+        ));
+    }
+    Some(format!("Invalid {member} ARN"))
 }
 
 /// The refusal for a set of violations that are ALL ARN-pattern violations: one
@@ -360,6 +372,13 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         }
         if unreadable_values::refuses(self.definition(), req) {
             return Some(&unreadable_values::UNREADABLE_VALUES as &dyn ErasedOperation);
+        }
+        // A resource ARN this service cannot read as one is its own modelled client error,
+        // decided here because the refusal echoes the whole submitted value and the
+        // framework's refusal seam is handed neither the request nor an error shape of this
+        // model (see `resource_arn`).
+        if resource_arn::refuses(self.definition(), req) {
+            return Some(&resource_arn::INVALID_RESOURCE_ARN as &dyn ErasedOperation);
         }
         Some(&error_message_member::SERVED_OPERATION_LAYER as &dyn ErasedOperation)
     }

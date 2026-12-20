@@ -8,10 +8,10 @@
 //! of a bot nothing else was done to is not empty.
 //!
 //! `BotVersion` is the model's only sort attribute, and a version is named either by a
-//! number or by `DRAFT`, so the order this operation returns puts the working copy first
-//! and the numbered versions after it by their NUMBER (so 10 follows 2, as numbers do),
+//! number or by `DRAFT`, so the order this operation returns puts the numbered versions
+//! first by their NUMBER (so 10 follows 2, as numbers do) and the working copy after them,
 //! which keeps that order total and `nextToken` paging stable across calls;
-//! `Descending` reverses it.
+//! `Descending` reverses it, so a descending page opens with the working copy.
 //!
 //! ## Shape of an operation
 //!
@@ -287,20 +287,23 @@ fn entry_version(entry: &BotVersionSummary) -> &str {
     entry.bot_version.as_deref().unwrap_or_default()
 }
 
-/// Where one `botVersion` sorts in the ascending order this listing returns: the working
-/// copy first, then the numbered versions by their number.
+/// Where one `botVersion` sorts in the ascending order this listing returns: the numbered
+/// versions by their number, and the working copy after all of them.
 ///
 /// The modelled `BotVersion` shape admits exactly those two forms (pattern
 /// `^(DRAFT|[0-9]+)$`, `smithy_query(query="shape",shape="BotVersion")`), and a version
 /// number names one version of a bot only, so this key is a TOTAL order over the
-/// versions of one bot. Every entry is built from a stored record, so the parse answers the
-/// number the version was created under; the fallback is unreachable for a version this
-/// service minted, and ranks anything else first among the numbers rather than panicking.
+/// versions of one bot. `DRAFT` is not a number, and it is the GREATEST value of the
+/// order: a page sorted descending opens with the working copy and the numbered versions
+/// follow it, highest number first. Every entry is built from a stored record, so the
+/// parse answers the number the version was created under; the fallback is unreachable for
+/// a version this service minted, and ranks anything else first among the numbers rather
+/// than panicking.
 fn order_key(bot_version: &str) -> (u8, u64) {
     if bot_version == crate::state::DRAFT_BOT_VERSION {
-        (0, 0)
+        (1, 0)
     } else {
-        (1, bot_version.parse().unwrap_or_default())
+        (0, bot_version.parse().unwrap_or_default())
     }
 }
 

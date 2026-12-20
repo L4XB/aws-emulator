@@ -346,6 +346,36 @@ pub const PERMISSION_TYPE_CUSTOMER_MANAGED: &str = "CUSTOMER_MANAGED";
 /// specify this parameter, the default is All" (`ListPermissions$permissionType`).
 pub const PERMISSION_TYPE_FILTER_ALL: &str = "ALL";
 
+/// The filter value that keeps the permissions Amazon Web Services manages: "AWS –
+/// returns only Amazon Web Services managed permissions"
+/// (`ListPermissions$permissionType`), the name that member's own documentation gives
+/// the Amazon Web Services managed population beside the `AWS_MANAGED` the
+/// `PermissionTypeFilter` shape declares. Both name that population, and the service
+/// admits both ([`PERMISSION_TYPE_FILTER_NAMES`]).
+pub const PERMISSION_TYPE_FILTER_AWS: &str = "AWS";
+
+/// The filter value that keeps the permissions an account manages itself: "LOCAL –
+/// returns only customer managed permissions" (`ListPermissions$permissionType`), the
+/// documented name of the population the `PermissionTypeFilter` shape declares as
+/// `CUSTOMER_MANAGED`.
+pub const PERMISSION_TYPE_FILTER_LOCAL: &str = "LOCAL";
+
+/// Every value the `permissionType` filter of a permission listing admits: the three
+/// the `PermissionTypeFilter` shape declares and the two more its member documentation
+/// names, each of which names one of the same two populations.
+///
+/// The one catalogue this service filters against. The request walk in front of the
+/// operation does NOT check it — that member is declared from the overlay model
+/// `smithy-model/local-additions.json` (see `smithy-model/LOCAL-ADDITIONS.md`) so the
+/// service words its own refusal ([`invalid_permission_type_filter_message`]).
+pub const PERMISSION_TYPE_FILTER_NAMES: &[&str] = &[
+    PERMISSION_TYPE_FILTER_ALL,
+    PERMISSION_TYPE_FILTER_AWS,
+    PERMISSION_TYPE_AWS_MANAGED,
+    PERMISSION_TYPE_CUSTOMER_MANAGED,
+    PERMISSION_TYPE_FILTER_LOCAL,
+];
+
 /// The `PermissionFeatureSet` of a permission created through the RAM API: the one
 /// "that supports all functionality". The other two values describe a permission RAM
 /// wrote from an attached resource-based policy
@@ -977,9 +1007,10 @@ impl PermissionRecord {
                 &version.template_parameters,
                 None,
             ),
-            // A member the model declares and this slice holds no state behind: the owner
-            // of a permission this account can read is reported by the reads that know it.
-            resource_owner: None,
+            // Who owns this permission, which is what decides whether the caller may
+            // version it or only consume it: the account its ARN names, against the
+            // calling account ([`permission_resource_owner`]).
+            resource_owner: Some(permission_resource_owner(&self.arn)),
             // The member the wire carries beside the modelled ones: every read reports
             // the restriction as an explicit boolean rather than by omission.
             restrict_to_service_linked_shares: Some(self.restricted_to_service_linked_shares()),
@@ -1010,9 +1041,9 @@ impl PermissionRecord {
             permission_template_parameters: declared_template_parameters(
                 &version.template_parameters,
             ),
-            // A member the model declares and this slice holds no state behind: the owner
-            // of a permission this account can read is reported by the reads that know it.
-            resource_owner: None,
+            // The same ownership the summary reports, from the same source: a detail and
+            // a summary of one permission never disagree about who owns it.
+            resource_owner: Some(permission_resource_owner(&self.arn)),
         }
     }
 }
@@ -2225,14 +2256,34 @@ pub fn permission_arn_rejection(member: &str, arn: &str) -> Option<String> {
 /// `PermissionTypeFilter`.
 ///
 /// Worded like [`resource_region_scope_matches`]: the filter's `ALL` keeps both kinds,
-/// every other value is one of the `PermissionType` values a permission carries, and a
-/// read that names no filter keeps everything
-/// ([`PERMISSION_TYPE_FILTER_ALL`]).
+/// every other value names one of the two populations — by the `PermissionType` a
+/// permission carries, or by the name the member's own documentation gives that
+/// population ([`PERMISSION_TYPE_FILTER_AWS`], [`PERMISSION_TYPE_FILTER_LOCAL`]) — and a
+/// read that names no filter keeps everything ([`PERMISSION_TYPE_FILTER_ALL`]).
 pub fn permission_type_matches(filter: Option<&str>, permission_type: &str) -> bool {
     match filter.unwrap_or(PERMISSION_TYPE_FILTER_ALL) {
         PERMISSION_TYPE_FILTER_ALL => true,
+        PERMISSION_TYPE_FILTER_AWS => permission_type == PERMISSION_TYPE_AWS_MANAGED,
+        PERMISSION_TYPE_FILTER_LOCAL => permission_type == PERMISSION_TYPE_CUSTOMER_MANAGED,
         requested => requested == permission_type,
     }
+}
+
+/// The message the `InvalidParameterException` of a permission listing carries when its
+/// `permissionType` filter is a value the service does not take.
+///
+/// The service words this refusal itself rather than leaving it to the request walk: it
+/// names the value it refused and then the values the `PermissionTypeFilter` shape
+/// declares, which is the catalogue a client reads the valid spellings from — the two
+/// names the member's own documentation adds are accepted and not restated here. The
+/// value is shortened like every other echoed value this service refuses
+/// ([`truncate`]).
+pub fn invalid_permission_type_filter_message(value: &str) -> String {
+    format!(
+        "{} is not a valid permissionType. Must be one of: {}.",
+        truncate(value),
+        crate::ops::types::PERMISSION_TYPE_FILTER_VALUES.join(", ")
+    )
 }
 
 /// Whether a managed permission reporting `status` passes a `permissionStatus` filter.
@@ -2257,6 +2308,26 @@ pub fn permission_visible_in_region(arn: &str, region: &str) -> bool {
     match arn_region(arn) {
         Some("") | None => true,
         Some(permission_region) => permission_region == region,
+    }
+}
+
+/// Which `ResourceOwner` a read reports the managed permission `arn` names under:
+/// [`RESOURCE_OWNER_SELF`] when "the permission is owned by the current account" and
+/// [`RESOURCE_OWNER_OTHER_ACCOUNTS`] when it "is owned by another account and shared
+/// with the current account" (`ResourceSharePermissionSummary$resourceOwner`).
+///
+/// The owner of a permission is the account its ARN names, which is the same source the
+/// `resourceOwner` FILTER of a permission read selects on — so every permission a
+/// filtered read reports carries exactly the owner it was asked for. A customer managed
+/// permission carries the account that created it ([`permission_arn`]), while a
+/// permission Amazon Web Services publishes carries no account of a caller's at all
+/// ([`aws_managed_permission_arn`]): it is shared with this account rather than owned by
+/// it.
+pub fn permission_resource_owner(arn: &str) -> String {
+    if arn_account(arn) == Some(::engine::emulator_account_id()) {
+        RESOURCE_OWNER_SELF.to_string()
+    } else {
+        RESOURCE_OWNER_OTHER_ACCOUNTS.to_string()
     }
 }
 

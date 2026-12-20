@@ -866,6 +866,34 @@ pub fn check_metadata_keys<'a>(
     Ok(())
 }
 
+/// The distinct metadata keys a space holds once `keys` are stored on one of its records,
+/// or the refusal they earn.
+///
+/// `metadata`'s own doc, in the same words on every operation that takes one: "A space can
+/// use at most 50 distinct metadata keys across all of its events and memories. A request
+/// that would add a key beyond that fails with ValidationException. Reuse an existing key
+/// instead." One wording for every write of this service that stores metadata, because the
+/// request is wrong in exactly one way however it was reached.
+pub fn metadata_keys_with<'a>(
+    space: &Space,
+    keys: impl IntoIterator<Item = &'a String>,
+) -> Result<BTreeSet<String>, ValidationException> {
+    let mut metadata_keys = space.metadata_keys.clone();
+    metadata_keys.extend(keys.into_iter().cloned());
+    if metadata_keys.len() > MAX_METADATA_KEYS_PER_SPACE {
+        return Err(invalid_field(
+            "metadata",
+            format!(
+                "Space {} would use more than {MAX_METADATA_KEYS_PER_SPACE} distinct metadata \
+                 keys. Reuse an existing key instead.",
+                space.space_id
+            ),
+            "fieldValidationFailed",
+        ));
+    }
+    Ok(metadata_keys)
+}
+
 /// The canonical text of a `CreateSpace` request's parameters: what an
 /// `@idempotencyToken` replay is compared against.
 ///

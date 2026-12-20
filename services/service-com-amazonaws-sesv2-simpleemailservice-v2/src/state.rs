@@ -2039,7 +2039,7 @@ impl ComAmazonawsSesv2SimpleemailserviceV2State {
             }
             let verified = self
                 .sending_identity_in(region, mailbox)
-                .is_some_and(|identity| identity.verified_for_sending);
+                .is_some_and(|identity| self.verified_for_sending(identity));
             if verified {
                 continue;
             }
@@ -2115,6 +2115,49 @@ impl ComAmazonawsSesv2SimpleemailserviceV2State {
             candidate = suffix.split_once('.').map(|(_, parent)| parent);
         }
         None
+    }
+
+    /// The VERIFIED domain identity of the account that covers the address `record`
+    /// names, if any.
+    ///
+    /// A domain identity's verification proves every address in that domain and in any
+    /// of its subdomains — Amazon SES asks for no further step before mail is sent from
+    /// one of them — so an address a verified domain identity covers is itself verified
+    /// for sending. The domain is one the SAME Region holds, as every other identity
+    /// lookup of this surface is ([`Self::covering_domain_identity`]), and a domain
+    /// identity is covered by nothing: it carries its own verification. `None`
+    /// therefore for a domain identity, for an address no domain identity of the
+    /// account covers, and for one whose covering domain is not verified — such an
+    /// address is proven only by its own verification.
+    pub fn verified_covering_domain(
+        &self,
+        record: &EmailIdentityRecord,
+    ) -> Option<&EmailIdentityRecord> {
+        if record.identity_kind != IdentityKind::EmailAddress {
+            return None;
+        }
+        self.covering_domain_identity(record.region.as_deref(), &identity_key(&record.name))
+            .filter(|domain| domain.verification_status == SesStatus::Success)
+    }
+
+    /// Whether `record` is VERIFIED FOR SENDING: whether this account may send mail from
+    /// the identity it names.
+    ///
+    /// `VerifiedForSendingStatus` / `SendingEnabled` is "whether or not the identity is
+    /// verified. You can only send email from verified email addresses or domains" — the
+    /// authority to send, which an identity holds either from its OWN completed
+    /// verification or from the verified domain identity above it
+    /// ([`Self::verified_covering_domain`]): verifying a domain is what authorises the
+    /// addresses in it, so an address under one is sendable without any step of its own.
+    /// It is therefore DERIVED on every read rather than kept beside the identity's own
+    /// verification, which stays the state of that identity's own process and moves only
+    /// when that process does.
+    ///
+    /// Every operation that reports or gates on the authority goes through here, so a
+    /// read, a listing and a send cannot disagree about which identities this account may
+    /// send from.
+    pub fn verified_for_sending(&self, record: &EmailIdentityRecord) -> bool {
+        record.verified_for_sending || self.verified_covering_domain(record).is_some()
     }
 
     /// The identity whose DNS zone publishes the DKIM records `record`'s messages are

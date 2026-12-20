@@ -361,6 +361,14 @@ pub const ORIGIN_MODE_ALLOW_SPECIFIC_REPOSITORIES: &str = "ALLOW_SPECIFIC_REPOSI
 /// for every restriction type, which resolves to an ancestor's mode.
 pub const ORIGIN_MODE_INHERIT: &str = "INHERIT";
 
+/// `PackageGroupOriginRestrictionMode$BLOCK` — the mode that refuses what its restriction
+/// type covers for every package the group covers.
+pub const ORIGIN_MODE_BLOCK: &str = "BLOCK";
+
+/// `PackageGroupOriginRestrictionType$PUBLISH` — the restriction that decides whether new
+/// versions of the packages a group covers may be published.
+pub const PACKAGE_GROUP_RESTRICTION_PUBLISH: &str = "PUBLISH";
+
 /// Per-service state for com-amazonaws-codeartifact-codeartifactcontrolplaneservice. A handler reaches it through [`service_state`].
 #[derive(Debug, Default)]
 pub struct ComAmazonawsCodeartifactCodeartifactcontrolplaneserviceState {
@@ -1181,6 +1189,52 @@ impl Domain {
             .collect()
     }
 
+    /// Does the package group associated with the package at `path` ([`package_path`])
+    /// BLOCK new versions of it from being published?
+    ///
+    /// A group's `PUBLISH` restriction decides whether versions of the packages it covers
+    /// may be published at all, and the mode that decides it is the EFFECTIVE one: a group
+    /// whose own mode is `INHERIT` is governed by "the first parent group which does not
+    /// have a value of `INHERIT`" (`PackageGroupOriginRestriction$mode`), so a restriction
+    /// set on a parent governs every package its children cover. The resolution is the same
+    /// one [`Domain::origin_restriction`] reports as `effectiveMode`, which is what makes
+    /// the control a client reads off a group the control the publish paths enforce.
+    ///
+    /// A domain holding no group that covers the path blocks nothing; every domain holds its
+    /// root group, whose restrictions allow.
+    pub fn package_group_blocks_publish(&self, path: &str) -> bool {
+        self.associated_package_group(path).is_some_and(|group| {
+            self.effective_restriction_source(group, PACKAGE_GROUP_RESTRICTION_PUBLISH)
+                .restriction_mode(PACKAGE_GROUP_RESTRICTION_PUBLISH)
+                == ORIGIN_MODE_BLOCK
+        })
+    }
+
+    /// The group one origin restriction's EFFECTIVE mode comes from: `group` itself, unless
+    /// its own mode is [`ORIGIN_MODE_INHERIT`], in which case the first ancestor whose mode
+    /// is not.
+    ///
+    /// Each step moves to a group covering a STRICTLY shorter path, so the walk cannot cycle
+    /// and ends at the root. It breaks at the root, whose modes never inherit as long as the
+    /// root is created by [`PackageGroup::root`] — so the mode of the group this returns is
+    /// a resolved one. An `UpdatePackageGroupOriginConfiguration` that ever let the ROOT
+    /// group carry `INHERIT` would make the effective mode read as `INHERIT`, and must
+    /// refuse that instead: the root has nothing to inherit from.
+    fn effective_restriction_source<'a>(
+        &'a self,
+        group: &'a PackageGroup,
+        restriction_type: &str,
+    ) -> &'a PackageGroup {
+        let mut source = group;
+        while source.restriction_mode(restriction_type) == ORIGIN_MODE_INHERIT {
+            match self.package_group_parent(&source.pattern) {
+                Some(parent) => source = parent,
+                None => break,
+            }
+        }
+        source
+    }
+
     /// One origin restriction of `group`, resolved.
     ///
     /// `mode` is what the group itself carries. `effectiveMode` is the same value unless
@@ -1193,31 +1247,17 @@ impl Domain {
         group: &PackageGroup,
         restriction_type: &str,
     ) -> PackageGroupOriginRestriction {
-        // Walk up while the mode inherits. Each step moves to a group covering a
-        // STRICTLY shorter path, so the walk cannot cycle and ends at the root.
-        //
-        // The walk breaks at the root, whose modes never inherit as long as the root is
-        // created by `PackageGroup::root` — so `effective_mode` below is a resolved
-        // mode. An `UpdatePackageGroupOriginConfiguration` that ever let the ROOT group
-        // carry `INHERIT` would make this report `INHERIT` as the effective mode, and
-        // must refuse that instead: the root has nothing to inherit from.
-        let mut source = group;
-        let mut inherited_from = None;
-        while source.restriction_mode(restriction_type) == ORIGIN_MODE_INHERIT {
-            match self.package_group_parent(&source.pattern) {
-                Some(parent) => {
-                    source = parent;
-                    inherited_from = Some(parent.reference());
-                }
-                None => break,
-            }
-        }
-
+        // The one walk, shared with every caller that needs the resolved mode
+        // ([`Domain::effective_restriction_source`]), so the mode this REPORTS and the mode
+        // the publish paths ENFORCE cannot drift apart.
+        let source = self.effective_restriction_source(group, restriction_type);
         let effective_mode = source.restriction_mode(restriction_type).to_string();
         PackageGroupOriginRestriction {
             mode: Some(group.restriction_mode(restriction_type).to_string()),
             effective_mode: Some(effective_mode.clone()),
-            inherited_from,
+            // A restriction that resolves against the group's OWN mode inherits from
+            // nothing; one that walked up names the group it stopped at.
+            inherited_from: (source.pattern != group.pattern).then(|| source.reference()),
             // "The number of repositories in the allowed repository list"
             // (`PackageGroupOriginRestriction$repositoriesCount`) — a list only an
             // ALLOW_SPECIFIC_REPOSITORIES restriction has, counted on the group the
@@ -2894,7 +2934,7 @@ pub fn package_namespace_refusal(
 }
 
 /// The `ResourceNotFoundException` message for a version the addressed package does not
-/// hold, and the `errorMessage` of a `NOT_FOUND` entry in a per-version answer map.
+/// hold.
 ///
 /// A version-absent refusal reports TWO things: the repository it looked in, by the
 /// internal id this service knows that repository by ([`repository_id`]) rather than by the
@@ -2903,6 +2943,11 @@ pub fn package_namespace_refusal(
 /// the part that tells a caller WHICH version was looked for — format and namespace
 /// included — so a wrong-namespace or wrong-format lookup is distinguishable from a
 /// genuinely absent version.
+///
+/// This is the sentence of the 404 a version-addressing READ is refused with. The
+/// per-version `NOT_FOUND` entry of a batch answer states its own, much shorter sentence
+/// ([`package_version_batch::not_found`]): those maps are keyed by the version string
+/// already, and carry no room for a coordinate.
 pub fn package_version_not_found_message(
     repository_id: &str,
     format: &str,
@@ -2914,6 +2959,36 @@ pub fn package_version_not_found_message(
         "Package version not found in repo. repoId = '{repository_id}', packageCoordinate = \
          '{}'.",
         package_version_coordinate(format, namespace, package, version)
+    )
+}
+
+/// The `ConflictException` message a read PINNED to a package-version revision other than
+/// the version's current one is refused with.
+///
+/// A pinned read carries a precondition — "the package version revision" the caller last saw
+/// — and the refusal reports the two tokens the caller needs to recover: the one the request
+/// sent and the one the version is actually at, each in its own labelled slot, because
+/// re-pinning to the current revision is the whole remedy. Nothing else varies: the
+/// condition is about the revision, not about which package or version carries it.
+pub fn not_latest_revision_message(requested: &str, current: &str) -> String {
+    format!(
+        "Requested versionRevision is not the latest versionRevision in package. \
+         versionRevision = '{requested}', packageVersionRevision = '{current}'."
+    )
+}
+
+/// The `ServiceQuotaExceededException` message a repository write naming more direct
+/// upstreams than one repository may have is refused with.
+///
+/// One sentence for both writes that take the list, because it is one quota: it names the
+/// repository the write addressed, how many upstreams the request carried, and the limit
+/// itself ([`MAX_UPSTREAMS_PER_REPOSITORY`]) — the three things an operator needs to tell a
+/// quota that can be raised from a malformed request.
+pub fn direct_upstream_quota_message(repository: &str, requested: usize) -> String {
+    format!(
+        "Failed to create/update repository '{repository}' with a list of {requested} \
+         upstreams. Cannot exceed limit of {MAX_UPSTREAMS_PER_REPOSITORY} direct upstreams \
+         per repository."
     )
 }
 
@@ -2962,6 +3037,18 @@ fn coordinate_display_name(namespace: Option<&str>, package: &str, version: &str
         None => format!("{package}=={version}"),
     }
 }
+
+/// The message a publish refused by the `PUBLISH` restriction of the package's associated
+/// package GROUP is refused with.
+///
+/// Entirely fixed text, stated once for every path a version is published through: the
+/// condition is the group's EFFECTIVE restriction
+/// ([`Domain::package_group_blocks_publish`]), a property of the domain's package groups
+/// rather than of this request, so the sentence names neither the group nor the package.
+/// Distinct from the package's OWN origin configuration, which is a per-package control and
+/// states its own sentence.
+pub const PUBLISH_BLOCKED_BY_PACKAGE_GROUP_MESSAGE: &str =
+    "The associated package-group is configured to block new versions from being published.";
 
 /// The `ConflictException` message for a create whose package-group pattern is already
 /// held in the addressed domain, as CodeArtifact itself words it — the resource kind

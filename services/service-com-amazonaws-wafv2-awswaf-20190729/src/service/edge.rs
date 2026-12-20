@@ -86,6 +86,15 @@ use crate::ops::types::*;
 use crate::state::{
     ComAmazonawsWafv2Awswaf20190729State, ManagedRuleGroupDescriptor, WebAclEntry,
 };
+/// Where a `GeoMatchStatement` says a request came from, and the labels it adds for it.
+mod geo;
+/// What a `Captcha` or `Challenge` interception serves a client that asked for HTML.
+mod interstitial;
+/// The placeholders a custom response's header values carry, and what they resolve to.
+mod placeholders;
+/// The `TextTransformation`s an inspected component is normalized with.
+mod transformations;
+pub use transformations::*;
 
 /// The prefix WAF puts on every header a `CustomRequestHandling` inserts, from
 /// `CustomHTTPHeader$Name`: "when WAF inserts the header into the request, it
@@ -220,11 +229,11 @@ pub const MAX_RATE_INSTANCES_PER_RULE: usize = 4_096;
 /// IN PROCESS.
 ///
 /// A request served here never crossed a socket from a remote peer — the emulator's
-/// front door hands the whole request to the claiming service — so there is no
-/// connection address to report. A request that traversed a proxy still states where
-/// it came from, in its forwarded-for header, and that is what
-/// [`InspectedRequest::client_ip`] carries when the request has one; with no such
-/// header the request came from this machine, which is this address.
+/// front door hands the whole request to the claiming service — so the connection a host
+/// service accepted it on came from this machine, which is this address. It is what such
+/// a host service states as the request's `connection_source`
+/// ([`InspectedRequest::of_parts`]), and a forwarded-for header the CLIENT sent never
+/// replaces it: that header is the client's own claim about where it came from.
 pub const IN_PROCESS_CLIENT_IP: &str = "127.0.0.1";
 
 /// The header a request that traversed a proxy reports its origin address in, and the
@@ -255,7 +264,10 @@ pub struct InspectedRequest {
     /// ([`DEFAULT_BODY_INSPECTION_LIMIT`]), not the caller's, so the whole body is
     /// handed over and the truncation happens here.
     pub body: Vec<u8>,
-    /// The address this request came from; see [`IN_PROCESS_CLIENT_IP`].
+    /// The address the connection this request arrived on came from, which is the one an
+    /// `IPSetReferenceStatement` with no forwarded configuration and a rate-based `IP`
+    /// aggregation are judged against; see [`IN_PROCESS_CLIENT_IP`] and
+    /// [`InspectedRequest::of_parts`].
     pub client_ip: String,
 }
 
@@ -277,13 +289,21 @@ impl InspectedRequest {
         uri_path: &str,
         query_string: &str,
         body: Vec<u8>,
+        connection_source: &str,
     ) -> Self {
         let headers: Vec<(String, String)> = req
             .headers()
             .iter()
             .map(|(name, value)| (name.to_string(), value.to_string()))
             .collect();
-        Self::of_parts(req.method(), uri_path, query_string, headers, body)
+        Self::of_parts(
+            req.method(),
+            uri_path,
+            query_string,
+            headers,
+            body,
+            connection_source,
+        )
     }
 
     /// The same reading, for a protected resource's service that read the request off a
@@ -291,21 +311,44 @@ impl InspectedRequest {
     /// on a core-owned listener, where the request arrives as its own method, target and
     /// header list rather than as an already-routed request.
     ///
-    /// The fields mean exactly what [`Self::of_http`] states they do, and the address the
-    /// request came from is derived the one way ([`client_ip_of`]), so the two callers cannot
-    /// differ on what a `FieldToMatch` names.
+    /// The fields mean exactly what [`Self::of_http`] states they do.
+    ///
+    /// `connection_source` is the address the host service ACCEPTED this request's
+    /// connection from — the address `HTTPRequest$ClientIP` reports and the one an
+    /// `IPSetReferenceStatement` carrying no forwarded configuration is judged against. It
+    /// is the host service's to state, because only the service that terminated the
+    /// connection knows it, and it is never read off a header: a forwarded-for header is
+    /// what a CLIENT claims about where it came from, so reading it as the origin address
+    /// would let any client choose which address the web ACL judges it by.
+    ///
+    /// That address is also stated in the forwarded-for header this inspection sees, when
+    /// the request carries none, because the host service in front of a protected resource
+    /// forwards the address it accepted the request from to WAF — which is why an
+    /// `IPSetForwardedIPConfig` reads the address the edge forwards for a client that sent
+    /// no such header, rather than falling back.
     pub fn of_parts(
         method: &str,
         uri_path: &str,
         query_string: &str,
         headers: Vec<(String, String)>,
         body: Vec<u8>,
+        connection_source: &str,
     ) -> Self {
+        let mut headers = headers;
+        let claimed = headers.iter().any(|(name, value)| {
+            name.eq_ignore_ascii_case(FORWARDED_FOR_HEADER) && !value.trim().is_empty()
+        });
+        if !claimed {
+            headers.push((
+                FORWARDED_FOR_HEADER.to_string(),
+                connection_source.to_string(),
+            ));
+        }
         Self {
             method: method.to_string(),
             uri_path: uri_path.to_string(),
             query_string: query_string.to_string(),
-            client_ip: client_ip_of(&headers),
+            client_ip: connection_source.to_string(),
             headers,
             body,
         }
@@ -381,25 +424,6 @@ impl InspectedRequest {
             headers: Some(headers),
         }
     }
-}
-
-/// The address one inbound request came from, as every protected resource's service reads
-/// it: the first address its forwarded-for header states, and [`IN_PROCESS_CLIENT_IP`] for a
-/// request that states none.
-///
-/// A request served in process crossed no socket from a remote peer, so there is no
-/// connection address; one that traversed a proxy still states where it came from, in its
-/// forwarded-for header. THE one reading of it, so no two callers can differ on the address
-/// an `IPSetReferenceStatement` or a rate-based rule aggregates on.
-pub fn client_ip_of(headers: &[(String, String)]) -> String {
-    headers
-        .iter()
-        .find(|(name, _)| name.eq_ignore_ascii_case(FORWARDED_FOR_HEADER))
-        .and_then(|(_, value)| value.split(',').next())
-        .map(str::trim)
-        .filter(|address| address.parse::<IpAddr>().is_ok())
-        .unwrap_or(IN_PROCESS_CLIENT_IP)
-        .to_string()
 }
 
 /// `value` cut to at most `budget` bytes, on a character boundary.
@@ -850,7 +874,9 @@ fn decided<Eng: Send + Sync + 'static>(
         catalogue: &catalogue,
         body_limit: body_inspection_limit(&entry.web_acl),
         scope: entry.scope.clone(),
+        region: enforcing_region(&entry),
         web_acl_id: entry.web_acl.id.clone(),
+        request_id: crate::state::new_request_id(),
         now,
         checked_rate: &checked,
     };
@@ -1042,6 +1068,33 @@ fn record_request(buckets: &mut Vec<RateBucket>, now: i64) {
         }),
     }
 }
+
+/// The Region the web ACL `entry` enforces in, which is where a `GeoMatchStatement`
+/// reads a request's location from ([`geo`]).
+///
+/// A REGIONAL web ACL protects resources of one Region, and the Region it was created in
+/// is the one its own ARN carries. A CLOUDFRONT-scoped one belongs to no Region of its
+/// own, and the Region its endpoint is served from is the one `Scope` names for that
+/// scope: "to work with CloudFront, you must also specify the Region US East (N.
+/// Virginia)".
+fn enforcing_region(entry: &WebAclEntry) -> String {
+    if entry.scope == crate::state::SCOPE_CLOUDFRONT {
+        return CLOUDFRONT_SCOPE_REGION.to_string();
+    }
+    entry
+        .web_acl
+        .arn
+        .split(':')
+        .nth(ARN_REGION_FIELD)
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// The field of an ARN that carries its Region (`arn:<partition>:<service>:<region>:…`).
+const ARN_REGION_FIELD: usize = 3;
+
+/// The Region a `CLOUDFRONT`-scoped web ACL is served from; see [`enforcing_region`].
+const CLOUDFRONT_SCOPE_REGION: &str = "us-east-1";
 
 /// How much of a request body the web ACL `web_acl` inspects at an API Gateway stage.
 ///
@@ -1238,6 +1291,11 @@ struct Evaluation<'a> {
     body_limit: usize,
     /// The scope the web ACL lives in, for the rate counts' key.
     scope: String,
+    /// The Region the web ACL enforces in ([`MatchContext::region`]).
+    region: String,
+    /// The id WAF gave this request, which a custom header's request-id placeholder
+    /// resolves to ([`placeholders`]).
+    request_id: String,
     /// The web ACL's id, for the same key.
     web_acl_id: String,
     /// The instant the request is being decided at, in milliseconds since the Unix
@@ -1304,11 +1362,17 @@ impl Evaluation<'_> {
             request: self.request,
             catalogue: self.catalogue,
             body_limit: self.body_limit,
+            region: &self.region,
             labels: Vec::new(),
+            rule_labels: Vec::new(),
         };
         let mut inserted: Vec<(String, String)> = Vec::new();
         let mut recorded = Recorded::default();
         let mut counted: Vec<RateInstanceKey> = Vec::new();
+        // WAF's own token inspection runs for a web ACL that requires a token of the
+        // requests it decides, and labels this one with what it made of its token before
+        // any rule runs ([`MatchContext::add_token_labels`]).
+        cx.add_token_labels(web_acl);
         let namespace = web_acl
             .label_namespace
             .clone()
@@ -1331,7 +1395,8 @@ impl Evaluation<'_> {
                 group,
             } = outcome
             {
-                let custom = self.rendered_response(web_acl, custom_response.as_ref(), action);
+                substitute_placeholders(&mut inserted, self.resolution(&cx.labels));
+                let custom = self.rendered_response(web_acl, custom_response.as_ref(), action, &cx.labels);
                 self.record_outcome(
                     &mut recorded,
                     &rule.visibility_config,
@@ -1339,7 +1404,7 @@ impl Evaluation<'_> {
                     group.overridden_action.clone(),
                     group.inner_rule.clone(),
                     &inserted,
-                    &cx.labels,
+                    &cx.rule_labels,
                 );
                 report_response_code(
                     &mut recorded.samples,
@@ -1386,7 +1451,8 @@ impl Evaluation<'_> {
             }
             (None, None) => (EdgeAction::Allow, None),
         };
-        let custom = self.rendered_response(web_acl, custom_response.as_ref(), action);
+        substitute_placeholders(&mut inserted, self.resolution(&cx.labels));
+        let custom = self.rendered_response(web_acl, custom_response.as_ref(), action, &cx.labels);
         self.record_outcome(
             &mut recorded,
             &web_acl.visibility_config,
@@ -1394,7 +1460,7 @@ impl Evaluation<'_> {
             None,
             None,
             &inserted,
-            &cx.labels,
+            &cx.rule_labels,
         );
         report_response_code(
             &mut recorded.samples,
@@ -1436,6 +1502,10 @@ impl Evaluation<'_> {
         namespace: &str,
         recorded: &mut Recorded,
     ) -> RuleOutcome {
+        // The geographic labels of every `GeoMatchStatement` in this rule's tree are added
+        // before anything is matched, because WAF adds them for a statement it EVALUATES
+        // rather than for one that matched.
+        cx.add_geo_labels(&rule.statement);
         // A rule that runs a rule GROUP has no `Action` of its own: each of the
         // group's rules carries one, and the web ACL rule's `OverrideAction` is what
         // the web ACL can say about them all.
@@ -1487,7 +1557,7 @@ impl Evaluation<'_> {
         if !matched {
             return RuleOutcome::Continue;
         }
-        add_labels(&mut cx.labels, namespace, rule.rule_labels.as_deref());
+        cx.add_rule_labels(namespace, rule.rule_labels.as_deref());
         let outcome = self.apply_action(rule.action.as_ref(), inserted);
         if let RuleOutcome::Continue = outcome {
             // The rule MATCHED and its action does not terminate the evaluation, so
@@ -1504,7 +1574,7 @@ impl Evaluation<'_> {
                     None,
                     None,
                     inserted,
-                    &cx.labels,
+                    &cx.rule_labels,
                 );
             }
         }
@@ -1546,7 +1616,7 @@ impl Evaluation<'_> {
                 continue;
             }
             if let Some(label) = group_rule.label.as_deref() {
-                add_label(&mut cx.labels, namespace, label);
+                cx.add_rule_label(namespace, label);
             }
             let decided = effective_group_action(
                 &group_rule.name,
@@ -1591,7 +1661,7 @@ impl Evaluation<'_> {
                     decided.overridden_action,
                     Some(named),
                     inserted,
-                    &cx.labels,
+                    &cx.rule_labels,
                 );
             }
         }
@@ -1623,6 +1693,7 @@ impl Evaluation<'_> {
             ..GroupActivity::default()
         };
         for group_rule in group_rules {
+            cx.add_geo_labels(&group_rule.statement);
             let matched = if let Some(rate) = group_rule.statement.rate_based_statement.as_deref() {
                 self.rate_based_matches(
                     rate,
@@ -1639,8 +1710,7 @@ impl Evaluation<'_> {
             // A rule group's labels carry the GROUP's namespace, not the web ACL's:
             // `RuleGroup$LabelNamespace` is "awswaf:<account ID>:rulegroup:<rule group
             // name>:", which is the prefix a label added by one of its rules acquires.
-            add_labels(
-                &mut cx.labels,
+            cx.add_rule_labels(
                 &crate::state::label_namespace(crate::state::RULE_GROUP_ARN_KIND, group_name),
                 group_rule.rule_labels.as_deref(),
             );
@@ -1688,7 +1758,7 @@ impl Evaluation<'_> {
                     decided.overridden_action,
                     Some(named),
                     inserted,
-                    &cx.labels,
+                    &cx.rule_labels,
                 );
             }
         }
@@ -1866,13 +1936,26 @@ impl Evaluation<'_> {
 
     /// The custom response a terminating action serves, rendered from the web ACL's
     /// own `CustomResponseBodies`.
+    ///
+    /// A `Captcha` or `Challenge` action configures no response of its own — neither
+    /// action carries a `CustomResponse` at all — and WAF answers the request it
+    /// intercepted out of its own envelope, so the response such an action serves is the
+    /// interstitial ([`interstitial::served`]).
+    ///
+    /// Every configured header value is served SUBSTITUTED ([`placeholders`]): a value
+    /// naming a label of the request, the address it came from or its id is the value WAF
+    /// resolved, never the template text.
     fn rendered_response(
         &self,
         web_acl: &WebACL,
         custom: Option<&CustomResponse>,
         action: EdgeAction,
+        labels: &[String],
     ) -> Option<EdgeResponse> {
-        let custom = custom?;
+        let Some(custom) = custom else {
+            return interstitial::served(action, self.request);
+        };
+        let resolution = self.resolution(labels);
         let body = custom
             .custom_response_body_key
             .as_deref()
@@ -1886,14 +1969,32 @@ impl Evaluation<'_> {
         Some(EdgeResponse {
             status,
             content_type: body.as_ref().map(|body| media_type(&body.content_type)),
-            body: body.map(|body| body.content.into_bytes()).unwrap_or_default(),
+            body: body
+                .map(|body| resolution.substituted(&body.content).into_bytes())
+                .unwrap_or_default(),
             headers: custom
                 .response_headers
                 .iter()
                 .flatten()
-                .map(|header| (header.name.clone(), header.value.clone()))
+                .map(|header| {
+                    (
+                        header.name.clone(),
+                        resolution.substituted(&header.value),
+                    )
+                })
                 .collect(),
         })
+    }
+
+    /// What the placeholders of this request's custom headers resolve against
+    /// ([`placeholders::Resolution`]): the labels it carries once the evaluation settled,
+    /// the address it came from and the id WAF gave it.
+    fn resolution<'r>(&'r self, labels: &'r [String]) -> placeholders::Resolution<'r> {
+        placeholders::Resolution {
+            labels,
+            client_ip: &self.request.client_ip,
+            request_id: &self.request_id,
+        }
     }
 
     /// Record what WAF reports about this request under one rule dimension that ACTED
@@ -2259,20 +2360,89 @@ fn insert_headers(inserted: &mut Vec<(String, String)>, handling: &CustomRequest
     }
 }
 
-/// Add the labels a matching rule specifies, each fully qualified under the namespace
-/// of the entity whose rule added it.
-fn add_labels(labels: &mut Vec<String>, namespace: &str, specified: Option<&[Label]>) {
-    for label in specified.unwrap_or_default() {
-        add_label(labels, namespace, &label.name);
-    }
-}
-
-/// Add ONE label, fully qualified, if the request does not already carry it.
+/// Add ONE label, fully qualified, if `labels` does not already carry it.
 fn add_label(labels: &mut Vec<String>, namespace: &str, name: &str) {
     let qualified = format!("{namespace}{name}");
     if !labels.contains(&qualified) {
         labels.push(qualified);
     }
+}
+
+/// The namespace the labels WAF's own token inspection adds carry.
+///
+/// They are WAF's, not the web ACL's and not the rule group's: the token labels are added
+/// by the token inspection the intelligent-threat rule groups run, so a rule matching one
+/// is written against this fixed namespace.
+const TOKEN_LABEL_NAMESPACE: &str = "awswaf:managed:token:";
+
+/// The label a request presenting NO WAF token carries: it had none to evaluate.
+const TOKEN_ABSENT_LABEL: &str = "absent";
+
+/// The label a request whose token the inspection could not verify carries.
+const TOKEN_REJECTED_LABEL: &str = "rejected";
+
+/// Whether the web ACL `web_acl` requires a WAF TOKEN of the requests it decides, which is
+/// what makes WAF inspect one and label the request with what it made of it
+/// ([`MatchContext::add_token_labels`]).
+///
+/// Two settings ask for a token. A `Captcha` or a `Challenge` action runs an inspection of
+/// its own — both document it as the first thing they do, "if the request includes a valid,
+/// unexpired token… otherwise WAF discontinues the web ACL evaluation" — and so does the
+/// intelligent-threat rule group a rule runs: the Bot Control group at `InspectionLevel`
+/// `TARGETED`, which "includes all common level rules and adds rules with more advanced
+/// inspection", and the account-takeover and account-creation-fraud groups, whose own
+/// configuration is what puts them in force.
+fn inspects_tokens(web_acl: &WebACL) -> bool {
+    web_acl.rules.iter().flatten().any(|rule| {
+        let action = rule.action.as_ref();
+        let intercepts = action.is_some_and(|action| {
+            action.captcha.is_some() || action.challenge.is_some()
+        });
+        intercepts
+            || rule
+                .statement
+                .managed_rule_group_statement
+                .as_deref()
+                .is_some_and(|managed| {
+                    managed
+                        .managed_rule_group_configs
+                        .iter()
+                        .flatten()
+                        .any(requires_a_token)
+                })
+    })
+}
+
+/// Whether one `ManagedRuleGroupConfig` puts a token-requiring rule group in force; see
+/// [`inspects_tokens`].
+fn requires_a_token(config: &ManagedRuleGroupConfig) -> bool {
+    let targeted_bot_control = config
+        .aws_managed_rules_bot_control_rule_set
+        .as_ref()
+        .is_some_and(|bot_control| bot_control.inspection_level.eq_ignore_ascii_case("TARGETED"));
+    targeted_bot_control
+        || config.aws_managed_rules_atp_rule_set.is_some()
+        || config.aws_managed_rules_acfp_rule_set.is_some()
+}
+
+/// Substitute the placeholders of every header a `CustomRequestHandling` inserted, in
+/// place: the request reaches the origin carrying what WAF resolved, never the template
+/// text ([`placeholders`]).
+fn substitute_placeholders(
+    inserted: &mut [(String, String)],
+    resolution: placeholders::Resolution<'_>,
+) {
+    for (_, value) in inserted.iter_mut() {
+        *value = resolution.substituted(value);
+    }
+}
+
+/// The `PreParseTextTransformations` a statement carries, and none for a statement that
+/// carries the member empty or not at all.
+fn pre_parse_of(
+    transformations: Option<&[PreParseTextTransformation]>,
+) -> &[PreParseTextTransformation] {
+    transformations.unwrap_or_default()
 }
 
 /// The namespace a label added by a rule of a managed group carries
@@ -2517,8 +2687,20 @@ struct MatchContext<'a> {
     catalogue: &'a Catalogue,
     /// How much of the body is inspected.
     body_limit: usize,
-    /// The fully qualified labels the request carries so far.
+    /// The Region the web ACL deciding this request belongs to, which is where a
+    /// `GeoMatchStatement` reads the request's location from ([`geo`]).
+    region: &'a str,
+    /// Every fully qualified label the request carries so far, whatever added it: what a
+    /// `LabelMatchStatement` matches against ("labels that have been added to the web
+    /// request by rules that have already run in the web ACL").
     labels: Vec<String>,
+    /// The labels among them a matching RULE added, which is the set a sample of the
+    /// request reports: `SampledHTTPRequest$Labels` is "labels applied to the web request
+    /// by matching rules… the concatenation of a label namespace and a RULE label\", so a
+    /// label an INSPECTION added — the geographic labels of a geo match statement, the
+    /// token labels of an intelligent-threat group — is not one of them, however it is
+    /// matched against afterwards.
+    rule_labels: Vec<String>,
 }
 
 /// The candidate values a `FieldToMatch` yields, and whether the field was larger than
@@ -2561,6 +2743,107 @@ impl FieldCandidates {
 }
 
 impl MatchContext<'_> {
+    /// Add the labels a matching RULE specifies, each fully qualified under the namespace
+    /// of the entity whose rule added it.
+    fn add_rule_labels(&mut self, namespace: &str, specified: Option<&[Label]>) {
+        for label in specified.unwrap_or_default() {
+            self.add_rule_label(namespace, &label.name);
+        }
+    }
+
+    /// Add ONE label a matching rule specifies, to the labels the request carries and to
+    /// the ones a sample of it reports ([`Self::rule_labels`]).
+    fn add_rule_label(&mut self, namespace: &str, name: &str) {
+        add_label(&mut self.labels, namespace, name);
+        add_label(&mut self.rule_labels, namespace, name);
+    }
+
+    /// Add ONE fully qualified label an INSPECTION added: carried by the request, and so
+    /// matched against by the rules that run after it, but not reported as a label a
+    /// matching rule applied ([`Self::rule_labels`]).
+    fn add_inspection_label(&mut self, qualified: &str) {
+        if !self.labels.iter().any(|carried| carried == qualified) {
+            self.labels.push(qualified.to_string());
+        }
+    }
+
+    /// Add the label WAF's own TOKEN INSPECTION adds to this request, for a web ACL whose
+    /// configuration requires a token at all ([`inspects_tokens`]).
+    ///
+    /// `Captcha` and `Challenge` and the intelligent-threat rule groups are the settings
+    /// that make WAF inspect a request's token, and the inspection is the web ACL's rather
+    /// than one rule's: it labels the request with what it made of the token — the
+    /// [`TOKEN_ABSENT_LABEL`] for a request presenting none and the
+    /// [`TOKEN_REJECTED_LABEL`] for one presenting a token no WAF issued — so that a rule
+    /// keyed on that label acts on the request, which is the documented way to require
+    /// WAF's token before a client is served. The label is carried whether or not any rule
+    /// of the web ACL matches, because the INSPECTION ran, and it is added before the rules
+    /// do so that whichever rule is keyed on it sees it.
+    ///
+    /// Nothing is labelled `accepted`: nothing solves a CAPTCHA puzzle or runs a challenge
+    /// script against this emulator, so no token it ever issued can be presented back
+    /// ([`report_token_inspection`] reports the same of the inspection a `Captcha` or
+    /// `Challenge` action runs).
+    fn add_token_labels(&mut self, web_acl: &WebACL) {
+        if !inspects_tokens(web_acl) {
+            return;
+        }
+        let name = match self.request.presented_token() {
+            None => TOKEN_ABSENT_LABEL,
+            Some(_) => TOKEN_REJECTED_LABEL,
+        };
+        self.add_inspection_label(&format!("{TOKEN_LABEL_NAMESPACE}{name}"));
+    }
+
+    /// Add the labels every `GeoMatchStatement` in `statement` adds to the request it
+    /// inspects, whether or not that statement matches ([`geo::labels_of`]).
+    ///
+    /// Called for a rule the walk REACHES, before its statement is matched, because "a geo
+    /// match rule labels every request that it inspects regardless of whether it finds a
+    /// match" — the labelling is the statement's own effect, and the acting rule that reads
+    /// the label runs after it.
+    ///
+    /// Walked with an explicit worklist under the nesting budget the ingress check
+    /// enforces, like every other walk over a stored statement tree in this module.
+    fn add_geo_labels(&mut self, statement: &Statement) {
+        let mut pending: Vec<(&Statement, u32)> =
+            vec![(statement, crate::state::MAX_STATEMENT_NESTING_DEPTH)];
+        while let Some((statement, depth)) = pending.pop() {
+            if let Some(geo_match) = statement.geo_match_statement.as_ref() {
+                for label in geo::labels_of(self.request, self.region, geo_match) {
+                    self.add_inspection_label(&label);
+                }
+            }
+            if depth == 0 {
+                continue;
+            }
+            let nested = statement
+                .and_statement
+                .iter()
+                .flat_map(|and| and.statements.iter())
+                .chain(statement.or_statement.iter().flat_map(|or| or.statements.iter()))
+                .chain(
+                    statement
+                        .not_statement
+                        .as_deref()
+                        .map(|not| not.statement.as_ref()),
+                )
+                .chain(
+                    statement
+                        .rate_based_statement
+                        .as_deref()
+                        .and_then(|rate| rate.scope_down_statement.as_deref()),
+                )
+                .chain(
+                    statement
+                        .managed_rule_group_statement
+                        .as_deref()
+                        .and_then(|managed| managed.scope_down_statement.as_deref()),
+                );
+            pending.extend(nested.map(|statement| (statement, depth - 1)));
+        }
+    }
+
     /// Whether `statement` matches the request.
     ///
     /// A `RateBasedStatement` is not reached here: it is a statement a rule carries at
@@ -2584,13 +2867,17 @@ impl MatchContext<'_> {
             return false;
         }
         if let Some(byte_match) = statement.byte_match_statement.as_ref() {
-            return self.inspect(&byte_match.field_to_match, |value| {
-                positional_match(
-                    &transformed(value, &byte_match.text_transformations),
-                    &byte_match.search_string,
-                    &byte_match.positional_constraint,
-                )
-            });
+            return self.inspect(
+                &byte_match.field_to_match,
+                pre_parse_of(byte_match.pre_parse_text_transformations.as_deref()),
+                &|value| {
+                    positional_match(
+                        &transformed(value, &byte_match.text_transformations),
+                        &byte_match.search_string,
+                        &byte_match.positional_constraint,
+                    )
+                },
+            );
         }
         if let Some(sqli_match) = statement.sqli_match_statement.as_ref() {
             // `SqliMatchStatement$SensitivityLevel`: "`LOW` is generally a better
@@ -2601,29 +2888,41 @@ impl MatchContext<'_> {
                 .as_deref()
                 .unwrap_or("HIGH")
                 .eq_ignore_ascii_case("HIGH");
-            return self.inspect(&sqli_match.field_to_match, |value| {
-                sqli::is_sql_injection(
-                    &transformed(value, &sqli_match.text_transformations),
-                    extended,
-                )
-            });
+            return self.inspect(
+                &sqli_match.field_to_match,
+                pre_parse_of(sqli_match.pre_parse_text_transformations.as_deref()),
+                &|value| {
+                    sqli::is_sql_injection(
+                        &transformed(value, &sqli_match.text_transformations),
+                        extended,
+                    )
+                },
+            );
         }
         if let Some(xss_match) = statement.xss_match_statement.as_ref() {
-            return self.inspect(&xss_match.field_to_match, |value| {
-                sqli::is_cross_site_scripting(&transformed(
-                    value,
-                    &xss_match.text_transformations,
-                ))
-            });
+            return self.inspect(
+                &xss_match.field_to_match,
+                pre_parse_of(xss_match.pre_parse_text_transformations.as_deref()),
+                &|value| {
+                    sqli::is_cross_site_scripting(&transformed(
+                        value,
+                        &xss_match.text_transformations,
+                    ))
+                },
+            );
         }
         if let Some(size) = statement.size_constraint_statement.as_ref() {
-            return self.inspect(&size.field_to_match, |value| {
-                compare_size(
-                    transformed(value, &size.text_transformations).len() as i64,
-                    size.size,
-                    &size.comparison_operator,
-                )
-            });
+            return self.inspect(
+                &size.field_to_match,
+                pre_parse_of(size.pre_parse_text_transformations.as_deref()),
+                &|value| {
+                    compare_size(
+                        transformed(value, &size.text_transformations).len() as i64,
+                        size.size,
+                        &size.comparison_operator,
+                    )
+                },
+            );
         }
         if let Some(regex_match) = statement.regex_match_statement.as_ref() {
             // Compiled ONCE for the statement, not once per candidate value: the
@@ -2631,10 +2930,14 @@ impl MatchContext<'_> {
             // nothing about the compile depends on which candidate it is matched
             // against.
             let compiled = compiled_regexes(std::slice::from_ref(&regex_match.regex_string));
-            return self.inspect(&regex_match.field_to_match, |value| {
-                let transformed = transformed(value, &regex_match.text_transformations);
-                compiled.iter().any(|regex| regex.is_match(&transformed))
-            });
+            return self.inspect(
+                &regex_match.field_to_match,
+                pre_parse_of(regex_match.pre_parse_text_transformations.as_deref()),
+                &|value| {
+                    let transformed = transformed(value, &regex_match.text_transformations);
+                    compiled.iter().any(|regex| regex.is_match(&transformed))
+                },
+            );
         }
         if let Some(reference) = statement.regex_pattern_set_reference_statement.as_ref() {
             let compiled = compiled_regexes(
@@ -2644,10 +2947,14 @@ impl MatchContext<'_> {
                     .map(Vec::as_slice)
                     .unwrap_or_default(),
             );
-            return self.inspect(&reference.field_to_match, |value| {
-                let transformed = transformed(value, &reference.text_transformations);
-                compiled.iter().any(|regex| regex.is_match(&transformed))
-            });
+            return self.inspect(
+                &reference.field_to_match,
+                pre_parse_of(reference.pre_parse_text_transformations.as_deref()),
+                &|value| {
+                    let transformed = transformed(value, &reference.text_transformations);
+                    compiled.iter().any(|regex| regex.is_match(&transformed))
+                },
+            );
         }
         if let Some(reference) = statement.ip_set_reference_statement.as_ref() {
             return self.ip_set_matches(reference);
@@ -2657,6 +2964,25 @@ impl MatchContext<'_> {
                 .labels
                 .iter()
                 .any(|carried| label_matches(&label_match.scope, &label_match.key, carried));
+        }
+        if let Some(geo_match) = statement.geo_match_statement.as_ref() {
+            // "To manage requests only by country, you can use this statement by itself
+            // and specify the countries that you want to match against in the
+            // `CountryCodes` array" (`GeoMatchStatement`): the statement matches when the
+            // country of the address it reads is one of them. The LABELS it adds are added
+            // whether or not it matches, by the rule walk that reaches it
+            // ([`geo::labels_of`]).
+            let Some(location) = geo::located(self.request, self.region, geo_match) else {
+                // The statement read no address to locate at all, which is the case its own
+                // `ForwardedIPConfig`'s `FallbackBehavior` decides; a Region this emulator
+                // states no location for is no country among the codes either.
+                return geo::fallback_matches(geo_match);
+            };
+            return geo_match
+                .country_codes
+                .iter()
+                .flatten()
+                .any(|code| code.eq_ignore_ascii_case(location.country));
         }
         if let Some(and) = statement.and_statement.as_ref() {
             return and
@@ -2673,17 +2999,29 @@ impl MatchContext<'_> {
         if let Some(not) = statement.not_statement.as_deref() {
             return !self.matches_within(&not.statement, depth - 1);
         }
-        // A `GeoMatchStatement` or an `AsnMatchStatement` matches on data this
-        // emulator holds none of, and a nested `ManagedRuleGroupStatement` or
-        // `RuleGroupReferenceStatement` is not a criterion a request satisfies: see
-        // the module docs.
+        // An `AsnMatchStatement` matches on data this emulator holds none of, and a
+        // nested `ManagedRuleGroupStatement` or `RuleGroupReferenceStatement` is not a
+        // criterion a request satisfies: see the module docs.
         false
     }
 
     /// Whether any candidate of `field` satisfies `criterion`, with the field's own
     /// oversize and fallback settings deciding where they apply.
-    fn inspect(&self, field: &FieldToMatch, criterion: impl Fn(&[u8]) -> bool) -> bool {
-        let candidates = self.candidates(field);
+    ///
+    /// `pre_parse` is the statement's `PreParseTextTransformations`, which rewrite the raw
+    /// query string before it is parsed into arguments and so belong to the READING of the
+    /// field rather than to the criterion over it.
+    ///
+    /// `criterion` is taken as a trait OBJECT rather than by generic parameter: every
+    /// statement kind calls this with a closure of its own, and one shared copy of the walk
+    /// over a field's candidates is smaller than one per kind.
+    fn inspect(
+        &self,
+        field: &FieldToMatch,
+        pre_parse: &[PreParseTextTransformation],
+        criterion: &dyn Fn(&[u8]) -> bool,
+    ) -> bool {
+        let candidates = self.candidates(field, pre_parse);
         if let Some(decided) = candidates.decided() {
             return decided;
         }
@@ -2693,8 +3031,13 @@ impl MatchContext<'_> {
             .any(|value| criterion(value.as_slice()))
     }
 
-    /// The values `field` names in this request.
-    fn candidates(&self, field: &FieldToMatch) -> FieldCandidates {
+    /// The values `field` names in this request, with `pre_parse` applied to the raw query
+    /// string first where the field is parsed out of it.
+    fn candidates(
+        &self,
+        field: &FieldToMatch,
+        pre_parse: &[PreParseTextTransformation],
+    ) -> FieldCandidates {
         if let Some(single) = field.single_header.as_ref() {
             return FieldCandidates::of(
                 self.request
@@ -2733,7 +3076,8 @@ impl MatchContext<'_> {
                 .iter()
                 .map(|(name, _)| name.to_ascii_lowercase())
                 .collect();
-            let mut candidates = FieldCandidates::of(vec![names.join(",").into_bytes()]);
+            let mut candidates =
+                FieldCandidates::of(vec![names.join(HEADER_ORDER_SEPARATOR).into_bytes()]);
             if names.len() > MAX_INSPECTED_HEADERS {
                 candidates.oversize = Some(order.oversize_handling.clone());
             }
@@ -2741,7 +3085,7 @@ impl MatchContext<'_> {
         }
         if let Some(single) = field.single_query_argument.as_ref() {
             return FieldCandidates::of(
-                query_arguments(&self.request.query_string)
+                self.query_arguments(pre_parse)
                     .into_iter()
                     .filter(|(name, _)| name.eq_ignore_ascii_case(&single.name))
                     .map(|(_, value)| value.into_bytes())
@@ -2750,7 +3094,7 @@ impl MatchContext<'_> {
         }
         if field.all_query_arguments.is_some() {
             return FieldCandidates::of(
-                query_arguments(&self.request.query_string)
+                self.query_arguments(pre_parse)
                     .into_iter()
                     .map(|(_, value)| value.into_bytes())
                     .collect(),
@@ -2842,12 +3186,29 @@ impl MatchContext<'_> {
         }
     }
 
+    /// The query arguments this request carries, parsed out of the raw query string
+    /// `pre_parse` has rewritten.
+    ///
+    /// `ByteMatchStatement$PreParseTextTransformations`: "pre-parse text transformations
+    /// normalize the raw query string before WAF parses it into individual query
+    /// arguments. They are applied before the standard text transformations." So the
+    /// arguments a statement inspects are the ones the REWRITTEN string yields — which is
+    /// the point of the member, since the evasion it defeats is written into the raw
+    /// string's punctuation and encoding, and is gone once the string has been parsed.
+    fn query_arguments(&self, pre_parse: &[PreParseTextTransformation]) -> Vec<(String, String)> {
+        if pre_parse.is_empty() {
+            return query_arguments(&self.request.query_string);
+        }
+        let rewritten = pre_parsed(self.request.query_string.as_bytes(), pre_parse);
+        query_arguments(&String::from_utf8_lossy(&rewritten))
+    }
+
     /// The headers a `HeaderMatchPattern` selects, in request order.
     fn selected_headers(&self, pattern: &HeaderMatchPattern) -> Vec<(String, String)> {
         self.request
             .headers
             .iter()
-            .filter(|(name, _)| included(name, pattern.included_headers.as_deref(), pattern.excluded_headers.as_deref(), pattern.all.is_some()))
+            .filter(|(name, _)| included(name, pattern.included_headers.as_deref(), pattern.excluded_headers.as_deref(), pattern.all.is_some(), same_header_name))
             .cloned()
             .collect()
     }
@@ -2920,27 +3281,53 @@ impl MatchContext<'_> {
 /// `Body$OversizeHandling`'s own documented default: "Default: `CONTINUE`".
 const DEFAULT_OVERSIZE_HANDLING: &str = "CONTINUE";
 
+/// What the header NAMES a `FieldToMatch$HeaderOrder` presents are joined by.
+///
+/// `HeaderOrder` states it: WAF "generates the string and then uses that as the field to
+/// match component in its inspection. WAF separates the header names in the string using
+/// colons and no added spaces, for example
+/// `host:user-agent:accept:authorization:referer`."
+const HEADER_ORDER_SEPARATOR: &str = ":";
+
 /// Whether a name/value pair's name is one a match pattern selects: `All` selects
 /// every one, `IncludedHeaders`/`IncludedCookies` only those named, and
-/// `ExcludedHeaders`/`ExcludedCookies` everything but those named. Names are compared
-/// case-insensitively, as HTTP header and cookie names are addressed.
+/// `ExcludedHeaders`/`ExcludedCookies` everything but those named.
+///
+/// `same_name` is how the pattern's name and the request's are compared, which differs by
+/// component: a HEADER name is addressed without regard to case (`FieldToMatch`'s
+/// `SingleHeader`: "this setting isn't case sensitive"), while a COOKIE key is the exact
+/// text the client sent — `CookieMatchPattern$IncludedCookies` inspects "the cookies that
+/// have a key that matches one of the strings specified here", and a cookie's key is
+/// case-sensitive, so a pattern naming one spelling selects that spelling alone.
 fn included(
     name: &str,
     included_names: Option<&[String]>,
     excluded_names: Option<&[String]>,
     all: bool,
+    same_name: fn(&str, &str) -> bool,
 ) -> bool {
     if let Some(included_names) = included_names {
         return included_names
             .iter()
-            .any(|wanted| wanted.eq_ignore_ascii_case(name));
+            .any(|wanted| same_name(wanted, name));
     }
     if let Some(excluded_names) = excluded_names {
         return !excluded_names
             .iter()
-            .any(|unwanted| unwanted.eq_ignore_ascii_case(name));
+            .any(|unwanted| same_name(unwanted, name));
     }
     all
+}
+
+/// Two HEADER names that address the same header: compared without regard to case, as
+/// HTTP header names are.
+fn same_header_name(one: &str, other: &str) -> bool {
+    one.eq_ignore_ascii_case(other)
+}
+
+/// Two COOKIE keys that are the same key: compared exactly, as cookie keys are.
+fn same_cookie_key(one: &str, other: &str) -> bool {
+    one == other
 }
 
 /// The candidates a `MapMatchScope` yields over selected name/value pairs: `KEY`
@@ -2989,6 +3376,7 @@ fn cookies_matching(
                 pattern.included_cookies.as_deref(),
                 pattern.excluded_cookies.as_deref(),
                 pattern.all.is_some(),
+                same_cookie_key,
             )
         })
         .collect()
@@ -3300,161 +3688,6 @@ fn json_scalar(value: &::serde_json::Value) -> String {
 // ===========================================================================
 // Text transformations
 // ===========================================================================
-
-/// `value` with the statement's `TextTransformations` applied in ascending `Priority`
-/// ("WAF performs all transformations on the content… starting from the lowest
-/// priority setting").
-///
-/// A `Type` this emulator does not perform leaves the content as it was: a
-/// transformation applied wrongly would change what every criterion over it decides,
-/// so an unperformed one is the identity rather than an approximation.
-pub fn transformed(value: &[u8], transformations: &[TextTransformation]) -> Vec<u8> {
-    let mut ordered: Vec<&TextTransformation> = transformations.iter().collect();
-    ordered.sort_by_key(|transformation| transformation.priority);
-    let mut current = value.to_vec();
-    for transformation in ordered {
-        current = apply_transformation(&current, &transformation.r#type);
-    }
-    current
-}
-
-/// [`transformed`], as the text a rate-based aggregate key carries.
-fn transformed_string(value: &[u8], transformations: &[TextTransformation]) -> String {
-    String::from_utf8_lossy(&transformed(value, transformations)).into_owned()
-}
-
-/// One `TextTransformationType` applied to `value`.
-fn apply_transformation(value: &[u8], transformation: &str) -> Vec<u8> {
-    match transformation {
-        "LOWERCASE" => value.to_ascii_lowercase(),
-        "UPPERCASE" => value.to_ascii_uppercase(),
-        "URL_DECODE" | "URL_DECODE_UNI" => url_decode(value),
-        "HTML_ENTITY_DECODE" => html_entity_decode(value),
-        "COMPRESS_WHITE_SPACE" => compress_white_space(value),
-        "REMOVE_WHITESPACE" => value
-            .iter()
-            .copied()
-            .filter(|byte| !byte.is_ascii_whitespace())
-            .collect(),
-        "REMOVE_NULLS" => value.iter().copied().filter(|byte| *byte != 0).collect(),
-        "REPLACE_NULLS" => value
-            .iter()
-            .copied()
-            .map(|byte| if byte == 0 { b' ' } else { byte })
-            .collect(),
-        "TRIM" => trim(value, true, true),
-        "TRIM_LEFT" => trim(value, true, false),
-        "TRIM_RIGHT" => trim(value, false, true),
-        "NORMALIZE_PATH" | "NORMALIZE_PATH_WIN" => normalize_path(value),
-        "BASE64_DECODE" | "BASE64_DECODE_EXT" => base64_decode(value).unwrap_or_else(|| value.to_vec()),
-        // `NONE` is "no transformation", and a type this emulator does not perform is
-        // left alone; see this function's own documentation.
-        _ => value.to_vec(),
-    }
-}
-
-/// `value` with its percent-escapes decoded, which is what `URL_DECODE` does ("decode
-/// a URL-encoded value").
-fn url_decode(value: &[u8]) -> Vec<u8> {
-    let replaced: Vec<u8> = value
-        .iter()
-        .copied()
-        .map(|byte| if byte == b'+' { b' ' } else { byte })
-        .collect();
-    ::percent_encoding::percent_decode(&replaced).collect()
-}
-
-/// `value` with its HTML character references decoded, which is what
-/// `HTML_ENTITY_DECODE` does ("decode HTML entities").
-///
-/// Through the maintained decoder rather than a hand-written table: a reference can be
-/// named, decimal or hexadecimal, and what the transformation has to reproduce is what a
-/// browser would make of the text.
-fn html_entity_decode(value: &[u8]) -> Vec<u8> {
-    let text = String::from_utf8_lossy(value);
-    ::html_escape::decode_html_entities(text.as_ref())
-        .into_owned()
-        .into_bytes()
-}
-
-/// `value` with each run of whitespace collapsed to one space, which is what
-/// `COMPRESS_WHITE_SPACE` does ("replace multiple spaces with one space").
-fn compress_white_space(value: &[u8]) -> Vec<u8> {
-    let mut out: Vec<u8> = Vec::with_capacity(value.len());
-    let mut in_space = false;
-    for byte in value.iter().copied() {
-        if byte.is_ascii_whitespace() {
-            if !in_space {
-                out.push(b' ');
-            }
-            in_space = true;
-        } else {
-            out.push(byte);
-            in_space = false;
-        }
-    }
-    out
-}
-
-/// `value` without its leading and/or trailing whitespace.
-fn trim(value: &[u8], left: bool, right: bool) -> Vec<u8> {
-    let mut start = 0;
-    let mut end = value.len();
-    if left {
-        while start < end && value[start].is_ascii_whitespace() {
-            start += 1;
-        }
-    }
-    if right {
-        while end > start && value[end - 1].is_ascii_whitespace() {
-            end -= 1;
-        }
-    }
-    value[start..end].to_vec()
-}
-
-/// `value` with its `.` and `..` path segments resolved and its separator runs
-/// collapsed, which is what `NORMALIZE_PATH` does.
-fn normalize_path(value: &[u8]) -> Vec<u8> {
-    let text = String::from_utf8_lossy(value).replace('\\', "/");
-    let absolute = text.starts_with('/');
-    let mut segments: Vec<&str> = Vec::new();
-    for segment in text.split('/') {
-        match segment {
-            "" | "." => {}
-            ".." => {
-                segments.pop();
-            }
-            other => segments.push(other),
-        }
-    }
-    let joined = segments.join("/");
-    if absolute {
-        format!("/{joined}").into_bytes()
-    } else {
-        joined.into_bytes()
-    }
-}
-
-/// `value` decoded from standard base64, or `None` when it is not base64 at all.
-///
-/// Through the maintained coder rather than a hand-written one, with the padding-optional
-/// alphabet: `BASE64_DECODE` is "decode a base64-encoded string", and a value an
-/// attacker encoded does not have to be padded.
-fn base64_decode(value: &[u8]) -> Option<Vec<u8>> {
-    use ::base64::Engine as _;
-    let trimmed: Vec<u8> = value
-        .iter()
-        .copied()
-        .filter(|byte| !byte.is_ascii_whitespace())
-        .collect();
-    ::base64::engine::general_purpose::STANDARD
-        .decode(&trimmed)
-        .or_else(|_| {
-            ::base64::engine::general_purpose::STANDARD_NO_PAD.decode(&trimmed)
-        })
-        .ok()
-}
 
 #[cfg(test)]
 mod tests {

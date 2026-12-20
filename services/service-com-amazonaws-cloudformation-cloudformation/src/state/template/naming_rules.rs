@@ -468,8 +468,9 @@ pub(super) fn naming_rules(resource_type: &str) -> Option<NameRules> {
         // LENGTH is a bound one could break.
         crate::state::provisioner::rds_event_subscriptions::RDS_EVENT_SUBSCRIPTION
         // Amazon DocumentDB's subscription is the same member of the same call on the one
-        // front door that serves both control planes.
-        | crate::state::provisioner::docdb_resources::DOCDB_EVENT_SUBSCRIPTION => {
+        // front door that serves both control planes, and so is Amazon Neptune's.
+        | crate::state::provisioner::docdb_resources::DOCDB_EVENT_SUBSCRIPTION
+        | crate::state::provisioner::neptune_relational::NEPTUNE_EVENT_SUBSCRIPTION => {
             rules(254, Characters::AsGenerated)
         }
         // Amazon RDS `CreateDBProxy.DBProxyName`: `@length(min: 1, max: 63)` with pattern
@@ -1670,8 +1671,10 @@ pub(super) fn declared_name_property(resource_type: &str) -> Option<&'static str
         }
         // Amazon DocumentDB's `AWS::DocDB::EventSubscription` publishes the same
         // `SubscriptionName` against the same call, with the same last segment, so it is read
-        // through the same member.
-        crate::state::provisioner::docdb_resources::DOCDB_EVENT_SUBSCRIPTION => {
+        // through the same member — and Amazon Neptune's `AWS::Neptune::EventSubscription` is
+        // the same document against the same call on that one front door.
+        crate::state::provisioner::docdb_resources::DOCDB_EVENT_SUBSCRIPTION
+        | crate::state::provisioner::neptune_relational::NEPTUNE_EVENT_SUBSCRIPTION => {
             Some(crate::state::provisioner::rds_event_subscriptions::SUBSCRIPTION_NAME_MEMBER)
         }
         // The same service's `PutResourcePolicy` identifies an ACCOUNT-scoped policy by its

@@ -58,7 +58,8 @@
 //!   under the members its `PipeTargetEventBridgeEventBusParameters` configure
 //!   ([`event_bus`]); an Amazon Kinesis data stream takes up to five hundred records per
 //!   `PutRecords`, each under the partition key its `PipeTargetKinesisStreamParameters`
-//!   configures ([`kinesis_target`]); and an Amazon SNS topic's `Publish` takes one `Message`
+//!   configures ([`kinesis_target`]); Firehose takes one rendered record per event in
+//!   `PutRecordBatch` ([`firehose_target`]); an Amazon SNS topic's `Publish` takes one `Message`
 //!   per call, so that batch becomes N publications the topic carries to its own
 //!   subscriptions ([`sns_target`]). A target
 //!   parameter's value is used as configured unless it is a JSON path into the event
@@ -178,6 +179,7 @@ mod bisect;
 mod called_service;
 mod dead_letter;
 mod enrichment;
+mod firehose_target;
 mod event_bus;
 mod execution_log;
 mod input_template;
@@ -287,6 +289,7 @@ const SQS_EVENT_SOURCE: &str = "aws:sqs";
 const SQS_NAMESPACE: &str = "sqs";
 const DYNAMODB_NAMESPACE: &str = "dynamodb";
 const KINESIS_NAMESPACE: &str = "kinesis";
+const FIREHOSE_NAMESPACE: &str = "firehose";
 const SNS_NAMESPACE: &str = "sns";
 const EVENTS_NAMESPACE: &str = "events";
 const LAMBDA_NAMESPACE: &str = "lambda";
@@ -1508,6 +1511,17 @@ async fn deliver_records(
         });
     }
 
+    // Firehose returns results by position in the *filtered* request. Only an
+    // unenriched batch has a guaranteed one-to-one mapping to source records.
+    // Keep an empty map for enrichment so ambiguous partial failures retry safely.
+    let firehose_ids: Option<Vec<String>> = match &decided.target {
+        Target::Firehose(_) if decided.enrichment.is_none() => {
+            Some(batch.iter().map(|record| record.identifier.clone()).collect())
+        }
+        Target::Firehose(_) => Some(Vec::new()),
+        _ => None,
+    };
+
     // What the TARGET stage delivers: the enrichment's answer when the pipe has one,
     // the polled batch itself when it has none ([`enrichment`]). A record the enrichment
     // could not handle is WITHHELD from the target and retained at its source, while the
@@ -1561,7 +1575,7 @@ async fn deliver_records(
             &decided.target,
             &decided.target_arn,
             &payloads,
-            &identifiers,
+            firehose_ids.as_deref().unwrap_or(&identifiers),
         )
         .await {
             Ok(report) => report,
@@ -3410,7 +3424,8 @@ fn enrichment_events(returned: &[u8], arn: &str) -> Result<Vec<Value>, CallFailu
 /// a function invoked synchronously answers what it returned, which is read as the report of
 /// the records it did not process ([`::service_common::batch_item_failures`]), and a state
 /// machine run synchronously answers its output the same way. Every other
-/// delivery says nothing about the records, so its batch counts as wholly processed — an
+/// delivery except Firehose says nothing about the records. Firehose identifies failed
+/// records by position. For the other targets the batch counts as wholly processed — an
 /// Amazon SQS `SendMessage` answers nothing about the event it took, and an asynchronous
 /// invocation has only been accepted at the point it answers.
 ///
@@ -3560,6 +3575,9 @@ async fn deliver_batch(
             // invocation type's: an asynchronous start has only accepted the input, a
             // synchronous run answers the workflow's own output.
             state_machine::start(callback, clients, machine, payloads, records).await
+        }
+        Target::Firehose(stream) => {
+            firehose_target::put(callback, stream, target_arn, payloads, records).await
         }
         Target::Stream(stream) => {
             // `PutRecords` answers one result per RECORD it was handed — the record it put,
@@ -3900,6 +3918,8 @@ enum Target {
     /// call, each under the partition key its `KinesisStreamParameters` configure
     /// ([`kinesis_target`]).
     Stream(kinesis_target::Stream),
+    /// Firehose receives one record per rendered event via PutRecordBatch.
+    Firehose(firehose_target::Stream),
 }
 
 impl Target {
@@ -3913,6 +3933,7 @@ impl Target {
             Self::Function { .. } => INVOKE_FUNCTION_ACTION,
             Self::StateMachine(machine) => machine.delivery_action(),
             Self::Stream(_) => kinesis_target::PUT_RECORDS_ACTION,
+            Self::Firehose(_) => firehose_target::ACTION,
         }
     }
 }
@@ -4221,6 +4242,9 @@ fn resolve_target(
                 parameters.and_then(|p| p.step_function_state_machine_parameters.as_ref()),
             )))
         }
+        (FIREHOSE_NAMESPACE, "deliverystream") => {
+            firehose_target::resolve(&parsed).map(Target::Firehose)
+        }
         (KINESIS_NAMESPACE, KINESIS_STREAM_RESOURCE) => Ok(Target::Stream(
             kinesis_target::resolve(
                 arn,
@@ -4230,7 +4254,7 @@ fn resolve_target(
         )),
         (vendor, _) => Err(format!(
             "its Target names a {vendor} resource, and only an Amazon SQS queue, an Amazon SNS \
-             topic, an EventBridge event bus, a Kinesis data stream, a Lambda function or a \
+             topic, an EventBridge event bus, a Kinesis data stream, a Firehose delivery stream, a Lambda function or a \
              Step Functions state machine target is delivered to by this emulator"
         )),
     }

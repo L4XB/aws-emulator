@@ -76,6 +76,12 @@ pub(super) const KINESIS: Called = Called {
     sdk: "Kinesis",
 };
 
+/// Amazon Data Firehose, used by PutRecordBatch.
+pub(super) const FIREHOSE: Called = Called {
+    namespace: super::FIREHOSE_NAMESPACE,
+    sdk: "Firehose",
+};
+
 impl Called {
     /// The service as a SENTENCE names it: its namespace's own word, capitalized
     /// (`states` -> `States`).

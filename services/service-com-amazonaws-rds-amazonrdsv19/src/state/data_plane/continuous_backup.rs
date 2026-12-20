@@ -133,13 +133,20 @@ impl DbInstanceRecord {
         // instance can no longer be restored to.
         let window = f64::from(self.backup_retention_period) * 24.0 * 60.0 * 60.0;
         let cutoff = at.as_secs_f64() - window;
-        while self.recovery_points.len() > 1
-            && self
-                .recovery_points
-                .first()
-                .is_some_and(|point| point.at.as_secs_f64() < cutoff)
+        // A quiet interval may span the cutoff. The last committed state before
+        // the cutoff is still the state at the cutoff, until a newer commit replaces it.
+        while self
+            .recovery_points
+            .get(1)
+            .is_some_and(|point| point.at.as_secs_f64() <= cutoff)
         {
             self.recovery_points.remove(0);
+        }
+        if let Some(first) = self.recovery_points.first_mut() {
+            if first.at.as_secs_f64() < cutoff {
+                first.at =
+                    to_the_published_precision(::aws_smithy_types::DateTime::from_secs_f64(cutoff));
+            }
         }
         while self.recovery_points.len() > MAX_RECOVERY_POINTS {
             self.recovery_points.remove(0);
@@ -305,9 +312,26 @@ async fn record_instance_committed_state(
             return;
         }
     };
-    let at = crate::state::now_as_wire_timestamp();
     let mut store = state.lock();
-    if let Some(record) = store.instance_by_resource_id_mut(region, resource_id) {
-        record.record_recovery_point(at, copy, data_bytes);
+    let at = crate::state::now_as_wire_timestamp();
+    let Some(record) = store.instance_by_resource_id_mut(region, resource_id) else {
+        return;
+    };
+    if !record.keeps_continuous_backups() {
+        return;
+    }
+    record.record_recovery_point(at, Arc::clone(&copy), data_bytes);
+    // The same captured commit advances every active destination, each with its own
+    // retention and capacity. A stopped copy and a reused instance name stay isolated.
+    for backup in store.db_instance_automated_backup_replications.values_mut() {
+        if backup.is_replicating()
+            && backup.source.region == region
+            && backup.source.dbi_resource_id == resource_id
+        {
+            let replicated_at = backup.replication_time();
+            backup
+                .image
+                .record_recovery_point(replicated_at, Arc::clone(&copy), data_bytes);
+        }
     }
 }

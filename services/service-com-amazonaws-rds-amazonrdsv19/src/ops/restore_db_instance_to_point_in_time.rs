@@ -403,26 +403,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             (Some(instant), false) => Some(instant),
             (None, true) => None,
         };
-        // And WHICH instance it reads it from: the source is named by its identifier or by
-        // its resource id, and an instance's own continuous backup is what this restore
-        // reads — the REPLICATED automated backups
-        // `SourceDBInstanceAutomatedBackupsArn` names are a resource of their own, which
-        // this service holds none of, so naming one is that resource's modelled 404.
-        if let Some(named) = &input.source_db_instance_automated_backups_arn {
-            return Err(
-                RestoreDBInstanceToPointInTimeErrorModeled::DBInstanceAutomatedBackupNotFoundFault(
-                    DBInstanceAutomatedBackupNotFoundFault {
-                        message: Some(format!("DBInstanceAutomatedBackup not found: {named}")),
-                    },
-                )
-                .into(),
-            );
-        }
+        // A replicated backup is resolved in the destination Region, independently
+        // of a live instance with the same name or an unrelated regional resource id.
         let named_source = match (
             &input.source_db_instance_identifier,
             &input.source_dbi_resource_id,
+            &input.source_db_instance_automated_backups_arn,
         ) {
-            (Some(_), Some(_)) => {
+            (None, None, Some(arn)) => NamedSource::Replicated(arn.clone()),
+            (_, _, Some(_)) => return Err(
+                RestoreDBInstanceToPointInTimeError::invalid_parameter_combination(
+                    "SourceDBInstanceAutomatedBackupsArn cannot be combined with a source instance",
+                ),
+            ),
+            (Some(_), Some(_), None) => {
                 return Err(
                     RestoreDBInstanceToPointInTimeError::invalid_parameter_combination(
                         "SourceDBInstanceIdentifier can't be specified when \
@@ -430,7 +424,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     ),
                 )
             }
-            (None, None) => {
+            (None, None, None) => {
                 return Err(
                     RestoreDBInstanceToPointInTimeError::invalid_parameter_combination(
                         "SourceDBInstanceIdentifier must be specified when \
@@ -438,8 +432,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     ),
                 )
             }
-            (Some(named), None) => NamedSource::Identifier(named.to_ascii_lowercase()),
-            (None, Some(named)) => NamedSource::ResourceId(named.clone()),
+            (Some(named), None, None) => NamedSource::Identifier(named.to_ascii_lowercase()),
+            (None, Some(named), None) => NamedSource::ResourceId(named.clone()),
         };
 
         // Documented constraints this operation models no error for: refused as a 400 naming
@@ -552,7 +546,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
             // The source is resolved FIRST: a restore of an instance that does not exist is
             // the modelled 404, not a conflict or a quota refusal the caller cannot act on.
+            let mut replica = None;
             let source = match &named_source {
+                NamedSource::Replicated(named) => {
+                    let reference = crate::state::AutomatedBackupReference {
+                        automated_backups_arn: Some(named.clone()),
+                        dbi_resource_id: None,
+                    };
+                    let backup = store.replicated_instance_backup_named(&region, &reference)
+                        .ok_or_else(|| {
+                            RestoreDBInstanceToPointInTimeErrorModeled::DBInstanceAutomatedBackupNotFoundFault(
+                                DBInstanceAutomatedBackupNotFoundFault {
+                                    message: Some(format!("DBInstanceAutomatedBackup not found: {named}")),
+                                },
+                            )
+                        })?;
+                    replica = Some(backup);
+                    Some(backup.image.as_ref())
+                }
                 NamedSource::Identifier(named) => store
                     .db_instances
                     .get(&(region.clone(), named.clone()))
@@ -620,7 +631,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // instance is in ([`crate::state::point_in_time_restore_not_enabled_message`]),
             // because turning backups on and waiting for the first one are different answers
             // for the caller.
-            let Some((earliest, latest)) = source.restorable_window() else {
+            let window = match replica {
+                Some(backup) => backup
+                    .restore_window()
+                    .and_then(|w| w.earliest_time.zip(w.latest_time)),
+                None => source.restorable_window(),
+            };
+            let Some((earliest, latest)) = window else {
                 return Err(
                     RestoreDBInstanceToPointInTimeErrorModeled::PointInTimeRestoreNotEnabledFault(
                         PointInTimeRestoreNotEnabledFault {
@@ -663,11 +680,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
                 None => latest,
             };
-            // The DATA the restore loads: the recovery point the source's continuous backup
-            // holds for that instant ([`crate::state::data_plane::continuous_backup`]). An
-            // instance that has recorded none has not been written to since it came up, so
-            // the data it holds NOW is the data it held at every instant of its lifetime, and
-            // the live storage is what the restore copies.
+            // A replicated backup can only serve its own captured data. Never consult
+            // a live endpoint or report an empty restore for an unsupported data plane.
+            if replica.is_some()
+                && (source.earliest_recovery_point().is_none()
+                    || !engine.eq_ignore_ascii_case(&source.engine)
+                    || crate::state::engine_wire(&engine).is_none())
+            {
+                return Err(
+                    RestoreDBInstanceToPointInTimeErrorModeled::InvalidRestoreFault(
+                        InvalidRestoreFault {
+                            message: Some(
+                                "No compatible database image in this replicated backup"
+                                    .to_string(),
+                            ),
+                        },
+                    )
+                    .into(),
+                );
+            }
             let restored_from = match source.recovery_point_at(restore_time) {
                 Some(point) => Some(::std::sync::Arc::clone(&point.storage)),
                 None => match source.earliest_recovery_point() {
@@ -1345,19 +1376,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// How a request named the source instance to restore: by its identifier
-/// (`SourceDBInstanceIdentifier`) or by its resource id (`SourceDbiResourceId`). Exactly one
-/// of the two names one.
+/// Exactly one source selector per restore.
 enum NamedSource {
     Identifier(String),
     ResourceId(String),
+    Replicated(String),
 }
 
 impl NamedSource {
     /// The source as the refusal and the restored instance's own log name it.
     fn describe(&self) -> String {
         match self {
-            Self::Identifier(named) | Self::ResourceId(named) => named.clone(),
+            Self::Identifier(named) | Self::ResourceId(named) | Self::Replicated(named) => {
+                named.clone()
+            }
         }
     }
 }

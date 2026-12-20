@@ -229,6 +229,10 @@ pub struct ReplicatedInstanceBackupRecord {
     /// on nothing is replicated into it, so its restore window reaches no further than this
     /// instant. `None` while it is still replicating.
     pub stopped_at: Option<::aws_smithy_types::DateTime>,
+    /// Private restore template and bounded history. Only immutable captured database
+    /// images are shared. There is no live endpoint to read after a stop or deletion.
+    pub(crate) image: Box<DbInstanceRecord>,
+    clock: Option<::aws_smithy_types::DateTime>,
 }
 
 impl ReplicatedInstanceBackupRecord {
@@ -243,7 +247,31 @@ impl ReplicatedInstanceBackupRecord {
         kms_key_id: Option<String>,
         tags: Vec<Tag>,
     ) -> Self {
+        let mut image = Box::new(instance.clone());
+        // The copy starts with the last committed image. Commits from before replication
+        // began are outside its window and must not consume the destination's history.
+        image.recovery_points = instance
+            .latest_recovery_point()
+            .cloned()
+            .into_iter()
+            .collect();
+        image.served_endpoint = None;
+        image.vpc_interface = None;
+        image.db_subnet_group_name = None;
+        image.db_parameter_group_name = None;
+        image.option_group_name = None;
+        image.vpc_security_group_ids.clear();
+        image.db_security_group_names.clear();
+        image.domain = None;
+        image.publicly_accessible = false;
+        image.master_user_secret = None;
+        image.associated_roles.clear();
+        image.deferred_modification = None;
+        image.engine_log = InstanceLog::default();
+        image.general_query_log = InstanceLog::default();
         Self {
+            image,
+            clock: None,
             destination_region: destination_region.to_string(),
             source: RetainedInstanceBackupRecord::of(instance),
             // "Default: Inherits from the source DB instance" is how this member's siblings
@@ -277,7 +305,22 @@ impl ReplicatedInstanceBackupRecord {
     pub fn stop(&mut self) {
         self.status = DB_INSTANCE_AUTOMATED_BACKUP_STATUS_RETAINED.to_string();
         self.pending_status = None;
-        self.stopped_at = Some(now_as_wire_timestamp());
+        self.stopped_at = Some(self.replication_time());
+    }
+
+    /// Drive the same backup window and commit path under a forward-only clock in
+    /// embedded simulations. No API request can set the clock or supply a snapshot.
+    pub fn advance_replication_clock(&mut self, to: SystemTime) -> bool {
+        let next = wire_timestamp_of(to);
+        if next.as_secs_f64() < self.replication_time().as_secs_f64() {
+            return false;
+        }
+        self.clock = Some(next);
+        true
+    }
+
+    pub(crate) fn replication_time(&self) -> ::aws_smithy_types::DateTime {
+        self.clock.unwrap_or_else(now_as_wire_timestamp)
     }
 
     /// Whether this record is a replication IN FORCE — one the source instance's automated
@@ -335,8 +378,18 @@ impl ReplicatedInstanceBackupRecord {
         if self.status == DB_INSTANCE_AUTOMATED_BACKUP_STATUS_PENDING {
             return None;
         }
-        let latest = self.stopped_at.unwrap_or_else(now_as_wire_timestamp);
-        let window = restore_window(latest, self.started_at(), self.backup_retention_period);
+        let now = self.replication_time();
+        let latest = self.stopped_at.unwrap_or(now);
+        // A stopped copy cannot advance, but its retention clock keeps running.
+        // Never advertise instants evicted by the bounded recovery-point history.
+        let mut earliest = self.started_at();
+        if let Some(first) = self.image.earliest_recovery_point() {
+            if first.as_secs_f64() > earliest.as_secs_f64() {
+                earliest = first;
+            }
+        }
+        let mut window = restore_window(now, earliest, self.backup_retention_period);
+        window.latest_time = Some(latest);
         let covers_nothing = window
             .earliest_time
             .is_some_and(|earliest| earliest.as_secs_f64() >= latest.as_secs_f64());
@@ -360,6 +413,7 @@ impl ReplicatedInstanceBackupRecord {
             restore_window: Some(self.restore_window().unwrap_or_default()),
             backup_retention_period: Some(self.backup_retention_period),
             kms_key_id: self.kms_key_id.clone(),
+            encrypted: Some(self.image.storage_encrypted),
             tag_list: Some(self.tags.clone()),
             // `Region` stays the source instance's — "the Amazon Web Services Region
             // associated with the automated backup" is the Region the instance the backups
@@ -465,7 +519,15 @@ impl ComAmazonawsRdsAmazonrdsv19State {
     ///
     /// Call it with [`Self::has_room_for_replicated_instance_backup`] already answered, which
     /// is where the destination Region's quota is enforced.
-    pub fn replicate_instance_automated_backup(&mut self, backup: ReplicatedInstanceBackupRecord) {
+    pub fn replicate_instance_automated_backup(
+        &mut self,
+        mut backup: ReplicatedInstanceBackupRecord,
+    ) {
+        // Start can be repeated to update settings while preserving the collected history.
+        backup.image.backup_retention_period = backup.backup_retention_period;
+        backup.image.kms_key_id = backup.kms_key_id.clone();
+        backup.image.storage_encrypted =
+            backup.source.storage_encrypted || backup.kms_key_id.is_some();
         self.db_instance_automated_backup_replications.insert(
             (
                 backup.destination_region.clone(),

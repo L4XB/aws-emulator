@@ -1073,3 +1073,238 @@ async fn a_source_that_cannot_be_replicated_is_refused() {
         "case {case:?}: the refusal must name the ARN the request carried, got {refused}"
     );
 }
+
+/// Use the emitted endpoint for each independently provisioned database.
+async fn postgres_session_in(
+    router: &MultiServiceRouter,
+    region: &str,
+    name: &str,
+) -> crate::db_instance_engine_endpoint::PostgresSession {
+    use crate::db_instance_engine_endpoint::{endpoint_of, postgres_login, Transport};
+
+    let (ready, _) = poll_until(
+        name,
+        "waiting for the PostgreSQL endpoint",
+        || describe_instance(router, region, name),
+        |status, body| {
+            status == 200 && optional_text(body, "DBInstanceStatus").as_deref() == Some("available")
+        },
+    )
+    .await;
+    let (address, port) = endpoint_of(&ready);
+    postgres_login(
+        &address,
+        port,
+        Transport::Tls,
+        MASTER_USER,
+        MASTER_PASSWORD,
+        Some("postgres"),
+    )
+    .await
+    .expect("the restored endpoint should accept the initial database user")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restore_replicated_backup_reads_the_copy_at_the_requested_instant() {
+    use crate::db_instance_engine_endpoint::must_run;
+
+    let router = emulator();
+    let case = "restore the retained copy after the source has moved on";
+    let west = "us-west-2";
+    let east = "us-east-1";
+    let source = "pitr-origin";
+    let (id, arn) = available_instance(&router, case, west, source, "postgres", 3).await;
+    let mut origin = postgres_session_in(&router, west, source).await;
+    must_run(case, &mut origin, "CREATE TABLE history (marker INTEGER)").await;
+    must_run(case, &mut origin, "INSERT INTO history VALUES (10)").await;
+    let started = expect_ok(
+        case,
+        start_replication(&router, east, &arn, &params!["BackupRetentionPeriod" => 7]).await,
+    );
+    let copy = text(&started, "DBInstanceAutomatedBackupsArn");
+    let (ready, _) = poll_until(
+        case,
+        "waiting for the replicated restore window",
+        || describe_backups_of(&router, east, &id),
+        |status, body| status == 200 && optional_text(body, "LatestTime").is_some(),
+    )
+    .await;
+    let before = text(&ready, "LatestTime");
+    must_run(case, &mut origin, "UPDATE history SET marker = 20").await;
+    expect_ok(case, stop_replication(&router, east, &arn).await);
+    must_run(case, &mut origin, "UPDATE history SET marker = 30").await;
+    let sql = "SELECT marker FROM history";
+    assert_eq!(origin.query(sql).await.unwrap().only(), Some("30"));
+
+    for (name, setting, value, expected) in [
+        ("pitr-initial", "RestoreTime", before.as_str(), "10"),
+        ("pitr-frozen", "UseLatestRestorableTime", "true", "20"),
+    ] {
+        let request = params![
+            "TargetDBInstanceIdentifier" => name,
+            "SourceDBInstanceAutomatedBackupsArn" => copy,
+            setting => value,
+        ];
+        let restored = expect_ok(
+            case,
+            call_in(&router, east, "RestoreDBInstanceToPointInTime", &request).await,
+        );
+        assert_ne!(text(&restored, "DbiResourceId"), id);
+        assert!(text(&restored, "DBInstanceArn").contains(":us-east-1:"));
+        assert_eq!(text(&restored, "BackupRetentionPeriod"), "7");
+        let mut reader = postgres_session_in(&router, east, name).await;
+        assert_eq!(reader.query(sql).await.unwrap().only(), Some(expected));
+        must_run(case, &mut reader, "UPDATE history SET marker = 99").await;
+    }
+    assert_eq!(origin.query(sql).await.unwrap().only(), Some("30"));
+}
+
+#[tokio::test]
+async fn restore_replicated_backup_checks_identity_and_window_before_creating_a_target() {
+    let router = emulator();
+    let case = "restore exactly one accessible regional copy";
+    let west = "us-west-2";
+    let east = "us-east-1";
+    let (id, arn) = available_instance(&router, case, west, "pitr-check", "postgres", 3).await;
+    let started = expect_ok(case, start_replication(&router, east, &arn, &[]).await);
+    let copy = text(&started, "DBInstanceAutomatedBackupsArn");
+    let action = "RestoreDBInstanceToPointInTime";
+    let latest = params![
+        "TargetDBInstanceIdentifier" => "no-target",
+        "SourceDBInstanceAutomatedBackupsArn" => copy,
+        "UseLatestRestorableTime" => true,
+    ];
+    expect_error(
+        case,
+        call_in(&router, east, action, &latest).await,
+        400,
+        "PointInTimeRestoreNotEnabled",
+    );
+    let _ = poll_until(
+        case,
+        "waiting for the replicated restore window",
+        || describe_backups_of(&router, east, &id),
+        |status, body| status == 200 && optional_text(body, "LatestTime").is_some(),
+    )
+    .await;
+    expect_error(
+        case,
+        call_in(&router, west, action, &latest).await,
+        404,
+        NOT_FOUND_BACKUP,
+    );
+    for selector in ["SourceDbiResourceId", "SourceDBInstanceIdentifier"] {
+        let mut ambiguous = latest.to_vec();
+        ambiguous.push((selector, id.clone()));
+        expect_error(
+            case,
+            call_in(&router, east, action, &ambiguous).await,
+            400,
+            "InvalidParameterCombination",
+        );
+    }
+    for instant in ["2000-01-01T00:00:00Z", "2099-01-01T00:00:00Z"] {
+        let invalid = params![
+            "TargetDBInstanceIdentifier" => "no-target",
+            "SourceDBInstanceAutomatedBackupsArn" => copy,
+            "RestoreTime" => instant,
+        ];
+        expect_error(
+            case,
+            call_in(&router, east, action, &invalid).await,
+            400,
+            INVALID_PARAMETER_VALUE,
+        );
+    }
+    expect_ok(case, stop_replication(&router, east, &arn).await);
+    expect_ok(
+        case,
+        delete_backups(&router, east, "DBInstanceAutomatedBackupsArn", &copy).await,
+    );
+    expect_error(
+        case,
+        call_in(&router, east, action, &latest).await,
+        404,
+        NOT_FOUND_BACKUP,
+    );
+    let empty = expect_ok(
+        case,
+        call_in(&router, east, "DescribeDBInstances", &[] as &[(&str, &str)]).await,
+    );
+    assert!(subtrees(&empty, "DBInstance").is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restore_replicated_backup_enforces_the_retention_boundary_across_idle_days() {
+    use crate::db_instance_engine_endpoint::must_run;
+    use service_com_amazonaws_rds_amazonrdsv19::state::service_state;
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    let (router, engine) = crate::db_instances::emulator_with_engine();
+    let case = "the first retained second on a seven-day replica";
+    let west = "us-west-2";
+    let east = "us-east-1";
+    let source = "pitr-days";
+    let (id, arn) = available_instance(&router, case, west, source, "postgres", 1).await;
+    let mut origin = postgres_session_in(&router, west, source).await;
+    must_run(case, &mut origin, "CREATE TABLE history (marker INTEGER)").await;
+    must_run(case, &mut origin, "INSERT INTO history VALUES (10)").await;
+    let started = expect_ok(
+        case,
+        start_replication(&router, east, &arn, &params!["BackupRetentionPeriod" => 7]).await,
+    );
+    let copy = text(&started, "DBInstanceAutomatedBackupsArn");
+    let _ = poll_until(
+        case,
+        "waiting for the replicated restore window",
+        || describe_backups_of(&router, east, &id),
+        |status, body| status == 200 && optional_text(body, "LatestTime").is_some(),
+    )
+    .await;
+    let state = service_state(&*engine).unwrap();
+    let advance = |to: SystemTime| {
+        state
+            .lock()
+            .db_instance_automated_backup_replications
+            .get_mut(&(east.to_string(), id.clone()))
+            .unwrap()
+            .advance_replication_clock(to)
+    };
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let day = 24 * 60 * 60;
+    let cutoff = now + day;
+    assert!(advance(UNIX_EPOCH + Duration::from_secs(cutoff + 7 * day)));
+    assert!(!advance(UNIX_EPOCH + Duration::from_secs(cutoff)));
+    must_run(case, &mut origin, "UPDATE history SET marker = 20").await;
+    let action = "RestoreDBInstanceToPointInTime";
+    for second in [cutoff - 1, cutoff, cutoff + 7 * day] {
+        let instant = ::aws_smithy_types::DateTime::from_secs(second as i64)
+            .fmt(::aws_smithy_types::date_time::Format::DateTime)
+            .unwrap();
+        let name = format!("restored-{second}");
+        let request = params![
+            "TargetDBInstanceIdentifier" => name,
+            "SourceDBInstanceAutomatedBackupsArn" => copy,
+            "RestoreTime" => instant,
+        ];
+        let response = call_in(&router, east, action, &request).await;
+        if second < cutoff {
+            expect_error(case, response, 400, INVALID_PARAMETER_VALUE);
+        } else {
+            expect_ok(case, response);
+            let mut reader = postgres_session_in(&router, east, &name).await;
+            let expected = if second == cutoff { "10" } else { "20" };
+            assert_eq!(
+                reader
+                    .query("SELECT marker FROM history")
+                    .await
+                    .unwrap()
+                    .only(),
+                Some(expected)
+            );
+        }
+    }
+}

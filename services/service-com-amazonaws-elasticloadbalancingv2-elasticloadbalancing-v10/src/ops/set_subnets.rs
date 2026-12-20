@@ -379,7 +379,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // mappings a load balancer STARTS with ([`crate::state::check_mapped_addresses`]).
         crate::state::check_mapped_addresses(subnet_mappings, resolved_subnets.as_deref())
             .map_err(crate::scaffolded::Scaffolded::validation_error)?;
-        let zones = crate::state::availability_zone_records(
+        let mut zones = crate::state::availability_zone_records(
             subnets,
             subnet_mappings,
             &region,
@@ -393,6 +393,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // what keeps two stores from ever being held at once here.
         let (record, held) = {
             let mut guard = state.lock();
+            let current = guard.load_balancers.get(&input.load_balancer_arn)
+                .ok_or_else(|| not_found(&input.load_balancer_arn))?;
+            crate::state::service_interfaces::resolve_allocations(
+                &*self.engine, &mut zones, Some(current), &guard,
+            ).map_err(invalid_configuration)?;
             // Looked up again because the lock was released for the EC2 read: the load
             // balancer may have been deleted while it ran.
             let Some(load_balancer) = guard.load_balancers.get_mut(&input.load_balancer_arn)

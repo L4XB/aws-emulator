@@ -249,13 +249,33 @@ pub fn reconcile_load_balancer_interfaces<Eng: Send + Sync + 'static>(
     for id in held {
         match subnet_of(&store, id).filter(|subnet| attached.contains(subnet.as_str())) {
             Some(subnet) => {
+                let choice = record
+                    .availability_zones
+                    .iter()
+                    .find(|zone| zone.subnet_id == subnet)
+                    .and_then(|zone| {
+                        zone.addresses
+                            .iter()
+                            .find_map(|m| m.allocation_id.as_deref())
+                    });
+                let current = store.allocation_id_associated_with_interface(id);
+                if current.as_deref() != choice {
+                    if let Some(old) = current {
+                        store.detach_elastic_ip(&old);
+                    }
+                    if let Some(allocation) = choice {
+                        bind_node(&mut store, id, allocation);
+                    } else {
+                        store.assign_amazon_public_ipv4(id);
+                    }
+                }
                 covered.insert(subnet);
                 kept.push(id.clone());
             }
             // An interface in a subnet this load balancer has left, and one the inventory no
             // longer holds, are both references it does not keep.
             None => {
-                let _removed = store.remove_network_interface(id);
+                release_node(&mut store, id);
             }
         }
     }
@@ -339,7 +359,9 @@ fn place_in_subnets(
         // it IPv6 addresses: one out of the IPv6 range of THIS subnet ([`node_ipv6_address`]),
         // which is the range a node sitting in it is reached at.
         let ipv6_addresses: Vec<String> = match carries_ipv6 {
-            true => node_ipv6_address(store, &zone.subnet_id).into_iter().collect(),
+            true => node_ipv6_address(store, &zone.subnet_id)
+                .into_iter()
+                .collect(),
             false => Vec::new(),
         };
         let spec = ec2::NetworkInterfaceSpec {
@@ -377,7 +399,13 @@ fn place_in_subnets(
                 // Amazon-assigned public address of an interface comes from. An internal load
                 // balancer's nodes "have only private IP addresses", so theirs hold none, and
                 // a Gateway Load Balancer carries no scheme at all.
-                if public_nodes {
+                if let Some(id) = zone
+                    .addresses
+                    .iter()
+                    .find_map(|m| m.allocation_id.as_deref())
+                {
+                    bind_node(store, &network_interface_id, id);
+                } else if public_nodes {
                     let _assigned = match &node_address {
                         Some(address) => {
                             store.assign_public_ipv4_address(&network_interface_id, address)
@@ -447,6 +475,104 @@ pub fn release_load_balancer_interfaces<Eng: Send + Sync + 'static>(
     };
     let mut store = state.lock();
     for network_interface_id in network_interface_ids {
-        let _removed = store.remove_network_interface(network_interface_id);
+        release_node(&mut store, network_interface_id);
     }
+}
+
+/// Resolve only elastic allocations held by EC2. A create with the same
+/// settings may retain its own interfaces. A second balancer may not use them.
+pub(crate) fn resolve_allocations<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    zones: &mut [super::AvailabilityZoneRecord],
+    owner: Option<&LoadBalancerRecord>,
+    inventory: &super::ComAmazonawsElasticloadbalancingv2ElasticloadbalancingV10State,
+) -> Result<(), String> {
+    if !zones
+        .iter()
+        .flat_map(|z| &z.addresses)
+        .any(|a| a.allocation_id.is_some())
+    {
+        return Ok(());
+    }
+    let held = owner.map_or(&[][..], |lb| lb.network_interface_ids.as_slice());
+    let mut occupied = BTreeSet::new();
+    for lb in inventory.load_balancers.values() {
+        if owner.is_some_and(|kept| kept.arn == lb.arn) {
+            continue;
+        }
+        for zone in &lb.availability_zones {
+            occupied.extend(
+                zone.addresses
+                    .iter()
+                    .filter_map(|m| m.allocation_id.as_deref()),
+            );
+        }
+    }
+    let Some(state) = ec2::service_state(engine) else {
+        return Ok(());
+    };
+    let store = state.lock();
+    let mut ids = BTreeSet::new();
+    for zone in zones {
+        for mapping in &mut zone.addresses {
+            let Some(id) = mapping.allocation_id.as_deref() else {
+                continue;
+            };
+            if !ids.insert(id) {
+                return Err(format!(
+                    "Allocation {id} cannot be used in multiple subnets"
+                ));
+            }
+            // The Query lookup handles an unknown allocation. Without an EC2
+            // inventory, a stored mapping alone is not an allocation.
+            let Some(address) = store.addresses.get(id) else {
+                continue;
+            };
+            if occupied.contains(id) {
+                return Err(format!("Allocation {id} is already in use"));
+            }
+            if address.association_id.is_some()
+                && !address.network_interface_id.as_ref().is_some_and(|eni| {
+                    held.contains(eni)
+                        && store
+                            .network_interfaces
+                            .get(eni)
+                            .and_then(|nic| nic.subnet_id.as_ref())
+                            == Some(&zone.subnet_id)
+                })
+            {
+                return Err(format!("Allocation {id} is already in use"));
+            }
+            mapping.public_ip = address.public_ip.clone();
+        }
+    }
+    Ok(())
+}
+
+/// Free only the allocation that is currently associated with this interface.
+/// Removing an NLB must leave the customer's allocation available for reuse.
+fn release_node(store: &mut ec2::ComAmazonawsEc2Amazonec2State, eni: &str) {
+    if let Some(id) = store.allocation_id_associated_with_interface(eni) {
+        store.detach_elastic_ip(&id);
+    }
+    let _ = store.remove_network_interface(eni);
+}
+
+fn bind_node(store: &mut ec2::ComAmazonawsEc2Amazonec2State, eni: &str, id: &str) {
+    let Some(address) = store.addresses.get(id) else {
+        return;
+    };
+    // Never force an EC2 remap from another holder.
+    if address.association_id.is_some() {
+        return;
+    }
+    let Some(interface) = store.network_interfaces.get(eni) else {
+        return;
+    };
+    let spec = ec2::ElasticIpAssociationSpec {
+        network_interface_id: Some(eni.to_owned()),
+        private_ip_address: interface.private_ip_address.clone(),
+        instance_id: None,
+    };
+    store.associate_elastic_ip(id, &spec);
 }

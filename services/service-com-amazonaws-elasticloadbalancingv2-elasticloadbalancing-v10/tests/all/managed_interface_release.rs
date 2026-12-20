@@ -255,9 +255,12 @@ async fn create(router: &MultiServiceRouter, row: &Row, network: &Network) -> St
         "case {:?}: expected the create to be served, got {} body {}",
         row.case, created.status, created.body
     );
-    created
-        .text("LoadBalancerArn")
-        .unwrap_or_else(|| panic!("case {:?}: no LoadBalancerArn in {}", row.case, created.body))
+    created.text("LoadBalancerArn").unwrap_or_else(|| {
+        panic!(
+            "case {:?}: no LoadBalancerArn in {}",
+            row.case, created.body
+        )
+    })
 }
 
 /// Delete the load balancer `arn` names, which must be served.
@@ -366,8 +369,10 @@ fn assert_placed(
             .iter()
             .find_map(|(held, cidr)| (held == subnet_id).then_some(*cidr))
             .unwrap_or_else(|| {
-                panic!("case {case:?}: {reported} sits in {subnet_id:?}, which is no subnet the \
-                        load balancer is attached to")
+                panic!(
+                    "case {case:?}: {reported} sits in {subnet_id:?}, which is no subnet the \
+                        load balancer is attached to"
+                )
             });
         let block: ::ipnet::Ipv4Net = cidr
             .parse()
@@ -577,4 +582,101 @@ async fn a_subnet_the_load_balancer_leaves_releases_only_its_own_interface() {
         interface_description(&arn),
         ids(&drained)
     );
+}
+
+// The same allocation is visible on the NLB and on the ENI that EC2 actually owns.
+#[tokio::test]
+async fn an_elastic_address_cannot_be_taken_until_its_node_leaves() {
+    let router = emulator_with_ec2();
+    let ec2 = ec2_client(&router);
+    let net = seed_network(&ec2).await;
+    let address = ec2
+        .allocate_address()
+        .domain(::aws_sdk_ec2::types::DomainType::Vpc)
+        .send()
+        .await
+        .unwrap();
+    let id = address.allocation_id().unwrap();
+    let ip = address.public_ip().unwrap();
+    let create = |name: &str| {
+        let mut req = action("CreateLoadBalancer");
+        req.extend([
+            p("Type", "network"),
+            p("Scheme", "internet-facing"),
+            p("Name", name),
+            p("SubnetMappings.member.1.SubnetId", &net.subnets[0]),
+            p("SubnetMappings.member.1.AllocationId", id),
+        ]);
+        req
+    };
+    let first = call(&router, &create("address-owner")).await;
+    assert_eq!(first.status, 200, "{}", first.body);
+    let arn = first.text("LoadBalancerArn").unwrap();
+    assert_eq!(first.text("IpAddress").as_deref(), Some(ip));
+    assert_eq!(
+        call(&router, &create("address-owner"))
+            .await
+            .text("LoadBalancerArn"),
+        Some(arn.clone())
+    );
+    let rejected = call(&router, &create("other-owner")).await;
+    assert_eq!(rejected.status, 400, "{}", rejected.body);
+    assert_eq!(
+        rejected.text("Code").as_deref(),
+        Some("InvalidConfigurationRequest")
+    );
+    let mut other = action("CreateLoadBalancer");
+    other.extend([
+        p("Type", "network"),
+        p("Name", "second-node"),
+        p("Subnets.member.1", &net.subnets[1]),
+    ]);
+    let second = call(&router, &other).await.text("LoadBalancerArn").unwrap();
+    let mut remap = action("SetSubnets");
+    remap.extend([
+        p("LoadBalancerArn", &second),
+        p("SubnetMappings.member.1.SubnetId", &net.subnets[1]),
+        p("SubnetMappings.member.1.AllocationId", id),
+    ]);
+    let denied = call(&router, &remap).await;
+    assert_eq!(denied.status, 400);
+    assert_eq!(
+        denied.text("Code").as_deref(),
+        Some("InvalidConfigurationRequest")
+    );
+    let held = ec2
+        .describe_addresses()
+        .allocation_ids(id)
+        .send()
+        .await
+        .unwrap();
+    let eni = held.addresses()[0].network_interface_id().unwrap();
+    let info = ec2
+        .describe_network_interfaces()
+        .network_interface_ids(eni)
+        .send()
+        .await
+        .unwrap();
+    let nic = &info.network_interfaces()[0];
+    assert_eq!(nic.subnet_id(), Some(net.subnets[0].as_str()));
+    assert_eq!(nic.association().unwrap().allocation_id(), Some(id));
+    assert_eq!(nic.association().unwrap().public_ip(), Some(ip));
+    assert!(ec2
+        .release_address()
+        .allocation_id(id)
+        .send()
+        .await
+        .is_err());
+    let mut remove = action("DeleteLoadBalancer");
+    remove.push(p("LoadBalancerArn", &arn));
+    assert_eq!(call(&router, &remove).await.status, 200);
+    let free = ec2
+        .describe_addresses()
+        .allocation_ids(id)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(free.addresses()[0].public_ip(), Some(ip));
+    assert!(free.addresses()[0].association_id().is_none());
+    assert_eq!(call(&router, &create("other-owner")).await.status, 200);
 }

@@ -525,7 +525,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         )
         .await;
 
-        let candidate = LoadBalancerRecord {
+        let mut candidate = LoadBalancerRecord {
             // The identity is the MINT's ([`crate::state::mint_load_balancer`]): the id, the ARN
             // that carries it, the name this load balancer publishes, the address this emulator
             // serves it at and the node interfaces it holds in the account's EC2 inventory are
@@ -613,11 +613,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut guard = state.lock();
         guard.settle(now);
 
-        if let Some(existing) = guard
-            .name_to_lb_arn
-            .get(&candidate.name)
-            .and_then(|arn| guard.load_balancers.get(arn))
-        {
+        let existing = guard.name_to_lb_arn.get(&candidate.name).and_then(|arn| guard.load_balancers.get(arn));
+        crate::state::service_interfaces::resolve_allocations(
+            &*self.engine, &mut candidate.availability_zones, existing, &guard,
+        ).map_err(|detail| invalid_configuration(&detail))?;
+        if let Some(existing) = existing {
             if existing.has_settings_of(&candidate) {
                 // The idempotent repeat the model documents: answer with the stored
                 // load balancer and mint nothing.

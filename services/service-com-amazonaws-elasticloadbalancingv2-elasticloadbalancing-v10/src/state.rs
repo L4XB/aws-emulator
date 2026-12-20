@@ -662,10 +662,10 @@ impl AvailabilityZoneRecord {
 }
 
 /// An address a caller pinned to one of the load balancer's zones through
-/// `SubnetMappings`. Only what the caller supplied is kept: the emulator does not
-/// model an address pool, so it never invents an `IpAddress`.
+/// `SubnetMappings`. Public addresses are resolved from EC2 allocations.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LoadBalancerAddressRecord {
+    pub public_ip: Option<String>,
     pub allocation_id: Option<String>,
     pub private_ipv4_address: Option<String>,
     pub ipv6_address: Option<String>,
@@ -682,7 +682,7 @@ impl LoadBalancerAddressRecord {
 
     fn to_shape(&self) -> LoadBalancerAddress {
         LoadBalancerAddress {
-            ip_address: None,
+            ip_address: self.public_ip.clone(),
             allocation_id: self.allocation_id.clone(),
             private_i_pv4_address: self.private_ipv4_address.clone(),
             i_pv6_address: self.ipv6_address.clone(),
@@ -2697,6 +2697,7 @@ pub fn availability_zone_records(
         // Only what the caller pinned is kept: the emulator models no address pool,
         // so it never invents an `IpAddress`.
         let address = LoadBalancerAddressRecord {
+            public_ip: None,
             allocation_id: mapping.allocation_id.clone(),
             private_ipv4_address: mapping.private_i_pv4_address.clone(),
             ipv6_address: mapping.i_pv6_address.clone(),

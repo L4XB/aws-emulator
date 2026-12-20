@@ -122,6 +122,11 @@ pub use sns_topic::*;
 mod parent_image;
 pub use parent_image::*;
 
+/// Which values name a Systems Manager parameter, what the Parameter Store answers about one,
+/// and how a request naming a parameter this service cannot use is refused.
+mod ssm_parameters;
+pub use ssm_parameters::*;
+
 /// Which stored resource still references the resource a delete names. The module adds
 /// methods to this service's state rather than items of its own, so there is nothing to
 /// re-export from it.

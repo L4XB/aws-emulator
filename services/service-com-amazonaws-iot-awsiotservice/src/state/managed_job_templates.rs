@@ -663,21 +663,24 @@ pub fn managed_job_template_not_found_message(template_name: &str) -> String {
 
 /// The sentence a `templateName` that is not of the reserved managed-template namespace is
 /// refused with: fixed text naming the member that was rejected, then the name the request
-/// sent — worded the way the unpublished-version refusal of the same catalog is
-/// ([`invalid_managed_job_template_version_message`]).
+/// sent.
 pub fn invalid_managed_job_template_name_message(template_name: &str) -> String {
     format!("Invalid ManagedJobTemplate name: {template_name}")
 }
 
-/// How this service refuses a `templateVersion` a published template does not publish.
+/// How this service reports a `templateVersion` a published template does not publish.
 ///
-/// The template itself IS published here, so what the request named outside the catalog
-/// is the version member: an `InvalidRequestException` (HTTP 400, "The request is not
-/// valid") naming the member that was rejected and the version the request sent, which
-/// keeps a published template asked for at an unpublished version distinguishable from a
-/// template the catalog does not publish at all.
-pub fn invalid_managed_job_template_version_message(template_version: &str) -> String {
-    format!("Invalid ManagedJobTemplate version: {template_version}")
+/// The version satisfies the model — a value outside `ManagedTemplateVersion`'s expression
+/// is refused by the constraint layer ahead of any handler — so what the request named is a
+/// template VERSION the catalog does not hold, which is a miss and not an invalid value:
+/// `ResourceNotFoundException` (HTTP 404) naming the template and the version that was asked
+/// for, both taken from the request, and closing with the " not found" every miss of this
+/// service closes with.
+pub fn managed_job_template_version_not_found_message(
+    template_name: &str,
+    template_version: &str,
+) -> String {
+    format!("Template {template_name} version {template_version} not found")
 }
 
 /// Whether `template_version` is a `ManagedTemplateVersion`: the modelled

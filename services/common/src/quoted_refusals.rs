@@ -240,6 +240,36 @@ impl QuotedRefusals {
         }
     }
 
+    /// [`Self::over_restoring_elided_values_keeping_withheld`], with the largest single value
+    /// one clause may quote stated by the SERVICE rather than taken from
+    /// [`crate::validation::MAX_RESTORED_ECHO`].
+    ///
+    /// The knob [`Self::quoting_up_to`] takes, on the mode that restores an elided value and
+    /// leaves a withheld one withheld, and it is stated for the same reason: the shared ceiling
+    /// is sized for the members most models declare, and a model that declares a `@length`
+    /// maximum ABOVE it — a policy document, a template — has refusals whose value could never
+    /// be quoted in full, which is the one thing an AWS constraint clause always does. A
+    /// service whose model declares such a member states its own ceiling here, from that
+    /// member's declared maximum, so the ceiling is a MODEL constant and no response is sized
+    /// by the request. Everything else is
+    /// [`Self::over_restoring_elided_values_keeping_withheld`]'s: the same collecting walk, the
+    /// same violations, the same treatment of a value the walk withheld, and the same wording
+    /// through the service's own refusal channel.
+    ///
+    /// The ceiling is named FIRST, so a caller spells it and leaves the operation it is
+    /// collected against to be named after it.
+    pub fn over_restoring_elided_values_keeping_withheld_quoting_up_to<
+        const MAX_ECHO: usize,
+        S: Operation,
+    >(
+        operation: Box<dyn ErasedOperation>,
+    ) -> Self {
+        Self {
+            operation,
+            collect: restoring_elided_values_keeping_withheld_quoting_up_to::<S, MAX_ECHO>,
+        }
+    }
+
     /// How this service refuses `req`, with each clause quoting the value the request
     /// carried — or `None` when `req` breaks no modelled constraint, which leaves it to
     /// the wrapped operation.
@@ -360,6 +390,24 @@ fn restoring_elided_values_keeping_withheld<O: Operation>(
     req: &RtRequest,
 ) -> Vec<Violation> {
     crate::validation::refusing_violations_with_echoes::<O>(protocol, req)
+        .into_iter()
+        .map(|(violation, echo)| restored_keeping_withheld(violation, &echo))
+        .collect()
+}
+
+/// [`restoring_elided_values_keeping_withheld`], quoting one LEAF value up to the ceiling the
+/// SERVICE stated
+/// ([`QuotedRefusals::over_restoring_elided_values_keeping_withheld_quoting_up_to`]).
+///
+/// A function rather than a closure for the reason [`violations_quoting_up_to`] is: [`Collect`]
+/// is a plain function pointer, so the ceiling travels as a const generic argument. The
+/// restoring step is the shared one, so a service that raises the ceiling words its clauses
+/// exactly as one that does not.
+fn restoring_elided_values_keeping_withheld_quoting_up_to<O: Operation, const MAX_ECHO: usize>(
+    protocol: &dyn smithy_server_runtime::ServerHttpProtocol,
+    req: &RtRequest,
+) -> Vec<Violation> {
+    crate::validation::refusing_violations_with_echoes_quoting_up_to::<O>(protocol, req, MAX_ECHO)
         .into_iter()
         .map(|(violation, echo)| restored_keeping_withheld(violation, &echo))
         .collect()

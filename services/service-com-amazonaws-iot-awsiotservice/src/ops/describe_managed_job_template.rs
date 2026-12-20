@@ -212,16 +212,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // `templateVersion` is "An optional parameter to specify version of a managed
-        // template. If not specified, the pre-defined default version is returned" — so
-        // a version this published template does not publish is the member the request
-        // got wrong, stated as the version that was asked for.
+        // template. If not specified, the pre-defined default version is returned" — and a
+        // value outside `ManagedTemplateVersion`'s expression is refused by the constraint
+        // layer ahead of this handler, so a version that reaches here and is not published
+        // names no template version of the catalog: a MISS of the (template, version) pair,
+        // reported the way every other miss of this service is.
         let Some(version) = template.version(input.template_version.as_deref()) else {
             let requested = input.template_version.clone().unwrap_or_default();
             return Err(
-                DescribeManagedJobTemplateErrorModeled::InvalidRequestException(
-                    InvalidRequestException {
+                DescribeManagedJobTemplateErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
                         message: Some(
-                            crate::state::invalid_managed_job_template_version_message(&requested),
+                            crate::state::managed_job_template_version_not_found_message(
+                                &input.template_name,
+                                &requested,
+                            ),
                         ),
                     },
                 )

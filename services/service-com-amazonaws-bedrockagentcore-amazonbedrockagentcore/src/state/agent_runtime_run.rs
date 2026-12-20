@@ -74,6 +74,19 @@
 //! Both supplied modules are put on the import path AFTER the artifact's own files, so a
 //! deployment that ships a copy of the app package resolves the one this emulator serves the
 //! invocation through rather than a vendored copy that would try to open a socket.
+//!
+//! # One session, one filesystem
+//!
+//! A runtime session holds ONE filesystem ([`super::RuntimeSessionRecord::session_files`]) and
+//! every call of that session works over it, because on AWS they all run in the one container
+//! the session is served by. So the part of it the runtime serves the deployed code
+//! ([`SESSION_STORAGE_ROOT`]) is written into the execution environment before a line of that
+//! code is read, and what the run LEFT there comes back beside its answer
+//! ([`AgentInvocation::files`]): a file a command of the session wrote is a file the agent
+//! reads when it is next invoked there, and a file the agent wrote is one a later command of
+//! that session finds. A run that answered nothing reports no account of that directory at
+//! all, and the session then keeps the filesystem it had: an invocation that raised or was
+//! stopped does not empty the container it ran in.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -274,6 +287,16 @@ pub fn agent_run_budget() -> Budget {
 /// delivered to `POST /invocations`.
 pub const AGENT_CARD_ROUTE: &str = "/.well-known/agent-card.json";
 
+/// The directory of the session's filesystem the runtime serves the DEPLOYED CODE: the one
+/// writable directory an agent's execution environment has
+/// ([`python::LAMBDA_STORAGE_ROOT`]), which is where the files an invocation is given are put
+/// and where the ones it left are read back from.
+///
+/// Named here because it is the part of one session's filesystem an invocation can reach: a
+/// command of that session works over the whole of it, so the two are reconciled on this root
+/// ([`super::session_files_after`]).
+pub const SESSION_STORAGE_ROOT: &str = python::LAMBDA_STORAGE_ROOT;
+
 /// One invocation to deliver: the deployed code, the entry point it is delivered through,
 /// and everything the request carried.
 #[derive(Debug)]
@@ -298,6 +321,12 @@ pub struct AgentRun<'a> {
     pub invoked_arn: &'a str,
     /// The environment the runtime version configures its agent with.
     pub environment: &'a BTreeMap<String, String>,
+    /// The FILESYSTEM of the session this invocation runs in
+    /// ([`super::RuntimeSessionRecord::session_files`]) as it stands: the part of it the
+    /// runtime's own filesystem serves the deployed code ([`SESSION_STORAGE_ROOT`]) is put
+    /// there before a line of that code runs, so the agent reads what the session's earlier
+    /// calls wrote.
+    pub files: &'a BTreeMap<String, String>,
 }
 
 /// What a deployed agent answered.
@@ -348,6 +377,16 @@ pub struct AgentInvocation {
     /// What the deployed code wrote to its standard streams while serving the invocation, one
     /// entry per LINE and in the order it wrote them ([`output_lines`]).
     pub output: Vec<String>,
+    /// What the run LEFT in the part of the session's filesystem the runtime serves the
+    /// deployed code ([`SESSION_STORAGE_ROOT`]), keyed by path: the files it was given plus
+    /// the ones it wrote, less the ones it removed.
+    ///
+    /// `None` for a run that REPORTED none — one that answered nothing at all, whose own
+    /// account of that directory never arrived. It is not the same as a run that reported an
+    /// EMPTY one, which is a run that removed what it was given: a session whose invocation
+    /// raised, was stopped or never ran keeps the filesystem it had, exactly as the container
+    /// serving it does.
+    pub files: Option<BTreeMap<String, String>>,
 }
 
 /// One READ of a deployed agent's own A2A agent card: the deployed code, and what the read is
@@ -422,6 +461,7 @@ fn not_run(reason: String) -> AgentInvocation {
     AgentInvocation {
         answered: Err(AgentRunFailure::NotRun(reason)),
         output: Vec::new(),
+        files: None,
     }
 }
 
@@ -535,11 +575,20 @@ async fn delivered(
             return AgentInvocation {
                 answered: Err(AgentRunFailure::Stopped(stopped_reason(Stop::HostCeiling))),
                 output: Vec::new(),
+                files: None,
             }
         }
     };
     // What the agent's own process wrote, whatever the run came to.
     let output = output_lines(&finished);
+    // What the run left in the part of the session's filesystem it was serving over, which the
+    // contract reports beside the answer: only a run that ANSWERED reports one, because the
+    // document the files travel in is the answer's — and a run that reported none leaves the
+    // session's filesystem as it was rather than emptied.
+    let files = match &finished.completion {
+        Completion::Returned(answer) => left_files(answer),
+        _ => None,
+    };
     let answered = match &finished.completion {
         // The engine's LATCH: a run whose budget was spent is a stopped run whatever the
         // agent went on to return or catch, so the bound is what this reports.
@@ -559,7 +608,11 @@ async fn delivered(
                 .to_string(),
         )),
     };
-    AgentInvocation { answered, output }
+    AgentInvocation {
+        answered,
+        output,
+        files,
+    }
 }
 
 /// How a run the engine STOPPED is reported, in the words of the bound it ran past.
@@ -607,6 +660,12 @@ fn run_event(run: &AgentRun<'_>) -> Result<String, String> {
         "sessionId": run.session_id,
         "userId": run.user_id.unwrap_or_default(),
         "runtimeArn": run.invoked_arn,
+        // The session's own filesystem, so the deployed code reads what the session's earlier
+        // calls left there. Only the part of it the runtime serves the code
+        // ([`SESSION_STORAGE_ROOT`]) is put in place; a path outside it is one the
+        // environment's storage does not serve.
+        "files": run.files,
+        "storageRoot": SESSION_STORAGE_ROOT,
     });
     ::serde_json::to_string(&event)
         .map_err(|error| format!("the invocation could not be handed to the agent: {error}"))
@@ -642,6 +701,25 @@ const CARD_DELIVERY: &str = "agentCard";
 /// The media type a read of the agent card asks the card in: the A2A agent card is a JSON
 /// document.
 const CARD_MEDIA_TYPE: &str = "application/json";
+
+/// The files the run left in the part of the session's filesystem it worked over, read off
+/// the same document the answer travels in ([`CONTRACT_SOURCE`]'s `files`).
+///
+/// `None` where that document carries no account of the directory at all — a document that
+/// could not be read, or one with no `files` member — because a run that reported nothing has
+/// not reported an empty directory. An entry whose value is not text is left out: the
+/// filesystem of a session holds text, exactly as the shell a command of that session runs in
+/// does.
+fn left_files(answer: &str) -> Option<BTreeMap<String, String>> {
+    let document = ::serde_json::from_str::<::serde_json::Value>(answer).ok()?;
+    let files = document.get("files")?.as_object()?;
+    Some(
+        files
+            .iter()
+            .filter_map(|(path, contents)| Some((path.clone(), contents.as_str()?.to_string())))
+            .collect(),
+    )
+}
 
 /// What the contract ANSWERED, as the answer this operation reports.
 fn answered(answer: &str) -> Result<AgentAnswer, AgentRunFailure> {
@@ -770,6 +848,7 @@ import importlib
 import inspect
 import io
 import json
+import os
 
 import bedrock_agentcore
 from bedrock_agentcore.runtime import RequestContext
@@ -803,6 +882,76 @@ _AGENT_PORT = 8080
 
 # Every handler class the deployed code stood a server up with, newest last.
 _stood_up = []
+
+# The one writable directory of this environment when the host named none.
+_STORAGE_ROOT = "/tmp"
+
+# How much of the session's filesystem one invocation is given and reports back. The ceilings
+# are the session filesystem's own, stated here as well so a run cannot answer with more than
+# one session may hold.
+_MAX_SESSION_FILES = 256
+_MAX_SESSION_FILE_BYTES = 256 * 1024
+_MAX_SESSION_BYTES = 4 * 1024 * 1024
+
+
+def _storage_root(event):
+    """The directory of the session's filesystem this environment serves the deployed code."""
+    named = str(event.get("storageRoot") or _STORAGE_ROOT).rstrip("/")
+    return named or _STORAGE_ROOT
+
+
+def _install_files(event):
+    """Put the session's own files where the deployed code finds them.
+
+    One runtime session has ONE filesystem: what the session's earlier calls wrote is what this
+    invocation reads, so the files travel in with the event and are written into the writable
+    directory of this environment before a line of the deployed code runs. A path this
+    environment's storage does not serve is not installed — what the session holds there stays
+    with the session.
+    """
+    root = _storage_root(event)
+    for path, contents in (event.get("files") or {}).items():
+        if not isinstance(path, str) or not isinstance(contents, str):
+            continue
+        if path != root and not path.startswith(root + "/"):
+            continue
+        directory = path.rsplit("/", 1)[0]
+        try:
+            if directory:
+                os.makedirs(directory, exist_ok=True)
+            with open(path, "w") as handle:
+                handle.write(contents)
+        except (OSError, ValueError):
+            continue
+
+
+def _left_files(event):
+    """What that directory holds once the invocation is over: the files it was given, plus the
+    ones the deployed code wrote, less the ones it removed."""
+    root = _storage_root(event)
+    held = {}
+    total = 0
+    try:
+        walked = list(os.walk(root))
+    except OSError:
+        return held
+    for base, _directories, names in walked:
+        for name in sorted(names):
+            if len(held) >= _MAX_SESSION_FILES:
+                return held
+            path = base.rstrip("/") + "/" + name
+            try:
+                with open(path, "r") as handle:
+                    contents = handle.read(_MAX_SESSION_FILE_BYTES + 1)
+            except (OSError, UnicodeDecodeError, ValueError):
+                continue
+            if len(contents) > _MAX_SESSION_FILE_BYTES:
+                continue
+            total += len(path) + len(contents)
+            if total > _MAX_SESSION_BYTES:
+                return held
+            held[path] = contents
+    return held
 
 
 def _module_of(entry):
@@ -1092,6 +1241,9 @@ def invoke(event, context):
     if not entry:
         raise RuntimeError("the agent runtime names no entry point to deliver the invocation to")
     payload = base64.b64decode(event.get("payload") or "")
+    # The session's own filesystem, in place before a line of the deployed code is read: the
+    # module-level code of a deployment reads it too, exactly as it does in the container.
+    _install_files(event)
     # Before a line of the deployed code runs: the listener is the host's, so a server the
     # code stands up registers its handler instead of waiting on a socket.
     _host_the_listener()
@@ -1112,6 +1264,7 @@ def invoke(event, context):
             "body": base64.b64encode(body).decode("ascii"),
             "contentType": content_type or _JSON_MEDIA_TYPE,
             "statusCode": status,
+            "files": _left_files(event),
         }
     how, delivered = _delivered_to(module, entry)
     if how == "http":
@@ -1120,6 +1273,7 @@ def invoke(event, context):
             "body": base64.b64encode(body).decode("ascii"),
             "contentType": content_type or _JSON_MEDIA_TYPE,
             "statusCode": status,
+            "files": _left_files(event),
         }
     answer = _called(
         delivered,
@@ -1135,5 +1289,6 @@ def invoke(event, context):
         "body": base64.b64encode(body).decode("ascii"),
         "contentType": content_type,
         "statusCode": 200,
+        "files": _left_files(event),
     }
 "#;

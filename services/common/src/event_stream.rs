@@ -21,6 +21,9 @@
 //! * [`read_request`] — the same read, handing the refusal back STRUCTURALLY (one
 //!   [`Violation`] per requirement the request broke) instead of already worded, for a
 //!   service that states a requirement in its own words.
+//! * [`read_request_admitting`] — the same read for an operation that does NOT apply some
+//!   requirement its model declares: the violations the caller admits are left out of the
+//!   refusal, so a request breaking only those is served.
 //! * [`frame_event`] — serialize one modelled event structure as ONE
 //!   `vnd.amazon.eventstream` frame, through the service's own protocol (so the frame
 //!   headers and the payload encoding are the protocol's, not this file's).
@@ -159,7 +162,39 @@ where
     read_request_restoring(protocol, req, schema, true)
 }
 
-/// The ONE request reader behind both entry points: deserialize through the service's own
+/// As [`read_request`], with every violation `admitted` answers `true` for left OUT of the
+/// refusal — a request breaking only those is READ rather than refused.
+///
+/// For a requirement a model declares and the service does NOT apply to a request: the walk
+/// finds the violation either way, so the only place to say that the service serves such a
+/// request is where the refusal is assembled. A request that also breaks a requirement the
+/// service DOES apply is refused on those violations alone, so nothing an operation enforces
+/// is weakened by what it admits.
+///
+/// `admitted` is a predicate over the violation — its member path and the requirement it
+/// broke — so the caller states which of its members it admits what on, and no member and no
+/// requirement is named here.
+pub fn read_request_admitting<T>(
+    protocol: &dyn ServerHttpProtocol,
+    req: &Request,
+    schema: &Schema,
+    admitted: &dyn Fn(&Violation) -> bool,
+) -> Result<T, RequestRefusal>
+where
+    T: DeserializableStruct + SerializableStruct,
+{
+    let (value, violations) = read_and_validate(protocol, req, schema)?;
+    let stated: Vec<Violation> = violations
+        .into_iter()
+        .filter(|violation| !admitted(violation))
+        .collect();
+    if stated.is_empty() {
+        return Ok(value);
+    }
+    Err(RequestRefusal::Invalid(stated))
+}
+
+/// The ONE request reader behind every entry point: deserialize through the service's own
 /// protocol, validate against the model, and hand the refusal back structurally — with the
 /// violations' echoes restored where the caller asked for it.
 fn read_request_restoring<T>(
@@ -171,12 +206,7 @@ fn read_request_restoring<T>(
 where
     T: DeserializableStruct + SerializableStruct,
 {
-    let mut deserializer = protocol.deserialize_input(req, schema).map_err(|error| {
-        RequestRefusal::Unreadable(format!("the request could not be read: {error}"))
-    })?;
-    let value = T::deserialize(&mut *deserializer).map_err(refusal_of_serde_error)?;
-    drop(deserializer);
-    let violations = validate(&value, schema);
+    let (value, violations) = read_and_validate(protocol, req, schema)?;
     if violations.is_empty() {
         return Ok(value);
     }
@@ -186,6 +216,31 @@ where
         violations
     };
     Err(RequestRefusal::Invalid(violations))
+}
+
+/// The read itself, with the value KEPT beside what the model's walk found about it: the
+/// request deserialized through the service's own protocol and then validated against the
+/// schema it was read with.
+///
+/// The value travels back even when the walk found violations, because whether those
+/// violations refuse the request is the caller's question — a service that does not apply a
+/// requirement serves the value the walk flagged ([`read_request_admitting`]) — and only a
+/// request that could not be READ at all has no value to answer with.
+fn read_and_validate<T>(
+    protocol: &dyn ServerHttpProtocol,
+    req: &Request,
+    schema: &Schema,
+) -> Result<(T, Vec<Violation>), RequestRefusal>
+where
+    T: DeserializableStruct + SerializableStruct,
+{
+    let mut deserializer = protocol.deserialize_input(req, schema).map_err(|error| {
+        RequestRefusal::Unreadable(format!("the request could not be read: {error}"))
+    })?;
+    let value = T::deserialize(&mut *deserializer).map_err(refusal_of_serde_error)?;
+    drop(deserializer);
+    let violations = validate(&value, schema);
+    Ok((value, violations))
 }
 
 /// A deserialization failure as the framework's own boundary describes it: an absent

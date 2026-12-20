@@ -791,6 +791,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // that happens once its roles are assumed and its images are fetched
                 // ([`crate::state::settle_secret_retrievals`]).
                 secrets_retrieved: false,
+                // Whether it owes one at all is found by the pass that fetches its images,
+                // which is where that step is recorded
+                // ([`crate::state::TaskRecord::secrets_retrieval_owed`]).
+                secrets_retrieval_owed: false,
                 // And nothing has answered one, which is what the task's own start waits for
                 // ([`crate::state::TaskRecord::secrets_retrieval_settled`]).
                 secrets_retrieval_settled: false,

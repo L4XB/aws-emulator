@@ -67,6 +67,10 @@ mod entitlement;
 /// refused with.
 mod catalog;
 
+/// Whether the dimension a metering call reports is one the product was published with, and
+/// what a call reporting any other dimension is told.
+mod usage_dimension;
+
 pub use allocation_tags::*;
 pub use catalog::*;
 pub use customer_identity::*;
@@ -74,6 +78,7 @@ pub use entitlement::*;
 pub use licenses::*;
 pub use published_grants::*;
 pub use quantity::*;
+pub use usage_dimension::*;
 pub use usage_window::*;
 
 /// The number of seconds in the bucket the once-per-hour rule de-duplicates within.

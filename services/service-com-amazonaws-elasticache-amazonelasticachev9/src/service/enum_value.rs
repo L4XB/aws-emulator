@@ -12,23 +12,33 @@
 //! bad parameter value it is — HTTP 400, `InvalidParameterValue` — with the sentence it
 //! words for THAT member.
 //!
-//! The sentences are per member rather than one for the whole service, because the service
-//! words them that way: one lists the vocabulary it serves and interpolates nothing, and the
-//! status filters name the value the request sent. So this module is a TABLE
-//! ([`WORDED_MEMBERS`]) keyed by the member the violation is at.
+//! The CODE is the same for every such value, because the fault is: every operation of this
+//! API that takes an enum-valued member declares `InvalidParameterValueException` for a value
+//! it cannot take (`smithy_query(query="operation", operation="CreateReplicationGroup")` and
+//! its siblings), and no operation declares the generic validation code, so naming it is the
+//! defect rather than a wording choice.
 //!
-//! A member the table does not hold keeps the framework's whole answer — its code as well as
-//! its diagnosis, which at least names the value and the set it missed. Half of it is not
-//! reworded, for two reasons. The code and the sentence are ONE choice: a client told
-//! `InvalidParameterValue` reads the sentence beside it, and the code alone says no more than
-//! the status already does. And this seam is service-wide: it is handed the member the
-//! violation is at and not the operation that was refused, so it cannot check that the code it
-//! would name is one that operation models — this model declares no service-common errors
-//! (`smithy_query(query="service_info")`), every error is per operation, and naming an
-//! unmodelled code is the very defect a reworded refusal is for. A member joins the table when
-//! the sentence AWS words for it is known, which is one row.
+//! The SENTENCE is per member, because the service words them that way: one lists the
+//! vocabulary it serves and interpolates nothing, the status filters name the value the request
+//! sent, and the rest state the member and the value the request sent in one template. So this
+//! module is a TABLE ([`WORDED_MEMBERS`]) keyed by the member the violation is at, over the
+//! template [`invalid_parameter_value`] holds for every member the table does not name — which
+//! is how the service states two of this API's enum members (`NetworkType` and
+//! `TransitEncryptionMode`, recorded independently of each other), and so is read as the
+//! wording of the class rather than of either member. The member it names is the member as the
+//! MODEL spells it ([`modelled_member`]), which is how the request spelled it too: the lowerCamel
+//! path the framework reports a violation at is this API's member name with its first letter
+//! lowercased.
+//!
+//! Not every enum-valued member of this API is walked here: one whose value a HANDLER reads —
+//! because the service resolves it rather than holding it to the enum's lexical spelling —
+//! carries `skip_validation` and raises no violation at all, and states a value outside the
+//! enum itself, through this module's own template where that is the sentence
+//! (`crate::state::normalize_transit_encryption_mode`) and in its own words where it is not
+//! (`crate::state::normalize_integration_type`,
+//! `crate::state::unknown_tls_mode_refusal`).
 
-use smithy_server_runtime::{Refusal, Refused, Violation, ViolationKind};
+use smithy_server_runtime::{Refusal, Refused, ViolationKind};
 
 /// The awsQuery error code ElastiCache names a bad parameter value with, which is what the
 /// `InvalidParameterValueException` the operations taking these members model renders as.
@@ -47,7 +57,8 @@ struct WordedMember {
     sentence: fn(&str) -> String,
 }
 
-/// Every member of this API whose enum refusal ElastiCache words itself.
+/// Every member of this API whose enum refusal ElastiCache words OTHERWISE than the class's own
+/// template ([`invalid_parameter_value`]).
 ///
 /// `sourceType` is `DescribeEvents$SourceType`, the one member targeting the `SourceType`
 /// enum; the two status filters are `ServiceUpdateStatus` and `UpdateActionStatus`, which
@@ -109,36 +120,67 @@ fn invalid_data_storage_unit(_value: &str) -> String {
     )
 }
 
-/// How this service words `refusal` when it is a value outside a modelled enum at a member
-/// [`WORDED_MEMBERS`] holds, or `None` to leave it to the renderer that would otherwise
-/// answer.
+/// How ElastiCache words a value outside a modelled enum at every member [`WORDED_MEMBERS`]
+/// does not name: fixed text around the member as the model spells it and the value the
+/// request sent.
 ///
-/// Only an ENUM violation is reworded, and only at those members: a request refused for
-/// anything else keeps the diagnosis that names what it failed.
+/// Public because the sentence belongs to the CLASS rather than to this seam: a member whose
+/// value a handler reads itself (`crate::state::normalize_transit_encryption_mode`) states a
+/// value outside its enum the same way, and one template is what keeps the two from drifting.
+pub fn invalid_parameter_value(member: &str, value: &str) -> String {
+    format!("Invalid parameter value for {member}:{value}.")
+}
+
+/// The member `member_path` is at, as the MODEL spells it: the last segment that names a
+/// member, with its first letter upper-cased again.
+///
+/// The framework spells a violation's path in lowerCamel and spells the step into a collection
+/// `member` ([`super::member_path`]), so the member a value arrived at is the last segment that
+/// is not that step, and this API's own name for it is that segment with the one letter the
+/// framework lowercased restored.
+fn modelled_member(member_path: &str) -> String {
+    let named = member_path
+        .split('.')
+        .rfind(|segment| *segment != COLLECTION_STEP)
+        .unwrap_or(member_path);
+    let mut characters = named.chars();
+    match characters.next() {
+        Some(first) => first.to_uppercase().chain(characters).collect(),
+        None => String::new(),
+    }
+}
+
+/// How this service words `refusal` when it is a value outside a modelled enum, or `None` to
+/// leave it to the renderer that would otherwise answer.
+///
+/// Only an ENUM violation is reworded: a request refused for anything else keeps the diagnosis
+/// that names what it failed.
 pub fn enum_value_refusal(refusal: &Refusal) -> Option<Refused> {
     let Refusal::Invalid(violations) = refusal else {
         return None;
     };
     // The FIRST such violation, which is the value a caller fixing the request changes next.
-    let (worded, violation) = violations.iter().find_map(|violation| {
-        if !matches!(violation.kind, ViolationKind::EnumValue(_)) {
-            return None;
-        }
-        Some((worded_member(violation)?, violation))
-    })?;
+    let violation = violations
+        .iter()
+        .find(|violation| matches!(violation.kind, ViolationKind::EnumValue(_)))?;
+    let member = super::member_path::member_path(violation);
+    // A `@sensitive` member carries no value in the violation; none of this API's enum members
+    // is sensitive, and a sentence that interpolates nothing does not read one anyway.
+    let value = violation.value.as_deref().unwrap_or_default();
     Some(Refused {
         code: INVALID_PARAMETER_VALUE.to_string(),
-        // A `@sensitive` member carries no value in the violation; none of the members here
-        // is sensitive, and a sentence that interpolates nothing does not read one anyway.
-        message: (worded.sentence)(violation.value.as_deref().unwrap_or_default()),
+        message: match worded_member(&member) {
+            Some(worded) => (worded.sentence)(value),
+            None => invalid_parameter_value(&modelled_member(&member), value),
+        },
     })
 }
 
-/// The table row for the member `violation` is at, or `None` when this service words no
-/// sentence of its own for it.
-fn worded_member(violation: &Violation) -> Option<&'static WordedMember> {
-    let member = super::member_path::member_path(violation);
-    WORDED_MEMBERS
-        .iter()
-        .find(|worded| worded.member == member)
+/// The step into a collection, as the framework spells that position in a violation's path.
+const COLLECTION_STEP: &str = "member";
+
+/// The table row for `member`, or `None` when the service words that member with the class's
+/// own template instead.
+fn worded_member(member: &str) -> Option<&'static WordedMember> {
+    WORDED_MEMBERS.iter().find(|worded| worded.member == member)
 }

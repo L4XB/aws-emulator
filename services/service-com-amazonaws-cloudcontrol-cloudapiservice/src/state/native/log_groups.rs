@@ -44,7 +44,13 @@ use ::std::collections::BTreeMap;
 use ::std::time::SystemTime;
 
 use ::serde_json::{Map, Value};
+use ::service_com_amazonaws_cloudwatchlogs_logs_20140328::service as logs_surface;
 use ::service_com_amazonaws_cloudwatchlogs_logs_20140328::state as logs;
+
+/// The workspace's ONE rendering of the envelope an SDK layer states around a call it relayed,
+/// which is how this provider reports the owning service's refusal of the call its read handler
+/// could not make.
+use ::service_common::relayed_refusal::{relayed_refusal_message, RelayedCall};
 
 use super::{
     epoch_millis, require_held, require_value, text, window, LogsState, NativeRefusal,
@@ -79,6 +85,16 @@ const LOG_GROUP_ARN: &str = "LogGroupArn";
 /// service's own `LogGroupName`, which is the same domain this type's schema publishes for
 /// its `LogGroupName` property.
 const READ_PREFIX_MEMBER: &str = "logGroupNamePrefix";
+
+/// The CloudWatch Logs client this type's handler reaches the owning service through, named as
+/// that client's rendering of an exception names the service.
+///
+/// Stated for the one refusal this provider relays THAT client's rendering of
+/// ([`unreadable_reference`]): a reference the handler could not turn into a `resourceArn` at
+/// all is refused by the owning service, so its own sentence travels out with the client's
+/// account of the refused call around it — which service answered, with what status and under
+/// which request id.
+const SDK_CLIENT: &str = "CloudWatchLogs";
 
 /// The class of the log group (`LogGroupClass`).
 const LOG_GROUP_CLASS: &str = "LogGroupClass";
@@ -195,7 +211,21 @@ impl NativeResourceProvider for LogGroupProvider {
     /// excludes — is refused by that call, in that service's own words, before any group is
     /// looked for. No log group can carry such a name, so it is invalid input from the user
     /// rather than a group that is not there.
+    ///
+    /// A reference that is an ARN is a different fault, answered first: this type's primary
+    /// identifier is the group's NAME, and the read handler builds the group's own
+    /// `resourceArn` from it for the tag read it makes — so a reference that is ALREADY an ARN
+    /// yields no `resourceArn` the owning service will take, and that service's own refusal of
+    /// the member ([`logs_surface::INVALID_RESOURCE_ARN_MESSAGE`]) is what the handler fails
+    /// with, inside its client's account of the refused call. Reported as the ARN it could not
+    /// use rather than as a violation of a name filter the caller never wrote.
     fn unreadable_reference(&self, identifier: &str) -> Option<UnreadableReference> {
+        if logs::is_arn(identifier) {
+            return Some(UnreadableReference::Invalid(relayed_refusal_message(
+                logs_surface::INVALID_RESOURCE_ARN_MESSAGE,
+                RelayedCall::once(SDK_CLIENT, crate::state::HANDLER_REFUSED_CALL_STATUS),
+            )));
+        }
         logs::log_group_name_member_refusal(READ_PREFIX_MEMBER, identifier)
             .map(UnreadableReference::Invalid)
     }

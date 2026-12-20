@@ -377,6 +377,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             None => None,
         };
 
+        // The in-transit encryption mode the request named, read the same way the
+        // create reads it: the member names one of the two modes however it is
+        // written, and a value naming neither is the bad parameter value it is
+        // (`crate::state::normalize_transit_encryption_mode`). Read before the
+        // group is resolved, because it is a fact of the request rather than of
+        // the group it names.
+        let transit_encryption_mode = match input.transit_encryption_mode.as_deref() {
+            Some(mode) => match crate::state::normalize_transit_encryption_mode(mode) {
+                Ok(mode) => Some(mode),
+                Err(message) => return Err(invalid_value(message)),
+            },
+            None => None,
+        };
+
         // The node type a modify scales the group onto must be one the service
         // publishes — the same catalogue `CreateReplicationGroup` checks against.
         if let Some(node_type) = input.cache_node_type.as_deref() {
@@ -842,7 +856,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // you to first set the TransitEncryptionMode to preferred".
         if input.transit_encryption_enabled == Some(true)
             && !group.transit_encryption_enabled
-            && input.transit_encryption_mode.as_deref()
+            && transit_encryption_mode.as_deref()
                 != Some(crate::state::TRANSIT_ENCRYPTION_PREFERRED)
         {
             return Err(invalid_combination(format!(
@@ -851,8 +865,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::TRANSIT_ENCRYPTION_PREFERRED
             )));
         }
-        if input.transit_encryption_mode.as_deref()
-            == Some(crate::state::TRANSIT_ENCRYPTION_REQUIRED)
+        if transit_encryption_mode.as_deref() == Some(crate::state::TRANSIT_ENCRYPTION_REQUIRED)
             && group.transit_encryption_mode.as_deref()
                 != Some(crate::state::TRANSIT_ENCRYPTION_PREFERRED)
         {
@@ -933,7 +946,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             || remove_all_user_groups
             || log_delivery_requested
             || input.transit_encryption_enabled.is_some()
-            || input.transit_encryption_mode.is_some()
+            || transit_encryption_mode.is_some()
             || input.cluster_mode.is_some();
         let applies_async_change = input.cache_node_type.is_some()
             || input.engine_version.is_some()
@@ -1054,7 +1067,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if let Some(enabled) = input.transit_encryption_enabled {
                 pending.transit_encryption_enabled = Some(enabled);
             }
-            if let Some(mode) = input.transit_encryption_mode.clone() {
+            if let Some(mode) = transit_encryption_mode.clone() {
                 pending.transit_encryption_mode = Some(mode);
             }
             if let Some(mode) = input.cluster_mode.clone() {
@@ -1084,7 +1097,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if input.transit_encryption_enabled.is_some() {
                 pending.transit_encryption_enabled = None;
             }
-            if input.transit_encryption_mode.is_some() {
+            if transit_encryption_mode.is_some() {
                 pending.transit_encryption_mode = None;
             }
             if input.cluster_mode.is_some() {
@@ -1112,12 +1125,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // (`crate::state::resolved_transit_encryption_mode`): a group that no
             // longer encrypts in transit reports no mode, and one that does
             // reports the mode it runs.
-            if input.transit_encryption_enabled.is_some() || input.transit_encryption_mode.is_some()
-            {
+            if input.transit_encryption_enabled.is_some() || transit_encryption_mode.is_some() {
                 group.transit_encryption_mode = crate::state::resolved_transit_encryption_mode(
                     group.transit_encryption_enabled,
-                    input
-                        .transit_encryption_mode
+                    transit_encryption_mode
                         .clone()
                         .or_else(|| group.transit_encryption_mode.clone()),
                 );
@@ -1258,16 +1269,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 if let Some(enabled) = input.transit_encryption_enabled {
                     cluster.transit_encryption_enabled = Some(enabled);
                 }
-                if input.transit_encryption_enabled.is_some()
-                    || input.transit_encryption_mode.is_some()
-                {
+                if input.transit_encryption_enabled.is_some() || transit_encryption_mode.is_some() {
                     // A member cluster carries the group's resolved mode; see
                     // the group's own above.
                     cluster.transit_encryption_mode =
                         crate::state::resolved_transit_encryption_mode(
                             cluster.transit_encryption_enabled.unwrap_or(false),
-                            input
-                                .transit_encryption_mode
+                            transit_encryption_mode
                                 .clone()
                                 .or_else(|| cluster.transit_encryption_mode.clone()),
                         );

@@ -333,7 +333,7 @@ pub async fn decide<Eng: Send + Sync + 'static>(
     // authorizer the gateway cannot invoke at all ([`InvokedAs::Unassumable`]).
     let credentials = credentials::assumed_role_identity(
         engine,
-        ctx,
+        ctx.credential_store(),
         authorizer.authorizer_credentials_arn.as_deref(),
     );
     let invoked_as = match &credentials {

@@ -31,6 +31,14 @@
 //! AccessDeniedException" (`ListInventoryUsages`, `ListInventoryRelatedResources` and
 //! `SearchInventory` docs). So such a caller is refused while the organization has no
 //! configuration at all, and stands in the scope once it has one.
+//!
+//! The unmet condition that refusal names is the one the service could not CONFIRM — that
+//! the caller is the organization's delegated administrator for the inventory — whatever
+//! AWS Organizations records of the account's membership, because confirming that standing
+//! is the step that fails: the account the confirmation would be made for is the caller's
+//! own, and an account in no organization has no such standing to confirm either
+//! ([`NOT_CONFIRMED_AS_DELEGATED_ADMINISTRATOR_MESSAGE`], the sentence this service's
+//! recorded wire carries for a caller it cannot place in the scope).
 
 use ::aws_smithy_schema::serde::SerializableStruct;
 use ::aws_smithy_schema::Schema;
@@ -44,21 +52,16 @@ use crate::ops::types::AccessDeniedException;
 /// meet is that it could not be confirmed as the organization's delegated administrator
 /// for the inventory.
 ///
+/// The ONE sentence every caller outside the scope is refused with, whether the account is
+/// recorded in an organization another account manages or in none at all: both are a
+/// caller whose delegated-administrator standing could not be confirmed, which is the
+/// condition the sentence names.
+///
 /// Entirely FIXED text — it names the unmet condition and carries nothing of the request
 /// or of the organization, so there is no value to substitute into it.
 pub const NOT_CONFIRMED_AS_DELEGATED_ADMINISTRATOR_MESSAGE: &str =
     "The caller could not be confirmed as the organization's delegated administrator for \
      the inventory. Try again later.";
-
-/// What a caller whose account is in no organization at all is told: the condition it does
-/// not meet is membership of an organization, since neither of the two standings the
-/// inventory is served to exists for such an account.
-///
-/// Entirely fixed text, like the sentence above: the unmet condition is a fact about the
-/// caller's account, not a value of the request.
-pub const NOT_IN_AN_ORGANIZATION_MESSAGE: &str =
-    "The caller's account is not in an organization. The caller must be the organization's \
-     management account or its delegated administrator for the inventory.";
 
 /// Where the account this service answers for stands for the organization's Certificate
 /// inventory: the three standings AWS Organizations' own reading of its roster has,
@@ -90,8 +93,11 @@ impl InventoryScope {
         let unmet_condition = match self {
             Self::ManagesTheOrganization => return None,
             Self::MemberOfAnOrganization if organization_has_a_configuration => return None,
-            Self::MemberOfAnOrganization => NOT_CONFIRMED_AS_DELEGATED_ADMINISTRATOR_MESSAGE,
-            Self::NoOrganization => NOT_IN_AN_ORGANIZATION_MESSAGE,
+            // Both standings are a caller whose delegated-administrator standing could not
+            // be confirmed, which is the one unmet condition this refusal names.
+            Self::MemberOfAnOrganization | Self::NoOrganization => {
+                NOT_CONFIRMED_AS_DELEGATED_ADMINISTRATOR_MESSAGE
+            }
         };
         Some(AccessDeniedException {
             message: Some(unmet_condition.to_string()),
@@ -294,13 +300,13 @@ mod tests {
                 "an account in no organization before the first save",
                 InventoryScope::NoOrganization,
                 false,
-                Some(NOT_IN_AN_ORGANIZATION_MESSAGE),
+                Some(NOT_CONFIRMED_AS_DELEGATED_ADMINISTRATOR_MESSAGE),
             ),
             (
                 "an account in no organization with a configuration stored",
                 InventoryScope::NoOrganization,
                 true,
-                Some(NOT_IN_AN_ORGANIZATION_MESSAGE),
+                Some(NOT_CONFIRMED_AS_DELEGATED_ADMINISTRATOR_MESSAGE),
             ),
         ];
 
@@ -314,14 +320,27 @@ mod tests {
         }
     }
 
-    /// RULE: the two sentences name DIFFERENT unmet conditions, so a client reading either
-    /// one learns which precondition failed.
+    /// RULE: the sentence names the condition the service could not confirm, so every
+    /// caller it cannot place in the scope — a member account and an account in no
+    /// organization alike — reads the same unmet condition.
     #[test]
-    fn each_unmet_condition_has_its_own_sentence() {
-        assert_ne!(
-            NOT_CONFIRMED_AS_DELEGATED_ADMINISTRATOR_MESSAGE, NOT_IN_AN_ORGANIZATION_MESSAGE,
-            "case \"two conditions\": each unmet condition must have its own sentence, got \
-             {NOT_CONFIRMED_AS_DELEGATED_ADMINISTRATOR_MESSAGE:?} for both"
+    fn every_caller_outside_the_scope_reads_one_unmet_condition() {
+        let member = InventoryScope::MemberOfAnOrganization
+            .refusal(false)
+            .and_then(|refused| refused.message);
+        let standalone = InventoryScope::NoOrganization
+            .refusal(false)
+            .and_then(|refused| refused.message);
+        assert_eq!(
+            member, standalone,
+            "case \"one unmet condition\": expected both standings to read the same \
+             sentence, got {member:?} and {standalone:?}"
+        );
+        assert_eq!(
+            member.as_deref(),
+            Some(NOT_CONFIRMED_AS_DELEGATED_ADMINISTRATOR_MESSAGE),
+            "case \"one unmet condition\": expected the delegated-administrator sentence, got \
+             {member:?}"
         );
     }
 }

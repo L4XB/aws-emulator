@@ -213,11 +213,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             None => None,
             Some(token) => Some(crate::state::decode_page_token(token).ok_or_else(|| {
                 ListAgentRuntimeVersionsByCapacityProviderErrorModeled::ValidationException(
-                    crate::state::field_validation_failed(
-                        "nextToken",
-                        "must be a nextToken returned by a previous \
-                         ListAgentRuntimeVersionsByCapacityProvider call",
-                    ),
+                    crate::state::unissued_page_token(),
                 )
             })?),
         };

@@ -18,7 +18,7 @@
 //! service really serves (`OPERATIONS.md`, "Wire protocol"). Nothing reaches into a state
 //! struct; the harness is this crate's own ([`super::public_parameter_catalog`]).
 //!
-//! The rows span what the rule generalises over — which service publishes the name (the Amazon
+//! The rows span what the rule generalises over: which service publishes the name (the Amazon
 //! Linux and Windows AMI aliases, a container host's recommended-image hierarchy, a
 //! Bottlerocket build, a Canonical Ubuntu build, the Global Infrastructure reference data),
 //! which name form it publishes it under (an alias leaf, an `image_id` leaf, an `ami-id` leaf, a
@@ -222,7 +222,8 @@ async fn the_whole_catalog_reports_what_each_publisher_records() {
         assert_eq!(
             parameter["DataType"].as_str(),
             Some(expected),
-            "case {case:?}: expected DataType {expected} for value {value:?}, got {parameter}"
+            "case {case:?}: expected DataType {expected} for value {value:?}, got \
+             {parameter}"
         );
     }
     assert!(

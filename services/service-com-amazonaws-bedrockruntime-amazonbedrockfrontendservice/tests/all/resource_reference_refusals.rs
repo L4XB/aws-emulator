@@ -5,13 +5,20 @@
 //!
 //! Three rules, each asserted over a SET of requests rather than one:
 //!
-//! 1. **An unreadable GUARDRAIL reference is refused in the service's own
-//!    words.** `ApplyGuardrail` names the guardrail it is to apply in its URI
-//!    (`guardrailIdentifier`/`guardrailVersion`), and a reference the service
-//!    cannot read is refused with `400 ValidationException` carrying the
-//!    service's own sentence for THAT reference, and not the per-member
-//!    `N validation error(s) detected: …` envelope. A request wrong in both is
-//!    refused on the first one READ.
+//! 1. **A GUARDRAIL reference this service cannot read is refused in its own
+//!    words, and a version is reported by what it IS.** `ApplyGuardrail` names the
+//!    guardrail it is to apply in its URI
+//!    (`guardrailIdentifier`/`guardrailVersion`). An identifier that addresses no
+//!    guardrail of the Region the request reached — a value outside the member's
+//!    spellings, or an ARN naming another Region — is refused with
+//!    `400 ValidationException` carrying the service's own sentence for THAT
+//!    reference, and not the per-member `N validation error(s) detected: …`
+//!    envelope; a request wrong in both halves is refused on the first one READ. A
+//!    VERSION carrying an admissible version names a revision and is answered by
+//!    whether that revision exists, a version NUMBER outside the published
+//!    vocabulary keeps the per-member envelope, and a value that is no version
+//!    reference at all keeps the service's own sentence for an input it cannot
+//!    read.
 //! 2. **Every other member outside its constraints still gets that envelope** —
 //!    body member and URI label alike, including the `modelId` that is a label on
 //!    five inference URIs and a body member of `StartAsyncInvoke` — so the rule
@@ -47,7 +54,18 @@ struct ReferenceRow {
     body: Option<serde_json::Value>,
     path: String,
     /// The sentence the service answers for this kind of reference.
-    message: &'static str,
+    message: String,
+}
+
+/// The per-member envelope a `guardrailVersion` outside the vocabulary this
+/// service publishes for it earns: the member, the value it was given and that
+/// vocabulary.
+fn version_constraint_envelope(value: &str) -> String {
+    format!(
+        "1 validation error detected: Value '{value}' at 'guardrailVersion' failed to satisfy \
+         constraint: Member must satisfy regular expression pattern: {}",
+        state::guardrail_reference::PUBLISHED_VERSION_PATTERN
+    )
 }
 
 /// A `Converse`-shaped body, so a row never fails on the body instead of on the
@@ -89,31 +107,48 @@ fn reference_rows() -> Vec<ReferenceRow> {
             case: "a guardrail identifier in the wrong case",
             body: Some(apply_guardrail_body()),
             path: "/guardrail/INVALID_GUARDRAIL_ID/version/DRAFT/apply".to_string(),
-            message: state::GUARDRAIL_REFERENCE_FORMAT_MESSAGE,
+            message: state::GUARDRAIL_REFERENCE_FORMAT_MESSAGE.to_string(),
         },
         ReferenceRow {
             case: "a guardrail identifier carrying a separator",
             body: Some(apply_guardrail_body()),
             path: "/guardrail/my-guardrail/version/1/apply".to_string(),
-            message: state::GUARDRAIL_REFERENCE_FORMAT_MESSAGE,
+            message: state::GUARDRAIL_REFERENCE_FORMAT_MESSAGE.to_string(),
+        },
+        ReferenceRow {
+            // An ARN of this service's guardrails naming ANOTHER Region satisfies
+            // the member's pattern and still addresses no guardrail of the endpoint
+            // the request reached (the harness signs for `us-east-1`).
+            case: "a guardrail ARN naming another Region",
+            body: Some(apply_guardrail_body()),
+            path: format!(
+                "/guardrail/{}/version/DRAFT/apply",
+                encode_path("arn:aws:bedrock:eu-west-1:000000000000:guardrail/abcd1234efgh")
+            ),
+            message: state::GUARDRAIL_REFERENCE_FORMAT_MESSAGE.to_string(),
         },
         ReferenceRow {
             case: "a guardrail version that is neither a number nor DRAFT",
             body: Some(apply_guardrail_body()),
             path: "/guardrail/abcd1234efgh/version/latest/apply".to_string(),
-            message: state::INVALID_REQUEST_MESSAGE,
+            message: state::INVALID_REQUEST_MESSAGE.to_string(),
         },
         ReferenceRow {
+            // A version NUMBER outside the published vocabulary is a member outside
+            // its constraint, so it keeps the per-member envelope.
             case: "a guardrail version numbered from zero",
             body: Some(apply_guardrail_body()),
             path: "/guardrail/abcd1234efgh/version/0/apply".to_string(),
-            message: state::INVALID_REQUEST_MESSAGE,
+            message: version_constraint_envelope("0"),
         },
         ReferenceRow {
+            // A number past the digits the vocabulary admits still CARRIES an
+            // admissible version, so it names a revision — and no guardrail of this
+            // account holds one under it.
             case: "a guardrail version past its published digits",
             body: Some(apply_guardrail_body()),
             path: "/guardrail/abcd1234efgh/version/123456789/apply".to_string(),
-            message: state::INVALID_REQUEST_MESSAGE,
+            message: state::guardrail_registry::GUARDRAIL_NOT_FOUND.to_string(),
         },
         ReferenceRow {
             // The guardrail is read BEFORE the version that selects one of its
@@ -121,7 +156,7 @@ fn reference_rows() -> Vec<ReferenceRow> {
             case: "a guardrail identifier and version both unreadable",
             body: Some(apply_guardrail_body()),
             path: "/guardrail/NOT_AN_ID/version/latest/apply".to_string(),
-            message: state::GUARDRAIL_REFERENCE_FORMAT_MESSAGE,
+            message: state::GUARDRAIL_REFERENCE_FORMAT_MESSAGE.to_string(),
         },
     ];
     // One value past the reference's own published bound: `GuardrailIdentifier`
@@ -132,7 +167,7 @@ fn reference_rows() -> Vec<ReferenceRow> {
         case: "a guardrail identifier one character past its length",
         body: Some(apply_guardrail_body()),
         path: format!("/guardrail/{}/version/DRAFT/apply", "a".repeat(2049)),
-        message: state::GUARDRAIL_REFERENCE_FORMAT_MESSAGE,
+        message: state::GUARDRAIL_REFERENCE_FORMAT_MESSAGE.to_string(),
     });
     rows
 }
@@ -145,9 +180,12 @@ fn message_of(call: &Call) -> String {
         .to_string()
 }
 
-/// RULE 1: a request whose guardrail reference the service cannot read is
-/// refused with `400 ValidationException` and the service's own sentence for
-/// that reference — never the per-member constraint envelope.
+/// RULE 1: a request whose guardrail reference this service cannot read is
+/// refused with `400 ValidationException` and the service's own sentence for that
+/// reference, and a submitted VERSION is reported by what it is — the revision
+/// lookup's answer for a value carrying an admissible version, the per-member
+/// envelope for a version number outside the published vocabulary, and the
+/// service's own sentence for a value that is no version reference at all.
 #[tokio::test]
 async fn an_unreadable_guardrail_reference_is_refused_in_the_services_own_words() {
     let router = emulator();

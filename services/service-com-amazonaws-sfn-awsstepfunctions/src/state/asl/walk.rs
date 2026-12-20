@@ -2492,20 +2492,24 @@ impl Interpreter<'_> {
                 at,
             );
         }
-        // A `Map` ITERATION is walked to its own end inside the enclosing state's
-        // turn, and what the Map Run around it reports — the items it has finished,
-        // the child execution each item ran as — is counted as those iterations
-        // finish, which an iteration parked at a job has not done. So a run-a-job
-        // task inside one is not run, rather than run as though the job had already
-        // finished; a `Parallel` BRANCH parks, because a branch reports nothing until
-        // it ends ([`ParkedFrame`]).
-        if call.job.is_some() && self.map_depth > 0 {
+        // A `Map` ITERATION of an INLINE state is a concurrent unit of THIS execution, so
+        // a run-a-job task inside one PARKS at its job exactly as one inside a `Parallel`
+        // branch does: the frame the suspension records is what the continuation re-enters
+        // the state and the item through ([`ParkedFrame`]), and the item has neither
+        // produced a result nor failed until the job ends.
+        //
+        // The iteration of a DISTRIBUTED item is a CHILD workflow execution's own walk
+        // ([`Interpreter::suspends_a_child`]): the job would be started by that child and
+        // reported against it, which is not the execution this walk parks, so such a task
+        // is not run rather than run as though the job had already finished.
+        if call.job.is_some() && self.unheld.is_some() {
             return Err(self.task_fault(
                 name,
                 &work,
                 runtime(format!(
-                    "state '{name}' starts a run-a-job integration inside a 'Map' iteration, \
-                     which this emulator does not park at, so nothing was run for it"
+                    "state '{name}' starts a run-a-job integration inside the child workflow \
+                     execution a 'Map' state's item runs as, which this emulator does not park \
+                     at, so nothing was run for it"
                 )),
                 at,
             ));
@@ -4260,6 +4264,82 @@ impl Interpreter<'_> {
         context: &Value,
         default: f64,
     ) -> Result<f64, Failure> {
+        let Some((member, value)) = self.declared_number(state, language, member, input, context)?
+        else {
+            return Ok(default);
+        };
+        value
+            .as_f64()
+            .filter(|number| *number >= 0.0)
+            .ok_or_else(|| {
+                self.invalid_field_value(
+                    language,
+                    state.get(member.as_str()),
+                    &member,
+                    NON_NEGATIVE_NUMBER,
+                    &value,
+                )
+            })
+    }
+
+    /// A `Map` state's tolerated-failure threshold `member`, held to the range the
+    /// language publishes for it: never negative, and never past `maximum` where the
+    /// member has one. A state that declares neither form of the member has no threshold,
+    /// which is the member's own default of none.
+    ///
+    /// The threshold is READ as the state is entered, so a figure a `*Path` resolved out
+    /// of the execution's data is held to the same range a stated one is: a resolved
+    /// figure outside it is no threshold the run can be weighed against, so the state
+    /// fails for it ([`threshold_out_of_range`]) rather than running under a bound of this
+    /// emulator's choosing. The diagnosis names the THRESHOLD's own member whichever form
+    /// the definition wrote, exactly as a negative concurrency bound is reported under
+    /// `MaxConcurrency` ([`concurrency_cannot_be_negative`]): a figure that was read is a
+    /// figure of the threshold however it was named.
+    pub(super) fn threshold_member(
+        &self,
+        state: &Map<String, Value>,
+        language: &'static str,
+        member: &str,
+        maximum: Option<(f64, &str)>,
+        input: &Value,
+        context: &Value,
+    ) -> Result<f64, Failure> {
+        let Some((written, value)) = self.declared_number(state, language, member, input, context)?
+        else {
+            return Ok(0.0);
+        };
+        // A value the member's number cannot be read from at all is the same type error
+        // every other numeric member reports, under the member the definition wrote.
+        let Some(number) = value.as_f64().filter(|number| number.is_finite()) else {
+            return Err(self.invalid_field_value(
+                language,
+                state.get(written.as_str()),
+                &written,
+                NON_NEGATIVE_NUMBER,
+                &value,
+            ));
+        };
+        match threshold_out_of_range(member, maximum, number) {
+            Some(diagnosis) => Err(runtime(diagnosis)),
+            None => Ok(number),
+        }
+    }
+
+    /// The value a numeric member of a state carries and the member the DEFINITION wrote
+    /// it under — the member itself, or its `*Path` form — or `None` for a state that
+    /// declares neither.
+    ///
+    /// The ONE reading of that pair, so every numeric member of a state is resolved the
+    /// same way and what each member then HOLDS its value to is the member's own rule
+    /// ([`Interpreter::number_member`], [`Interpreter::threshold_member`]).
+    fn declared_number(
+        &self,
+        state: &Map<String, Value>,
+        language: &'static str,
+        member: &str,
+        input: &Value,
+        context: &Value,
+    ) -> Result<Option<(String, Value)>, Failure> {
         let path_member = format!("{member}Path");
         let (member, value) = match (state.get(member), state.get(&path_member)) {
             (Some(value), _) => (
@@ -4297,20 +4377,9 @@ impl Interpreter<'_> {
                     "'{path_member}' must be a JSONPath string, not {other}"
                 )));
             }
-            (None, None) => return Ok(default),
+            (None, None) => return Ok(None),
         };
-        value
-            .as_f64()
-            .filter(|number| *number >= 0.0)
-            .ok_or_else(|| {
-                self.invalid_field_value(
-                    language,
-                    state.get(member.as_str()),
-                    &member,
-                    NON_NEGATIVE_NUMBER,
-                    &value,
-                )
-            })
+        Ok(Some((member, value)))
     }
 }
 

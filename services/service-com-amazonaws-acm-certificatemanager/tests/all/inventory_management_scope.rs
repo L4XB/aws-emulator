@@ -36,18 +36,12 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::certificate_lifecycle::{call, error_code};
 
-/// What a caller that is not the management account is told while the organization has no
-/// inventory configuration: the condition it does not meet is the delegated-administrator
-/// confirmation. Fixed text — it carries nothing of the request.
+/// What a caller the service cannot place in the inventory's management scope is told,
+/// whichever standing its account holds: the condition it does not meet is the
+/// delegated-administrator confirmation. Fixed text — it carries nothing of the request.
 const NOT_CONFIRMED_MESSAGE: &str = "The caller could not be confirmed as the organization's \
                                      delegated administrator for the inventory. Try again \
                                      later.";
-
-/// What a caller whose account is in no organization is told: the condition it does not
-/// meet is membership of one.
-const NOT_IN_AN_ORGANIZATION_MESSAGE: &str =
-    "The caller's account is not in an organization. The caller must be the organization's \
-     management account or its delegated administrator for the inventory.";
 
 /// Where the account stands in an organization when a case begins.
 #[derive(Debug, Clone, Copy)]
@@ -210,7 +204,7 @@ async fn a_read_from_outside_the_management_scope_is_refused_as_access_denied() 
             "an account that belongs to no organization",
             Standing::Standalone,
             "AccessDeniedException",
-            NOT_IN_AN_ORGANIZATION_MESSAGE,
+            NOT_CONFIRMED_MESSAGE,
         ),
         (
             "the management account of its own organization",
@@ -309,10 +303,10 @@ async fn a_read_is_served_to_a_caller_inside_the_scope_once_the_organization_has
     );
     assert_eq!(
         capital_message(&response),
-        NOT_IN_AN_ORGANIZATION_MESSAGE,
+        NOT_CONFIRMED_MESSAGE,
         "case \"a read once the account is in no organization\": expected the Message {:?}, got \
          {:?}",
-        NOT_IN_AN_ORGANIZATION_MESSAGE,
+        NOT_CONFIRMED_MESSAGE,
         capital_message(&response)
     );
 }

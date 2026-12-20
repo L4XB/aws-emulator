@@ -12,16 +12,20 @@
 //! — so this call answers `UPDATE_IN_PROGRESS` and the terminal `UPDATE_COMPLETE` is owed to the
 //! CLOCK, which is what a client polling `DescribeGateway` for a terminal update status reaches.
 //!
-//! A `gateway` this account resolves no gateway of its own for is refused by the PROVENANCE of
-//! the reference, exactly as this surface's delete of such a reference is: a gateway this
-//! account HELD and has deleted earns the class the model declares for an absence —
-//! `GatewayNotFoundException` ("The specified gateway wasn't found. Check that the gateway name
-//! or ARN is correct and that the gateway exists in your account and Region"), a client error at
-//! HTTP 400 — worded with the one sentence this surface states that class with
-//! ([`crate::state::gateway_not_found_message`]) and naming the reference the request carried,
-//! because "After you delete a gateway, subsequent requests for it return a
-//! GatewayNotFoundException"; a reference this account NEVER held earns instead the one refusal
-//! this surface publishes for a gateway it will not act on
+//! A `gateway` this account resolves no gateway of its own for is refused by what the reference
+//! left to RESOLVE, exactly as this surface's delete of such a reference is
+//! ([`crate::state::ComAmazonawsEcsAmazonec2containerservicev20141113State::gateway_absence_is_reported`]).
+//! A reference that identified ONE gateway resource and resolved nothing all the same — a
+//! complete gateway ARN, which spells the Region, the account, the gateway's name and the id
+//! minted with it, or either form of a gateway this account HELD and has deleted ("After you
+//! delete a gateway, subsequent requests for it return a GatewayNotFoundException") — earns the
+//! class the model declares for an absence, `GatewayNotFoundException` ("The specified gateway
+//! wasn't found. Check that the gateway name or ARN is correct and that the gateway exists in
+//! your account and Region"), a client error at HTTP 400, worded with the one sentence this
+//! surface states that class with ([`crate::state::gateway_not_found_message`]) and naming the
+//! reference the request carried. A NAME this account merely holds no gateway under — which
+//! names a gateway only once Amazon ECS has resolved it among the ones the caller may see —
+//! earns instead the one refusal this surface publishes for a gateway it will not act on
 //! ([`crate::state::GATEWAY_REFERENCE_DENIED_MESSAGE`]), which conflates "you may not" with
 //! "there is none" so a caller cannot probe for gateways it cannot see.
 //!
@@ -256,20 +260,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
             // The gateway as the update left it, reported off the stored record: the answer cannot
             // name a gateway other than the one that was changed. A reference this account resolves
-            // no gateway of its own for is refused by its PROVENANCE, the way the delete of one is:
-            // a gateway this account held and has already deleted is the gateway that is not there
-            // ("After you delete a gateway, subsequent requests for it return a
-            // GatewayNotFoundException"), answered as the class the model declares for that
-            // condition and naming the reference the request carried, so a client acting on several
-            // gateways at once can match the refusal back to the call it made; a reference this
-            // account never held is answered with the one refusal this surface publishes for a
-            // gateway it will not act on, which says no more to a caller that may not see it than to
-            // one naming a gateway that was never there. Nothing is written for a reference that
+            // no gateway of its own for is refused by what it left to RESOLVE, the way the delete of
+            // one is: a reference that identified one gateway resource — a complete gateway ARN, or
+            // either form of a gateway this account held and has already deleted — is the gateway
+            // that is not there, answered as the class the model declares for that condition and
+            // naming the reference the request carried, so a client acting on several gateways at
+            // once can match the refusal back to the call it made; a NAME this account merely holds
+            // no gateway under is answered with the one refusal this surface publishes for a gateway
+            // it will not act on, which says no more to a caller that may not see it than to one
+            // naming a gateway that was never there. Nothing is written for a reference that
             // resolves nothing: the lookup is what refuses, before any member of the request is
             // applied.
-            let deleted = guard.gateway_was_deleted(&input.gateway);
+            let absence_reported = guard.gateway_absence_is_reported(&input.gateway);
             let unresolved = || -> Self::Error {
-                if deleted {
+                if absence_reported {
                     UpdateGatewayErrorModeled::GatewayNotFoundException(GatewayNotFoundException {
                         message: Some(crate::state::gateway_not_found_message(&input.gateway)),
                     })

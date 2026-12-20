@@ -233,6 +233,156 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // A create is ACCEPTED first and the data key its volume is wrapped with is drawn
+        // after: every parameter is judged and the volume stored under the store's guard,
+        // which the call that takes it gives back, and only then is the key asked for that
+        // volume's data key — so the ask can NAME the volume it is made for, and no lock of
+        // this store is held while another service is called.
+        let minted = match self.accept_volume(input, ctx).await? {
+            // A replayed `ClientToken` created nothing, so nothing is drawn for it: it
+            // reports the volume that token minted the first time.
+            AcceptedVolume::Replayed(response) => return Ok(*response),
+            AcceptedVolume::Minted(minted) => minted,
+        };
+        let MintedVolume {
+            volume_id,
+            region,
+            kms_key_id,
+            accepted_at,
+        } = minted;
+
+        // WHETHER THE VOLUME CAN EXIST AT ALL under the key it names, asked of the service
+        // that owns that key: "Amazon EBS … requests a data key from KMS" for an encrypted
+        // volume, so a key that will not produce one — disabled, pending deletion, in a state
+        // KMS will not use, or naming no key of the account — leaves nothing to encrypt the
+        // volume with. The request is still ACCEPTED, and the volume it answers with is
+        // `creating`: what the key refuses is the volume coming into being, which is recorded
+        // as the withdrawal the clock then owes it
+        // ([`crate::state::VolumeRecord::withdrawn_at`]). A key that will serve, and an
+        // emulator with no KMS to ask, leave the volume on the ordinary path to `available`
+        // ([`crate::state::volume_key_refusal`]). Either way the outcome is PUBLISHED when
+        // the create is answered ([`crate::state::VolumeNotification`]), so what watches
+        // volumes learns of a volume that failed rather than waiting for one that never
+        // appears.
+        //
+        // The data key is drawn FOR THE VOLUME this call minted, so the ask names it: the
+        // volume's own id travels in the encryption context the data key is bound to
+        // ([`crate::state::volume_data_key_encryption_context`]), which is what ties one
+        // volume's key material to that volume, what a condition written about the volume is
+        // decided against, and what the account's record of the call reports for it. A
+        // `DryRun` probe asked nothing of KMS — it was answered without accepting anything —
+        // so every data key drawn here is drawn for a volume that really exists.
+        let key_refusal = match kms_key_id.as_deref().filter(|key_id| !key_id.is_empty()) {
+            Some(key_id) => {
+                crate::state::volume_key_refusal(ctx, &region, key_id, Some(&volume_id)).await
+            }
+            None => None,
+        };
+        // And HOW THAT KEY IS NAMED, asked of the same service, because a `KmsKeyId` may be a
+        // key id, a key ARN, an alias or an alias ARN and the failed outcome implicates the
+        // KEY rather than the reference the request happened to use
+        // ([`crate::state::volume_key_arn`]). Asked only where the key really refused: a key
+        // that served decided nothing, so the outcome names the volume alone.
+        let refused_key_arn = match (key_refusal.as_ref(), kms_key_id.as_deref()) {
+            (Some(_), Some(key_id)) => crate::state::volume_key_arn(ctx, &region, key_id).await,
+            _ => None,
+        };
+
+        let state = crate::state::require_service_state(&*self.engine)?;
+        let mut store = state.lock();
+        // A volume whose encryption key refused its data key never reaches `available`: the
+        // clock owes it the withdrawal instead, at the same instant, so the caller still sees
+        // the `creating` volume it was answered with and then sees it gone.
+        if let Some(refusal) = key_refusal.as_ref() {
+            ::tracing::debug!(
+                volume_id = %volume_id,
+                refusal = %refusal,
+                "this volume's encryption key would not produce its data key, so the volume \
+                 is withdrawn rather than created"
+            );
+            if let Some(record) = store.volumes.get_mut(&volume_id) {
+                record.withdrawn_at = Some(record.available_at);
+            }
+        }
+
+        // Read the response back OUT of the store, so the caller sees what a later
+        // DescribeVolumes will see rather than the request object — and, off the same
+        // record, the notification this create's OUTCOME is published as, so what is
+        // published is what the store settled on.
+        let created = store
+            .volumes
+            .get(&volume_id)
+            .map(|record| {
+                (
+                    record.create_response(accepted_at),
+                    crate::state::VolumeNotification::of_create(
+                        record,
+                        accepted_at,
+                        &region,
+                        key_refusal.as_ref(),
+                        refused_key_arn.as_deref(),
+                    ),
+                )
+            })
+            .ok_or_else(|| {
+                crate::scaffolded::Scaffolded::internal_error(format!(
+                    "the newly created volume '{volume_id}' could not be read back"
+                ))
+            });
+        // The store's guard is given back before the publication is handed on: a lock of this
+        // store is never held while another service is called.
+        drop(store);
+        let (response, notification) = created?;
+
+        // The create is ANSWERED with the `creating` volume above and its outcome —
+        // available, or failed and why — is published for whatever watches volumes once that
+        // outcome falls due, ONE `createVolume` event per volume this call created, followed
+        // by the `deleteVolume` withdrawal where the outcome was a volume that could not come
+        // into being at all. A replayed `ClientToken` returned above without creating
+        // anything, so it publishes nothing: the event is the outcome of a create, not of a
+        // call.
+        notification.publish_when_due(ctx.callback().clone());
+
+        Ok(response)
+    }
+}
+
+/// What a `CreateVolume` call ACCEPTED, before the data key its volume is wrapped with is
+/// drawn.
+enum AcceptedVolume {
+    /// A replayed `ClientToken`: the volume that token minted, reported again. Such a call
+    /// creates nothing, so there is no data key to draw for it. Boxed: a whole volume is far
+    /// larger than what a fresh create carries, and this is the rarer of the two answers.
+    Replayed(Box<CreateVolumeOutput>),
+    /// A volume this call stored, with what the data-key ask that follows it needs.
+    Minted(MintedVolume),
+}
+
+/// The volume a create minted, as the rest of that call reads it.
+struct MintedVolume {
+    /// The id the store minted for it, which is the volume the data key is drawn FOR.
+    volume_id: String,
+    /// The Region the create was signed for: where the volume lives, and so where its key is
+    /// asked about.
+    region: String,
+    /// Customer key to check after acceptance, including an inherited regional override.
+    kms_key_id: Option<String>,
+    /// The instant the create was accepted at, which the states this call reports are read as
+    /// of.
+    accepted_at: ::std::time::Instant,
+}
+
+impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateVolume<Eng> {
+    /// Judge every parameter of `input` and store the volume it describes, answering what the
+    /// call accepted.
+    ///
+    /// The store's guard is taken and given back WITHIN this call, so the data-key ask the
+    /// handler makes for the volume this minted holds no lock of this store.
+    async fn accept_volume(
+        &self,
+        input: CreateVolumeInput,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
+    ) -> Result<AcceptedVolume, CreateVolumeError> {
         use crate::scaffolded::Scaffolded;
         use crate::state::{
             availability_zones_in_region, default_trim_on_attach,
@@ -512,40 +662,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.client_token.as_deref(),
         );
 
-        // WHETHER THE VOLUME CAN EXIST AT ALL under the key it names, asked of the service
-        // that owns that key and asked BEFORE this store's guard is taken, because the ask is
-        // a call into another service: "Amazon EBS … requests a data key from KMS" for an
-        // encrypted volume, so a key that will not produce one — disabled, pending deletion,
-        // in a state KMS will not use, or naming no key of the account — leaves nothing to
-        // encrypt the volume with. The request is still ACCEPTED, and the volume it answers
-        // with is `creating`: what the key refuses is the volume coming into being, which is
-        // recorded as the withdrawal the clock then owes it
-        // ([`VolumeRecord::withdrawn_at`]). A key that will serve, and an emulator with no
-        // KMS to ask, leave the volume on the ordinary path to `available`
-        // ([`crate::state::volume_key_refusal`]). Either way the outcome is PUBLISHED when the
-        // create is answered ([`crate::state::VolumeNotification`]), so what watches volumes
-        // learns of a volume that failed rather than waiting for one that never appears.
-        //
-        // A `DryRun` probe asks nothing of KMS: it is answered below without creating
-        // anything, and the data key a volume is wrapped with is requested for a volume that
-        // is really being created.
-        let key_refusal = match effective_key
-            .as_deref()
-            .filter(|key_id| !managed && !key_id.is_empty() && input.dry_run != Some(true))
-        {
-            Some(key_id) => crate::state::volume_key_refusal(ctx, &region, key_id).await,
-            None => None,
-        };
-        // And HOW THAT KEY IS NAMED, asked of the same service, because a `KmsKeyId` may be a
-        // key id, a key ARN, an alias or an alias ARN and the failed outcome implicates the
-        // KEY rather than the reference the request happened to use
-        // ([`crate::state::volume_key_arn`]). Asked only where the key really refused: a key
-        // that served decided nothing, so the outcome names the volume alone.
-        let refused_key_arn = match (key_refusal.as_ref(), effective_key.as_deref()) {
-            (Some(_), Some(key_id)) => crate::state::volume_key_arn(ctx, &region, key_id).await,
-            _ => None,
-        };
-
         let mut store = state.lock();
         if let Some((enabled, selected)) = regional {
             if enabled != store.ebs_encryption_by_default(&region)
@@ -722,7 +838,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return store
                 .volumes
                 .get(&volume_id)
-                .map(|record| record.create_response(now))
+                .map(|record| {
+                    AcceptedVolume::Replayed(Box::new(record.create_response(now)))
+                })
                 .ok_or_else(|| {
                     Scaffolded::internal_error(format!(
                         "a client token names volume '{volume_id}', which is not stored"
@@ -766,60 +884,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 record.inherited_kms_key = true;
             }
         }
-        // A volume whose encryption key refused its data key never reaches `available`: the
-        // clock owes it the withdrawal instead, at the same instant, so the caller still sees
-        // the `creating` volume it was answered with and then sees it gone.
-        if let Some(refusal) = key_refusal.as_ref() {
-            ::tracing::debug!(
-                volume_id = %volume_id,
-                refusal = %refusal,
-                "this volume's encryption key would not produce its data key, so the volume \
-                 is withdrawn rather than created"
-            );
-            if let Some(record) = store.volumes.get_mut(&volume_id) {
-                record.withdrawn_at = Some(record.available_at);
-            }
-        }
 
-        // Read the response back OUT of the store, so the caller sees what a later
-        // DescribeVolumes will see rather than the request object — and, off the same
-        // record, the notification this create's OUTCOME is published as, so what is
-        // published is what the store settled on.
-        let created = store
-            .volumes
-            .get(&volume_id)
-            .map(|record| {
-                (
-                    record.create_response(now),
-                    crate::state::VolumeNotification::of_create(
-                        record,
-                        now,
-                        &region,
-                        key_refusal.as_ref(),
-                        refused_key_arn.as_deref(),
-                    ),
-                )
-            })
-            .ok_or_else(|| {
-                Scaffolded::internal_error(format!(
-                    "the newly created volume '{volume_id}' could not be read back"
-                ))
-            });
-        // The store's guard is given back before the publication is handed on: a lock of this
-        // store is never held while another service is called.
-        drop(store);
-        let (response, notification) = created?;
-
-        // The create is ANSWERED with the `creating` volume above and its outcome —
-        // available, or failed and why — is published for whatever watches volumes once that
-        // outcome falls due, ONE `createVolume` event per volume this call created, followed
-        // by the `deleteVolume` withdrawal where the outcome was a volume that could not come
-        // into being at all. A replayed `ClientToken` returned above without creating
-        // anything, so it publishes nothing: the event is the outcome of a create, not of a
-        // call.
-        notification.publish_when_due(ctx.callback().clone());
-
-        Ok(response)
+        Ok(AcceptedVolume::Minted(MintedVolume {
+            volume_id,
+            region,
+            // The regional customer key is subject to the same per-volume check as an
+            // explicit one. The service-managed alias was resolved before taking the lock.
+            kms_key_id: if managed { None } else { effective_key },
+            accepted_at: now,
+        }))
     }
 }
 

@@ -405,12 +405,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // running: moving a cache that carries one onto a pair that cannot carry
         // it is the incompatible combination too, the same way the user group
         // above is read against that pair.
-        for integration_type in &stored_integrations {
-            if let Some(message) = crate::state::integration_engine_refusal(
-                integration_type,
-                &engine,
-                &major_engine_version,
-            ) {
+        if !stored_integrations.is_empty() {
+            if let Some(message) =
+                crate::state::integration_engine_refusal(&engine, &major_engine_version)
+            {
                 return Err(invalid_combination(message));
             }
         }

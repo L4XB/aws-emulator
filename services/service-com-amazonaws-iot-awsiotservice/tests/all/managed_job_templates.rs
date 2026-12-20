@@ -42,9 +42,9 @@
 //!   that document leaves open — every placeholder in the document is a declared
 //!   parameter and every required parameter has a placeholder;
 //! * `templateVersion` selects the version, a request that names none gets the default
-//!   (latest) version, and a version the published template does not publish is refused
-//!   `InvalidRequestException` (400) with a sentence naming the version that was asked
-//!   for.
+//!   (latest) version, and a version the published template does not publish is a MISS of
+//!   that (template, version) pair: `ResourceNotFoundException` (404) with a sentence
+//!   naming the template and the version that was asked for.
 //!
 //! The tables span the class each rule generalises over — every entry of the catalog,
 //! every page size, both filter states, the versions a request can ask for and more than
@@ -993,19 +993,19 @@ async fn describe_selects_the_version_and_defaults_to_the_published_one() {
                 None => {
                     let requested = requested.unwrap_or_default();
                     assert_eq!(
-                        reply.status, 400,
-                        "case {name:?}/{case}: expected 400, got {reply:?}"
+                        reply.status, 404,
+                        "case {name:?}/{case}: expected 404, got {reply:?}"
                     );
                     assert_eq!(
                         reply.error_code.as_deref(),
-                        Some(QUALIFIED_INVALID_REQUEST),
-                        "case {name:?}/{case}: expected InvalidRequestException, got {reply:?}"
+                        Some(QUALIFIED_NOT_FOUND),
+                        "case {name:?}/{case}: expected ResourceNotFoundException, got {reply:?}"
                     );
                     assert_eq!(
                         reply.message(),
-                        format!("Invalid ManagedJobTemplate version: {requested}"),
-                        "case {name:?}/{case}: expected the sentence naming the version, got \
-                         {:?}",
+                        format!("Template {name} version {requested} not found"),
+                        "case {name:?}/{case}: expected the sentence naming the template and \
+                         the version, got {:?}",
                         reply.message()
                     );
                 }

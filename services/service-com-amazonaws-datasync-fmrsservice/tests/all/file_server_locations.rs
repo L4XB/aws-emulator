@@ -252,8 +252,10 @@ fn agent_naming_operations() -> Vec<AgentNaming> {
 /// Each row asserts the whole refusal envelope against the one `DescribeAgent` gives for
 /// the SAME ARN, so the two cannot drift apart. The rows span what the rule generalises
 /// over: which operation names the agent, which member carries it
-/// (`OnPremConfig.AgentArns` or `AgentArns`), how many ARNs the list holds, which
-/// position in the list the unregistered one sits in, and which Region its ARN names.
+/// (`OnPremConfig.AgentArns` or `AgentArns`), how many ARNs the list holds, and which
+/// position in the list the unregistered one sits in. Every ARN names the Region this
+/// endpoint serves: one of another Region is refused for that Region before any agent is
+/// resolved, wherever the request carries it, which the `arn_region_scope` suite owns.
 #[tokio::test]
 async fn every_operation_that_names_an_agent_refuses_one_that_was_never_activated() {
     /// How the unregistered ARN sits among the agents a request names.
@@ -292,9 +294,9 @@ async fn every_operation_that_names_an_agent_refuses_one_that_was_never_activate
             activated_after: 0,
         },
         Placement {
-            case: "an agent of another Region",
+            case: "between two activated agents",
             unregistered_id: "abcdef01234567890",
-            region: "eu-central-1",
+            region: SIGNED_REGION,
             activated_before: 1,
             activated_after: 1,
         },

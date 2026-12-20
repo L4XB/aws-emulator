@@ -898,6 +898,39 @@ impl Provisioner {
             // `Precedence`, `RoleArn` and `UserPoolId` and no `Tags`: the type is not
             // taggable, so no tags are propagated to a group.
             Self::CognitoUserPoolGroup => create_group(ctx, region, resource).await,
+            // None of the six types a template declares ON a user pool publishes a `Tags`
+            // property, and every tagging call of Amazon Cognito addresses a POOL: there is no
+            // call that could carry a tag to a configuration, a membership, a branding style or
+            // a set of terms documents, so no tags are propagated to any of them.
+            Self::CognitoLogDeliveryConfiguration => {
+                cognito_user_pool_bindings::create_log_delivery_configuration(
+                    ctx, region, resource,
+                )
+                .await
+            }
+            Self::CognitoUserPoolRiskConfigurationAttachment => {
+                cognito_user_pool_bindings::create_risk_configuration_attachment(
+                    ctx, region, resource,
+                )
+                .await
+            }
+            Self::CognitoUserPoolUICustomizationAttachment => {
+                cognito_user_pool_bindings::create_ui_customization_attachment(
+                    ctx, region, resource,
+                )
+                .await
+            }
+            Self::CognitoUserPoolUserToGroupAttachment => {
+                cognito_user_pool_bindings::create_user_to_group_attachment(ctx, region, resource)
+                    .await
+            }
+            Self::CognitoManagedLoginBranding => {
+                cognito_user_pool_bindings::create_managed_login_branding(ctx, region, resource)
+                    .await
+            }
+            Self::CognitoTerms => {
+                cognito_user_pool_bindings::create_terms(ctx, region, resource).await
+            }
             Self::AcmAcmeEndpoint => create_acme_endpoint(ctx, region, resource, propagated).await,
             Self::AcmAcmeExternalAccountBinding => {
                 create_acme_external_account_binding(ctx, region, resource, propagated).await

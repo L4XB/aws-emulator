@@ -1746,11 +1746,31 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
     /// image the container really runs.
     pub fn record_image_pulls(&mut self, verdicts: &[ImagePullVerdict], now: SystemTime) {
         let at = reported_instant(now);
+        // WHICH of these launches references values the agent retrieves before it creates any
+        // container of the task, read off each task's own revision before the records are
+        // written: the retrieval is the step AFTER this one and it answers off this store's
+        // lock, so what it owes has to be recorded here — by the pass that takes the step
+        // before it — or a pass that materialises the clock in between starts a task whose
+        // values nothing has retrieved ([`TaskRecord::secrets_retrieval_owed`]).
+        let owing: ::std::collections::HashSet<String> = verdicts
+            .iter()
+            .filter(|verdict| {
+                self.tasks
+                    .get(&verdict.task_arn)
+                    .is_some_and(|task| !self.launched_task_secrets(task).is_empty())
+            })
+            .map(|verdict| verdict.task_arn.clone())
+            .collect();
         for verdict in verdicts {
+            let owes_retrieval = owing.contains(&verdict.task_arn);
             if let Some(task) = self.tasks.get_mut(&verdict.task_arn) {
                 if task.pull_started_at.is_some() || task.desired_status != STATUS_RUNNING {
                     continue;
                 }
+                // The retrieval of the values this launch references is owed from here on,
+                // which is what withholds the task's start until it has answered
+                // ([`TaskRecord::launch_steps_taken`]).
+                task.secrets_retrieval_owed = owes_retrieval;
                 // Whether the attempt this records is one that is STILL GOING: a fetch with
                 // no path to the registry waits out its connection timeout, and only a task
                 // this failure is the one that blocks is waiting for it.

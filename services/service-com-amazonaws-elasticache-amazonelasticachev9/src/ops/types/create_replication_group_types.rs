@@ -11,7 +11,19 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-elasticache-amazonelasticachev9.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.elasticache#CreateReplicationGroupMessage")]
+// `skip_validation = ["UserGroupIds", "TransitEncryptionMode"]`: the same two rules this API's
+// other replication-group write is read under (see
+// `crate::ops::types::modify_replication_group_types`) — this create RESOLVES each user group
+// id against the account's groups and models `UserGroupNotFoundFault` (HTTP 404) for one no
+// group carries, so `UserGroupIdListInput`'s member form (`@length(min: 1)` and
+// `^[a-zA-Z][a-zA-Z0-9\-]*$`) is not held against the request ahead of that lookup, and the
+// handler READS the in-transit encryption mode the request names rather than holding it to the
+// enum's lexical spelling. The handler bounds the LENGTH of the id list itself, which the model
+// bounds only from below.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.elasticache#CreateReplicationGroupMessage",
+    skip_validation = ["UserGroupIds", "TransitEncryptionMode"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct CreateReplicationGroupInput {
     pub replication_group_id: String,

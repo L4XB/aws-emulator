@@ -14,6 +14,9 @@
 //! * each entry of `distributions` is read by the requirements a create reads them by
 //!   (`crate::state::refused_distribution_entry`), and a target Region may appear at most
 //!   once in the list;
+//! * each `ssmParameterConfigurations` output is read against the parameter already in the
+//!   Parameter Store, by the reading a create reads its own by
+//!   (`crate::state::refused_ssm_parameter_outputs`), before anything is replaced;
 //! * an ARN this Region holds no configuration under names nothing, which is reported
 //!   MISSING (`ResourceNotFoundException`) rather than as an invalid request;
 //! * `clientToken` is an idempotency token: a retry carrying it answers with the ORIGINAL
@@ -247,6 +250,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
             }
             .into());
+        }
+
+        // Every Parameter Store output the replacement list carries is read against the
+        // parameter already in the Parameter Store, by the same reading a create reads its own
+        // by and with the same sentences ([`crate::state::refused_ssm_parameter_outputs`]).
+        // Read BEFORE anything is written, so a refused update leaves the stored configuration
+        // — its description and its distributions — exactly as it was.
+        if let Some(refused) =
+            crate::state::refused_ssm_parameter_outputs(ctx, &input.distributions).await
+        {
+            return Err(
+                UpdateDistributionConfigurationErrorModeled::InvalidParameterValueException(
+                    InvalidParameterValueException {
+                        message: Some(refused.message()),
+                    },
+                )
+                .into(),
+            );
         }
 
         let fingerprint = crate::state::distribution_configuration_update_fingerprint(&input);

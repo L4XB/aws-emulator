@@ -22,9 +22,15 @@
 //! states it, so every operation taking the member answers one refusal for a value no
 //! resource of that kind could be named by.
 //!
-//! A member the table does not hold keeps the framework's whole answer, for the reasons
-//! [`super::enum_value`] records: the code and the sentence are one choice, and a member joins
-//! the table when the sentence AWS words for it is known.
+//! Unlike that sibling, this class has no template to fall back on: a FORM rule is stated in
+//! the service's own words for the kind of name it is about (`INVALID_USER_ID_FORM` names
+//! neither the member nor the value), so there is nothing to compose for a member whose
+//! sentence is not known — and most of this API's `@pattern`s are not held against a request at
+//! all, because the handler RESOLVES the value instead (the member then carries
+//! `skip_validation` and no violation is ever raised for it; see
+//! `crate::ops::types::test_failover_types`). A member that is neither resolved nor in the
+//! table keeps the framework's whole answer, and joins the table when the sentence AWS words
+//! for it is known.
 
 use smithy_server_runtime::{Refusal, Refused, Violation, ViolationKind};
 

@@ -262,8 +262,9 @@ async fn every_stored_style_sheet_is_published_at_the_url_the_answers_report() {
         let read = &read["UICustomization"];
 
         // A level that holds no style sheet publishes none: there is no
-        // document to fetch.
-        let Some(stored_css) = row.css.as_deref() else {
+        // document to fetch. A style sheet of no text carries none either — it
+        // is what clears the level — so it is in that same position.
+        let Some(stored_css) = row.css.as_deref().filter(|css| !css.is_empty()) else {
             assert_eq!(
                 (css_url(written), css_url(read)),
                 (None, None),
@@ -331,27 +332,29 @@ async fn a_rewritten_style_sheet_is_published_as_the_document_in_force() {
 
     // The rows differ along the document stored by each successive write of the
     // same level, including one that leaves the stored document in place by
-    // carrying no `CSS` at all.
-    let rows: [(&str, Option<&str>, &str); 4] = [
+    // carrying no `CSS` at all and one that CLEARS it by carrying an empty one.
+    // The last row holds no document, so the level publishes no locator and the
+    // URL the earlier writes published serves nothing.
+    let rows: [(&str, Option<&str>, Option<&str>); 4] = [
         (
             "the first document",
             Some(".first { color: red; }"),
-            ".first { color: red; }",
+            Some(".first { color: red; }"),
         ),
         (
             "a rewritten document",
             Some(".second { color: blue; }"),
-            ".second { color: blue; }",
+            Some(".second { color: blue; }"),
         ),
         (
             "a write that carries no CSS, which keeps the stored document",
             None,
-            ".second { color: blue; }",
+            Some(".second { color: blue; }"),
         ),
         (
-            "a document rewritten to the empty style sheet",
+            "a write that carries an empty CSS, which clears the level",
             Some(""),
-            "",
+            None,
         ),
     ];
 
@@ -371,6 +374,14 @@ async fn a_rewritten_style_sheet_is_published_as_the_document_in_force() {
         .await;
         let written = &written["UICustomization"];
         let version = css_version(case, written);
+        let Some(expected_css) = expected_css else {
+            assert_eq!(
+                css_url(written),
+                None,
+                "case {case:?}: a level holding no style sheet publishes no CSSUrl, got {written}"
+            );
+            continue;
+        };
         assert_eq!(
             css_url(written),
             Some(template.as_str()),

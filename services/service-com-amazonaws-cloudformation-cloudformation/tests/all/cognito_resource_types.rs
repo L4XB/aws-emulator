@@ -30,12 +30,13 @@
 //! Most of these types have no provisioner, so each is declared-only
 //! (`unprovisioned_resources.rs` pins that: nothing is called in the owning service and the
 //! stack completes). The ones that DO are created through the owning service's own API, which
-//! this crate's harness mounts beside CloudFormation. Seven of them cannot be created from a
+//! this crate's harness mounts beside CloudFormation. Most of them cannot be created from a
 //! declaration that states none of their properties, because the pool the resource belongs to
 //! is one of them — `AWS::Cognito::UserPoolGroup`, `AWS::Cognito::UserPoolClient`,
 //! `AWS::Cognito::UserPoolDomain`, `AWS::Cognito::UserPoolIdentityProvider` and
 //! `AWS::Cognito::UserPoolResourceServer`, whose
-//! rows' stacks FAIL naming the property the type requires, and the two types that configure
+//! rows' stacks FAIL naming the property the type requires, the six records a template declares
+//! ON a pool, and the two types that configure
 //! an identity pool rather than being one — while `AWS::Cognito::IdentityPool` and `AWS::Cognito::UserPool` need no
 //! property of the declaration and have their identity ASSIGNED by that service, so their rows
 //! carry the `REGION:GUID` identity pool id and the `<region>_<id>` user pool id rather than a
@@ -82,6 +83,8 @@ const PUBLISHED: &[&str] = &[
     "AWS::Cognito::LogDeliveryConfiguration",
     // CreateManagedLoginBranding (cognito-idp)
     "AWS::Cognito::ManagedLoginBranding",
+    // CreateTerms (cognito-idp)
+    "AWS::Cognito::Terms",
     // CreateUserPool (cognito-idp)
     "AWS::Cognito::UserPool",
     // CreateUserPoolClient (cognito-idp)
@@ -119,6 +122,11 @@ const PUBLISHED: &[&str] = &[
 /// pool, which its `IdentityPoolId` names. A principal-tag attribute map is the same case
 /// twice over: it is the mapping of ONE provider of ONE pool, and
 /// `SetPrincipalTagAttributeMap` requires both.
+///
+/// The six records a template declares ON a user pool are in that same position for the same
+/// reason: a log delivery configuration, a threat-protection or hosted-UI configuration, a
+/// group membership, a managed-login branding style and a set of terms documents each belong to
+/// ONE pool, which every call that writes one requires.
 const REQUIRES_A_PROPERTY: &[(&str, &str)] = &[
     ("AWS::Cognito::UserPoolGroup", "UserPoolId"),
     ("AWS::Cognito::UserPoolClient", "UserPoolId"),
@@ -126,6 +134,21 @@ const REQUIRES_A_PROPERTY: &[(&str, &str)] = &[
     ("AWS::Cognito::UserPoolIdentityProvider", "UserPoolId"),
     ("AWS::Cognito::UserPoolResourceServer", "UserPoolId"),
     ("AWS::Cognito::UserPoolUser", "UserPoolId"),
+    ("AWS::Cognito::LogDeliveryConfiguration", "UserPoolId"),
+    (
+        "AWS::Cognito::UserPoolRiskConfigurationAttachment",
+        "UserPoolId",
+    ),
+    (
+        "AWS::Cognito::UserPoolUICustomizationAttachment",
+        "UserPoolId",
+    ),
+    (
+        "AWS::Cognito::UserPoolUserToGroupAttachment",
+        "UserPoolId",
+    ),
+    ("AWS::Cognito::ManagedLoginBranding", "UserPoolId"),
+    ("AWS::Cognito::Terms", "UserPoolId"),
     (
         "AWS::Cognito::IdentityPoolRoleAttachment",
         "IdentityPoolId",

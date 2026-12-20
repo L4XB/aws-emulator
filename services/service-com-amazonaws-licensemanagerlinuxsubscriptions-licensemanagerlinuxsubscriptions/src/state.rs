@@ -91,6 +91,30 @@ pub enum TokenVerdict {
     Rejected(String),
 }
 
+impl TokenVerdict {
+    /// The verdict a registration REPORTING `status`, with `status_message` about the token
+    /// it holds, is the materialization of.
+    ///
+    /// This is [`SubscriptionProviderRecord::settle`]'s pairing read back the other way: a
+    /// registration reporting [`PROVIDER_STATUS_INVALID`] reports it because the validation
+    /// of the token it holds did not honour it, and the message it carries is what that
+    /// validation had to say about the token; every other `SubscriptionProviderStatus`
+    /// reports on a token no validation has rejected.
+    ///
+    /// Stated once, so a record placed in the store without a registration call having
+    /// produced it ([`SubscriptionProviderRecord::settled`]) carries the verdict its own
+    /// status reports rather than an assumed one — the field is READ, by the registration
+    /// call that re-points a registration's credential
+    /// ([`SubscriptionProviderRecord::point_at_credential`]).
+    fn reported_by(status: &str, status_message: Option<&str>) -> Self {
+        if status == PROVIDER_STATUS_INVALID {
+            Self::Rejected(status_message.unwrap_or_default().to_string())
+        } else {
+            Self::Honoured
+        }
+    }
+}
+
 /// How long a fresh registration stays [`PROVIDER_STATUS_PENDING`] before the clock owes
 /// it its terminal `SubscriptionProviderStatus`.
 ///
@@ -205,34 +229,45 @@ impl SubscriptionProviderRecord {
         }
     }
 
-    /// A registration already in a terminal `status` as of `now`, for a record this
-    /// service's state holds without a registration call having produced it.
+    /// A registration already in a terminal `status` as of `now`, reporting
+    /// `status_message` about the token it holds, for a record this service's state holds
+    /// without a registration call having produced it.
     ///
     /// A registration in [`PROVIDER_STATUS_ACTIVE`] is usable, so it carries the retrieval
     /// time that status reports on, exactly as one that got there through
     /// [`settle`](Self::settle) does: the member cannot depend on how the record was
     /// placed.
+    ///
+    /// Neither can the verdict the record carries about the token it holds: a
+    /// `SubscriptionProviderStatus` IS the materialization of that verdict, so the record
+    /// carries the verdict its own status and message report
+    /// ([`TokenVerdict::reported_by`]) — the pairing [`settle`](Self::settle) writes, read
+    /// back. The verdict is read by a later registration call naming this registration's
+    /// source, which decides on it whether the credential it read is the one the
+    /// registration already holds ([`point_at_credential`](Self::point_at_credential)), so
+    /// a record carrying a verdict its status contradicts would report a status no
+    /// re-registration of that credential could move it off.
     pub fn settled(
         arn: String,
         source: String,
         secret_arn: String,
         status: String,
+        status_message: Option<String>,
         tags: HashMap<String, String>,
         now: SystemTime,
     ) -> Self {
         let active = status == PROVIDER_STATUS_ACTIVE;
+        let token_verdict = TokenVerdict::reported_by(&status, status_message.as_deref());
         Self {
             arn,
             source,
             secret_arn,
             status,
-            status_message: None,
+            status_message,
             last_successful_data_retrieval_time: active.then(|| iso8601(now)),
             tags,
             settles_at: None,
-            // Terminal already: no validation is owed this record, so the verdict is never
-            // read.
-            token_verdict: TokenVerdict::Honoured,
+            token_verdict,
         }
     }
 

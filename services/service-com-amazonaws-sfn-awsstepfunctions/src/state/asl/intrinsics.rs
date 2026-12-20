@@ -772,8 +772,13 @@ fn int32_range() -> ::std::ops::RangeInclusive<i64> {
 /// `value` as the 32-bit signed integer `States.MathAdd` reads one of its arguments as:
 /// the integer NEAREST it, which is how a non-integer argument becomes one; a figure
 /// outside that range is an argument the function does not take.
+///
+/// RECORDED: an argument exactly HALF WAY between two integers is read as the HIGHER of
+/// them, whichever side of zero it falls on — `-1.5` is read as `-1` and `1.5` as `2` —
+/// rather than away from zero, so the sum of such an argument differs by one from a
+/// rounding that takes the magnitude.
 fn whole_int32(value: f64) -> Result<i64, Invalid> {
-    let rounded = value.round();
+    let rounded = (value + 0.5).floor();
     if !(f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&rounded) {
         return Err(Invalid::Arguments);
     }

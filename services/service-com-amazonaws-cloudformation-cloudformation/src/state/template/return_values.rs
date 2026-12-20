@@ -1514,6 +1514,16 @@ pub fn identity_is_service_assigned(resource_type: &str) -> bool {
         // ([`crate::state::provisioning::cognito_user_pool`]).
         || resource_type == COGNITO_USER_POOL
         || resource_type == COGNITO_USER_POOL_CLIENT
+        // The two Amazon Cognito MANAGED LOGIN types are two more: `CreateManagedLoginBranding`
+        // takes the app client the style is for and no identifier, and answers the
+        // `ManagedLoginBrandingId` it assigned; `CreateTerms` takes the documents' own name and
+        // answers the `TermsId` it assigned. Each is a `uuid` no naming rule could compute, and
+        // each is the handle every later call on the resource takes beside its pool, so the
+        // identity in force is the one built from that answer
+        // ([`crate::state::provisioner::cognito_user_pool_bindings`]).
+        || resource_type
+            == crate::state::provisioner::cognito_user_pool_bindings::COGNITO_MANAGED_LOGIN_BRANDING
+        || resource_type == crate::state::provisioner::cognito_user_pool_bindings::COGNITO_TERMS
         // The four AWS AppConfig types are four more, for the reason their own constants
         // record ([`APPCONFIG_APPLICATION`] and its siblings): every one of those creates
         // takes the resource's NAME and no identifier, and answers the `Id` AppConfig minted
@@ -1781,6 +1791,36 @@ pub fn composite_identity_properties(resource_type: &str) -> &'static [&'static 
         // service takes), and re-pointing it at another pool asks for a DIFFERENT attachment:
         // the pool this one is on would keep the roles it put there.
         COGNITO_IDENTITY_POOL_ROLE_ATTACHMENT => &["IdentityPoolId"],
+        // The six Amazon Cognito types a template declares ON a user pool that exists. The four
+        // CONFIGURATION ones are in the position the role attachment above is in: each is a
+        // record Amazon Cognito keeps about resources that already exist, which one call
+        // REPLACES and one read reports, so that service mints no identifier for one and the
+        // type declares no name — what identifies it is the level the record is stored at (the
+        // pool alone for a pool's logging configuration, the pool and the app client for the
+        // threat-protection and hosted-UI ones) or, for a MEMBERSHIP, the pool, the group and
+        // the user every call on one names it by. The two MANAGED LOGIN ones are the
+        // AmplifyUIBuilder case: the second part is the id Amazon Cognito MINTS, which the
+        // declaration cannot carry, so [`composite_identity`] answers `None` for one and the
+        // identity is built from what the create answered instead
+        // ([`crate::state::provisioner::cognito_user_pool_bindings`]).
+        crate::state::provisioner::cognito_user_pool_bindings::COGNITO_LOG_DELIVERY_CONFIGURATION => {
+            crate::state::provisioner::cognito_user_pool_bindings::LOG_DELIVERY_CONFIGURATION_IDENTITY
+        }
+        crate::state::provisioner::cognito_user_pool_bindings::COGNITO_USER_POOL_RISK_CONFIGURATION_ATTACHMENT => {
+            crate::state::provisioner::cognito_user_pool_bindings::RISK_CONFIGURATION_ATTACHMENT_IDENTITY
+        }
+        crate::state::provisioner::cognito_user_pool_bindings::COGNITO_USER_POOL_UI_CUSTOMIZATION_ATTACHMENT => {
+            crate::state::provisioner::cognito_user_pool_bindings::UI_CUSTOMIZATION_ATTACHMENT_IDENTITY
+        }
+        crate::state::provisioner::cognito_user_pool_bindings::COGNITO_USER_POOL_USER_TO_GROUP_ATTACHMENT => {
+            crate::state::provisioner::cognito_user_pool_bindings::USER_TO_GROUP_ATTACHMENT_IDENTITY
+        }
+        crate::state::provisioner::cognito_user_pool_bindings::COGNITO_MANAGED_LOGIN_BRANDING => {
+            crate::state::provisioner::cognito_user_pool_bindings::MANAGED_LOGIN_BRANDING_IDENTITY
+        }
+        crate::state::provisioner::cognito_user_pool_bindings::COGNITO_TERMS => {
+            crate::state::provisioner::cognito_user_pool_bindings::TERMS_IDENTITY
+        }
         ACMPCA_PERMISSION => &["CertificateAuthorityArn", "Principal"],
         // The two Amazon EC2 transit gateway ROUTING BINDINGS, each identified by the route
         // table and the attachment it binds: the pair `AssociateTransitGatewayRouteTable` and

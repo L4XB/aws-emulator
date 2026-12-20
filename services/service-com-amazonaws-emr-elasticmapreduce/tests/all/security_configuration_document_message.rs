@@ -176,9 +176,9 @@ fn refused_documents() -> Vec<(String, String, String)> {
         ));
     }
 
-    // The companion class: a value of one field makes another field mandatory, and the
-    // clause names the member to add and the values of the deciding field that ask for
-    // it.
+    // The companion class: a value of one field makes other fields mandatory, and the
+    // clause names EVERY member that value asks for — not the first one missing — and the
+    // values of the deciding field that ask for them.
     for (label, document, clause) in [
         (
             "SSE-KMS with no AwsKmsKey",
@@ -202,7 +202,8 @@ fn refused_documents() -> Vec<(String, String, String)> {
                     "S3Object": "s3://my-bucket/my-key-provider.jar",
                 }
             })),
-            "EncryptionKeyProviderClass are required for 'CSE-Custom' EncryptionMode.",
+            "S3Object and EncryptionKeyProviderClass are required for 'CSE-Custom' \
+             EncryptionMode.",
         ),
         (
             "CSE-Custom with no S3Object",
@@ -212,7 +213,16 @@ fn refused_documents() -> Vec<(String, String, String)> {
                     "EncryptionKeyProviderClass": "com.example.KeyProvider",
                 }
             })),
-            "S3Object are required for 'CSE-Custom' EncryptionMode.",
+            "S3Object and EncryptionKeyProviderClass are required for 'CSE-Custom' \
+             EncryptionMode.",
+        ),
+        (
+            "CSE-Custom with neither",
+            at_rest(json!({
+                "S3EncryptionConfiguration": { "EncryptionMode": "CSE-Custom" }
+            })),
+            "S3Object and EncryptionKeyProviderClass are required for 'CSE-Custom' \
+             EncryptionMode.",
         ),
         (
             "a local disk AwsKms provider with no AwsKmsKey",
@@ -229,7 +239,8 @@ fn refused_documents() -> Vec<(String, String, String)> {
                     "S3Object": "s3://my-bucket/my-key-provider.jar",
                 }
             })),
-            "EncryptionKeyProviderClass are required for 'Custom' EncryptionKeyProviderType.",
+            "S3Object and EncryptionKeyProviderClass are required for 'Custom' \
+             EncryptionKeyProviderType.",
         ),
         (
             "a PEM certificate provider with no S3Object",
@@ -242,7 +253,8 @@ fn refused_documents() -> Vec<(String, String, String)> {
                 "CertificateProviderType": "Custom",
                 "S3Object": "s3://my-bucket/my-certs.zip",
             })),
-            "CertificateProviderClass are required for 'Custom' CertificateProviderType.",
+            "S3Object and CertificateProviderClass are required for 'Custom' \
+             CertificateProviderType.",
         ),
     ] {
         rows.push((label.to_string(), document, clause.to_string()));

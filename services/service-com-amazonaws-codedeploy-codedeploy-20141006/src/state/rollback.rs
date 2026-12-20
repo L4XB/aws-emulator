@@ -375,8 +375,8 @@ pub fn record_rollback(
             traffic_increments_applied: 0,
             region,
             // The rollback is a deployment of its own, so its own lifecycle
-            // events are published as it reaches them.
-            published_trigger_events: Vec::new(),
+            // events are announced as it reaches them.
+            published_lifecycle_events: Vec::new(),
             ecs_blue_green,
             // The rollback installs a replacement task set of its own, so it has
             // replaced nothing yet.

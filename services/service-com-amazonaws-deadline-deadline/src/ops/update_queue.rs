@@ -14,6 +14,13 @@
 //! `len 0..20`), so a patch that would pass it is refused with the queue untouched. `schedulingConfiguration` is documented as replaced whole, which is what a
 //! patched member does here.
 //!
+//! The two list members hold together only one way: a queue requires its file system locations
+//! by NAME, and those names address locations of the storage profiles it allows, so a patch
+//! that would pair a profile of the farm with a required location that profile does not define
+//! is refused (the modelled 400 naming that profile) with the queue untouched —
+//! [`crate::state::profile_lacking_required_location`] is asked about the pairs this patch
+//! would establish, in either direction.
+//!
 //! A queue is reached only through its own farm, so each missing level of the path is the
 //! modelled 404 naming that level and nothing is written; `clientToken` is
 //! `@idempotencyToken`, so a retry of an update already applied answers as that update did
@@ -211,7 +218,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
         let updated_by = crate::state::caller_principal(&*self.engine, ctx);
-        let Some(queue) = store.queue_mut(&input.farm_id, &input.queue_id) else {
+        let Some(queue) = store.queue(&input.farm_id, &input.queue_id) else {
             return Err(UpdateQueueErrorModeled::ResourceNotFoundException(
                 crate::state::not_found(crate::state::RESOURCE_TYPE_QUEUE, &input.queue_id),
             )
@@ -240,6 +247,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.allowed_storage_profile_ids_to_add.as_deref(),
             input.allowed_storage_profile_ids_to_remove.as_deref(),
         );
+        // What the queue held before the patch, so the pairs this very call would ESTABLISH
+        // between an allowed profile and a required location name can be told from the ones
+        // it already carried.
+        let held_allowed_storage_profile_ids =
+            queue.allowed_storage_profile_ids.clone().unwrap_or_default();
+        let held_required_file_system_location_names = queue
+            .required_file_system_location_names
+            .clone()
+            .unwrap_or_default();
         for (member, patched, maximum) in [
             (
                 "requiredFileSystemLocationNamesToAdd",
@@ -266,6 +282,61 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into());
             }
         }
+
+        // A queue requires its file system locations BY NAME, and those names address
+        // locations of the storage profiles it allows, so every profile the queue allows has
+        // to define every name it requires. This patch is refused for the pairs IT would
+        // establish — a profile it allows against every name the queue would then require, and
+        // a name it requires against every profile the queue would then allow — and the queue
+        // is left exactly as it was, so a patch that touches neither list never answers for a
+        // pair some earlier call made.
+        let allowed_after_patch = allowed_storage_profile_ids.clone().unwrap_or_default();
+        let required_after_patch = required_file_system_location_names
+            .clone()
+            .unwrap_or_default();
+        let newly_allowed: Vec<String> = allowed_after_patch
+            .iter()
+            .filter(|id| !held_allowed_storage_profile_ids.contains(id))
+            .cloned()
+            .collect();
+        let newly_required: Vec<String> = required_after_patch
+            .iter()
+            .filter(|name| !held_required_file_system_location_names.contains(name))
+            .cloned()
+            .collect();
+        for (member, profile_ids, required_names) in [
+            (
+                "allowedStorageProfileIdsToAdd",
+                &newly_allowed,
+                &required_after_patch,
+            ),
+            (
+                "requiredFileSystemLocationNamesToAdd",
+                &allowed_after_patch,
+                &newly_required,
+            ),
+        ] {
+            if let Some(profile_id) = crate::state::profile_lacking_required_location(
+                &store,
+                &input.farm_id,
+                profile_ids,
+                required_names,
+            ) {
+                return Err(UpdateQueueErrorModeled::ValidationException(
+                    crate::state::storage_profile_lacking_required_location(member, profile_id),
+                )
+                .into());
+            }
+        }
+
+        // Every refusal above answered before anything was written, so the patch is applied to
+        // the queue the reads above resolved.
+        let Some(queue) = store.queue_mut(&input.farm_id, &input.queue_id) else {
+            return Err(UpdateQueueErrorModeled::ResourceNotFoundException(
+                crate::state::not_found(crate::state::RESOURCE_TYPE_QUEUE, &input.queue_id),
+            )
+            .into());
+        };
 
         if let Some(display_name) = input.display_name {
             queue.display_name = display_name;

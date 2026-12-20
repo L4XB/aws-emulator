@@ -399,7 +399,9 @@ pub const MEDIALIVE_CLUSTER_TYPE_VALUES: &[&str] = &["ON_PREMISES"];
 /// resource itself: an alarm template's `ComparisonOperator`, `Statistic`, `TargetResourceType`
 /// and `TreatMissingData` ([`MEDIALIVE_ALARM_COMPARISON_OPERATOR_VALUES`] and the sets beside
 /// it), a rule template's `EventType`, an SDI source's `Mode` and `Type`, and a cluster's
-/// `ClusterType`.
+/// `ClusterType`. The last row is the KIND OF SOURCE an
+/// `AWS::Redshift::EventSubscription` publishes events for
+/// ([`REDSHIFT_EVENT_SUBSCRIPTION_SOURCE_TYPE_VALUES`]), a property of the resource itself.
 pub const ENUM_PROPERTIES: &[EnumProperty] = &[
     // The Transfer Acceleration state an `AWS::S3::Bucket` is put in, which its schema states
     // as an `enum` on the one member its `AccelerateConfiguration` publishes
@@ -786,6 +788,18 @@ pub const ENUM_PROPERTIES: &[EnumProperty] = &[
         ],
         values: DYNAMODB_CONTRIBUTOR_INSIGHTS_MODE_VALUES,
     },
+    // The KIND OF SOURCE an `AWS::Redshift::EventSubscription` publishes events for, which its
+    // schema states as an `enum` on the property of the resource itself
+    // ([`REDSHIFT_EVENT_SUBSCRIPTION_SOURCE_TYPE_VALUES`]): a value outside the set names a kind
+    // of source no handler of the type could be given, so the schema validation refuses it
+    // before anything is asked of Amazon Redshift — which is what fails the RESOURCE and rolls
+    // the stack back rather than leaving a subscription that service would have refused.
+    EnumProperty {
+        resource_type:
+            crate::state::provisioner::redshift_event_subscriptions::REDSHIFT_EVENT_SUBSCRIPTION,
+        property: &["SourceType"],
+        values: REDSHIFT_EVENT_SUBSCRIPTION_SOURCE_TYPE_VALUES,
+    },
 ];
 
 /// The `enum`s the registry schema of `AWS::DynamoDB::Table` states for the members of its
@@ -972,6 +986,30 @@ pub const APPSYNC_MERGE_TYPE_VALUES: &[&str] = &["AUTO_MERGE", "MANUAL_MERGE"];
 /// before anything is asked of that service, and the set a refusal lists back is this one.
 pub const PERSONALIZE_DATASET_TYPE_VALUES: &[&str] = &["Interactions", "Items", "Users"];
 
+/// The `enum` the registry schema of `AWS::Redshift::EventSubscription` states for the KIND OF
+/// SOURCE a subscription publishes events for, in the order that schema states them.
+///
+/// These are the values of Amazon Redshift's own `SourceType`
+/// (`smithy_query(query="shape", shape="SourceType")` of the
+/// `com-amazonaws-redshift-redshiftserviceversion20121201` model), which is the enum
+/// `CreateEventSubscription$SourceType` targets — "the type of source that will be generating
+/// the events" — so a value outside it is one that service would refuse and the validation
+/// refuses it first. The order below is that enum's declaration order, which is the order a
+/// refusal lists the set back in, since what the author has to act on is the set as the schema
+/// publishes it.
+///
+/// The type's other properties carry no row: Amazon Redshift types the categories a
+/// subscription is scoped to and the severity it publishes as plain strings rather than enums
+/// of its own, so the values they admit are left to the service that owns the resource, which
+/// is the stance the module docs state for a property this emulator knows no stated set for.
+pub const REDSHIFT_EVENT_SUBSCRIPTION_SOURCE_TYPE_VALUES: &[&str] = &[
+    "cluster",
+    "cluster-parameter-group",
+    "cluster-security-group",
+    "cluster-snapshot",
+    "scheduled-action",
+];
+
 /// Every failure a resource's values earn against the sets its type's schema states
 /// ([`ENUM_PROPERTIES`]): one per ROW the declaration breaks, in the order the catalogue states
 /// them, and within a row the first value outside the set in the order the declaration states
@@ -1069,6 +1107,11 @@ mod tests {
     /// The SageMaker AI Studio domain whose every schema-stated set the table below judges, one
     /// of them on a member nested inside a structured property.
     const DOMAIN: &str = crate::state::provisioning::sagemaker_studio::SAGEMAKER_DOMAIN;
+
+    /// The Amazon Redshift event notification subscription whose schema-stated KIND OF SOURCE the
+    /// table below judges, a property of the resource itself.
+    const EVENT_SUBSCRIPTION: &str =
+        crate::state::provisioner::redshift_event_subscriptions::REDSHIFT_EVENT_SUBSCRIPTION;
 
     /// One row of the table: the case, the type declared, its property document, and the
     /// `(catalogue chain, pointer under the property document, value)` the stage must report —
@@ -1482,6 +1525,52 @@ mod tests {
                        "AppSecurityGroupManagement": "Customer",
                        "HomeEfsFileSystemCreation": "Disabled", "TagPropagation": "DISABLED",
                        "DomainSettings": {"ExecutionRoleIdentityConfig": "USER_PROFILE_NAME"}}),
+                None,
+            ),
+            // The Amazon Redshift event-subscription rows: the kind of source the subscription
+            // publishes events for, a property of the resource itself.
+            (
+                "a subscription whose kind of source the schema does not state",
+                EVENT_SUBSCRIPTION,
+                json!({"SubscriptionName": "S", "SourceType": "not-a-real-source-type"}),
+                Some((&["SourceType"], "SourceType", "not-a-real-source-type")),
+            ),
+            (
+                "a kind of source differing from one the schema states only in case",
+                EVENT_SUBSCRIPTION,
+                json!({"SubscriptionName": "S", "SourceType": "Cluster"}),
+                Some((&["SourceType"], "SourceType", "Cluster")),
+            ),
+            (
+                // Another service's spelling of the same idea: the set is this type's own.
+                "a kind of source another service's subscriptions state",
+                EVENT_SUBSCRIPTION,
+                json!({"SubscriptionName": "S", "SourceType": "db-instance"}),
+                Some((&["SourceType"], "SourceType", "db-instance")),
+            ),
+            (
+                // Values the set admits that the report leading here did not cite.
+                "a subscription scoped to the last kind of source the schema states",
+                EVENT_SUBSCRIPTION,
+                json!({"SubscriptionName": "S", "SourceType": "scheduled-action"}),
+                None,
+            ),
+            (
+                "a subscription scoped to a kind of source in the middle of the set",
+                EVENT_SUBSCRIPTION,
+                json!({"SubscriptionName": "S", "SourceType": "cluster-security-group"}),
+                None,
+            ),
+            (
+                "a subscription stating no kind of source at all",
+                EVENT_SUBSCRIPTION,
+                json!({"SubscriptionName": "S", "EventCategories": ["monitoring"]}),
+                None,
+            ),
+            (
+                "a subscription whose kind of source has not landed yet",
+                EVENT_SUBSCRIPTION,
+                json!({"SubscriptionName": "S", "SourceType": {"Ref": "Source"}}),
                 None,
             ),
         ];

@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The media type this service's responses announce — there is ONE announcer.
+//! The media type this service's responses announce — there are TWO announcers.
 //!
-//! The rule under test: every response of this service announces the
-//! `application/x-amz-json-1.0` the model's `aws.protocols#awsJson1_0` trait implies,
-//! whichever layer produced it. A client (or a recording proxy) picks its
-//! JSON-protocol decoder from that header, so which value a response carries is part of the
-//! wire contract.
+//! The rule under test: this service's own FRONT DOOR answers under
+//! `application/x-amz-json-1.1` — a success, and an error a handler raises about stored state
+//! — while a refusal that reports the REQUEST itself as invalid is the request validator's
+//! and keeps the `application/x-amz-json-1.0` the model's `aws.protocols#awsJson1_0` trait
+//! implies, as do the resource-tagging operations throughout and every response rendered in
+//! front of the service (an unroutable request, a transport-level failure, the authentication
+//! refusal). A client (or a recording proxy) picks its JSON-protocol decoder from that header,
+//! so which value a response carries is part of the wire contract.
 //!
 //! The rows span the LAYER that produced the response (a
 //! handler success, a handler's modelled exception about stored state, the boundary
@@ -33,12 +36,16 @@ use service_com_amazonaws_bcmdashboards_awsbcmdashboardsservice::EmulatedService
 
 use super::dashboard_lifecycle::{ok_call, router};
 
-/// The media type the model's `awsJson1_0` protocol trait implies, which the framework
-/// stamps on every response this service answers with. Requests are sent under it too.
-///
-/// Read from the service's own statement of it rather than spelled here.
-const PROTOCOL_MEDIA_TYPE: &str =
+/// The media type every response of this service announces, read from the service's own
+/// statement of it rather than spelled here.
+const ANNOUNCED_MEDIA_TYPE: &str =
     service_com_amazonaws_bcmdashboards_awsbcmdashboardsservice::service::response_media_type::ANNOUNCED_MEDIA_TYPE;
+
+/// The media type the model's `awsJson1_0` protocol trait implies, which the framework stamps
+/// and which the responses rendered in front of this service entirely keep. Requests are sent
+/// under it too.
+const PROTOCOL_MEDIA_TYPE: &str =
+    service_com_amazonaws_bcmdashboards_awsbcmdashboardsservice::service::response_media_type::IMPLIED_MEDIA_TYPE;
 
 /// The SigV4 authorization header the router resolves this service's route key from. The
 /// router these tests use has request authentication off, so the signature is never
@@ -141,42 +148,42 @@ async fn every_routed_response_announces_the_protocols_media_type() {
             operation: "CreateDashboard",
             body: json!({"name": "Second Dashboard", "widgets": []}),
             status: 200,
-            media_type: PROTOCOL_MEDIA_TYPE,
+            media_type: ANNOUNCED_MEDIA_TYPE,
         },
         Case {
             label: "a handler success: a single-resource read",
             operation: "GetDashboard",
             body: json!({"arn": arn}),
             status: 200,
-            media_type: PROTOCOL_MEDIA_TYPE,
+            media_type: ANNOUNCED_MEDIA_TYPE,
         },
         Case {
             label: "a handler success: a paged listing",
             operation: "ListDashboards",
             body: json!({"maxResults": 1}),
             status: 200,
-            media_type: PROTOCOL_MEDIA_TYPE,
+            media_type: ANNOUNCED_MEDIA_TYPE,
         },
         Case {
             label: "a handler success: an empty listing",
             operation: "ListScheduledReports",
             body: json!({}),
             status: 200,
-            media_type: PROTOCOL_MEDIA_TYPE,
+            media_type: ANNOUNCED_MEDIA_TYPE,
         },
         Case {
             label: "a handler success: a projected policy document",
             operation: "GetResourcePolicy",
             body: json!({"resourceArn": arn}),
             status: 200,
-            media_type: PROTOCOL_MEDIA_TYPE,
+            media_type: ANNOUNCED_MEDIA_TYPE,
         },
         Case {
             label: "a handler success: an update",
             operation: "UpdateDashboard",
             body: json!({"arn": arn, "name": "Renamed Dashboard"}),
             status: 200,
-            media_type: PROTOCOL_MEDIA_TYPE,
+            media_type: ANNOUNCED_MEDIA_TYPE,
         },
         Case {
             label: "an error about stored state: a dashboard nothing is \
@@ -184,7 +191,7 @@ async fn every_routed_response_announces_the_protocols_media_type() {
             operation: "GetDashboard",
             body: json!({"arn": unknown_arn.clone()}),
             status: 400,
-            media_type: PROTOCOL_MEDIA_TYPE,
+            media_type: ANNOUNCED_MEDIA_TYPE,
         },
         Case {
             label: "an error about stored state: an update that writes \
@@ -195,7 +202,7 @@ async fn every_routed_response_announces_the_protocols_media_type() {
                 "name": "Renamed Report"
             }),
             status: 400,
-            media_type: PROTOCOL_MEDIA_TYPE,
+            media_type: ANNOUNCED_MEDIA_TYPE,
         },
         Case {
             label: "the validator, inside the walk: an absent @required member",
@@ -307,7 +314,7 @@ async fn every_routed_response_announces_the_protocols_media_type() {
             operation: "DeleteDashboard",
             body: json!({"arn": arn}),
             status: 200,
-            media_type: PROTOCOL_MEDIA_TYPE,
+            media_type: ANNOUNCED_MEDIA_TYPE,
         },
     ];
 
@@ -317,10 +324,11 @@ async fn every_routed_response_announces_the_protocols_media_type() {
     }
 }
 
-/// A request that reaches this service but names no modelled operation is answered before
-/// any operation runs — so no handler produced it, and it announces the protocol's media
-/// type. The framework's own rendering for the awsJson family is kept: an unknown operation
-/// is a 501 `NotImplemented`, an unreadable routing key a 400 `SerializationException`.
+/// A request that reaches this service but names no modelled operation is answered in front
+/// of it — no operation of this service ran — so it keeps the media type the model's protocol
+/// trait implies. The framework's own rendering for the awsJson family is kept: an unknown
+/// operation is a 501 `NotImplemented`, an unreadable routing key a 400
+/// `SerializationException`.
 #[tokio::test]
 async fn a_response_rendered_before_routing_announces_the_protocols_media_type() {
     let router = router();
@@ -346,8 +354,8 @@ async fn a_response_rendered_before_routing_announces_the_protocols_media_type()
 }
 
 /// A transport-level failure the router detects before the request is routed at all — a
-/// body that declares `aws-chunked` framing and is not framed — reaches no handler
-/// either, and announces the protocol's media type.
+/// body that declares `aws-chunked` framing and is not framed — reaches no operation of this
+/// service either, and keeps the protocol-implied media type.
 #[tokio::test]
 async fn a_transport_failure_announces_the_protocols_media_type() {
     let router = router();
@@ -374,8 +382,8 @@ async fn a_transport_failure_announces_the_protocols_media_type() {
 
 /// The authentication refusal, which the router renders through
 /// `definition().refusal_response(..)` before this service is asked anything
-/// (`vendor/smithy-server-runtime/src/multi_service_router.rs`): no operation of this
-/// service ran, so it announces the protocol's media type.
+/// (`vendor/smithy-server-runtime/src/multi_service_router.rs`): no seam of this service is
+/// asked about it, so it keeps the media type the model's protocol trait implies.
 #[tokio::test]
 async fn the_authentication_refusal_announces_the_protocols_media_type() {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());

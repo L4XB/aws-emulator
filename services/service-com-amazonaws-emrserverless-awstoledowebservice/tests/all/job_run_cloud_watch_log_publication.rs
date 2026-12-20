@@ -557,15 +557,18 @@ fn rows() -> Vec<Row> {
     ]
 }
 
-/// What one row's run ended up as: the ids and the terminal read.
-struct Finished {
+/// What one row's run was accepted as: the ids its submit answered with.
+struct Submission {
     application_id: String,
     job_run_id: String,
-    terminal: Answer,
 }
 
-/// Run one row: create the application, submit the run and take it to a terminal state.
-async fn run_row(router: &MultiServiceRouter, row: &Row, index: usize) -> Finished {
+/// Submit one row: create the application and start the run (cancelling it at once for a row
+/// that cancels), WITHOUT waiting for it.
+///
+/// Submitting is kept apart from settling so every row's run is in flight together: the runs
+/// are independent, so one run's window is waited out rather than one per row.
+async fn submit_row(router: &MultiServiceRouter, row: &Row, index: usize) -> Submission {
     // `ClientToken` is bounded at 64 characters, so the row is named by its INDEX rather
     // than by its label; the label is what every assertion reports.
     let mut create = json!({
@@ -617,6 +620,29 @@ async fn run_row(router: &MultiServiceRouter, row: &Row, index: usize) -> Finish
         );
     }
 
+    Submission {
+        application_id,
+        job_run_id,
+    }
+}
+
+/// What one row's run ended up as: the ids and the terminal read.
+struct Finished {
+    application_id: String,
+    job_run_id: String,
+    terminal: Answer,
+}
+
+/// Take one submitted row to a terminal state.
+async fn settle_row(
+    router: &MultiServiceRouter,
+    row: &Row,
+    submission: Submission,
+) -> Finished {
+    let Submission {
+        application_id,
+        job_run_id,
+    } = submission;
     let terminal = poll_until_terminal(router, row.case, &application_id, &job_run_id).await;
     Finished {
         application_id,
@@ -634,13 +660,19 @@ async fn a_finished_job_run_delivers_its_driver_log_to_the_configured_log_group(
     let router = emulator_with_log_destinations();
     given_bucket(&router).await;
 
-    for (index, row) in rows().into_iter().enumerate() {
+    let rows = rows();
+    let mut submissions = Vec::new();
+    for (index, row) in rows.iter().enumerate() {
+        submissions.push(submit_row(&router, row, index).await);
+    }
+
+    for (row, submission) in rows.iter().zip(submissions) {
         let case = row.case;
         let Finished {
             application_id,
             job_run_id,
             terminal,
-        } = run_row(&router, &row, index).await;
+        } = settle_row(&router, row, submission).await;
 
         let destination = &row.destination;
         let stream = format!(
@@ -710,8 +742,8 @@ async fn a_finished_job_run_delivers_its_driver_log_to_the_configured_log_group(
             );
         }
 
-        // The row that configures BOTH destinations is delivered to both: the object the
-        // Amazon S3 destination is owed is there beside the stream asserted above.
+        // The row that configures BOTH destinations is delivered to both: the objects the
+        // Amazon S3 destination is owed are there beside the stream asserted above.
         if row.application_monitoring.as_ref().is_some_and(|monitoring| {
             monitoring.get("s3MonitoringConfiguration").is_some()
         }) {
@@ -719,8 +751,11 @@ async fn a_finished_job_run_delivers_its_driver_log_to_the_configured_log_group(
             let keys = keys_under(&router, &prefix).await;
             assert_eq!(
                 keys,
-                vec![format!("{prefix}{}/stderr.gz", destination.worker_type)],
-                "case {case:?}: the same run must publish its object to the Amazon S3 \
+                vec![
+                    format!("{prefix}{}/stderr.gz", destination.worker_type),
+                    format!("{prefix}{}/stdout.gz", destination.worker_type),
+                ],
+                "case {case:?}: the same run must publish its objects to the Amazon S3 \
                  destination too, got {keys:?}"
             );
         }

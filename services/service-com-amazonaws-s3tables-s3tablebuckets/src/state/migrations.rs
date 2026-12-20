@@ -889,6 +889,9 @@ impl ComAmazonawsS3tablesS3tablebucketsState {
             // A fresh table streams nothing: the first `PutRows` write is what
             // opens its channel.
             channel: None,
+            // And nothing stands in its warehouse storage until a write puts a
+            // file there ([`warehouse_objects`]).
+            warehouse_objects: BTreeMap::new(),
             // And it carries no resource-based policy until a put attaches one.
             policy: None,
             tags,

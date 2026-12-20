@@ -16,31 +16,36 @@
 //!
 //! # What is published, and what is not
 //!
-//! ONE artifact per finished run and destination: the DRIVER's standard error, under the
-//! worker type the run's engine drives ([`driver_worker_type`]) — gzipped as one object in
-//! Amazon S3, and as the stream of its own lines in CloudWatch Logs, which holds log events
-//! rather than objects ([`cloud_watch`] states that destination's keying and which artifacts
-//! it asks for). The Amazon S3 key layout
-//! (`applications/<applicationId>/jobs/<jobRunId>/<WORKER_TYPE>/stderr.gz` under the
-//! configured URI) is RECORDED behaviour — this service's Smithy model states no key
-//! scheme — and it is written here once, for the publication that produces it and for
-//! any later reader of this module.
+//! The DRIVER's two console streams, one artifact each per finished run and destination,
+//! under the worker type the run's engine drives ([`driver_worker_type`]) — gzipped as one
+//! object per stream in Amazon S3, and as the stream of its own lines in CloudWatch Logs,
+//! which holds log events rather than objects ([`cloud_watch`] states that destination's
+//! keying and which artifacts it asks for). A client-mode `spark-submit` leaves the two
+//! streams SEPARATELY — the driver's own printed output on standard output, the engine's
+//! logging and any traceback on standard error — so each is published as its own artifact
+//! rather than merged into one. The Amazon S3 key layout
+//! (`applications/<applicationId>/jobs/<jobRunId>/<WORKER_TYPE>/<stream>.gz` under the
+//! configured URI, with `stdout.gz` and `stderr.gz` naming the streams) is RECORDED
+//! behaviour — this service's Smithy model states no key scheme — and it is written here
+//! once, for the publication that produces it and for any later reader of this module.
 //!
 //! No executor artifact is published: the submitted application runs in ONE driver process
 //! here ([`super::spark_job_run`]), so there is no executor whose log could be written.
 //! Nothing is published for a run that is still in flight either: the artifacts
 //! are what the finished run left behind.
 //!
-//! The log's TEXT is the run's own persisted record — the submit, the identity that made
-//! it, the engine and release it was admitted on, every state the clock moved it
-//! through with the `stateDetails` of each, and WHAT THE DRIVER ITSELF WROTE while the
-//! application executed ([`super::JobRunRecord::driver_output`]): a Spark driver's standard
-//! error is the application's own output and the exception it ended on, which is how a
-//! client finds out why a run failed and tells one failure class from another. Those lines
-//! are the application's own, carried as it wrote them and stamped and levelled by nobody.
-//! Around them the log states what this service did and nothing it did not: the line for a
-//! terminal state carries the `stateDetails` that run's own execution answered with and
-//! nothing else. The driver's
+//! The standard-error log's TEXT is the run's own persisted record — the submit, the
+//! identity that made it, the engine and release it was admitted on, every state the clock
+//! moved it through with the `stateDetails` of each, and WHAT THE DRIVER ITSELF WROTE on
+//! that stream while the application executed ([`super::JobRunRecord::driver_stderr`]): a
+//! Spark driver's standard error is the engine's own logging and the exception it ended on,
+//! which is how a client finds out why a run failed and tells one failure class from
+//! another. The standard-OUTPUT artifact is what the application PRINTED and nothing else
+//! ([`driver_stdout_text`]): those lines are the application's own, carried as it wrote
+//! them, which is how a client reads back what the run emitted.
+//! Around the lifecycle the log states what this service did and nothing it did not: the
+//! line for a terminal state carries the `stateDetails` that run's own execution answered
+//! with and nothing else. The driver's
 //! `@sensitive` members (a `sparkSubmit` entry point and
 //! its parameters, a `hive` query) are deliberately left OUT of the published text: the
 //! value a caller marked sensitive is not written into an object a bucket policy exposes
@@ -87,8 +92,11 @@ pub const APPLICATIONS_SEGMENT: &str = "applications";
 /// The segment under one application that keys the artifacts by job run.
 pub const JOBS_SEGMENT: &str = "jobs";
 
-/// The artifact one finished run publishes: the driver's standard error, gzipped.
+/// The artifact one finished run publishes for the driver's standard error, gzipped.
 pub const DRIVER_STDERR_OBJECT: &str = "stderr.gz";
+
+/// The same, for the driver's standard output.
+pub const DRIVER_STDOUT_OBJECT: &str = "stdout.gz";
 
 /// The worker type a Spark application's driver runs as.
 pub const SPARK_DRIVER_WORKER_TYPE: &str = "SPARK_DRIVER";
@@ -109,8 +117,8 @@ const HIVE_ENGINE_TYPE: &str = "hive";
 /// queued, so a record nobody reads cannot grow without limit.
 pub const MAX_JOB_RUN_LOG_EVENTS: usize = 32;
 
-/// How many lines of the DRIVER's own output one run's log keeps
-/// ([`super::JobRunRecord::record_driver_output`]).
+/// How many lines of ONE of the DRIVER's console streams a run's log keeps
+/// ([`super::JobRunRecord::record_driver_console`]).
 ///
 /// The application's output is already bounded where it is produced — the interpreter keeps
 /// at most the characters per stream the run was given ([`super::spark_job_run`]) — so this
@@ -194,17 +202,18 @@ pub struct JobRunLogEvent {
 /// What the clock owes one finished run's destinations, taken out of the store as an owned
 /// value so the state guard is released before anything is written.
 ///
-/// A run may be configured with either destination, both or neither: each half is present
-/// only when the run's own configuration named it.
+/// A run may be configured with either destination, both or neither: each half holds only
+/// what the run's own configuration named, and is empty where it named none.
 #[derive(Debug, Clone)]
 pub struct PendingPublication {
     /// The job run the artifacts belong to, for the tracing of a failed write.
     pub job_run_id: String,
-    /// The object the Amazon S3 destination is owed, when one is configured.
-    pub object: Option<PublishedObject>,
+    /// The objects the Amazon S3 destination is owed, when one is configured: one per
+    /// console stream of the run's driver.
+    pub objects: Vec<PublishedObject>,
     /// The log events the CloudWatch Logs destination is owed, when one is configured and
-    /// asks for the artifact this service has ([`cloud_watch::delivery`]).
-    pub stream: Option<PublishedStream>,
+    /// asks for artifacts this service has ([`cloud_watch::deliveries`]).
+    pub streams: Vec<PublishedStream>,
 }
 
 /// One object an Amazon S3 destination is owed.
@@ -214,7 +223,7 @@ pub struct PublishedObject {
     pub bucket: String,
     /// The key the artifact is written under ([`driver_log_key`]).
     pub key: String,
-    /// The object's bytes: the driver log, gzipped.
+    /// The object's bytes: one of the driver's console streams, gzipped.
     pub body: Vec<u8>,
 }
 
@@ -268,23 +277,26 @@ pub fn driver_worker_type(job_run_type: &str) -> &'static str {
     }
 }
 
-/// The key one run's driver log is published under, relative to the bucket:
-/// `<prefix>/applications/<applicationId>/jobs/<jobRunId>/<WORKER_TYPE>/stderr.gz`.
+/// The key one run's driver artifact is published under, relative to the bucket:
+/// `<prefix>/applications/<applicationId>/jobs/<jobRunId>/<WORKER_TYPE>/<object>`, where
+/// `object` names the console stream it carries ([`DRIVER_STDOUT_OBJECT`],
+/// [`DRIVER_STDERR_OBJECT`]).
 #[must_use]
 pub fn driver_log_key(
     destination: &LogDestination,
     application_id: &str,
     job_run_id: &str,
     worker_type: &str,
+    object: &str,
 ) -> String {
     destination.key(&format!(
         "{APPLICATIONS_SEGMENT}/{application_id}/{JOBS_SEGMENT}/{job_run_id}/\
-         {worker_type}/{DRIVER_STDERR_OBJECT}"
+         {worker_type}/{object}"
     ))
 }
 
-/// The driver log of one run, as text: what this service recorded about the run, in the
-/// order it happened.
+/// The driver's standard-error log of one run, as text: what this service recorded about the
+/// run, in the order it happened.
 ///
 /// Built from the run's own persisted record, so the log cannot disagree with what
 /// `GetJobRun` reports. See the module docs for what is deliberately absent from it.
@@ -311,7 +323,7 @@ pub fn driver_log_text(record: &JobRunRecord) -> String {
             run.created_by, run.execution_role
         ),
     ];
-    let mut driver_output = Some(&record.driver_output).filter(|output| !output.is_empty());
+    let mut driver_output = Some(&record.driver_stderr).filter(|output| !output.is_empty());
     for event in &record.log_events {
         let at = crate::state::now_timestamp(event.at)
             .fmt(::aws_smithy_types::date_time::Format::DateTime)
@@ -339,6 +351,23 @@ pub fn driver_log_text(record: &JobRunRecord) -> String {
         lines.extend(output.iter().cloned());
     }
     let mut text = lines.join("\n");
+    text.push('\n');
+    text
+}
+
+/// The driver's standard-OUTPUT log of one run, as text: what the application itself
+/// printed, and nothing else.
+///
+/// The lines are the application's own ([`super::JobRunRecord::driver_stdout`]), carried as
+/// it wrote them and stamped and levelled by nobody: a client reading this artifact reads
+/// back exactly what the run emitted. A run whose application printed nothing leaves an
+/// EMPTY artifact rather than none, because the stream existed and carried nothing.
+#[must_use]
+pub fn driver_stdout_text(record: &JobRunRecord) -> String {
+    if record.driver_stdout.is_empty() {
+        return String::new();
+    }
+    let mut text = record.driver_stdout.join("\n");
     text.push('\n');
     text
 }
@@ -375,32 +404,49 @@ pub fn gzipped(text: &str) -> Option<Vec<u8>> {
 }
 
 /// The artifacts a finished run owes its destinations, or `None` when it owes none — no
-/// destination was configured, or neither takes the artifact this service has.
+/// destination was configured, or neither takes the artifacts this service has.
+///
+/// An Amazon S3 destination is owed ONE OBJECT PER CONSOLE STREAM of the run's driver, so a
+/// client that reads the run's standard output finds it beside its standard error.
 #[must_use]
 pub fn publication(record: &JobRunRecord) -> Option<PendingPublication> {
-    let object = record.log_destination.as_ref().and_then(|destination| {
-        let run = &record.job_run;
-        let key = driver_log_key(
-            destination,
-            &run.application_id,
-            &run.job_run_id,
-            driver_worker_type(&record.job_run_type),
-        );
-        let body = gzipped(&driver_log_text(record))?;
-        Some(PublishedObject {
-            bucket: destination.bucket.clone(),
-            key,
-            body,
+    let objects = record
+        .log_destination
+        .as_ref()
+        .map(|destination| {
+            let run = &record.job_run;
+            let worker_type = driver_worker_type(&record.job_run_type);
+            // (the object naming the stream, its text)
+            let artifacts = [
+                (DRIVER_STDOUT_OBJECT, driver_stdout_text(record)),
+                (DRIVER_STDERR_OBJECT, driver_log_text(record)),
+            ];
+            artifacts
+                .into_iter()
+                .filter_map(|(object, text)| {
+                    Some(PublishedObject {
+                        bucket: destination.bucket.clone(),
+                        key: driver_log_key(
+                            destination,
+                            &run.application_id,
+                            &run.job_run_id,
+                            worker_type,
+                            object,
+                        ),
+                        body: gzipped(&text)?,
+                    })
+                })
+                .collect::<Vec<PublishedObject>>()
         })
-    });
-    let stream = cloud_watch::delivery(record);
-    if object.is_none() && stream.is_none() {
+        .unwrap_or_default();
+    let streams = cloud_watch::deliveries(record);
+    if objects.is_empty() && streams.is_empty() {
         return None;
     }
     Some(PendingPublication {
         job_run_id: record.job_run.job_run_id.clone(),
-        object,
-        stream,
+        objects,
+        streams,
     })
 }
 
@@ -446,7 +492,7 @@ pub async fn publish_due<Eng: Send + Sync + 'static>(
     let region = request_region(ctx.parts());
     let client = ::service_common::s3_client::s3_client(ctx.callback(), &region);
     for publication in publications {
-        if let Some(object) = publication.object.as_ref() {
+        for object in &publication.objects {
             let written = ::tokio::time::timeout(
                 PUBLICATION_CEILING,
                 client
@@ -482,7 +528,7 @@ pub async fn publish_due<Eng: Send + Sync + 'static>(
                 }
             }
         }
-        if let Some(stream) = publication.stream.as_ref() {
+        for stream in &publication.streams {
             let delivered = ::tokio::time::timeout(
                 PUBLICATION_CEILING,
                 ::service_common::cloudwatch_logs::delivered(
@@ -542,30 +588,41 @@ mod tests {
     }
 
     /// RULE: the key is the recorded layout under the configured prefix, keyed by the
-    /// application, the job run and the worker type the engine's driver runs as.
+    /// application, the job run, the worker type the engine's driver runs as and the console
+    /// stream the artifact carries.
     #[test]
     fn the_key_is_the_recorded_layout_under_the_configured_prefix() {
         let rows = [
             (
-                "a prefix, a Spark driver",
+                "a prefix, a Spark driver's standard error",
                 "s3://bucket/logs/",
                 "Spark",
+                DRIVER_STDERR_OBJECT,
                 "logs/applications/app1/jobs/run1/SPARK_DRIVER/stderr.gz",
+            ),
+            (
+                "a prefix, a Spark driver's standard output",
+                "s3://bucket/logs/",
+                "Spark",
+                DRIVER_STDOUT_OBJECT,
+                "logs/applications/app1/jobs/run1/SPARK_DRIVER/stdout.gz",
             ),
             (
                 "no prefix, a Spark driver",
                 "s3://bucket",
                 "SPARK",
+                DRIVER_STDERR_OBJECT,
                 "applications/app1/jobs/run1/SPARK_DRIVER/stderr.gz",
             ),
             (
                 "a nested prefix, a Hive driver",
                 "s3://bucket/a/b/",
                 "Hive",
-                "a/b/applications/app1/jobs/run1/HIVE_DRIVER/stderr.gz",
+                DRIVER_STDOUT_OBJECT,
+                "a/b/applications/app1/jobs/run1/HIVE_DRIVER/stdout.gz",
             ),
         ];
-        for (case, log_uri, engine_type, expected) in rows {
+        for (case, log_uri, engine_type, object, expected) in rows {
             let destination =
                 LogDestination::parse(log_uri).expect("the fixture URI names a destination");
             let actual = driver_log_key(
@@ -573,6 +630,7 @@ mod tests {
                 "app1",
                 "run1",
                 driver_worker_type(engine_type),
+                object,
             );
             assert_eq!(
                 actual, expected,

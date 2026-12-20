@@ -29,26 +29,19 @@ use crate::ops::types::{
 };
 
 use super::{
-    fresh_id, list_rejection, tag_list_rejection, text_rejection,
+    list_rejection, tag_list_rejection, text_rejection,
     ComAmazonawsLicensemanagerAwslicensemanagerState, ARN_SERVICE, MAX_COLLECTION_ENTRIES,
 };
 
 /// The resource portion a license-asset-group ARN carries before its id, so a
 /// generated ARN reads
-/// `arn:aws:license-manager:<region>:<account>:license-asset-group:lag-<32 hex>` —
-/// the same shape the regional resources of this service carry
+/// `arn:aws:license-manager:<region>:<account>:license-asset-group:<32 hex>` — the
+/// Region-carrying shape the regional resources of this service use
 /// (`smithy_query(query="doc",shape="TagResourceRequest",member="ResourceArn")` spells
 /// a license configuration and a report generator that way), with the group's own
-/// resource word.
+/// resource word, and with the UNPREFIXED id a license-asset resource is identified by
+/// ([`super::ASSET_ID_HEX_LEN`]).
 pub const ASSET_GROUP_ARN_RESOURCE_PREFIX: &str = "license-asset-group:";
-
-/// The prefix of a license-asset-group id, spelled like every other id this service
-/// mints: a short kind prefix followed by 32 hex characters.
-pub const ASSET_GROUP_ID_PREFIX: &str = "lag-";
-
-/// Number of hex characters after [`ASSET_GROUP_ID_PREFIX`] in a group id, the same
-/// width every id this service mints carries.
-pub const ASSET_GROUP_ID_HEX_LEN: usize = 32;
 
 /// How many license asset groups this emulator holds at once, matching the bound on
 /// the other resources this store keeps: every map in it is finite, so no sequence of
@@ -125,7 +118,7 @@ pub const INVALID_ASSET_GROUP_ARN_MESSAGE: &str = "Invalid LicenseAssetGroup Arn
 /// than from the request that made it.
 #[derive(Debug, Clone)]
 pub struct StoredAssetGroup {
-    /// The minted `lag-<32 hex>` id, the last segment of [`Self::arn`].
+    /// The minted 32-hex id, the last segment of [`Self::arn`].
     pub id: String,
     /// The group's ARN: the key this record is stored under.
     pub arn: String,
@@ -188,19 +181,18 @@ pub fn asset_group_arn(region: &str, id: &str) -> String {
 }
 
 /// Whether `arn` is spelled like a license-asset-group ARN this service mints: one
-/// whose resource part is [`ASSET_GROUP_ARN_RESOURCE_PREFIX`] followed by a canonical
-/// UUID.
+/// whose resource part is [`ASSET_GROUP_ARN_RESOURCE_PREFIX`] followed by the
+/// unprefixed hex id a license-asset resource carries ([`super::is_asset_id`]).
 ///
 /// It says nothing about whether the store HOLDS one — that is
 /// [`ComAmazonawsLicensemanagerAwslicensemanagerState::asset_group`]'s answer, and it
 /// is the store that every handler asks: text this service hands a caller and reads
 /// back is resolved against the record, never against its spelling.
 pub fn is_asset_group_arn(arn: &str) -> bool {
-    let resource = format!("{ASSET_GROUP_ARN_RESOURCE_PREFIX}{ASSET_GROUP_ID_PREFIX}");
     arn.starts_with("arn:")
-        && arn.split_once(&resource).is_some_and(|(_, id)| {
-            id.len() == ASSET_GROUP_ID_HEX_LEN && id.bytes().all(|byte| byte.is_ascii_hexdigit())
-        })
+        && arn
+            .split_once(ASSET_GROUP_ARN_RESOURCE_PREFIX)
+            .is_some_and(|(_, id)| super::is_asset_id(id))
 }
 
 /// The members a group-writing request persists, borrowed for validation.
@@ -436,15 +428,12 @@ impl ComAmazonawsLicensemanagerAwslicensemanagerState {
         })
     }
 
-    /// A `lag-<32 hex>` id no stored group is using.
+    /// An unprefixed 32-hex id ([`super::is_asset_id`]) no stored group is using.
     pub fn fresh_asset_group_id(&mut self) -> String {
         let groups = &self.asset_groups;
-        fresh_id(
-            &mut self.id_counter,
-            ASSET_GROUP_ID_PREFIX,
-            groups.len(),
-            |candidate| groups.keys().any(|arn| arn.ends_with(candidate)),
-        )
+        super::fresh_asset_id(&mut self.id_counter, groups.len(), |candidate| {
+            groups.keys().any(|arn| arn.ends_with(candidate))
+        })
     }
 }
 
@@ -453,9 +442,10 @@ mod tests {
     use super::*;
 
     /// A sample id of the form this service mints a group id in, for a spelling the
-    /// test varies one part of at a time.
+    /// test varies one part of at a time. It carries hex LETTERS as well as digits, so
+    /// a case that changes the alphabet changes the id.
     fn sample_id() -> String {
-        format!("{ASSET_GROUP_ID_PREFIX}{:032x}", 1)
+        format!("{:032x}", 0x1a2b_3c4d_5e6f_u64)
     }
 
     /// What this service mints is what it recognises: a minted group ARN is spelled
@@ -464,7 +454,7 @@ mod tests {
     #[test]
     fn a_minted_group_arn_is_the_only_spelling_recognised_as_one() {
         let minted = asset_group_arn("us-west-2", &sample_id());
-        let cases: [(&str, String, bool); 8] = [
+        let cases: [(&str, String, bool); 9] = [
             ("the minted ARN", minted.clone(), true),
             (
                 "another Region's minted ARN",
@@ -482,13 +472,13 @@ mod tests {
                 false,
             ),
             (
-                "a UUID instead of this service's prefixed resource id",
+                "a UUID instead of this service's unprefixed resource id",
                 asset_group_arn("us-west-2", "0189b4ff-7c2e-4b1a-9f3d-2c6a8e5d4b31"),
                 false,
             ),
             (
-                "another id prefix",
-                minted.replace(ASSET_GROUP_ID_PREFIX, "lar-"),
+                "a kind prefix before the id",
+                asset_group_arn("us-west-2", &format!("lag-{}", sample_id())),
                 false,
             ),
             (
@@ -499,6 +489,11 @@ mod tests {
             (
                 "an id outside the hex alphabet",
                 format!("{}z", &minted[..minted.len() - 1]),
+                false,
+            ),
+            (
+                "an id in upper-case hex",
+                asset_group_arn("us-west-2", &sample_id().to_uppercase()),
                 false,
             ),
         ];

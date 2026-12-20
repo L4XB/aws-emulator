@@ -4,18 +4,22 @@
 //! to end over the shared wire harness in [`crate::ecs_wire`].
 //!
 //! The rule under test: a `gateway` reference in one of the two forms the member documents that
-//! resolves to no gateway of this account is refused by the UPDATE according to the PROVENANCE
-//! of that reference, exactly as this surface's delete of such a reference is. A gateway this
-//! account HELD and has deleted is the gateway that is not there — "After you delete a gateway,
-//! subsequent requests for it return a GatewayNotFoundException" — so it earns the modelled
-//! `GatewayNotFoundException` (`smithy_query(query="operation",operation="UpdateGateway")`,
+//! resolves to no gateway of this account is refused by the UPDATE according to what the
+//! reference left to RESOLVE, exactly as this surface's delete of such a reference is. A
+//! reference that identified ONE gateway resource and resolved nothing all the same — a complete
+//! gateway ARN, which spells the Region, the account, the gateway's name and the id minted with
+//! it, or either form of a gateway this account HELD and has deleted ("After you delete a
+//! gateway, subsequent requests for it return a GatewayNotFoundException") — is the gateway that
+//! is not there, so it earns the modelled `GatewayNotFoundException`
+//! (`smithy_query(query="operation",operation="UpdateGateway")`,
 //! which declares the shape as a client error at HTTP 400: "The specified gateway wasn't found.
 //! Check that the gateway name or ARN is correct and that the gateway exists in your account and
 //! Region"), carrying the one sentence this surface words that class with, which names the
-//! reference the request carried and nothing else. A reference this account NEVER held earns
-//! instead the one sentence this surface publishes for a gateway it will not act on, which
-//! conflates "you may not" with "there is none" so a caller cannot probe for gateways it cannot
-//! see.
+//! reference the request carried and nothing else. A NAME this account merely holds no gateway
+//! under — which names a gateway only once Amazon ECS has resolved it among the ones the caller
+//! may see — earns instead the one sentence this surface publishes for a gateway it will not act
+//! on, which conflates "you may not" with "there is none" so a caller cannot probe for gateways
+//! it cannot see.
 //!
 //! The table spans the ways a WELL-FORMED reference resolves nothing — a name this account never
 //! held, a name at the boundary of the name rule, a name whose gateway it held and deleted, and
@@ -23,7 +27,7 @@
 //! refusal is the LOOKUP's and not any member's: an update naming the role, one naming a
 //! configuration, one naming each of the two `propagateTags` the enum publishes, and one naming
 //! deletion protection. The contrast rows send the same condition through the sibling read,
-//! which answers the conflated refusal for a reference of either provenance, and through the
+//! which answers the conflated refusal for a reference of either kind, and through the
 //! delete, which splits them the same way the update does.
 //!
 //! Every case goes through the same front door a client uses, so nothing reaches into the state
@@ -43,18 +47,19 @@ use crate::express_gateway_services::infrastructure_role;
 const HELD: &str = "edge";
 const RETIRED: &str = "retired";
 
-/// The class the UPDATE and the DELETE answer for a gateway this account HELD and deleted
-/// ("After you delete a gateway, subsequent requests for it return a GatewayNotFoundException"),
-/// and the sentence they word that class with: fixed text with the reference the request carried
-/// after it.
+/// The class the UPDATE and the DELETE answer for a reference that identified one gateway
+/// resource and resolved nothing all the same — a complete gateway ARN, or either form of a
+/// gateway this account HELD and deleted ("After you delete a gateway, subsequent requests for it
+/// return a GatewayNotFoundException") — and the sentence they word that class with: fixed text
+/// with the reference the request carried after it.
 const GATEWAY_NOT_FOUND: &str = "GatewayNotFoundException";
 fn gateway_not_found(reference: &str) -> String {
     format!("Gateway not found: {reference}")
 }
 
 /// The refusal this surface publishes for a reference it will not act on — the UPDATE, the READ
-/// and a delete of a reference this account never held: ONE sentence conflating "you may not"
-/// with "there is none".
+/// and a delete of a NAME this account holds no gateway under: ONE sentence conflating "you may
+/// not" with "there is none".
 const ACCESS_DENIED: &str = "AccessDeniedException";
 const REFERENCE_DENIED: &str = "You are not authorized to perform this operation on the \
                                 specified gateway, or it does not exist.";
@@ -81,8 +86,8 @@ async fn create_gateway(router: &MultiServiceRouter, name: &str, case: &str) -> 
 }
 
 /// The references that are well formed and resolve no gateway, each with the error code and the
-/// sentence its PROVENANCE earns: the ARN of the gateway the account holds is read for its
-/// shape, so each ARN row differs from one that WOULD resolve only in the gateway it names.
+/// sentence it earns: the ARN of the gateway the account holds is read for its shape, so each ARN
+/// row differs from one that WOULD resolve only in the gateway it names.
 fn unresolved(held: &str, retired: &str) -> Vec<(String, String, &'static str, String)> {
     // `RESOURCE_NAME_PATTERN`: up to 255 letters, numbers, underscores and hyphens, so a name of
     // exactly 255 is a name the account could hold a gateway under.
@@ -109,8 +114,8 @@ fn unresolved(held: &str, retired: &str) -> Vec<(String, String, &'static str, S
         (
             "an ARN whose gateway this account never held".to_string(),
             held.replace(&format!("gateway/{HELD}/"), "gateway/never-made/"),
-            ACCESS_DENIED,
-            REFERENCE_DENIED.to_string(),
+            GATEWAY_NOT_FOUND,
+            gateway_not_found(&held.replace(&format!("gateway/{HELD}/"), "gateway/never-made/")),
         ),
         (
             "the ARN of a gateway this account deleted".to_string(),
@@ -154,7 +159,7 @@ fn requests() -> Vec<(&'static str, Value)> {
 }
 
 #[tokio::test]
-async fn an_update_of_a_gateway_that_is_not_there_is_refused_by_provenance() {
+async fn an_update_of_a_gateway_that_is_not_there_is_refused_by_what_it_left_to_resolve() {
     let case = "a gateway the update cannot resolve";
     let router = service();
     let held = create_gateway(&router, HELD, case).await;
@@ -186,7 +191,7 @@ async fn an_update_of_a_gateway_that_is_not_there_is_refused_by_provenance() {
         }
     }
 
-    // The READ answers the conflated refusal for a reference of EITHER provenance, while the
+    // The READ answers the conflated refusal for a reference of EITHER kind, while the
     // delete splits them the way the update does: which class an operation answers an absence
     // with is recorded per operation rather than being one class for the whole surface.
     for (operation, reference, code_expected, message_expected) in [

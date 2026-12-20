@@ -41,6 +41,18 @@ pub const DATA_CATALOG_RESOURCE_TYPE: &str = "datacatalog";
 /// `arn:${Partition}:athena:${Region}:${Account}:capacity-reservation/${CapacityReservationName}`.
 pub const CAPACITY_RESERVATION_RESOURCE_TYPE: &str = "capacity-reservation";
 
+/// The resource type an Athena SYSTEM TABLE is addressed by, from that same table:
+/// `arn:${Partition}:athena:${Region}:${Account}:system-table/${SystemTableName}` — the
+/// spelling this service already publishes for a caller-supplied ARN
+/// (`RESOURCE_ARN_PATTERN`).
+///
+/// A system table is an IAM resource of this service but not a TAGGABLE one: Athena's `Tag`
+/// says "Athena resources include workgroups, data catalogs, and capacity reservations", so
+/// no tagging call resolves to one and [`addressed_resource`] names no variant for it. It is
+/// stated here, beside the other resource types, so the spelling an authorization decision is
+/// taken on cannot drift from the ones a tag write is resolved by.
+pub const SYSTEM_TABLE_RESOURCE_TYPE: &str = "system-table";
+
 /// The tag-key prefix Amazon Web Services keeps for the tags it generates itself.
 ///
 /// Athena's tag restrictions state the reservation: "Do not use the `aws:` prefix in tag

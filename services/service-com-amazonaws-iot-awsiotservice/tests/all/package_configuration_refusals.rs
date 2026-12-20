@@ -160,28 +160,31 @@ fn client_token_of_length(length: usize) -> String {
     "t".repeat(length)
 }
 
-/// The clause a refusal states for a member past its `@length` maximum.
-fn past_the_maximum(member: &str, maximum: usize) -> String {
+/// The clause a refusal states for a member past its `@length` maximum, quoting the text
+/// that broke the bound.
+fn past_the_maximum(member: &str, value: &str, maximum: usize) -> String {
     format!(
-        "Value at '{member}' failed to satisfy constraint: Member must have length less \
-         than or equal to {maximum}"
+        "Value '{value}' at '{member}' failed to satisfy constraint: Member must have length \
+         less than or equal to {maximum}"
     )
 }
 
-/// The clause a refusal states for a member short of its `@length` minimum.
-fn short_of_the_minimum(member: &str, minimum: usize) -> String {
+/// The clause a refusal states for a member short of its `@length` minimum, quoting the text
+/// that broke the bound.
+fn short_of_the_minimum(member: &str, value: &str, minimum: usize) -> String {
     format!(
-        "Value at '{member}' failed to satisfy constraint: Member must have length greater \
-         than or equal to {minimum}"
+        "Value '{value}' at '{member}' failed to satisfy constraint: Member must have length \
+         greater than or equal to {minimum}"
     )
 }
 
 /// The clause a refusal states for a member outside its `@pattern`, whose expression is
-/// quoted without the whole-value anchors the model wraps it in.
-fn outside_the_pattern(member: &str, expression: &str) -> String {
+/// quoted without the whole-value anchors the model wraps it in and whose value half states
+/// the text that missed it.
+fn outside_the_pattern(member: &str, value: &str, expression: &str) -> String {
     format!(
-        "Value at '{member}' failed to satisfy constraint: Member must satisfy regular \
-         expression pattern: {expression}"
+        "Value '{value}' at '{member}' failed to satisfy constraint: Member must satisfy \
+         regular expression pattern: {expression}"
     )
 }
 
@@ -210,12 +213,16 @@ fn refused_updates() -> Vec<RefusedUpdate> {
         (
             "a role one character short of the published minimum",
             role_arn_of_length(19),
-            vec![short_of_the_minimum(role_member, 20)],
+            vec![short_of_the_minimum(role_member, &role_arn_of_length(19), 20)],
         ),
         (
             "a role one character past the published maximum",
             role_arn_of_length(2049),
-            vec![past_the_maximum(role_member, 2048)],
+            vec![past_the_maximum(
+                role_member,
+                &role_arn_of_length(2049),
+                2048,
+            )],
         ),
     ] {
         // The same broken bound with and without a well-formed client token: which
@@ -240,16 +247,24 @@ fn refused_updates() -> Vec<RefusedUpdate> {
             "a client token one character short of its minimum",
             client_token_of_length(35),
             vec![
-                short_of_the_minimum(token_member, 36),
-                outside_the_pattern(token_member, r"\S{36,64}"),
+                short_of_the_minimum(token_member, &client_token_of_length(35), 36),
+                outside_the_pattern(
+                    token_member,
+                    &client_token_of_length(35),
+                    r"\S{36,64}",
+                ),
             ],
         ),
         (
             "a client token one character past its maximum",
             client_token_of_length(65),
             vec![
-                past_the_maximum(token_member, 64),
-                outside_the_pattern(token_member, r"\S{36,64}"),
+                past_the_maximum(token_member, &client_token_of_length(65), 64),
+                outside_the_pattern(
+                    token_member,
+                    &client_token_of_length(65),
+                    r"\S{36,64}",
+                ),
             ],
         ),
     ] {

@@ -44,6 +44,10 @@ pub struct InvokeRequest<'r> {
     pub guardrail_identifier: Option<&'r str>,
     /// The revision of that guardrail the request selected.
     pub guardrail_version: Option<&'r str>,
+    /// The Region this request was served in, which is whose guardrails a
+    /// reference it carries addresses
+    /// ([`super::guardrail_reference::addresses_a_guardrail_of`]).
+    pub region: &'r str,
 }
 
 /// The member a body that asks for SELECTIVE guarding marks the content to guard with.
@@ -185,6 +189,7 @@ pub fn validate_invoke_request(
         body,
         guardrail_identifier,
         guardrail_version,
+        region,
     } = request;
     // "You must provide the body in JSON format", and the response is in the
     // format the `accept` header asks for, whose only documented value is
@@ -226,10 +231,11 @@ pub fn validate_invoke_request(
             return Err(GUARDRAIL_REFERENCE_FORMAT_MESSAGE.to_string());
         }
         // Then the reference, READ before it is looked for: the header's `@pattern`
-        // admits far more than a guardrail reference — a guardrail's NAME, for one —
-        // so a value that addresses no guardrail at all is refused on the identifier
+        // admits far more than a guardrail reference — a guardrail's NAME, for one,
+        // and the ARN of a guardrail of ANOTHER Region — so a value that addresses no
+        // guardrail of this endpoint is refused on the identifier
         // ([`INVALID_GUARDRAIL_IDENTIFIER_MESSAGE`]) whatever else the request says.
-        if !reads_as_guardrail_identifier(identifier) {
+        if !super::guardrail_reference::addresses_a_guardrail_of(identifier, region) {
             return Err(INVALID_GUARDRAIL_IDENTIFIER_MESSAGE.to_string());
         }
         // A reference that DOES address a guardrail states which revision of it

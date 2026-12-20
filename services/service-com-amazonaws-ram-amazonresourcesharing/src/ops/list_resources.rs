@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListResources
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListResources`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: reports the resources the resource shares of this account share — every
+//! `RESOURCE` association [`crate::state`] still holds — one `@paginated` page at a time,
+//! narrowed by the share ARNs, resource ARNs, principal, resource type and Region scope
+//! the request names.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListResources::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! A read: the only thing it writes is what the clock already owed — an association
+//! reaching its settled status, due whether or not anybody calls.
 //!
 //! ## Shape of an operation
 //!
@@ -194,18 +192,191 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListResources` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListResourcesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListResources"))
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListResourcesErrorModeled::ServerInternalException(ServerInternalException {
+                message: "the resource share store is unavailable".to_string(),
+            })
+        })?;
+
+        if !crate::ops::types::RESOURCE_OWNER_VALUES.contains(&input.resource_owner.as_str()) {
+            return Err(ListResourcesErrorModeled::InvalidParameterException(
+                InvalidParameterException {
+                    message: format!(
+                        "resourceOwner must be one of [{}]",
+                        crate::ops::types::RESOURCE_OWNER_VALUES.join(", ")
+                    ),
+                },
+            )
+            .into());
+        }
+
+        let requested_shares = input.resource_share_arns.clone().unwrap_or_default();
+        let requested_resources = input.resource_arns.clone().unwrap_or_default();
+        // A value that is not an ARN of the kind the member takes is malformed, whether
+        // or not this account shares anything it names — the `MalformedArnException`
+        // case, as distinct from the `UnknownResourceException` one below.
+        if let Some(why) = requested_shares
+            .iter()
+            .find_map(|arn| crate::state::share_arn_rejection("resourceShareArns entry", arn))
+            .or_else(|| {
+                crate::state::shareable_resource_arn_rejection(
+                    "resourceArns",
+                    &requested_resources,
+                )
+            })
+        {
+            return Err(
+                ListResourcesErrorModeled::MalformedArnException(MalformedArnException {
+                    message: why,
+                })
+                .into(),
+            );
+        }
+
+        if let Some(why) =
+            crate::state::entity_count_rejection("resourceArns", requested_resources.len())
+                .or_else(|| {
+                    crate::state::entity_count_rejection(
+                        "resourceShareArns",
+                        requested_shares.len(),
+                    )
+                })
+        {
+            return Err(ListResourcesErrorModeled::InvalidParameterException(
+                InvalidParameterException { message: why },
+            )
+            .into());
+        }
+
+        // A read narrowed to a resource type is answerable only for a type this service
+        // shares: "For valid values, query the ListResourceTypes operation".
+        if let Some(why) = input.resource_type.as_deref().and_then(|value| {
+            crate::state::shareable_resource_type_rejection("resourceType", value)
+        }) {
+            return Err(ListResourcesErrorModeled::InvalidResourceTypeException(
+                InvalidResourceTypeException { message: why },
+            )
+            .into());
+        }
+
+        // `resourceRegionScope` is a modelled enum, so a value outside
+        // `ResourceRegionScopeFilter` is already refused before this handler runs.
+        let page_size = crate::state::page_size(input.max_results);
+        let start = match input.next_token.as_deref() {
+            None => None,
+            Some(token) => Some(crate::state::decode_association_cursor(token).ok_or_else(|| {
+                ListResourcesErrorModeled::InvalidNextTokenException(InvalidNextTokenException {
+                    message: "nextToken is not a pagination token issued by ListResources"
+                        .to_string(),
+                })
+            })?),
+        };
+
+        let mut store = state.lock();
+        let now = store.tick();
+        // Reporting only: the call materialises a move the clock already owed — an
+        // association reaching its settled status — so this read reports what was
+        // already true at `now`, whether or not anybody asked.
+        store.settle_due_associations(now);
+
+        // An ARN the caller names explicitly must belong to a share this emulator holds;
+        // one that does not is the `UnknownResourceException` case.
+        if let Some(unknown) = requested_shares
+            .iter()
+            .find(|arn| store.share(arn.as_str()).is_none())
+        {
+            return Err(ListResourcesErrorModeled::UnknownResourceException(
+                UnknownResourceException {
+                    message: crate::state::unknown_share_message(unknown),
+                },
+            )
+            .into());
+        }
+
+        // Which SHARES this read reports the resources of. `SELF` reports "resources
+        // that your account shares with other accounts" and `OTHER-ACCOUNTS` "resources
+        // that other accounts share with your account", so the owner filter selects by
+        // the owning account of the share that shares the resource; every share this
+        // emulator mints is owned by this account, so `OTHER-ACCOUNTS` reports the
+        // shares owned elsewhere - none, until a share arrives from outside. `principal`
+        // keeps "only the resource shares that are associated with the specified
+        // principal", which is a question about the share and not about the resource.
+        let owner_is_self = input.resource_owner == crate::state::RESOURCE_OWNER_SELF;
+        let account = ::engine::emulator_account_id();
+        let selected_shares: ::std::collections::BTreeSet<String> = store
+            .resource_shares
+            .values()
+            .filter(|share| owner_is_self == (share.owning_account_id == account))
+            .filter(|share| requested_shares.is_empty() || requested_shares.contains(&share.arn))
+            .filter(|share| {
+                input.principal.as_deref().is_none_or(|principal| {
+                    store.associates(
+                        &share.arn,
+                        crate::state::ASSOCIATION_TYPE_PRINCIPAL,
+                        principal,
+                    )
+                })
+            })
+            .map(|share| share.arn.clone())
+            .collect();
+
+        // The resources those shares share, in the store's stable key order, so a page
+        // boundary survives later writes. A resource whose association was torn down is
+        // no longer one the share shares and is not reported.
+        let mut resources = Vec::with_capacity(page_size.min(store.associations.len()));
+        let mut next_token = None;
+        let mut remaining = match &start {
+            Some(key) => store.associations.range(key.clone()..),
+            None => store.associations.range::<crate::state::AssociationKey, _>(..),
+        };
+        for (key, association) in remaining.by_ref() {
+            if association.association_type != crate::state::ASSOCIATION_TYPE_RESOURCE
+                || !selected_shares.contains(&association.resource_share_arn)
+            {
+                continue;
+            }
+            if !requested_resources.is_empty()
+                && !requested_resources.contains(&association.associated_entity)
+            {
+                continue;
+            }
+            let resource = crate::state::resource_view(association);
+            if resource.status.as_deref() == Some(crate::state::RESOURCE_STATUS_UNAVAILABLE) {
+                continue;
+            }
+            // The type filter and the resource's own type name one resource type two
+            // ways, so they are compared as the member's "case-insensitive" wording asks.
+            if let Some(wanted) = input.resource_type.as_deref() {
+                let matches = resource
+                    .r#type
+                    .as_deref()
+                    .is_some_and(|reported| crate::state::resource_type_matches(reported, wanted));
+                if !matches {
+                    continue;
+                }
+            }
+            if !crate::state::resource_region_scope_matches(
+                input.resource_region_scope.as_deref(),
+                resource
+                    .resource_region_scope
+                    .as_deref()
+                    .unwrap_or_default(),
+            ) {
+                continue;
+            }
+            // The first resource that does not fit becomes the next page's start, and
+            // only then is a `nextToken` emitted - the last page carries none.
+            if resources.len() == page_size {
+                next_token = Some(crate::state::encode_association_cursor(key));
+                break;
+            }
+            resources.push(resource);
+        }
+
+        Ok(ListResourcesOutput {
+            resources: Some(resources),
+            next_token,
+        })
     }
 }

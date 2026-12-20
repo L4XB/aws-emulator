@@ -112,24 +112,29 @@ impl Interpreter<'_> {
         let mut concurrency = self
             .map_concurrency(state, language, &effective, context)
             .map_err(|failure| failure.at(at))?;
+        // Each form of the state's tolerated-failure threshold, held to the range its
+        // member publishes as the state is entered ([`Interpreter::threshold_member`]): a
+        // figure outside it is no threshold the run's failures can be weighed against, so
+        // the state fails for it rather than running under one of this emulator's
+        // choosing.
         let mut tolerated_count = self
-            .number_member(
+            .threshold_member(
                 state,
                 language,
-                "ToleratedFailureCount",
+                TOLERATED_COUNT_MEMBER,
+                None,
                 &effective,
                 context,
-                0.0,
             )
             .map_err(|failure| failure.at(at))? as u64;
         let mut tolerated_percentage = self
-            .number_member(
+            .threshold_member(
                 state,
                 language,
-                "ToleratedFailurePercentage",
+                TOLERATED_PERCENTAGE_MEMBER,
+                Some(MAX_TOLERATED_PERCENTAGE),
                 &effective,
                 context,
-                0.0,
             )
             .map_err(|failure| failure.at(at))?;
 
@@ -139,7 +144,7 @@ impl Interpreter<'_> {
         // state's output names its ARN, so neither can wait for the store to mint one.
         // A walk CONTINUING an attempt is handed the Map Run that attempt already
         // started ([`Tasks::map_run`]), which keeps the ARN a client is holding.
-        let resumed = match distributed {
+        let mut resumed = match distributed {
             true => self.tasks.map_run(occurrence, &label),
             false => None,
         };
@@ -170,7 +175,7 @@ impl Interpreter<'_> {
                 i64::try_from(concurrency).unwrap_or(i64::MAX),
             ),
         };
-        let map_run_arn = match &resumed {
+        let mut map_run_arn = match &resumed {
             Some(resumed) => resumed.arn.clone(),
             None => self.fresh_map_run_arn(&label),
         };
@@ -191,10 +196,10 @@ impl Interpreter<'_> {
         // execution's history is where that run is named: its items run as CHILD
         // workflow executions with histories of their own, so what the parent records
         // about the fan-out is the RUN rather than the states inside it. ONE pair of
-        // events per Map Run — recorded here, where the run's ARN is resolved, and closed
-        // once the state has reached its outcome — because ONE Map Run is what the state
-        // starts however many attempts its `Retry` makes at it, which is also what the
-        // record this state stores reports ([`StartedMapRun`]). An inline `Map` starts no
+        // events per ATTEMPT at the state — recorded here, where the run's ARN is
+        // resolved, and closed once that attempt has reached its outcome — because each
+        // attempt of a retried state is a Map Run in its own right, which is also what the
+        // records this state stores report ([`StartedMapRun`]). An inline `Map` starts no
         // Map Run and writes neither event.
         if distributed {
             self.push_detailed(
@@ -288,7 +293,76 @@ impl Interpreter<'_> {
         // And how many ITERATIONS it ran, which is one per child workflow execution: a
         // state that batches its items runs one iteration per batch.
         let mut total_executions = 0usize;
+        // How the attempt BEFORE the one being run ended, and when the run it was working
+        // started: "each attempt of a retried Distributed Map state is its own Map Run", so
+        // an attempt whose failure the state's `Retry` answered for closes the run it was
+        // working — under that failure, which is the run's own — and the attempt that
+        // follows it starts a run of its own. `None` while the state is on its FIRST
+        // attempt, which is the one the entry itself started a run for.
+        let mut retried_after: Option<(Failure, Duration)> = None;
+        let mut run_started_at = at;
+        // How many of this state's attempts have ENDED, which is the position the run of
+        // the attempt being made holds among the runs of this state's label.
+        let mut attempts_ended = 0usize;
         let (outcome, end) = self.with_retries(state, at, &mut |me, at| {
+            // The attempt before this one FAILED and is being retried: its Map Run is
+            // closed with it, and this attempt runs as a Map Run of its own \u2014 a fresh
+            // resource, with its own ARN, its own items and its own counts, which is what
+            // lets a client tell which attempt processed which items.
+            if let Some((failed, ended)) = retried_after.take() {
+                me.closed_map_run(name, &map_run_arn, Some(&failed), ended);
+                me.map_runs.push((
+                    entered,
+                    StartedMapRun {
+                        arn: std::mem::take(&mut map_run_arn),
+                        label: label.clone(),
+                        status: crate::state::MAP_RUN_STATUS_FAILED,
+                        started_at: run_started_at,
+                        // The run ended where ITS attempt did: the interval the retrier
+                        // declares is waited out after it, so the run this attempt starts
+                        // begins that much later ([`Interpreter::with_retries`]).
+                        stopped_at: ended,
+                        max_concurrency: reported_concurrency,
+                        tolerated_failure_count: i64::try_from(tolerated_count)
+                            .unwrap_or(i64::MAX),
+                        tolerated_failure_percentage: tolerated_percentage as f32,
+                        total_items: i64::try_from(total_items).unwrap_or(i64::MAX),
+                        total_executions: i64::try_from(total_executions).unwrap_or(i64::MAX),
+                        // What THAT attempt's items did, which the tally still holds: the
+                        // next attempt resets it as it runs its own
+                        // ([`Interpreter::walk_map_items`]).
+                        items: std::mem::take(&mut tally.items),
+                        children: std::mem::take(&mut tally.children),
+                        // The attempt ended, so no child of it is waiting at a task and
+                        // nothing of it can be continued.
+                        suspended: false,
+                        processor_definition: None,
+                    },
+                ));
+                attempts_ended += 1;
+                // The run THIS attempt works: the one the execution already holds at that
+                // position, for a walk CONTINUING the state — such a walk re-runs the
+                // attempts the state has made, and each of them carries on the run it
+                // started rather than starting another
+                // ([`crate::state::map_runs::resumed`], which matches a run by its state's
+                // label and its position among that label's runs) — and a fresh one for an
+                // attempt nothing has run yet.
+                resumed = me.tasks.map_run(occurrence + attempts_ended, &label);
+                map_run_arn = match &resumed {
+                    Some(resumed) => resumed.arn.clone(),
+                    None => me.fresh_map_run_arn(&label),
+                };
+                run_started_at = at;
+                me.push_detailed(
+                    crate::state::EVENT_MAP_RUN_STARTED,
+                    name,
+                    at,
+                    crate::state::EventDetails {
+                        map_run_arn: Some(map_run_arn.clone()),
+                        ..crate::state::EventDetails::default()
+                    },
+                );
+            }
             // Every attempt at this state reads its item source again — a `Retry`
             // re-runs the state, and reading the dataset an `ItemReader` names is part
             // of what the state DOES — so a read that failed is this attempt's failure
@@ -303,7 +377,13 @@ impl Interpreter<'_> {
                 });
             let items = match read {
                 Ok(items) => items,
-                Err(failure) => return (Err(failure), at),
+                // The state's items are read BEFORE any iteration of this attempt runs, so
+                // a read that failed is the state failing with nothing iterated for it
+                // ([`MapTally::before_any_iteration`]).
+                Err(failure) => {
+                    tally.before_any_iteration = true;
+                    return (Err(failure), at);
+                }
             };
             // Every attempt iterates those items, so every attempt writes its own
             // `MapStateStarted` — carrying "the size of the array for Map state
@@ -396,14 +476,17 @@ impl Interpreter<'_> {
             // child workflow execution, [`ParkedFrame`] for an INLINE iteration of this
             // execution's).
             let holds_its_run = me.holds_its_map_run();
-            if tally.suspended
-                || (holds_its_run && tally.holding_back)
-                || tally.children.iter().any(|child| {
+            // A run whose attempt FAILED is over: the state settles it rather than waiting
+            // for the children it started ([`Interpreter::map_state`]), so what the items
+            // that ran produced is written for them here.
+            let waits_for_a_child = outcome.is_ok()
+                && tally.children.iter().any(|child| {
                     child.waiting.is_some()
                         || (holds_its_run && child.kept.is_none() && child.finished_at > spent)
-                })
-            {
+                });
+            if tally.suspended || (holds_its_run && tally.holding_back) || waits_for_a_child {
                 written = None;
+                retried_after = next_attempts_run(distributed, &outcome, end);
                 return (outcome, end);
             }
             // "ResultWriter — specifies the Amazon S3 location where Step Functions
@@ -433,6 +516,7 @@ impl Interpreter<'_> {
             if outcome.is_ok() {
                 me.push(crate::state::EVENT_MAP_STATE_SUCCEEDED, name, end);
             }
+            retried_after = next_attempts_run(distributed, &outcome, end);
             (outcome, end)
         });
         // Whether this state's Map Run is HOLDING ITEMS BACK at its failure budget while a
@@ -455,14 +539,42 @@ impl Interpreter<'_> {
                 .children
                 .iter()
                 .any(|child| child.waiting.is_none() && child.finished_at > spent);
+        // A Map Run whose attempt FAILED is OVER, so it waits for no child: "when a Map
+        // Run fails, Step Functions stops the child workflow executions it started". A
+        // child it left waiting at work of its own — an activity task a worker has not
+        // answered — is therefore ABORTED with it rather than held for an answer nothing
+        // bounds, and a child that already ran keeps the outcome it reached, exactly as a
+        // completed child keeps its side effects. Either way the state reports its failure
+        // HERE instead of suspending at items whose run is already decided.
+        //
+        // A run still HOLDING ITEMS BACK at its failure budget has not failed (above): its
+        // children are working, a caller may raise the threshold before their failures are
+        // counted ([`UpdateMapRun`]), and the entry that follows them weighs the budget
+        // again.
+        let run_failed = outcome.is_err() && !holding_back;
+        if run_failed {
+            for child in &mut tally.children {
+                if child.waiting.take().is_some() {
+                    child.status = crate::state::EXECUTION_STATUS_ABORTED;
+                    // It was caught in flight by the run's own failure, so that is how far
+                    // it got.
+                    child.finished_at = child.finished_at.min(end);
+                }
+            }
+        }
         // The state has FAILED, which it records once: here, after the last attempt its
         // `Retry` made. A document past the payload quota is not a failure of the STATE:
         // the limit is the service's own and ends the execution where it was breached
         // ([`Failure::is_payload_quota_breach`]), so the state records nothing for it.
+        // Neither is a failure the state raised BEFORE any iteration of it ran — one that
+        // could not read its items, or could not build the document an iteration runs on:
+        // the event reports the failure of the state's iterations, and such a state
+        // iterated nothing for it to report ([`MapTally::before_any_iteration`]).
         if outcome
             .as_ref()
             .err()
             .is_some_and(|failure| !failure.is_payload_quota_breach())
+            && !tally.before_any_iteration
             && !self.suspended_since(handed_over)
             && !holding_back
         {
@@ -494,11 +606,14 @@ impl Interpreter<'_> {
         // when the Map Run has finished its items ([`ParkedMapRun`],
         // [`crate::state::map_run_clock`]) — or it is holding items back at its failure
         // budget with a child still working (`holding_back` above), which leaves the run
-        // working on its items in exactly the same way.
-        let suspended = tally.children.iter().any(|child| {
-            child.waiting.is_some()
-                || (holds_its_run && child.kept.is_none() && child.finished_at > spent)
-        });
+        // working on its items in exactly the same way. A run whose attempt FAILED waits
+        // for none of them (`run_failed` above): what its children reached is what they
+        // reached, and the ones it aborted have nothing still to come.
+        let suspended = !run_failed
+            && tally.children.iter().any(|child| {
+                child.waiting.is_some()
+                    || (holds_its_run && child.kept.is_none() && child.finished_at > spent)
+            });
         if suspended || holding_back {
             let mut finished_items = std::mem::take(&mut tally.items);
             finished_items.sort_by_key(|item| item.finished_at);
@@ -510,7 +625,7 @@ impl Interpreter<'_> {
                     // "A Map Run whose items have not all finished yet": the status the
                     // items will produce is not known, because they have not produced it.
                     status: crate::state::MAP_RUN_STATUS_RUNNING,
-                    started_at: at,
+                    started_at: run_started_at,
                     stopped_at: end,
                     max_concurrency: reported_concurrency,
                     tolerated_failure_count: i64::try_from(tolerated_count).unwrap_or(i64::MAX),
@@ -576,7 +691,7 @@ impl Interpreter<'_> {
                     } else {
                         crate::state::MAP_RUN_STATUS_FAILED
                     },
-                    started_at: at,
+                    started_at: run_started_at,
                     stopped_at: end,
                     max_concurrency: reported_concurrency,
                     tolerated_failure_count: i64::try_from(tolerated_count).unwrap_or(i64::MAX),
@@ -588,7 +703,8 @@ impl Interpreter<'_> {
                     // on, which is what `ListExecutions` reports for this Map Run.
                     children: std::mem::take(&mut tally.children),
                     // Every item of this run is done: the state reached its outcome,
-                    // so no child of it is waiting at a task of its own.
+                    // so no child of it is waiting at a task of its own \u2014 one the run's
+                    // own failure caught in flight was aborted with it (above).
                     suspended: false,
                     processor_definition: None,
                 },
@@ -625,6 +741,26 @@ impl Interpreter<'_> {
             ),
         }
     }
+}
+
+/// What an attempt at a `Map` state leaves for the attempt AFTER it: the failure its own
+/// Map Run has to be closed under and the offset that attempt ENDED at, for a DISTRIBUTED
+/// state whose attempt failed.
+///
+/// "Each attempt of a retried Distributed Map state is its own Map Run", so the run the
+/// NEXT attempt starts is a resource of its own and the one this attempt was working ends
+/// with it ([`Interpreter::map_state`]). An attempt that SUCCEEDED is the state's own
+/// outcome, so no attempt follows it, and an INLINE `Map` starts no Map Run to close.
+fn next_attempts_run(
+    distributed: bool,
+    outcome: &Result<Value, Failure>,
+    ended: Duration,
+) -> Option<(Failure, Duration)> {
+    outcome
+        .as_ref()
+        .err()
+        .filter(|_| distributed)
+        .map(|failure| (failure.clone(), ended))
 }
 
 /// The state machine definition the CHILD workflow executions of a Distributed `Map`

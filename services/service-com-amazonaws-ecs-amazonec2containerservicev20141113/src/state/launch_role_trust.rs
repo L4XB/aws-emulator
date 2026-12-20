@@ -252,16 +252,21 @@ impl TaskRecord {
                 && !self.execution_resources_outstanding())
     }
 
-    /// Whether the retrieval of this task's execution resources has been STARTED and has not
-    /// answered yet ([`TaskRecord::secrets_retrieval_settled`]).
+    /// Whether the retrieval of this task's execution resources is OUTSTANDING: the launch
+    /// owes one ([`TaskRecord::secrets_retrieval_owed`]) or has had one started
+    /// ([`TaskRecord::secrets_retrieved`]), and it has not answered yet
+    /// ([`TaskRecord::secrets_retrieval_settled`]).
     ///
     /// The values a task's containers take are retrieved as one step of the launch, before any
     /// container of the task is created, and that step ANSWERS off this store's lock — so a
     /// launch it is outstanding for is one whose containers Amazon ECS has not been cleared to
-    /// create, and the start it is owed waits where that step does. A launch nothing started it
-    /// for has none outstanding, which is what leaves every other launch's start where it was.
+    /// create, and the start it is owed waits where that step does. It is outstanding from the
+    /// pass that found the launch references values at all, not from the pass that started the
+    /// retrieval: those are two passes, and a pass materialising the clock between them would
+    /// otherwise start a task whose values nothing has retrieved. A launch that references
+    /// none owes nothing, which is what leaves every other launch's start where it was.
     fn execution_resources_outstanding(&self) -> bool {
-        self.secrets_retrieved && !self.secrets_retrieval_settled
+        (self.secrets_retrieval_owed || self.secrets_retrieved) && !self.secrets_retrieval_settled
     }
 }
 

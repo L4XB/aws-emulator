@@ -11,7 +11,18 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-elasticache-amazonelasticachev9.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.elasticache#TestFailoverMessage")]
+// `skip_validation = ["NodeGroupId"]`: this call RESOLVES the shard it is given against the
+// replication group's own shards instead of holding it to the modelled `AllowedNodeGroupId`
+// form (`@length(1, 4)` and `^\d+$`). An id the form excludes is simply an id no shard of the
+// group carries, and the operation models `NodeGroupNotFoundFault` ("the node group specified
+// by the NodeGroupId parameter could not be found", HTTP 404) for exactly that — AWS answers
+// the lookup rather than the form, so the boundary walk must not pre-empt it with a 400 under
+// a code no operation of this service models. The handler answers the one sentence the service
+// words that fault with (`crate::state::node_group_not_found_message`).
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.elasticache#TestFailoverMessage",
+    skip_validation = ["NodeGroupId"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct TestFailoverInput {
     pub replication_group_id: String,

@@ -196,9 +196,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(internal_error());
         };
 
-        // The app client this call configures, if any. Taken before the three
-        // settings are moved into the stored configuration below.
-        let client_id = input.client_id.clone();
+        // The level this call configures: the app client it names, or the
+        // pool-level record, which a request naming
+        // [`crate::state::ALL_APP_CLIENTS`] names as much as one carrying no
+        // `ClientId` does ([`crate::state::addressed_app_client`]). Taken before
+        // the three settings are moved into the stored configuration below.
+        let client_id = crate::state::addressed_app_client(input.client_id.as_deref())
+            .map(ToString::to_string);
         let now = ::std::time::SystemTime::now();
         let region = crate::state::request_region(ctx.parts());
 
@@ -259,13 +263,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // This call SETS the whole configuration of the level it names, so the
-        // stored settings are exactly the ones the request carries: a request
-        // that carries none of the three stores a configuration with nothing in
-        // it, which is what "to set the risk configuration for the user pool to
-        // defaults, send this request with only the UserPoolId parameter" and
-        // "to reset the threat protection settings of an app client to be
-        // inherited from the user pool, send UserPoolId and ClientId parameters
-        // only" ask for.
+        // stored settings are exactly the ones the request carries. A request
+        // that carries NONE of the three asks for that level's DEFAULTS — "to
+        // set the risk configuration for the user pool to defaults, send this
+        // request with only the UserPoolId parameter" and "to reset the threat
+        // protection settings of an app client to be inherited from the user
+        // pool, send UserPoolId and ClientId parameters only" — which is the
+        // state a level nothing ever configured is in, so the level is left
+        // holding NO configuration at all and a later
+        // `DescribeRiskConfiguration` of it reports none. That is also the only
+        // way a level a stack configured is put back: Amazon Cognito publishes
+        // no call that deletes a risk configuration.
+        let carries_settings = input.compromised_credentials_risk_configuration.is_some()
+            || input.account_takeover_risk_configuration.is_some()
+            || input.risk_exception_configuration.is_some();
         let configuration = crate::state::RiskConfiguration {
             compromised_credentials_risk_configuration: input
                 .compromised_credentials_risk_configuration,
@@ -312,33 +323,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .ok_or_else(internal_error)?;
 
         // The settings are stored at the level the request names: the app client
-        // when it carries a `ClientId`, and the pool itself when it carries
-        // none. Each response is rendered from the STORED configuration, which
-        // is what a later `DescribeRiskConfiguration` of that level reads back.
-        let stored = match client_id.as_deref() {
+        // when it names one, and the pool itself when it names none or names the
+        // pool-level record by its own `ClientId`. The response is rendered from
+        // the configuration the call PUT IN FORCE, under the `ClientId` the
+        // request addressed the level by — the member the model requires of this
+        // answer — while the level is left holding nothing when that
+        // configuration is the service's own defaults.
+        let reported_client = input.client_id.as_deref();
+        let answered = configuration.to_risk_configuration_type(&input.user_pool_id, reported_client);
+        let in_force = carries_settings.then_some(configuration);
+        match client_id.as_deref() {
             Some(client_id) => {
                 let client = pool
                     .clients
                     .get_mut(client_id)
                     .ok_or_else(internal_error)?;
-                client.risk_configuration = Some(configuration);
-                client
-                    .risk_configuration
-                    .as_ref()
-                    .ok_or_else(internal_error)?
-                    .to_risk_configuration_type(&input.user_pool_id, Some(client_id))
+                client.risk_configuration = in_force;
             }
-            None => {
-                pool.risk_configuration = Some(configuration);
-                pool.risk_configuration
-                    .as_ref()
-                    .ok_or_else(internal_error)?
-                    .to_risk_configuration_type(&input.user_pool_id, None)
-            }
-        };
+            None => pool.risk_configuration = in_force,
+        }
 
         Ok(SetRiskConfigurationOutput {
-            risk_configuration: stored,
+            risk_configuration: answered,
         })
     }
 }

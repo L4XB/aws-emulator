@@ -12,13 +12,14 @@
 //! request validator reports any member's constraint and before anything is looked up — for
 //! every member the operation RESOLVES:
 //!
-//! 1. a value that FILLS the bound the member's target declares (`@length 0..256`), or goes
-//!    past it, is longer than any id the service mints and so names no resource at all: HTTP
-//!    400 in the request-validation envelope (`__type` `ValidationException`, a lowercase
-//!    `message`, no `ErrorCode`), stating the member as a validator member path spells it
-//!    and the value exactly as sent — `<member> '<value>' is not valid.` — whatever ELSE the
-//!    request gets wrong beside it;
-//! 2. a value BELOW that bound is an identifier, so it reaches the handler, which answers
+//! 1. a value WIDER than the widest id the surface that mints such ids serves — the `@length
+//!    0..256` its target declares for every member but one, and the narrower width the
+//!    persistent-application-UI surface admits — names no resource at all: HTTP 400 in the
+//!    request-validation envelope (`__type` `ValidationException`, a lowercase `message`, no
+//!    `ErrorCode`), stating the member as a validator member path spells it and the value as
+//!    that member's refusals quote one — `<member> '<value>' is not valid.` — whatever ELSE
+//!    the request gets wrong beside it;
+//! 2. a value INSIDE that width is an identifier, so it reaches the handler, which answers
 //!    about the resource it names or does not hold;
 //! 3. the resource an id names is resolved before the request's other members are judged: a
 //!    listing's filter values, a nested policy structure's enums, and a required member the
@@ -55,6 +56,12 @@ const SERVICE_ERROR: &str = "InvalidRequestException";
 /// InstanceFleetId,XmlStringMaxLen256")`). A value that reaches it is no identifier.
 const IDENTIFIER_BOUND: usize = 256;
 
+/// The widest value the persistent-application-UI surface serves for the id it resolves:
+/// RECORDED, and narrower than that member's modelled bound — a read carrying an id of 130
+/// characters reaches the lookup, and one character more is refused as an id that is not
+/// valid.
+const LONGEST_PERSISTENT_APP_UI_ID: usize = 130;
+
 /// `prefix` padded with the characters an EMR-minted id is drawn from until the whole value
 /// is `characters` long.
 fn id_of_length(prefix: &str, characters: usize) -> String {
@@ -75,6 +82,12 @@ struct Carrier {
     path: &'static str,
     /// The prefix an id of this member's class is minted with.
     prefix: &'static str,
+    /// The prefix the refusal QUOTES such an id under: the minted one for every member but
+    /// the persistent-application-UI id, which that surface quotes as the cluster-prefixed id
+    /// it derives from.
+    quoted_prefix: &'static str,
+    /// The widest value this member's surface serves.
+    longest: usize,
     /// The rest of the request: the members the operation needs, and the ones this row
     /// deliberately gets wrong as well.
     beside: Value,
@@ -95,6 +108,8 @@ fn carriers() -> Vec<Carrier> {
             member: "ClusterId",
             path: "clusterId",
             prefix: "j-",
+            quoted_prefix: "j-",
+            longest: IDENTIFIER_BOUND - 1,
             beside: json!({ "InstanceStates": ["STOPPED"] }),
         },
         // The editor id a notebook-execution listing filters by, and the id a persistent
@@ -107,6 +122,8 @@ fn carriers() -> Vec<Carrier> {
             member: "EditorId",
             path: "editorId",
             prefix: "e-",
+            quoted_prefix: "e-",
+            longest: IDENTIFIER_BOUND - 1,
             beside: json!({}),
         },
         Carrier {
@@ -114,6 +131,10 @@ fn carriers() -> Vec<Carrier> {
             member: "PersistentAppUIId",
             path: "persistentAppUIId",
             prefix: "p-",
+            // That surface judges the id as the cluster-prefixed id it derives from, and
+            // quotes it back under that prefix.
+            quoted_prefix: "j-",
+            longest: LONGEST_PERSISTENT_APP_UI_ID,
             beside: json!({}),
         },
         // An operation whose model declares NO client error of its own: the instance group
@@ -124,6 +145,8 @@ fn carriers() -> Vec<Carrier> {
             member: "InstanceGroupId",
             path: "instanceGroupId",
             prefix: "ig-",
+            quoted_prefix: "ig-",
+            longest: IDENTIFIER_BOUND - 1,
             beside: json!({
                 "ClusterId": "j-ABCDEFGHIJKLM",
                 "AutoScalingPolicy": {
@@ -154,6 +177,8 @@ fn carriers() -> Vec<Carrier> {
             member: "JobFlowId",
             path: "jobFlowId",
             prefix: "j-",
+            quoted_prefix: "j-",
+            longest: IDENTIFIER_BOUND - 1,
             beside: json!({
                 "InstanceGroups": [{
                     "InstanceRole": "TASK",
@@ -168,6 +193,8 @@ fn carriers() -> Vec<Carrier> {
             member: "SessionId",
             path: "sessionId",
             prefix: "is-",
+            quoted_prefix: "is-",
+            longest: IDENTIFIER_BOUND - 1,
             beside: json!({ "ClusterId": "j-ABCDEFGHIJKLM" }),
         },
         Carrier {
@@ -175,6 +202,8 @@ fn carriers() -> Vec<Carrier> {
             member: "StudioId",
             path: "studioId",
             prefix: "es-",
+            quoted_prefix: "es-",
+            longest: IDENTIFIER_BOUND - 1,
             beside: json!({}),
         },
         Carrier {
@@ -182,6 +211,8 @@ fn carriers() -> Vec<Carrier> {
             member: "NotebookExecutionId",
             path: "notebookExecutionId",
             prefix: "ex-",
+            quoted_prefix: "ex-",
+            longest: IDENTIFIER_BOUND - 1,
             beside: json!({}),
         },
     ]
@@ -194,9 +225,10 @@ fn request(carrier: &Carrier, value: &str) -> Value {
     body
 }
 
-/// RULE 1: a value that reaches the bound its member declares is refused by the
-/// request-validation layer, naming the member and quoting the value, whatever else the
-/// request carries — and the length rows span the bound, one past it and far past it.
+/// RULE 1: a value wider than the widest id its member's surface serves is refused by the
+/// request-validation layer, naming the member and quoting the value as that member's
+/// refusals quote one, whatever else the request carries — and the width rows span one past
+/// that width, the modelled bound, one past it and far past it.
 #[tokio::test]
 async fn an_identifier_that_reaches_its_members_bound_is_refused_naming_that_member() {
     let emr = Emr::new();
@@ -206,6 +238,7 @@ async fn an_identifier_that_reaches_its_members_bound_is_refused_naming_that_mem
 
     for carrier in carriers() {
         for (length, what) in [
+            (carrier.longest + 1, "one character past the width its surface serves"),
             (IDENTIFIER_BOUND, "at the bound its member declares"),
             (IDENTIFIER_BOUND + 1, "one character past that bound"),
             (4_096, "far past that bound"),
@@ -219,7 +252,12 @@ async fn an_identifier_that_reaches_its_members_bound_is_refused_naming_that_mem
                 .call(carrier.operation, request(&carrier, &value))
                 .await;
             assert_refused(&case, status, &payload, REQUEST_VALIDATION);
-            let expected = format!("{} '{value}' is not valid.", carrier.path);
+            let quoted = format!(
+                "{}{}",
+                carrier.quoted_prefix,
+                value.strip_prefix(carrier.prefix).unwrap_or(&value)
+            );
+            let expected = format!("{} '{quoted}' is not valid.", carrier.path);
             assert_eq!(
                 error_message(&payload),
                 expected,
@@ -236,8 +274,9 @@ async fn an_identifier_that_reaches_its_members_bound_is_refused_naming_that_mem
     }
 }
 
-/// RULE 2: a value one character BELOW that bound is an identifier, so it reaches the
-/// handler, which answers about the resource — never the member-named sentence above.
+/// RULE 2: a value INSIDE the width its member's surface serves is an identifier, so it
+/// reaches the handler, which answers about the resource — never the member-named sentence
+/// above.
 #[tokio::test]
 async fn an_identifier_below_the_bound_reaches_the_handler() {
     let emr = Emr::new();
@@ -261,7 +300,7 @@ async fn an_identifier_below_the_bound_reaches_the_handler() {
 
     // The reads answer for the RESOURCE instead: each surface's own sentence for an id it
     // holds nothing under, which is not the member-named one.
-    let ui_id = id_of_length("p-", IDENTIFIER_BOUND - 1);
+    let ui_id = id_of_length("p-", LONGEST_PERSISTENT_APP_UI_ID);
     let (status, payload) = emr
         .call(
             "DescribePersistentAppUI",
@@ -269,7 +308,7 @@ async fn an_identifier_below_the_bound_reaches_the_handler() {
         )
         .await;
     assert_refused(
-        "a persistent application UI id below the bound",
+        "a persistent application UI id at the widest width that surface serves",
         status,
         &payload,
         SERVICE_ERROR,
@@ -277,8 +316,8 @@ async fn an_identifier_below_the_bound_reaches_the_handler() {
     let said = error_message(&payload);
     assert!(
         said.starts_with(&format!("PersistentAppUI with ID '{ui_id}' does not exist")),
-        "case \"a persistent application UI id below the bound\": expected the profiler \
-         backend's own refusal, got {said:?}"
+        "case \"a persistent application UI id at the widest width that surface serves\": \
+         expected the profiler backend's own refusal, got {said:?}"
     );
 
     let cluster_id = id_of_length("j-", IDENTIFIER_BOUND - 1);

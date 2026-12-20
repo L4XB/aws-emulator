@@ -1622,6 +1622,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             // happens once its roles are assumed and its images are fetched
             // ([`crate::state::settle_secret_retrievals`]).
             secrets_retrieved: false,
+            secrets_retrieval_owed: false,
             secrets_retrieval_settled: false,
             execution_role_arn: definition.execution_role_arn.clone(),
             // A daemon's task is kept in place by the daemon scheduler

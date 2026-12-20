@@ -177,7 +177,7 @@ pub struct UserPool {
     /// styles.
     pub managed_login_branding: BTreeMap<String, ManagedLoginBranding>,
     /// This pool's classic hosted UI branding keyed by the app client it
-    /// customizes, with [`UI_CUSTOMIZATION_ALL_CLIENTS`] holding the pool-level
+    /// customizes, with [`ALL_APP_CLIENTS`] holding the pool-level
     /// default: "Set the default configuration for all clients with a ClientId
     /// of ALL. When the ClientId value is an app client ID, the settings you
     /// pass in this request apply to that app client and override the default
@@ -2353,12 +2353,11 @@ impl UserPool {
     /// is applied, or if you don't specify an app client ID"
     /// (`GetUICustomization`), so a client-level entry answers when the named
     /// app client has one and the pool-level default answers otherwise. A caller
-    /// that names [`UI_CUSTOMIZATION_ALL_CLIENTS`] names that default itself.
+    /// that names [`ALL_APP_CLIENTS`] names that default itself.
     pub fn ui_customization(&self, client_id: Option<&str>) -> Option<&UiCustomization> {
-        client_id
-            .filter(|id| *id != UI_CUSTOMIZATION_ALL_CLIENTS)
+        addressed_app_client(client_id)
             .and_then(|id| self.ui_customizations.get(id))
-            .or_else(|| self.ui_customizations.get(UI_CUSTOMIZATION_ALL_CLIENTS))
+            .or_else(|| self.ui_customizations.get(ALL_APP_CLIENTS))
     }
 
     /// Store the classic hosted UI branding of `client_id`, keeping every value
@@ -2366,9 +2365,12 @@ impl UserPool {
     ///
     /// `SetUICustomization` models `CSS` and `ImageFile` as optional members of
     /// a call that "configures UI branding settings", so a member the request
-    /// omits names no new value for it and the stored one stays in force; an
-    /// `ImageFile` of no bytes (`ImageFileType`'s length admits the empty blob)
-    /// carries no image, so it stores none.
+    /// omits names no new value for it and the stored one stays in force. A
+    /// member the request carries EMPTY carries no value at all and stores none:
+    /// an `ImageFile` of no bytes and a `CSS` of no text are each what "to clear
+    /// the UI customization for a user pool or app client, send a request with
+    /// blank or empty parameters and the ClientId" (`SetUICustomization`) asks
+    /// for, and the modelled length of both members admits the empty value.
     pub fn apply_ui_customization(
         &mut self,
         client_id: &str,
@@ -2389,7 +2391,7 @@ impl UserPool {
                 last_modified_date: now,
             });
         if let Some(css) = css {
-            stored.css = Some(css);
+            stored.css = (!css.is_empty()).then_some(css);
         }
         if let Some(image_file) = image_file {
             stored.image_file = (!image_file.is_empty()).then_some(image_file);

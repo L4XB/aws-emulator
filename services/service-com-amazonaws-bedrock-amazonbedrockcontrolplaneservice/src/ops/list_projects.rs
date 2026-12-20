@@ -13,7 +13,9 @@
 //! holding that `ProjectStatus`. The listing is ordered by the instant each project was
 //! created and paged with the cursor every paginated listing of this service pages with
 //! ([`crate::state::listing_cursor`]): `maxResults` rows at a time, with the cursor of the
-//! row the next page starts on handed back as `nextToken`.
+//! row the next page starts on handed back as `nextToken` — and, when the request names no
+//! `maxResults`, the page size the member documents as its default rather than the largest
+//! page the listing can report.
 //!
 //! ## Shape of an operation
 //!
@@ -220,7 +222,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let page_size = input
             .max_results
             .and_then(|max| usize::try_from(max).ok())
-            .unwrap_or(MAX_PAGE_SIZE)
+            .unwrap_or(DEFAULT_PAGE_SIZE)
             .clamp(1, MAX_PAGE_SIZE);
         // The row the next page starts on IS the next page's cursor, so the pages partition
         // the listing with neither a gap nor a repeat even when a project has been created
@@ -237,12 +239,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// The most projects one page of this listing carries, which is also the page size a
-/// request naming no `maxResults` gets.
+/// The most projects one page of this listing carries.
 ///
 /// `ProjectMaxResults` is `@range(1..100)`
 /// (`smithy_query(query="operation",operation="ListProjects")`), so 100 is the largest page
 /// a request may ask for — and the account's project quota
-/// ([`crate::state::MAX_PROJECTS_PER_ACCOUNT`]) is no larger, so one page reports every
-/// project a region can hold.
+/// ([`crate::state::MAX_PROJECTS_PER_ACCOUNT`]) is no larger, so one page of that size
+/// reports every project a region can hold.
 const MAX_PAGE_SIZE: usize = 100;
+
+/// The page size a request naming no `maxResults` is served at.
+///
+/// `ListProjectsRequest$maxResults` documents "The maximum number of projects to return in
+/// one response, from 1 to 100. The default is 20."
+/// (`smithy_query(query="doc",shape="ListProjectsRequest",member="maxResults")`), so a
+/// request that names no page size is paged at that documented default — NOT at
+/// [`MAX_PAGE_SIZE`], which is only the largest page the member admits.
+const DEFAULT_PAGE_SIZE: usize = 20;

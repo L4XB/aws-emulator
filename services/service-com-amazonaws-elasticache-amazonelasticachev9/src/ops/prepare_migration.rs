@@ -163,13 +163,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The source's TLS and authentication configuration describe the connection
         // ElastiCache opens to the customer's own nodes. Neither `ServerlessCache` nor
         // the `MigrationSummary` it carries models a member for either, so nothing
-        // reports them back and nothing here is derived from them; their one modelled
-        // constraint (`SourceTlsMode`'s enum) is held to its values before this handler
-        // runs.
-        let _ = (
-            &input.source_tls_configuration,
-            &input.source_authentication_configuration,
-        );
+        // reports them back and nothing here is derived from them; the ONE thing read
+        // off them is whether the TLS mode names a mode at all (below).
+        let _ = &input.source_authentication_configuration;
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(crate::scaffolded::Scaffolded::validation(
                 crate::state::STORE_UNAVAILABLE,
@@ -198,6 +194,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // serverless cache holds ONE keyspace, so it reads from one source.
         if endpoints.len() > 1 {
             return Err(invalid_value(crate::state::MIGRATION_ONE_SOURCE_MESSAGE));
+        }
+        // "The TLS mode to use when connecting to the source. Valid values are none and
+        // verify-ca": the mode is read before the cache is resolved, because it is a
+        // fact of the request rather than of any cache. A mode that names one of them is
+        // the mode it names whatever case it is written in — the engine reads its own
+        // `verify-ca` that way — and only a mode naming NEITHER is refused, in the words
+        // the service states an unknown mode in
+        // (`crate::state::unknown_tls_mode_refusal`).
+        if let Some(message) = input
+            .source_tls_configuration
+            .as_ref()
+            .and_then(|configuration| configuration.source_tls_mode.as_deref())
+            .and_then(crate::state::unknown_tls_mode_refusal)
+        {
+            return Err(invalid_value(message));
         }
 
         // A serverless cache's name "is stored as a lowercase string", so the cache

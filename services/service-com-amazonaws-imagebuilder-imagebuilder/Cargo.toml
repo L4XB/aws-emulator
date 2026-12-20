@@ -54,6 +54,11 @@ aws-sdk-ec2 = { version = "1", default-features = false }
 # the model's own "Image Builder validates the topic when you create or update the
 # configuration". Only the generated client is needed — the emulator supplies the transport.
 aws-sdk-sns = { version = "1", default-features = false }
+# The AWS SDK for Amazon Web Services Systems Manager, driven over the same in-process
+# callback: a distribution's `ssmParameterConfigurations` output and an `ssm:`-prefixed
+# `parentImage` are resolved against the Parameter Store before anything is written. Only the
+# generated client is needed — the emulator supplies the transport.
+aws-sdk-ssm = { version = "1", default-features = false }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
@@ -81,6 +86,10 @@ service-com-amazonaws-ec2-amazonec2 = { workspace = true }
 # `snsTopicArn` names is one a `CreateTopic` really created — and an ARN nothing created
 # resolves to nothing.
 service-com-amazonaws-sns-amazonsimplenotificationservice = { workspace = true }
+# Systems Manager, mounted beside imagebuilder on one engine so the Parameter Store a
+# distribution output and an `ssm:` parent image are resolved against is the one a
+# `PutParameter` really wrote — and a name nothing wrote resolves to nothing.
+service-com-amazonaws-ssm-amazonssm = { workspace = true }
 
 [lints]
 workspace = true

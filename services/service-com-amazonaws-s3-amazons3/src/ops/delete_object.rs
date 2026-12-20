@@ -377,6 +377,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(refusal) = crate::service::object_write::key_refusal(&input.key) {
             return Err(refusal.scaffolded());
         }
+        // A table bucket's warehouse storage does not serve object REMOVALS: the files
+        // standing under a table's warehouse location belong to the table, and the storage
+        // refuses the action whoever asks — `AccessDenied` (403) with that code's own fixed
+        // sentence, after which the object is still there and still readable. Judged against
+        // the one question such an address asks ([`crate::state::table_bucket_files`]), and
+        // before this service's own store is reached: a name shaped like that storage which
+        // names no table of the S3 Tables store is storage that is not there at all, and is
+        // answered about its absence by the delete below.
+        if crate::state::table_bucket_files::addresses_table_storage(&*self.engine, &input.bucket)
+        {
+            return Err(crate::scaffolded::Scaffolded::unmodeled(
+                crate::state::ACCESS_DENIED_CODE,
+                crate::state::ACCESS_DENIED_STATUS,
+                crate::state::ACCESS_DENIED_MESSAGE,
+            ));
+        }
         // The pair of ids that name this request: the response below carries them in its
         // `x-amz-request-id` / `x-amz-id-2` headers, and every notification this delete
         // owes names the call it came of by them.

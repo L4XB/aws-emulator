@@ -11,7 +11,9 @@
 //!   (`requiredFileSystemLocationNames`), in the order the profile holds them, whatever type
 //!   each one is;
 //! * the profile is reached through the queue's path, so a missing farm, a missing queue and
-//!   a profile the queue does not allow are each a 404 naming the level that is missing;
+//!   a profile the farm does not hold are each a 404 naming the level that is missing, while a
+//!   profile the farm DOES hold that the queue does not allow is the modelled 400 naming the
+//!   profile and the queue;
 //! * the read writes nothing: the profile answers the same to the next reader, and
 //!   `GetStorageProfile` still reports every location it holds.
 //!
@@ -124,7 +126,9 @@ async fn a_queue_read_carries_the_locations_that_queue_requires() {
     // The rule: the locations a profile read through a queue carries are the ones that queue
     // requires by name. The rows differ along what the queue requires — nothing at all, an
     // empty list, one location of each modeled type, several in an order other than the
-    // profile's, a name no location of the profile carries, and every name it does.
+    // profile's, and every name the profile defines. Every row requires only names this
+    // profile defines, because a queue may allow a profile only when the profile defines
+    // every name the queue requires (`update_queue_required_file_system_locations`).
     let cases: Vec<RequiredCase> = vec![
         ("no requiredFileSystemLocationNames at all", None, vec![]),
         ("an empty required list", Some(vec![]), vec![]),
@@ -144,8 +148,8 @@ async fn a_queue_read_carries_the_locations_that_queue_requires() {
             vec!["Assets", "Renders"],
         ),
         (
-            "one of each type plus a name the profile has no location for",
-            Some(vec!["Cache 2", "Nowhere", "Renders"]),
+            "one of each type",
+            Some(vec!["Cache 2", "Renders"]),
             vec!["Renders", "Cache 2"],
         ),
         (
@@ -214,6 +218,43 @@ async fn a_queue_read_carries_the_locations_that_queue_requires() {
             "case {case:?}: expected the profile itself to keep every location, got {profile}"
         );
     }
+
+    // A name the profile has no location for adds nothing to the read. The queue may only be
+    // given a profile that defines every name it requires, so that state is reached the way a
+    // caller reaches it: the profile is allowed while it defines both names, and
+    // `UpdateStorageProfile` then takes one of those locations away.
+    let queue_id = create_queue(
+        &emulator,
+        &farm_id,
+        "Both names required",
+        &[storage_profile_id.as_str()],
+        Some(&["Assets", "Renders"]),
+    )
+    .await;
+    let (status, body) = emulator
+        .call(
+            "PATCH",
+            &profile_path(&farm_id, &storage_profile_id),
+            Some(json!({
+                "fileSystemLocationsToRemove": held_locations_named(&["Renders"]),
+            })),
+            None,
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "UpdateStorageProfile removing a required location: expected 200, got {status} with \
+         {body}"
+    );
+    let (status, body) = emulator
+        .get(&queue_profile_path(&farm_id, &queue_id, &storage_profile_id))
+        .await;
+    assert_eq!(
+        (status, body.get("fileSystemLocations")),
+        (200, Some(&held_locations_named(&["Assets"]))),
+        "a required name the profile no longer has a location for: expected only the location \
+         it still defines, got {status} with {body}"
+    );
 }
 
 #[tokio::test]
@@ -223,7 +264,10 @@ async fn a_profile_with_no_locations_carries_none_through_a_queue() {
 
     // The rule applied to a profile that has no location to be required: the member is
     // reported exactly as the profile carries it — absent when the create named none, the
-    // empty list when it named an empty one — whatever the queue requires.
+    // empty list when it named an empty one. The queue requires nothing, which is the only
+    // configuration such a profile may be allowed on at all: a queue may allow a profile only
+    // when the profile defines every name the queue requires
+    // (`update_queue_required_file_system_locations`).
     let cases: Vec<(&str, Value, Option<Value>)> = vec![
         (
             "no fileSystemLocations member at all",
@@ -248,7 +292,7 @@ async fn a_profile_with_no_locations_carries_none_through_a_queue() {
             &farm_id,
             case,
             &[storage_profile_id.as_str()],
-            Some(&["Assets"]),
+            Some(&[]),
         )
         .await;
         let (status, body) = emulator
@@ -344,14 +388,6 @@ async fn a_profile_is_reachable_only_through_a_queue_that_allows_it() {
             &absent_profile,
         ),
         (
-            "a profile the queue does not allow",
-            &farm_id,
-            &strict_queue_id,
-            &storage_profile_id,
-            "storage-profile",
-            &storage_profile_id,
-        ),
-        (
             "a profile of another farm the queue allows",
             &farm_id,
             &queue_id,
@@ -384,6 +420,34 @@ async fn a_profile_is_reachable_only_through_a_queue_that_allows_it() {
             "case {case:?}: expected the 404 to name the missing level, got {body}"
         );
     }
+
+    // A profile the FARM holds is a resource that exists, so a queue that does not allow it
+    // answers for the request's own values rather than for something missing: the modelled 400
+    // naming the profile and the queue it was read under.
+    let (status, body) = emulator
+        .get(&queue_profile_path(
+            &farm_id,
+            &strict_queue_id,
+            &storage_profile_id,
+        ))
+        .await;
+    assert_eq!(
+        (status, error_code(&body), string_at(&body, "message")),
+        (
+            400,
+            "ValidationException".to_string(),
+            format!(
+                "Storage profile {storage_profile_id} not in allowed list of storage profiles \
+                 for {strict_queue_id}"
+            ),
+        ),
+        "a profile the queue does not allow: expected the modelled 400, got {status} with {body}"
+    );
+    assert_eq!(
+        string_at(&body, "reason"),
+        "FIELD_VALIDATION_FAILED",
+        "a profile the queue does not allow: expected the field-validation reason, got {body}"
+    );
 
     // The queue that does allow the profile still serves it, so the refusals above are about
     // what each request named and not about this profile.

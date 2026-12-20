@@ -15,7 +15,7 @@
 //! most one value on a resource — which is what gives a reporting operation a stable total
 //! order to page its answer by: the keys themselves.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
     after_marker, file_share_not_found, gateway_not_found, invalid_gateway_request,
@@ -31,12 +31,18 @@ pub const MAX_TAGS_PER_RESOURCE: usize = 50;
 
 /// The refusal an addition states when it would leave a resource carrying more than
 /// [`MAX_TAGS_PER_RESOURCE`] tags: the request asked for a tag set this service does not
-/// hold, so it is a malformed parameter, stated in the words `AddTagsToResource` documents
-/// the allowance with.
+/// hold, so it is a malformed parameter.
+///
+/// The refusal states the RESULTANT tag set and the ceiling it may not pass — one fixed
+/// sentence whose only variable part is that ceiling, so no value the request carried (the
+/// ARN, a key, a value) appears in it. The sentence describing the allowance belongs to the
+/// operation's documentation, not to the error payload: this service multiplexes nearly
+/// every client-side refusal onto the one error code, so the message is what tells a caller
+/// which condition it hit.
 fn too_many_tags() -> InvalidGatewayRequestException {
     invalid_gateway_request(
         ERROR_CODE_INVALID_PARAMETERS,
-        format!("You can create a maximum of {MAX_TAGS_PER_RESOURCE} tags for each resource."),
+        format!("The resultant tag set must not have more than {MAX_TAGS_PER_RESOURCE} user tags."),
     )
 }
 
@@ -134,19 +140,24 @@ impl super::ComAmazonawsStoragegatewayStoragegateway20130630State {
     /// tag twice leave the resource carrying it once. Every other tag it carries stays, and
     /// the tags stored are exactly what a reading of that record then reports.
     ///
-    /// A resource carries at most [`MAX_TAGS_PER_RESOURCE`] tags, and that ceiling is
-    /// applied to the request's OWN tag count first — before the resource is reached and
-    /// before anything is copied — so a request naming more tags than a resource may carry
-    /// is refused without the work of merging them. An addition that would leave the
-    /// resource carrying more than the ceiling is refused too, and then nothing is written
-    /// at all, so a refused call leaves the resource reporting exactly what it reported
-    /// before.
+    /// A resource carries at most [`MAX_TAGS_PER_RESOURCE`] tags, and the ceiling is
+    /// applied to the RESULTANT tag set — the keys the resource would carry once the
+    /// request's pairs are merged in — so an addition that only gives keys the resource
+    /// already carries new values is stored even at the ceiling, while one that would leave
+    /// it carrying more keys than the ceiling is refused and nothing is written at all: a
+    /// refused call leaves the resource reporting exactly what it reported before.
+    ///
+    /// The request's own DISTINCT keys are counted first, before the resource is reached
+    /// and before anything is copied: they are a lower bound on the resultant set, so a
+    /// request naming more of them than a resource may carry can never be stored whatever
+    /// the resource carries, and is refused without the work of merging.
     pub fn add_tags(
         &mut self,
         resource_arn: &str,
         tags: &[Tag],
     ) -> Result<(), InvalidGatewayRequestException> {
-        if tags.len() > MAX_TAGS_PER_RESOURCE {
+        let asked: BTreeSet<&str> = tags.iter().map(|tag| tag.key.as_str()).collect();
+        if asked.len() > MAX_TAGS_PER_RESOURCE {
             return Err(too_many_tags());
         }
         let stored = self.tags_of_mut(resource_arn)?;
@@ -466,14 +477,26 @@ mod tests {
             store.tags_of(&arn)
         );
 
-        // One key past it, and a whole set past it: each is refused, and the tags the
-        // resource carried are left exactly as they were.
+        // One key past it, a key it carries beside one past it, a whole set past it on its
+        // own, and the same set with a key repeated so that it still names more than the
+        // maximum: each is refused in the service's own words for the refusal, and the tags
+        // the resource carried are left exactly as they were.
         let before = store.tags_of(&arn).unwrap_or_default().to_vec();
+        let whole_set_past: Vec<Tag> = (0..=MAX_TAGS_PER_RESOURCE)
+            .map(|index| tag(&format!("over-{index:03}"), "v"))
+            .collect();
+        let mut repeated_past = whole_set_past.clone();
+        repeated_past.push(tag("over-000", "again"));
         for (case, added) in [
             ("one key past the maximum", vec![tag("one-too-many", "v")]),
             (
                 "a key it carries beside one past the maximum",
                 vec![tag("key-000", "changed"), tag("one-too-many", "v")],
+            ),
+            ("a whole set past the maximum", whole_set_past),
+            (
+                "a set past the maximum with one key repeated",
+                repeated_past,
             ),
         ] {
             let refusal = store
@@ -487,6 +510,21 @@ mod tests {
                     .as_deref(),
                 Some(crate::state::ERROR_CODE_INVALID_PARAMETERS),
                 "case {case}: expected the malformed-parameter code, got {refusal:?}"
+            );
+            // The refusal states the resultant tag set and the ceiling it may not pass,
+            // with no value the request carried in it — not the sentence the operation's
+            // documentation states the allowance with.
+            assert_eq!(
+                refusal.message.as_deref(),
+                Some(
+                    format!(
+                        "The resultant tag set must not have more than \
+                         {MAX_TAGS_PER_RESOURCE} user tags."
+                    )
+                    .as_str()
+                ),
+                "case {case}: expected the tag-cap refusal sentence, got {:?}",
+                refusal.message
             );
             let after = store.tags_of(&arn).unwrap_or_default().to_vec();
             assert_eq!(
@@ -518,6 +556,34 @@ mod tests {
             changed.as_deref(),
             Some("changed"),
             "case a key it carries at the maximum: expected the new value, got {changed:?}"
+        );
+
+        // The ceiling is the RESULTANT tag set's, so a request naming MORE pairs than the
+        // maximum is stored when the keys it names, merged into the ones the resource
+        // carries, still come to at most the maximum.
+        let mut repeats: Vec<Tag> = (0..MAX_TAGS_PER_RESOURCE)
+            .map(|index| tag(&format!("key-{index:03}"), "twice"))
+            .collect();
+        repeats.extend(
+            (0..MAX_TAGS_PER_RESOURCE).map(|index| tag(&format!("key-{index:03}"), "thrice")),
+        );
+        store.add_tags(&arn, &repeats).unwrap_or_else(|refusal| {
+            panic!(
+                "case {} pairs naming {MAX_TAGS_PER_RESOURCE} keys: expected a write, got \
+                 {refusal:?}",
+                repeats.len()
+            )
+        });
+        let held = store.tags_of(&arn).unwrap_or_default().to_vec();
+        assert_eq!(
+            held.len(),
+            MAX_TAGS_PER_RESOURCE,
+            "case a request repeating every key: the resultant set is the keys, expected \
+             {MAX_TAGS_PER_RESOURCE} tags, got {held:?}"
+        );
+        assert!(
+            held.iter().all(|tag| tag.value == "thrice"),
+            "case a request repeating every key: the last pair for a key wins, got {held:?}"
         );
     }
 }

@@ -218,7 +218,7 @@ async fn an_integration_is_refused_on_a_pair_that_cannot_carry_it() {
             ],
             400,
             "InvalidParameterCombination",
-            "Integration dynamodb requires valkey 9 or above, not redis 7.",
+            "The Valkey engine is required when DynamoDB integration is enabled.",
         ),
         (
             "the integration's engine below the version it needs",
@@ -230,7 +230,7 @@ async fn an_integration_is_refused_on_a_pair_that_cannot_carry_it() {
             ],
             400,
             "InvalidParameterCombination",
-            "Integration dynamodb requires valkey 9 or above, not valkey 8.",
+            "Valkey engine version 9 or above is required when DynamoDB integration is enabled.",
         ),
         (
             "an engine whose version line is not a major number at all",
@@ -241,14 +241,13 @@ async fn an_integration_is_refused_on_a_pair_that_cannot_carry_it() {
             ],
             400,
             "InvalidParameterCombination",
-            "Integration dynamodb requires valkey 9 or above, not memcached 1.6.",
+            "The Valkey engine is required when DynamoDB integration is enabled.",
         ),
         (
-            // A type outside the modelled `IntegrationType` enum is refused
-            // while the request is validated, before any handler reads it — so
-            // no cache is created for it either. The sentence is the validator's
-            // own, which is why this row asserts the status and the code and
-            // leaves the wording to it.
+            // A type naming no integration this API offers is refused as that
+            // — before any cache is stored for it. The answer is the fault the
+            // operation MODELS for a value it cannot take, in the words the
+            // service states an unsupported integration in.
             "a type the enum does not hold",
             &[
                 ("ServerlessCacheName", "refused"),
@@ -260,8 +259,8 @@ async fn an_integration_is_refused_on_a_pair_that_cannot_carry_it() {
                 ),
             ],
             400,
-            "ValidationError",
-            "",
+            "InvalidParameterValue",
+            "Integration type postgresql not supported.",
         ),
     ];
 
@@ -334,17 +333,17 @@ async fn a_modify_cannot_move_a_cache_carrying_an_integration_off_the_pair_that_
         (
             "onto another engine",
             &[("Engine", "redis")],
-            "Integration dynamodb requires valkey 9 or above, not redis 9.",
+            "The Valkey engine is required when DynamoDB integration is enabled.",
         ),
         (
             "down to an earlier version line",
             &[("MajorEngineVersion", "8")],
-            "Integration dynamodb requires valkey 9 or above, not valkey 8.",
+            "Valkey engine version 9 or above is required when DynamoDB integration is enabled.",
         ),
         (
             "onto another engine and its own line",
             &[("Engine", "memcached"), ("MajorEngineVersion", "1.6")],
-            "Integration dynamodb requires valkey 9 or above, not memcached 1.6.",
+            "The Valkey engine is required when DynamoDB integration is enabled.",
         ),
     ];
 

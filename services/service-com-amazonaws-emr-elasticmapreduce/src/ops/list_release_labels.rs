@@ -8,7 +8,10 @@
 //!
 //! The catalog is SERVICE data — the same answer for every caller, independent of
 //! anything a caller created — so it lives in [`crate::state::RELEASE_LABELS`] and
-//! this reporting read touches no store and changes nothing a later caller sees.
+//! this reporting read changes nothing a later caller sees. The one thing it reads off this
+//! service's store is the secret its own page tokens are sealed under
+//! ([`crate::state::release_label_tokens`]), which is what tells a token this listing issued
+//! from a value a caller built.
 //!
 //! ---
 //!
@@ -125,9 +128,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::LIST_RELEASE_LABELS_MAX_RESULTS;
 
-        // The release catalog is service data: no request metadata and no store
-        // entry takes part in the answer, and nothing here writes.
-        let _ = (ctx, &self.engine);
+        // The release catalog is service data: no request metadata and no store entry takes
+        // part in the answer, and nothing here writes. The one thing read off the store is
+        // the secret this listing's own page tokens are sealed under, which a token the
+        // caller hands back is read with.
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(ListReleaseLabelsErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some("the EMR release catalog is unavailable".to_string()),
+                },
+            )
+            .into());
+        };
+        let page_tokens = state.lock().release_label_page_tokens;
 
         let filters = input.filters.unwrap_or_default();
         let prefix = filters.prefix.as_deref();
@@ -147,28 +161,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
             .collect();
 
-        // A page token is bound to the filters it was minted for, so resuming with
-        // a different filter pair — or with a token this listing never minted — is
-        // refused rather than answered from the wrong list.
+        // A page token is sealed over the filters it was minted for, so a value this
+        // listing did not seal and a token replayed under different filters are two
+        // different faults, each stated by its own reason
+        // ([`crate::state::pagination_token_exception_message`]) — and neither is answered
+        // from the wrong list.
         let fingerprint = crate::state::release_label_filter_fingerprint(prefix, application);
         let start = match input.next_token.as_deref() {
             Some(token) => {
-                let resume_after = crate::state::decode_release_label_token(token, &fingerprint)
-                    .ok()
-                    .and_then(|cursor| matched.iter().position(|label| *label == cursor));
-                match resume_after {
-                    Some(at) => at + 1,
-                    None => {
-                        return Err(ListReleaseLabelsErrorModeled::InvalidRequestException(
-                            InvalidRequestException {
-                                error_code: None,
-                                message: Some(
-                                    "NextToken is not valid for this request's filters."
-                                        .to_string(),
-                                ),
-                            },
-                        )
-                        .into())
+                let resumed =
+                    crate::state::decode_release_label_token(&page_tokens, token, &fingerprint)
+                        .and_then(|cursor| {
+                            matched
+                                .iter()
+                                .position(|label| *label == cursor)
+                                // A position no release of this walk holds is no position
+                                // this listing sealed: the catalog it was minted over is the
+                                // one being paged.
+                                .ok_or(crate::state::NextTokenFault::Undecodable)
+                        });
+                match resumed {
+                    Ok(at) => at + 1,
+                    Err(fault) => {
+                        return Err(crate::scaffolded::Scaffolded::validation(
+                            crate::state::pagination_token_exception_message(
+                                crate::state::LIST_RELEASE_LABELS,
+                                fault,
+                            ),
+                        ))
                     }
                 }
             }
@@ -185,7 +205,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A token only where a release is left to report, carrying the last label
         // this page served: the next page resumes after it.
         let next_token = (end < matched.len() && end > start).then(|| {
-            crate::state::encode_release_label_token(&fingerprint, &matched[end - 1])
+            crate::state::encode_release_label_token(&page_tokens, &fingerprint, &matched[end - 1])
         });
 
         Ok(ListReleaseLabelsOutput {

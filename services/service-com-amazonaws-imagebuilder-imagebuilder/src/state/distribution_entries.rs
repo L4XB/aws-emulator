@@ -39,7 +39,11 @@ use crate::ops::types::Distribution;
 
 /// The member the per-Region settings of a distribution configuration arrive in, as the API
 /// addresses it.
-const DISTRIBUTIONS_MEMBER: &str = "distributions";
+///
+/// The ONE spelling of that member in this crate: a refusal of the list, of one entry, of a
+/// member inside an entry ([`RefusedEntry::message`]) or of a Parameter Store output inside one
+/// ([`super::RefusedSsmParameterOutput::message`]) addresses it the same way.
+pub const DISTRIBUTIONS_MEMBER: &str = "distributions";
 
 /// The member a target Region's AMI settings sit at, as the API addresses it.
 ///

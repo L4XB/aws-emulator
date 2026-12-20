@@ -1,19 +1,21 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! ONE rule, over every paged list this service serves: a pagination member the list
-//! cannot page from is refused with the modeled 400 the model declares for THAT member —
-//! `ValidationException`, that member's own `ValidationExceptionType` value, and the
-//! crate's single validation sentence pathed at the member — whichever collection is
-//! being paged, while a value the member does admit pages it.
+//! cannot page from is refused with the modeled 400 — `ValidationException`, the
+//! `ValidationExceptionType` value the model names for what was violated, and the crate's
+//! single validation sentence pathed at the member — whichever collection is being paged,
+//! while a value the member does admit pages it.
 //!
-//! The model names a discriminator for each of the two pagination members
+//! The model names a discriminator for the continuation member itself
 //! (`smithy_query(query="shape",shape="ValidationExceptionType")` carries
-//! `INVALID_PAGINATION_TOKEN` and `INVALID_PAGINATION_MAX_RESULTS` side by side), so the
-//! suite holds one table per member:
+//! `INVALID_PAGINATION_TOKEN`) and one per declared-constraint class for a member whose
+//! declared constraint the request violated, so the suite holds one table per member:
 //!
-//! * a continuation token the service did not issue — `INVALID_PAGINATION_TOKEN`;
-//! * a page size outside the range the page-size member declares —
-//!   `INVALID_PAGINATION_MAX_RESULTS`.
+//! * a continuation token the service did not issue — `INVALID_PAGINATION_TOKEN`, the
+//!   value the model names for that member;
+//! * a page size outside the range the page-size member declares — the value the model
+//!   names for the violated constraint CLASS, `MEMBER_MIN_VALUE` below the range and
+//!   `MEMBER_MAX_VALUE` above it, as at every other member carrying a declared range.
 //!
 //! Each table spans the class in both directions: every paged list the model declares
 //! (`smithy_query(query="digest")` — the four operations that bind `NextToken` as
@@ -64,6 +66,16 @@ fn expected_page_size_message(requested: i64) -> String {
         "Validation error encountered at request.maxResults: {bound}. Check the value you \
          specified in your request and then try again"
     )
+}
+
+/// The `ValidationExceptionType` a page size outside those bounds is refused with: the
+/// value the model names for the declared-constraint class the size violated, the same
+/// one any other member's `@range` violation carries.
+fn expected_page_size_type(requested: i64) -> &'static str {
+    match requested < MAX_RESULTS_MIN {
+        true => "MEMBER_MIN_VALUE",
+        false => "MEMBER_MAX_VALUE",
+    }
 }
 
 /// The `Message` member of an error envelope. A handler's modeled `ValidationException`
@@ -216,8 +228,8 @@ async fn every_paged_list_refuses_a_page_size_outside_the_paginated_range() {
     let lists = paged_lists();
 
     // One past each published bound, and sizes further outside each of them: the refusal
-    // is a property of the member the size arrived in, not of which bound it missed or by
-    // how much.
+    // is the declared range, reported by the bound the size missed, whichever paged list
+    // and however far outside the size fell.
     for requested in [
         MAX_RESULTS_MIN - 1,
         -1,
@@ -243,9 +255,9 @@ async fn every_paged_list_refuses_a_page_size_outside_the_paginated_range() {
             );
             assert_eq!(
                 validation_type(&body),
-                "INVALID_PAGINATION_MAX_RESULTS",
-                "case {case:?}: expected ValidationExceptionType \
-                 INVALID_PAGINATION_MAX_RESULTS, got {body}"
+                expected_page_size_type(requested),
+                "case {case:?}: expected ValidationExceptionType {}, got {body}",
+                expected_page_size_type(requested)
             );
             assert_eq!(
                 message(&body),

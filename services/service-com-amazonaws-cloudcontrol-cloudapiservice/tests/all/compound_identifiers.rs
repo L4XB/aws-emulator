@@ -228,24 +228,17 @@ async fn a_compound_identifier_cannot_be_half_named_or_patched() {
         )
         .await;
 
-    // A desired state that names only part of the combination identifies no resource, so it
-    // is refused by the front door naming the part that is missing — as the model validation
-    // failure it is where the schema declares that part `required`, and as the identifier it
-    // cannot form where the schema leaves it to the generated-name rule.
-    for (case, desired, expected_code, offending) in [
-        (
-            "the first segment missing",
-            json!({ "LogStreamName": "orphan" }),
-            "ValidationException",
-            "LogGroupName",
-        ),
-        (
-            "the second segment missing",
-            json!({ "LogGroupName": "patched" }),
-            "InvalidRequestException",
-            "LogStreamName",
-        ),
-    ] {
+    // A desired state that names only part of the combination is judged by what the type's
+    // schema says about the part that is missing: a part the schema declares `required` is the
+    // caller's, so the front door refuses the model as the validation failure it is, naming
+    // that part. The OTHER half is the service's to name where the schema leaves it to the
+    // generated-name rule, which is what `generated_create_only_names` states.
+    for (case, desired, expected_code, offending) in [(
+        "the first segment missing",
+        json!({ "LogStreamName": "orphan" }),
+        "ValidationException",
+        "LogGroupName",
+    )] {
         let (status, body) = emulator.create(LOG_STREAM, &desired, None).await;
         assert_eq!(
             status, 400,

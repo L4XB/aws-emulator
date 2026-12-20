@@ -32,7 +32,18 @@ pub struct SecretManagerAuthConfig {
     pub secret_arn: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.elasticache#SourceTlsConfiguration")]
+// `skip_validation = ["SourceTlsMode"]`: the handler READS the mode the request names — case
+// for case as the engine's own `verify-ca` spelling is read, so a value naming one of the
+// modelled modes in any case is the mode it names — instead of holding it to `TlsMode`'s enum.
+// AWS accepts a mode outside that lexical spelling and goes on to resolve the cache the call
+// is about, answering the modelled `ServerlessCacheNotFoundFault` (HTTP 404) when there is
+// none; a mode naming NO modelled mode is refused by the handler in the service's own words.
+// The boundary walk would pre-empt both with the generic validation code no operation of this
+// service declares.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.elasticache#SourceTlsConfiguration",
+    skip_validation = ["SourceTlsMode"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct SourceTlsConfiguration {
     pub source_tls_mode: Option<String>,

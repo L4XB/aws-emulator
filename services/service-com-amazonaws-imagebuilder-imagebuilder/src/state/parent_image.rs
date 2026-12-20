@@ -17,33 +17,36 @@
 //!   ([`unsupported_parent_image_message`]) and nothing is stored;
 //! * does the image it names EXIST ([`parent_image_resolved`])? "If you enter an AMI ID or
 //!   an SSM parameter that contains the AMI ID, you must have access to the AMI. The AMI
-//!   must also be in the Region where you're creating the recipe" — an AMI is Amazon EC2's
-//!   resource, so that is resolved against EC2 in the Region the request was signed for,
-//!   before the recipe is stored, and an id EC2 reports no image for is reported MISSING
-//!   ([`super::missing_resource_message`] under [`IMAGE_RESOURCE_TYPE`]).
+//!   must also be in the Region where you're creating the recipe" — so the identifier is
+//!   resolved against the service that OWNS it, in the Region the request was signed for and
+//!   before the recipe is stored: an AMI id against Amazon EC2, which an id EC2 reports no
+//!   image for is reported MISSING for ([`super::missing_resource_message`] under
+//!   [`IMAGE_RESOURCE_TYPE`]), and an `ssm:`-prefixed parameter against the Parameter Store
+//!   ([`super::ssm_parameter`]), which a parameter nothing holds is reported missing for and a
+//!   parameter holding something that is no image identifier is refused as that parameter's
+//!   value for ([`ssm_parent_image_without_an_ami_message`]).
 //!
-//! EC2 is reached the way any emulated service reaches another: the AWS SDK driven over the
-//! in-process operation callback
+//! Each owning service is reached the way any emulated service reaches another: the AWS SDK
+//! driven over the in-process operation callback
 //! ([`smithy_server_runtime::OperationContext::callback`]), so this crate names no other
 //! service crate and nothing leaves the process. Nothing is cached: an image registered a
 //! moment ago resolves at once, and one that was deregistered stops resolving at once.
 //!
-//! What grounds a refusal is what EC2 ANSWERED. The two outcomes are different claims:
+//! What grounds a refusal is what that service ANSWERED. The outcomes are different claims:
 //!
 //! * EC2 reported that the id names no image of this account in this Region
-//!   (`InvalidAMIID.*`) — a fact about the value `parentImage` carried, so the create is
-//!   refused as a missing resource and nothing is stored;
-//! * nothing answered the lookup at all — this emulator was assembled with no EC2 to ask,
-//!   or the Region a request was signed for is no Region label to address one in — so
-//!   nothing about the image is established and the create proceeds rather than refusing a
-//!   value no answer placed.
+//!   (`InvalidAMIID.*`), or Systems Manager that it holds no such parameter — a fact about the
+//!   value `parentImage` carried, so the create is refused and nothing is stored;
+//! * nothing answered the lookup at all — this emulator was assembled with no EC2 or Systems
+//!   Manager to ask, or the Region a request was signed for is no Region label to address one
+//!   in — so nothing about the image is established and the create proceeds rather than
+//!   refusing a value no answer placed.
 //!
-//! The other three forms name catalogs no service of this emulator resolves an identifier
-//! against — a Systems Manager public parameter, a Marketplace product, and an Image Builder
-//! MANAGED image (`…:aws:image/…`), of which this store holds only the entries its own
-//! catalog records ([`super::MANAGED_IMAGES`]) rather than the whole of Amazon's — so
-//! nothing about them is established either and a recipe naming one is stored, for the same
-//! reason.
+//! The other two forms name catalogs no service of this emulator resolves an identifier
+//! against — a Marketplace product, and an Image Builder MANAGED image (`…:aws:image/…`), of
+//! which this store holds only the entries its own catalog records
+//! ([`super::MANAGED_IMAGES`]) rather than the whole of Amazon's — so nothing about them is
+//! established either and a recipe naming one is stored, for the same reason.
 
 use ::aws_smithy_types::error::metadata::ProvideErrorMetadata;
 
@@ -57,10 +60,6 @@ pub const IMAGE_RESOURCE_TYPE: &str = "Image";
 
 /// The prefix of an AMI id, the identifier EC2 prints an image with.
 const AMI_ID_PREFIX: &str = "ami-";
-
-/// The prefix the `parentImage` documentation requires in front of a Systems Manager
-/// parameter: "prefixed by `ssm:`, followed by the parameter name or ARN".
-const SSM_PARAMETER_PREFIX: &str = "ssm:";
 
 /// The prefix of an Amazon Web Services Marketplace product id.
 const MARKETPLACE_PRODUCT_PREFIX: &str = "prod-";
@@ -101,14 +100,15 @@ const AMI_ID_REFUSAL_PREFIX: &str = "InvalidAMIID.";
 ///   own image resources ([`super::VersionedReference`] under
 ///   [`super::IMAGE_ARN_PREFIX`]), so a managed image's wildcard version ARN
 ///   (`…:aws:image/<name>/x.x.x`) is one;
-/// * a Systems Manager parameter, which the member requires the [`SSM_PARAMETER_PREFIX`] in
-///   front of, followed by the parameter name or ARN;
+/// * a Systems Manager parameter, which the member requires the documented `ssm:` prefix in
+///   front of, followed by the parameter name or ARN
+///   ([`super::ssm_parameter_reference`], this crate's one reading of that prefix);
 /// * a Marketplace product id, which carries that catalog's own [`MARKETPLACE_PRODUCT_PREFIX`].
 #[must_use]
 pub fn is_supported_parent_image(value: &str) -> bool {
     is_ami_id(value)
         || super::VersionedReference::parse(value, super::IMAGE_ARN_PREFIX).is_some()
-        || named_after(value, SSM_PARAMETER_PREFIX)
+        || super::ssm_parameter_reference(value).is_some()
         || named_after(value, MARKETPLACE_PRODUCT_PREFIX)
 }
 
@@ -156,10 +156,37 @@ pub fn unsupported_parent_image_message(value: &str) -> String {
 
 /// Why a create naming a base image that does not exist is refused: the missing-resource
 /// report every unresolvable reference of this service earns, naming the kind of resource
-/// the request needed ([`IMAGE_RESOURCE_TYPE`]) and the identifier it named.
+/// the request needed and the identifier it named.
+///
+/// Which KIND that is, is what the identifier names: a reference to a Systems Manager parameter
+/// needed the PARAMETER it named ([`super::SSM_PARAMETER_RESOURCE_TYPE`], reported under the
+/// parameter's own name rather than under the prefixed reference), and every other form needed
+/// the image itself ([`IMAGE_RESOURCE_TYPE`]).
 #[must_use]
 pub fn missing_parent_image_message(reference: &str) -> String {
-    super::missing_resource_message(IMAGE_RESOURCE_TYPE, reference)
+    match super::ssm_parameter_reference(reference) {
+        Some(parameter) => super::missing_ssm_parameter_message(parameter),
+        None => super::missing_resource_message(IMAGE_RESOURCE_TYPE, reference),
+    }
+}
+
+/// The requirement a base image named by a Systems Manager parameter that holds something else
+/// failed to satisfy: that the parameter resolve to an image identifier.
+///
+/// FIXED text: the parameter and the value it holds are WITHHELD — the requirement is what the
+/// member admits, and the value a parameter holds is the Parameter Store's, not this request's.
+const SSM_PARAMETER_WITHOUT_AN_AMI_REQUIREMENT: &str =
+    "The supplied SSM Parameter is not an AMI ID.";
+
+/// Why a create whose base image names a parameter holding no AMI id is refused: the value of
+/// `parentImage` resolved to something that is no image identifier, stated in the sentence this
+/// service states every refused parameter value in.
+#[must_use]
+pub fn ssm_parent_image_without_an_ami_message() -> String {
+    ::service_common::validation_message::parameter_value_mismatch(
+        PARENT_IMAGE_MEMBER,
+        SSM_PARAMETER_WITHOUT_AN_AMI_REQUIREMENT,
+    )
 }
 
 /// What a lookup of the base image a request named established.
@@ -169,6 +196,9 @@ pub enum ParentImageLookup {
     Held,
     /// The owning service answered that the identifier names no image there.
     Absent,
+    /// The Systems Manager parameter the identifier names exists and holds something that is
+    /// no image identifier, so it resolves to no base image.
+    ParameterWithoutAnImage,
     /// Nothing established whether the image exists: no service answered the lookup, or the
     /// identifier names a catalog this emulator holds none of.
     Unestablished,
@@ -177,14 +207,18 @@ pub enum ParentImageLookup {
 /// What the base image `reference` names, asked of the service that owns that identifier
 /// form, in the Region this request was signed for.
 ///
-/// An AMI id is Amazon EC2's, so EC2 is asked about that one. Every other documented form
-/// names a catalog no service of this emulator holds, so nothing about it is established
+/// An AMI id is Amazon EC2's, so EC2 is asked about that one, and a `ssm:`-prefixed parameter is
+/// the Parameter Store's, so Systems Manager is asked about that one. Every other documented
+/// form names a catalog no service of this emulator holds, so nothing about it is established
 /// (see the module docs).
 pub async fn parent_image_resolved(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     region: &str,
     reference: &str,
 ) -> ParentImageLookup {
+    if let Some(parameter) = super::ssm_parameter_reference(reference) {
+        return parent_image_parameter_resolved(ctx, region, parameter).await;
+    }
     if !is_ami_id(reference) {
         return ParentImageLookup::Unestablished;
     }
@@ -228,6 +262,28 @@ pub async fn parent_image_resolved(
         "a parent image could not be resolved against the emulator's EC2"
     );
     ParentImageLookup::Unestablished
+}
+
+/// What the Systems Manager parameter `parameter` resolves to as a base image, asked of the
+/// Parameter Store in the Region the recipe is being created in.
+///
+/// "If you enter an AMI ID or an SSM parameter that contains the AMI ID, you must have access to
+/// the AMI" — so the parameter has to BE there and what it holds has to be an image identifier,
+/// read through this crate's one reading of that form ([`is_ami_id`]). The value a parameter
+/// holds is the Parameter Store's own and is resolved no further: the identifier it carries
+/// names the image the build launches from, which the build path hands Amazon EC2 as a Parameter
+/// Store reference of its own ([`super::build_output_ami_on_an_instance`]).
+async fn parent_image_parameter_resolved(
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    parameter: &str,
+) -> ParentImageLookup {
+    match super::ssm_parameter(ctx, region, parameter).await {
+        super::SsmParameterLookup::Held(held) if is_ami_id(&held.value) => ParentImageLookup::Held,
+        super::SsmParameterLookup::Held(_) => ParentImageLookup::ParameterWithoutAnImage,
+        super::SsmParameterLookup::Absent => ParentImageLookup::Absent,
+        super::SsmParameterLookup::Unestablished => ParentImageLookup::Unestablished,
+    }
 }
 
 /// The EC2 client this service asks about an AMI with, addressed to the Region the request
@@ -358,6 +414,21 @@ mod tests {
             missing,
             "The following required resource 'Image' cannot be found: 'ami-0123456789abcdef0'.",
             "case \"the missing-image refusal\": got {missing:?}"
+        );
+        // A reference to a Systems Manager parameter needed the PARAMETER, reported under the
+        // name the request put after the prefix.
+        let missing_parameter = missing_parent_image_message("ssm:/golden/ami");
+        assert_eq!(
+            missing_parameter,
+            "The following required resource 'SsmParameter' cannot be found: '/golden/ami'.",
+            "case \"the missing-parameter refusal\": got {missing_parameter:?}"
+        );
+        let without_an_ami = ssm_parent_image_without_an_ami_message();
+        assert_eq!(
+            without_an_ami,
+            "The value supplied for parameter 'parentImage' is not valid. The supplied SSM \
+             Parameter is not an AMI ID.",
+            "case \"a parameter holding no image identifier\": got {without_an_ami:?}"
         );
     }
 }

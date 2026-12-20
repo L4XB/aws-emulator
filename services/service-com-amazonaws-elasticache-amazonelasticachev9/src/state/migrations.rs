@@ -289,6 +289,30 @@ impl MigrationRecord {
     }
 }
 
+/// Why `mode` names no TLS mode a migration source can be connected over, or
+/// `None` when it names one.
+///
+/// `SourceTlsConfiguration$SourceTlsMode` is "the TLS mode to use when
+/// connecting to the source. Valid values are `none` and `verify-ca`"
+/// (`smithy_query(query="shape", shape="SourceTlsConfiguration")`), and those two
+/// are the engine's own spellings — which the engine reads without regard to
+/// case, so a request naming one of them in any case names that mode and is
+/// served. Only a value naming NEITHER is refused, and the sentence states it as
+/// the mode the service does not know, naming the value the request sent and no
+/// member path: the member the value arrived at is not part of the diagnosis.
+///
+/// The vocabulary is the model's own (`crate::ops::types::TLS_MODE_VALUES`), so
+/// the rule cannot drift from the enum the member targets.
+pub fn unknown_tls_mode_refusal(mode: &str) -> Option<String> {
+    if crate::ops::types::TLS_MODE_VALUES
+        .iter()
+        .any(|known| known.eq_ignore_ascii_case(mode))
+    {
+        return None;
+    }
+    Some(format!("Unknown TLS mode: {mode}"))
+}
+
 /// Validate a request's `CustomerNodeEndpointList` into the endpoints a
 /// migration reads from, or answer the sentence the request is refused with.
 ///

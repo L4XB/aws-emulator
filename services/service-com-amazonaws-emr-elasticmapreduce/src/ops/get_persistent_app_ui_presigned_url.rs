@@ -6,14 +6,18 @@
 //! names, derived from the stored UI ([`crate::state::PersistentAppUIRecord::presigned_url`])
 //! and presigned against this emulator for a bounded validity.
 //!
-//! An id no UI carries is refused with HTTP 400 `ValidationException` naming the profiler
-//! id behind `PersistentAppUIId`; a `PersistentAppUIType` the request does not state, or one
-//! the UI does not publish, is refused the same way naming that member — the request's own
-//! members are read before the account's state, so a request naming no interface to open is
-//! told about that member rather than about the id. An `ExecutionRoleArn` that is not the ARN
-//! of an IAM role is refused the same way too, naming its own member. While the UI is still
-//! starting there is nothing to open yet, which is exactly what `PresignedURLReady` reports:
-//! the call answers `PresignedURLReady: false` and no URL until the UI is attached.
+//! An id of the class this surface's ids are drawn from that no user interface of the account
+//! is held under is refused with HTTP 400 `InvalidRequestException`, the one client error this
+//! operation models, stating that no such user interface exists
+//! ([`crate::state::unknown_persistent_app_ui_message`]) — the same refusal the other reader
+//! of this resource answers, since both are served by the same backend. A value OUTSIDE that
+//! class never reaches the lookup at all ([`crate::service::identifier_class`]). A
+//! `PersistentAppUIType` the request does not state, or one the UI it resolved does not
+//! publish, is refused with HTTP 400 `ValidationException` naming that member; an
+//! `ExecutionRoleArn` that is not the ARN of an IAM role is refused the same way, naming its
+//! own member. While the UI is still starting there is nothing to open yet, which is exactly
+//! what `PresignedURLReady` reports: the call answers `PresignedURLReady: false` and no URL
+//! until the UI is attached.
 //!
 //! ## Shape of an operation
 //!
@@ -133,15 +137,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         let now = ::std::time::SystemTime::now();
 
-        // A rejected input on this operation is answered with HTTP 400
-        // `ValidationException`: the error code the service gives it, which this
-        // operation's own model does not declare (it carries only
+        // A request this operation refuses for one of its own members is answered with HTTP
+        // 400 `ValidationException`: the error code the service gives such a refusal, which
+        // this operation's own model does not declare (it carries only
         // `InvalidRequestException`), so it goes through the channel that can render it.
-        //
-        // This is DELIBERATELY not the code `DescribePersistentAppUI` answers an unknown
-        // id with (its own modelled `InvalidRequestException`): the two readers of this
-        // resource word their refusals differently because Amazon EMR does, so do not
-        // unify them.
         let refuse = |message: String| -> Self::Error {
             crate::scaffolded::Scaffolded::validation(message)
         };
@@ -167,27 +166,37 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // The URL opens ONE of the user interfaces a persistent application UI publishes, so
-        // the request has to NAME which: a request that names none names no interface to open,
-        // which is what the member's own sentence reports
-        // ([`crate::state::PRESIGNED_URL_NO_SUCH_UI_MESSAGE`]). The request's own members are
-        // read before anything of the account is, so this is answered before the id is
-        // resolved — a request that gets both wrong is told about the member it carried.
+        let mut store = state.lock();
+
+        // The UI the URL opens is RESOLVED before the request's other members are judged: an
+        // id of the class this surface's ids are drawn from that the account holds no user
+        // interface under names nothing to open, whatever else the request asks for, and that
+        // is the one client error this operation models — the same refusal the other reader
+        // of this resource answers, from the backend that serves them both
+        // ([`crate::state::unknown_persistent_app_ui_message`]). A value OUTSIDE that class is
+        // refused ahead of this lookup, as the id it is not
+        // ([`crate::service::identifier_class`]).
+        let Some(record) = store.persistent_app_ui_mut(&input.persistent_app_ui_id, now) else {
+            return Err(
+                GetPersistentAppUIPresignedURLErrorModeled::InvalidRequestException(
+                    InvalidRequestException {
+                        error_code: None,
+                        message: Some(crate::state::unknown_persistent_app_ui_message(
+                            &input.persistent_app_ui_id,
+                        )),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        // The URL opens ONE of the user interfaces that UI publishes, so the request has to
+        // NAME which: a request that names none, and one naming a type the UI it resolved
+        // does not publish, both name no interface to open — which is what the member's own
+        // sentence reports ([`crate::state::PRESIGNED_URL_NO_SUCH_UI_MESSAGE`]).
         let Some(requested_ui_type) = input.persistent_app_ui_type.as_deref() else {
             return Err(refuse(
                 crate::state::PRESIGNED_URL_NO_SUCH_UI_MESSAGE.to_string(),
-            ));
-        };
-
-        let mut store = state.lock();
-
-        // An id this account holds no UI for is a client error, not an empty success or
-        // a URL for a UI that does not exist. The member the refusal names is the one that
-        // did not resolve — the profiler id behind `PersistentAppUIId`
-        // ([`crate::state::PRESIGNED_URL_NO_SUCH_PROFILER_MESSAGE`]).
-        let Some(record) = store.persistent_app_ui_mut(&input.persistent_app_ui_id, now) else {
-            return Err(refuse(
-                crate::state::PRESIGNED_URL_NO_SUCH_PROFILER_MESSAGE.to_string(),
             ));
         };
 

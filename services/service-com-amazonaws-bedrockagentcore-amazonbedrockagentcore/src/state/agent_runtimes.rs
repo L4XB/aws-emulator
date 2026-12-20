@@ -21,6 +21,7 @@
 use std::collections::BTreeMap;
 use std::time::SystemTime;
 
+use super::{MAX_COMMAND_FILES, MAX_COMMAND_FILE_BYTES, MAX_COMMAND_TREE_BYTES};
 use service_com_amazonaws_bedrockagentcorecontrol_amazonbedrockagentcorecontrol as control_plane;
 
 use super::ComAmazonawsBedrockagentcoreAmazonbedrockagentcoreState;
@@ -267,11 +268,15 @@ pub struct RuntimeSessionRecord {
     /// Set by the stop that ended the session: a stopped session runs nothing more, and a
     /// second stop of it has nothing left to stop.
     pub stopped_at: Option<SystemTime>,
-    /// The working tree the COMMANDS of this session read and write
-    /// ([`super::run_runtime_command`]), keyed by the path each file is held at: a file one
-    /// command wrote is a file the next command of the same session reads, and no command of
-    /// another session can see it. Empty for a session no command has run in.
-    pub command_files: BTreeMap<String, String>,
+    /// The FILESYSTEM of this session, keyed by the path each file is held at.
+    ///
+    /// One session has ONE filesystem, and every call of that session works over it: the
+    /// commands sent to it ([`super::run_runtime_command`]) and the invocations delivered to
+    /// the agent running in it ([`super::run_agent`]) alike — so a file a command wrote is a
+    /// file the next command of that session reads AND a file the agent reads when it is next
+    /// invoked there, and a file the agent wrote is one a later command finds. No call of
+    /// another session can see any of it. Empty for a session nothing has written in.
+    pub session_files: BTreeMap<String, String>,
 }
 
 impl RuntimeSessionRecord {
@@ -290,7 +295,7 @@ impl RuntimeSessionRecord {
             started_at: now,
             written_at: now,
             stopped_at: None,
-            command_files: BTreeMap::new(),
+            session_files: BTreeMap::new(),
         }
     }
 
@@ -298,6 +303,55 @@ impl RuntimeSessionRecord {
     pub fn is_running(&self) -> bool {
         self.stopped_at.is_none()
     }
+}
+
+/// The session's filesystem after a call that worked over the part of it rooted at `root`:
+/// what that call LEFT there, beside the entries outside it, which the call neither saw nor
+/// could write.
+///
+/// A command of a session works over the whole filesystem, while an invocation delivered to
+/// the agent sees the one writable directory the runtime gives the deployed code
+/// ([`super::run_agent`]), so what a call wrote is authoritative for the paths it could reach
+/// and for no others — which is what keeps a file written under another path from being
+/// dropped by the next invocation.
+///
+/// The result is held to what one session's filesystem may hold
+/// ([`MAX_COMMAND_FILES`], [`MAX_COMMAND_FILE_BYTES`], [`MAX_COMMAND_TREE_BYTES`]), because
+/// what a run leaves behind is caller-written: a file past the per-file ceiling is not kept,
+/// and the entries are taken in path order until the count or the total is reached.
+pub(crate) fn session_files_after(
+    held: &BTreeMap<String, String>,
+    root: &str,
+    left: BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    let under_root = |path: &str| path == root || path.starts_with(&format!("{root}/"));
+    let kept = held
+        .iter()
+        .filter(|(path, _)| !under_root(path))
+        .map(|(path, contents)| (path.clone(), contents.clone()));
+    let written = left.into_iter().filter(|(path, _)| under_root(path));
+    let mut files: BTreeMap<String, String> = BTreeMap::new();
+    let mut bytes = 0usize;
+    for (path, contents) in kept.chain(written) {
+        // The count and the total are ceilings on the WHOLE set, so reaching either ends the
+        // walk; the per-file ceiling is a property of one entry, so a file past it is left out
+        // and the rest are still taken.
+        if files.len() >= MAX_COMMAND_FILES {
+            break;
+        }
+        if contents.len() > MAX_COMMAND_FILE_BYTES {
+            continue;
+        }
+        let grown = bytes
+            .saturating_add(path.len())
+            .saturating_add(contents.len());
+        if grown > MAX_COMMAND_TREE_BYTES {
+            break;
+        }
+        bytes = grown;
+        files.insert(path, contents);
+    }
+    files
 }
 
 /// The key one runtime session is held under: the runtime it runs in and the id it was

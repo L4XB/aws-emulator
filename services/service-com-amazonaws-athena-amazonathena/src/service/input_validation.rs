@@ -29,7 +29,8 @@
 //!
 //! * a clause states the member and the requirement it broke and, for the character
 //!   constraints this service publishes its refusals of WITH the offending value
-//!   ([`PATTERNS_QUOTING_THE_REJECTED_VALUE`]), the value the request carried, quoted
+//!   ([`PATTERNS_QUOTING_THE_REJECTED_VALUE`]), the value the request carried — where that
+//!   value is one a message can carry at all ([`statable_in_a_message`]) — quoted
 //!   verbatim and held to the one ceiling a clause of this tree quotes within
 //!   (`service_common::validation::quoted_echo`). Every other clause states no value at all;
 //! * except for a member that was not there at all, which is stated as `Value null at
@@ -403,7 +404,31 @@ pub const PATTERNS_PUBLISHED_AS_DECLARED: &[&str] = &[
 /// name — quotes the rejected value alike. The value is the only thing the clause reports
 /// back about the request, which is what tells a caller WHICH of a multi-valued request's
 /// values was refused.
+///
+/// It is quoted only where the value is one a message can carry ([`statable_in_a_message`]):
+/// the clause is text, and a value holding characters text cannot hold is left out of it
+/// entirely rather than written into the sentence.
 pub const PATTERNS_QUOTING_THE_REJECTED_VALUE: &[&str] = &[crate::state::CATALOG_NAME_PATTERN];
+
+/// Whether `value` is one a refusal's SENTENCE can carry, and so one a clause quotes back.
+///
+/// A clause is a line of text a client reads, logs and matches on, and not every value a
+/// request can carry is text: the characters below the space that are not the tab, the
+/// newline or the carriage return have no written form, so a sentence holding them raw is
+/// not the sentence a client reads. A value holding one of them is therefore stated as no
+/// value at all — the clause still names the member and the requirement, which is what the
+/// caller has to act on — while every other value, control characters a text line does carry
+/// and characters outside ASCII included, is quoted exactly as the request wrote it.
+///
+/// This is why one refused value is quoted and another is not, for the very same member and
+/// the very same expression: it is a fact of the VALUE, so it holds for every operation that
+/// carries the member.
+#[must_use]
+pub fn statable_in_a_message(value: &str) -> bool {
+    !value
+        .chars()
+        .any(|character| character.is_control() && !matches!(character, '\t' | '\n' | '\r'))
+}
 
 /// The value sets this service publishes in a membership and an order of its own, each row
 /// holding the values the model declares and the values the service lists
@@ -493,12 +518,18 @@ fn quoted_pattern(pattern: &str) -> String {
 /// A member that was ABSENT is stated as `Value null at '<member>'`, because the absence IS
 /// what the clause reports, and a value refused against one of the character constraints this
 /// service publishes its refusals of with the value ([`PATTERNS_QUOTING_THE_REJECTED_VALUE`])
-/// is quoted back. Every other clause names the member and the requirement alone and never
-/// the bytes the request carried.
+/// is quoted back where the sentence can carry it ([`statable_in_a_message`]). Every other
+/// clause names the member and the requirement alone and never the bytes the request carried.
 fn withholds_value(violation: &Violation) -> bool {
     match &violation.kind {
         ViolationKind::MissingRequiredMember => false,
-        ViolationKind::Pattern(stated) => !quotes_the_rejected_value(stated),
+        ViolationKind::Pattern(stated) => {
+            !quotes_the_rejected_value(stated)
+                || violation
+                    .value
+                    .as_deref()
+                    .is_none_or(|value| !statable_in_a_message(value))
+        }
         _ => true,
     }
 }
@@ -739,6 +770,18 @@ mod tests {
                     Some("absent\ncatalog"),
                 ),
                 "Value 'absent\ncatalog' at 'catalogName' failed to satisfy constraint: \
+                 Member must satisfy regular expression pattern: \
+                 [\\u0020-\\uD7FF\\uE000-\\uFFFD\\uD800\\uDC00-\\uDBFF\\uDFFF\\t]*",
+            ),
+            (
+                "a string outside that same character constraint whose value a sentence \
+                 cannot carry, which is therefore stated without it",
+                violation(
+                    "name",
+                    ViolationKind::Pattern(crate::state::CATALOG_NAME_PATTERN.to_string()),
+                    Some("catalog\u{1}"),
+                ),
+                "Value at 'name' failed to satisfy constraint: \
                  Member must satisfy regular expression pattern: \
                  [\\u0020-\\uD7FF\\uE000-\\uFFFD\\uD800\\uDC00-\\uDBFF\\uDFFF\\t]*",
             ),

@@ -34,6 +34,11 @@ tracing = { workspace = true }
 # the account has rather than deciding it here. Only the generated client is needed — the
 # emulator supplies the transport.
 aws-sdk-ec2 = { version = "1", default-features = false }
+# The AWS SDK for Amazon S3, driven over the same in-process callback: the bucket a stack's
+# `AgentAccessConfig` stores agent screenshots and Replay Session artifacts in is Amazon S3's
+# resource and carries Amazon S3's policy, so `src/state/agent_artifact_bucket.rs` asks Amazon
+# S3 what the account holds and what that policy grants rather than deciding it here.
+aws-sdk-s3 = { version = "1", default-features = false }
 # The AWS SDK for KMS, driven over the same in-process callback: the customer managed key
 # a stack's `AgentAccessConfig.KmsKeyArn` references is the key service's resource, so
 # `src/state/replay_encryption_key.rs` asks that service what state the key is in and what
@@ -52,6 +57,11 @@ percent-encoding = "2.3"
 # service, is driven end to end with the owner of VPC endpoints on the same engine.
 # DEV-ONLY: this crate depends on no other service's crate outside its tests.
 service-com-amazonaws-ec2-amazonec2 = { workspace = true }
+# The Amazon S3 service, mounted beside this one in the test harness: that a stack may only
+# upload agent artifacts to a bucket the account holds whose policy grants this service
+# `s3:ListBucket` is driven end to end with the owner of buckets on the same engine.
+# DEV-ONLY: this crate depends on no other service's crate outside its tests.
+service-com-amazonaws-s3-amazons3 = { workspace = true }
 # The key service, mounted beside this one in the test harness: that a stack can only
 # reference a KMS key this service may describe through its own path, and one the key
 # service holds in a usable state, is driven end to end with the owner of keys on the same

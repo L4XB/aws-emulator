@@ -29,7 +29,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-use crate::harness::{is_uuid_shaped, seconds_ago, targets, Answer, Emulator, REGION};
+use crate::harness::{is_query_handle, is_uuid_shaped, seconds_ago, targets, Answer, Emulator, REGION};
 
 /// How far back this interface answers from: the seven days this service retains the
 /// data a query aggregates, which is what RULE 1 bounds a `startTime` by.
@@ -77,6 +77,19 @@ const FAMILIES: &[Family] = &[
     Family::WorkloadInsightsData,
     Family::Performance,
 ];
+
+impl Family {
+    /// Whether `query_id` is a value THIS family's `StartQuery*` mints: the
+    /// internally-generated identifier the three top-contributors planes address a
+    /// query by, and the opaque encoded handle the performance-monitor plane hands
+    /// out.
+    fn mints(self, query_id: &str) -> bool {
+        match self {
+            Family::Performance => is_query_handle(query_id),
+            _ => is_uuid_shaped(query_id),
+        }
+    }
+}
 
 /// The one value `PerformanceMonitorQueryType` declares
 /// (`smithy_query(query="shape",shape="PerformanceMonitorQueryType")`).
@@ -372,7 +385,7 @@ async fn a_start_inside_the_seven_day_look_back_is_served_on_every_query_family(
             );
             let query_id = answer.text("queryId");
             assert!(
-                is_uuid_shaped(&query_id),
+                family.mints(&query_id),
                 "case {family:?}/{case:?}: expected a minted queryId, got {query_id:?}"
             );
 
@@ -429,7 +442,7 @@ async fn the_results_of_a_zero_width_window_are_refused_on_every_query_family() 
             );
             let query_id = started.text("queryId");
             assert!(
-                is_uuid_shaped(&query_id),
+                family.mints(&query_id),
                 "case {family:?}/{case:?}: expected a minted queryId, got {query_id:?}"
             );
 

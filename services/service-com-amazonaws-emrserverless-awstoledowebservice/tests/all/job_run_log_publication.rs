@@ -4,16 +4,17 @@
 //! run write into Amazon S3, end to end over HTTP across both services.
 //!
 //! RULE: a job run submitted under a monitoring configuration whose
-//! `s3MonitoringConfiguration.logUri` names an Amazon S3 destination publishes its driver
-//! log into that destination once the run reaches a state it never leaves, so a client
-//! that reads the destination afterwards finds the run's log there — whatever terminal
-//! state the run reached — and a run submitted under no such configuration publishes
-//! nothing.
+//! `s3MonitoringConfiguration.logUri` names an Amazon S3 destination publishes the driver's
+//! console streams into that destination once the run reaches a state it never leaves, so a
+//! client that reads the destination afterwards finds the run's logs there — whatever
+//! terminal state the run reached — and a run submitted under no such configuration
+//! publishes nothing.
 //!
 //! The artifact is keyed by the application and the job run under the configured URI and
 //! is a gzip stream whose text is what this service recorded about the run. The key layout
-//! (`<logUri>applications/<applicationId>/jobs/<jobRunId>/<WORKER_TYPE>/stderr.gz`) is
-//! RECORDED behaviour — the Smithy model states no key scheme — and is written out by hand
+//! (`<logUri>applications/<applicationId>/jobs/<jobRunId>/<WORKER_TYPE>/<stream>.gz`, with
+//! `stdout.gz` and `stderr.gz` naming the driver's two console streams) is RECORDED
+//! behaviour — the Smithy model states no key scheme — and is written out by hand
 //! here, so a changed layout in `src/` fails this suite.
 //!
 //! The rows differ along what the rule generalises over: WHO configures the destination
@@ -63,8 +64,15 @@ const SPARK_DRIVER: &str = "SPARK_DRIVER";
 /// The same, for a Hive application's driver.
 const HIVE_DRIVER: &str = "HIVE_DRIVER";
 
-/// The artifact a finished run publishes.
+/// The artifact a finished run publishes for its driver's standard error.
 const STDERR_OBJECT: &str = "stderr.gz";
+
+/// The same, for its standard output.
+const STDOUT_OBJECT: &str = "stdout.gz";
+
+/// Both artifacts a finished run publishes per driver, in the order the object store lists
+/// them.
+const DRIVER_OBJECTS: &[&str] = &[STDERR_OBJECT, STDOUT_OBJECT];
 
 /// How long a row waits for a condition it polls for: the whole compressed run window,
 /// the transitions around it and generous slack for a loaded machine.
@@ -200,23 +208,26 @@ async fn poll_until_terminal(
             Instant::now() < deadline,
             "case {case:?}: the job run must reach a terminal state, last saw {state:?}"
         );
-        std::thread::sleep(POLL_INTERVAL);
+        // The wait YIELDS: a run's own work is performed by a task of this process, which
+        // cannot progress while the test's thread is blocked.
+        tokio::time::sleep(POLL_INTERVAL).await;
     }
 }
 
-/// Poll `ListObjectsV2` until `prefix` holds at least one object, and answer the keys it
-/// holds then (or the empty listing when the budget passes).
+/// Poll `ListObjectsV2` until `prefix` holds at least `expected` objects, and answer the
+/// keys it holds then (or what it holds when the budget passes).
 async fn poll_until_published(
     router: &MultiServiceRouter,
     prefix: &str,
+    expected: usize,
 ) -> Vec<String> {
     let deadline = Instant::now() + BUDGET;
     loop {
         let keys = keys_under(router, prefix).await;
-        if !keys.is_empty() || Instant::now() >= deadline {
+        if keys.len() >= expected || Instant::now() >= deadline {
             return keys;
         }
-        std::thread::sleep(POLL_INTERVAL);
+        tokio::time::sleep(POLL_INTERVAL).await;
     }
 }
 
@@ -396,9 +407,18 @@ struct Published {
     keys: Vec<String>,
 }
 
-/// Run one row: create the application, submit the run, take it to a terminal state and
-/// answer what reached the object store.
-async fn run_row(router: &MultiServiceRouter, row: &Row, index: usize) -> Published {
+/// What one row's run was accepted as: the ids its submit answered with.
+struct Submission {
+    application_id: String,
+    job_run_id: String,
+}
+
+/// Submit one row: create the application and start the run (cancelling it at once for a
+/// row that cancels), WITHOUT waiting for it.
+///
+/// Submitting is kept apart from settling so every row's run is in flight together: the runs
+/// are independent, so one run's window is waited out rather than one per row.
+async fn submit_row(router: &MultiServiceRouter, row: &Row, index: usize) -> Submission {
     // `ClientToken` is bounded at 64 characters, so the row is named by its INDEX rather
     // than by its label; the label is what every assertion reports.
     let token = index;
@@ -451,6 +471,22 @@ async fn run_row(router: &MultiServiceRouter, row: &Row, index: usize) -> Publis
         );
     }
 
+    Submission {
+        application_id,
+        job_run_id,
+    }
+}
+
+/// Take one submitted row to a terminal state and answer what reached the object store.
+async fn settle_row(
+    router: &MultiServiceRouter,
+    row: &Row,
+    submission: Submission,
+) -> Published {
+    let Submission {
+        application_id,
+        job_run_id,
+    } = submission;
     let terminal = poll_until_terminal(router, row.case, &application_id, &job_run_id).await;
     let run_prefix = format!(
         "{}applications/{application_id}/jobs/{job_run_id}/",
@@ -462,7 +498,7 @@ async fn run_row(router: &MultiServiceRouter, row: &Row, index: usize) -> Publis
     // kept for the rows that must publish, so a slow host cannot fail them.
     let keys = match row.key_prefix {
         None => keys_under(router, &run_prefix).await,
-        Some(_) => poll_until_published(router, &run_prefix).await,
+        Some(_) => poll_until_published(router, &run_prefix, DRIVER_OBJECTS.len()).await,
     };
     Published {
         application_id,
@@ -480,8 +516,14 @@ async fn a_finished_job_run_publishes_its_driver_log_to_the_configured_log_uri()
     let router = emulator_with_object_store();
     given_bucket(&router).await;
 
-    for (index, row) in rows().into_iter().enumerate() {
-        let published = run_row(&router, &row, index).await;
+    let rows = rows();
+    let mut submissions = Vec::new();
+    for (index, row) in rows.iter().enumerate() {
+        submissions.push(submit_row(&router, row, index).await);
+    }
+
+    for (row, submission) in rows.iter().zip(submissions) {
+        let published = settle_row(&router, row, submission).await;
         let Published {
             application_id,
             job_run_id,
@@ -499,18 +541,26 @@ async fn a_finished_job_run_publishes_its_driver_log_to_the_configured_log_uri()
             continue;
         };
 
-        let expected = format!(
+        let expected: Vec<String> = DRIVER_OBJECTS
+            .iter()
+            .map(|object| {
+                format!(
+                    "{prefix}applications/{application_id}/jobs/{job_run_id}/{}/{object}",
+                    row.worker_type
+                )
+            })
+            .collect();
+        assert_eq!(
+            keys, expected,
+            "case {case:?}: expected exactly the driver's two console streams under the \
+             configured URI, got {keys:?}"
+        );
+
+        let stderr_key = format!(
             "{prefix}applications/{application_id}/jobs/{job_run_id}/{}/{STDERR_OBJECT}",
             row.worker_type
         );
-        assert_eq!(
-            keys,
-            vec![expected.clone()],
-            "case {case:?}: expected exactly the driver log under the configured URI, got \
-             {keys:?}"
-        );
-
-        let text = published_text(&router, case, &expected).await;
+        let text = published_text(&router, case, &stderr_key).await;
         let state = terminal
             .at("/jobRun/state")
             .as_str()
@@ -595,19 +645,23 @@ async fn the_published_log_withholds_the_sensitive_driver_members() {
             .to_string();
         poll_until_terminal(&router, case, &application_id, &job_run_id).await;
         let run_prefix = format!("{prefix}applications/{application_id}/jobs/{job_run_id}/");
-        let keys = poll_until_published(&router, &run_prefix).await;
-        let expected = format!("{run_prefix}{worker_type}/{STDERR_OBJECT}");
+        let keys = poll_until_published(&router, &run_prefix, DRIVER_OBJECTS.len()).await;
+        let expected: Vec<String> = DRIVER_OBJECTS
+            .iter()
+            .map(|object| format!("{run_prefix}{worker_type}/{object}"))
+            .collect();
         assert_eq!(
-            keys,
-            vec![expected.clone()],
-            "case {case:?}: expected the driver log at {expected:?}, got {keys:?}"
+            keys, expected,
+            "case {case:?}: expected the driver logs at {expected:?}, got {keys:?}"
         );
-        let text = published_text(&router, case, &expected).await;
-        assert!(
-            !text.contains(withheld),
-            "case {case:?}: the published log must withhold the sensitive driver value \
-             {withheld:?}, got {text:?}"
-        );
+        for key in &keys {
+            let text = published_text(&router, case, key).await;
+            assert!(
+                !text.contains(withheld),
+                "case {case:?}: the published log {key:?} must withhold the sensitive driver \
+                 value {withheld:?}, got {text:?}"
+            );
+        }
     }
 }
 
@@ -615,7 +669,7 @@ async fn the_published_log_withholds_the_sensitive_driver_members() {
 /// the store afterwards — the publication belongs to the state change, not to the call
 /// that observed it.
 #[tokio::test]
-async fn one_finished_run_publishes_one_artifact_however_often_it_is_read() {
+async fn the_artifacts_of_one_finished_run_are_published_once_however_often_it_is_read() {
     let router = emulator_with_object_store();
     given_bucket(&router).await;
 
@@ -662,11 +716,11 @@ async fn one_finished_run_publishes_one_artifact_however_often_it_is_read() {
     poll_until_terminal(&router, "once", &application_id, &job_run_id).await;
 
     let run_prefix = format!("once/applications/{application_id}/jobs/{job_run_id}/");
-    let first = poll_until_published(&router, &run_prefix).await;
+    let first = poll_until_published(&router, &run_prefix, DRIVER_OBJECTS.len()).await;
     assert_eq!(
         first.len(),
-        1,
-        "case once: the finished run publishes its driver log, got {first:?}"
+        DRIVER_OBJECTS.len(),
+        "case once: the finished run publishes its driver logs, got {first:?}"
     );
 
     // Four more reads of the same run, each of which settles the store again.
@@ -745,12 +799,213 @@ async fn an_in_flight_job_run_has_published_nothing_yet() {
     // And once it has finished, the artifact is there: the case is about WHEN, not about
     // whether.
     poll_until_terminal(&router, "in flight", &application_id, &job_run_id).await;
-    let keys = poll_until_published(&router, &run_prefix).await;
+    let keys = poll_until_published(&router, &run_prefix, DRIVER_OBJECTS.len()).await;
     assert_eq!(
         keys.len(),
-        1,
-        "case in flight: the finished run publishes its driver log, got {keys:?}"
+        DRIVER_OBJECTS.len(),
+        "case in flight: the finished run publishes its driver logs, got {keys:?}"
     );
+}
+
+/// One row of [`the_published_artifacts_are_the_drivers_own_console_streams`]: the program
+/// the run submits, and what each of its streams has to carry.
+struct StreamRow {
+    case: &'static str,
+    /// The Python application the run executes.
+    program: &'static str,
+    /// Exactly what its standard-output artifact has to hold.
+    stdout: &'static str,
+    /// A line its standard-error artifact has to hold, for a program that wrote one.
+    stderr_line: Option<&'static str>,
+}
+
+/// RULE: the two artifacts are the driver's two console streams kept APART — the
+/// standard-output object is what the application printed and nothing else, and the
+/// standard-error object is this service's record of the run with what the application
+/// wrote on its standard error — so a client reading the run's standard output reads back
+/// what the run emitted.
+///
+/// The rows differ along what the rule generalises over: which streams the application
+/// wrote on (both, standard output only, standard error only, neither) and how many lines
+/// it wrote on each.
+#[tokio::test]
+async fn the_published_artifacts_are_the_drivers_own_console_streams() {
+    let rows = [
+        StreamRow {
+            case: "lines on both console streams",
+            program: "import sys\n\nprint(\"probe emitted line one\")\nprint(\"probe emitted \
+                      line two\")\nsys.stderr.write(\"probe logged a diagnostic\\n\")\n",
+            stdout: "probe emitted line one\nprobe emitted line two\n",
+            stderr_line: Some("probe logged a diagnostic"),
+        },
+        StreamRow {
+            case: "one line on standard output alone",
+            program: "print(\"the only thing this run printed\")\n",
+            stdout: "the only thing this run printed\n",
+            stderr_line: None,
+        },
+        StreamRow {
+            case: "a line on standard error alone",
+            program: "import sys\n\nsys.stderr.write(\"only a diagnostic\\n\")\n",
+            stdout: "",
+            stderr_line: Some("only a diagnostic"),
+        },
+        StreamRow {
+            case: "nothing on either stream",
+            program: "value = 1 + 1\n",
+            stdout: "",
+            stderr_line: None,
+        },
+    ];
+
+    let router = emulator_with_object_store();
+    given_bucket(&router).await;
+
+    // Every row's work is SUBMITTED first and read back afterwards: the runs are
+    // independent, so they are in flight together and the suite waits out one run's window
+    // rather than four.
+    let mut submitted_rows: Vec<(String, String)> = Vec::new();
+    for (index, row) in rows.iter().enumerate() {
+        let case = row.case;
+        let entry_point = format!("program/{index}.py");
+        let (status, body) = s3_with_body(
+            &router,
+            "PUT",
+            &format!("/{BUCKET}/{entry_point}"),
+            Bytes::from(row.program),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: storing the program expected 200, got {status} with {:?}",
+            String::from_utf8_lossy(&body)
+        );
+
+        let created = create_application(
+            &router,
+            json!({
+                "clientToken": format!("streams-app-{index}"),
+                "releaseLabel": "emr-7.1.0",
+                "type": "SPARK",
+                "monitoringConfiguration": monitoring(&format!(
+                    "s3://{BUCKET}/{}",
+                    stream_prefix(index)
+                )),
+            }),
+        )
+        .await;
+        assert_eq!(
+            created.status, 200,
+            "case {case:?}: CreateApplication expected 200, got {} with {:?}",
+            created.status, created.body
+        );
+        let application_id = created
+            .at("/applicationId")
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+
+        let submitted = start_job_run(
+            &router,
+            &application_id,
+            json!({
+                "clientToken": format!("streams-run-{index}"),
+                "executionRoleArn": EXECUTION_ROLE,
+                "jobDriver": {
+                    "sparkSubmit": { "entryPoint": format!("s3://{BUCKET}/{entry_point}") }
+                },
+            }),
+        )
+        .await;
+        assert_eq!(
+            submitted.status, 200,
+            "case {case:?}: StartJobRun expected 200, got {} with {:?}",
+            submitted.status, submitted.body
+        );
+        let job_run_id = submitted
+            .at("/jobRunId")
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        submitted_rows.push((application_id, job_run_id));
+    }
+
+    for (index, row) in rows.iter().enumerate() {
+        let case = row.case;
+        let prefix = stream_prefix(index);
+        let (application_id, job_run_id) = &submitted_rows[index];
+        let (application_id, job_run_id) = (application_id.as_str(), job_run_id.as_str());
+
+        let terminal = poll_until_terminal(&router, case, application_id, job_run_id).await;
+        assert_eq!(
+            terminal.at("/jobRun/state"),
+            json!("SUCCESS"),
+            "case {case:?}: a program that ran to its end must leave the run in SUCCESS, got \
+             {:?} with {:?}",
+            terminal.at("/jobRun/state"),
+            terminal.at("/jobRun/stateDetails")
+        );
+
+        let run_prefix = format!("{prefix}applications/{application_id}/jobs/{job_run_id}/");
+        let keys = poll_until_published(&router, &run_prefix, DRIVER_OBJECTS.len()).await;
+        let expected: Vec<String> = DRIVER_OBJECTS
+            .iter()
+            .map(|object| format!("{run_prefix}{SPARK_DRIVER}/{object}"))
+            .collect();
+        assert_eq!(
+            keys, expected,
+            "case {case:?}: expected both console streams at {expected:?}, got {keys:?}"
+        );
+
+        let printed = published_text(
+            &router,
+            case,
+            &format!("{run_prefix}{SPARK_DRIVER}/{STDOUT_OBJECT}"),
+        )
+        .await;
+        assert_eq!(
+            printed, row.stdout,
+            "case {case:?}: the standard-output artifact must be what the application \
+             printed, expected {:?}, got {printed:?}",
+            row.stdout
+        );
+
+        let logged = published_text(
+            &router,
+            case,
+            &format!("{run_prefix}{SPARK_DRIVER}/{STDERR_OBJECT}"),
+        )
+        .await;
+        if let Some(line) = row.stderr_line {
+            assert!(
+                logged.contains(line),
+                "case {case:?}: the standard-error artifact must carry {line:?}, got {logged:?}"
+            );
+            assert!(
+                !printed.contains(line),
+                "case {case:?}: the standard-output artifact must not carry the standard-error \
+                 line {line:?}, got {printed:?}"
+            );
+        }
+        for line in row.stdout.lines() {
+            assert!(
+                !logged.contains(line),
+                "case {case:?}: the standard-error artifact must not carry the printed line \
+                 {line:?}, got {logged:?}"
+            );
+        }
+        assert!(
+            !printed.contains(job_run_id),
+            "case {case:?}: the standard-output artifact carries the application's own output \
+             alone, not this service's lifecycle lines, got {printed:?}"
+        );
+    }
+}
+
+/// The key prefix the row `index` publishes under, so the rows cannot collide in the one
+/// bucket.
+fn stream_prefix(index: usize) -> String {
+    format!("streams-{index}/")
 }
 
 /// A guard on the shared helper this suite leans on: every row reaches the object store

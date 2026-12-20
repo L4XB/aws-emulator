@@ -10,7 +10,11 @@
 //! destination the request named, which is what `DescribeDashboardSnapshotJobResult` reports
 //! the `s3://` URI of.** A request that names a dashboard the account does not hold, a sheet
 //! the dashboard does not present, no anonymous user to generate the snapshot for, or a job
-//! id another job of that dashboard still holds, is refused and records nothing.
+//! id another job of that dashboard still holds, is refused and records nothing. A refusal
+//! classes the condition it refuses: a resource the request names and the service cannot find
+//! — a dashboard, or a sheet of it — is a 404 `ResourceNotFoundException`, and the sheet
+//! refusal states only the sheet id the request carried. A read of a snapshot job the
+//! dashboard holds none of states a fixed sentence about the requested job.
 //!
 //! The rows vary what the rule generalises over: the format each file is in (every value of
 //! the model's `SnapshotFileFormatType`), how many file groups the request names, how many
@@ -825,6 +829,15 @@ async fn a_job_whose_destination_the_object_store_refuses_fails() {
     );
 }
 
+/// The one sentence a start that names no anonymous user is refused with, whatever the rest
+/// of the request carries: the whole string is fixed text for this error class.
+const NO_ANONYMOUS_USER_MESSAGE: &str =
+    "No anonymous user objects were defined. At least one should even if it is empty";
+
+/// The one sentence a read of a snapshot job the dashboard holds none of is refused with:
+/// fixed text naming neither the job id nor its ARN.
+const JOB_NOT_FOUND_MESSAGE: &str = "Requested dashboard snapshot job could not be found.";
+
 /// One row of the refusal table: the request a start is refused for, and what it is refused
 /// with.
 struct Refusal {
@@ -833,12 +846,21 @@ struct Refusal {
     job_id: &'static str,
     /// The `UserConfiguration` the start submits, if any.
     user_configuration: Option<Value>,
-    /// The sheets the one file group selects.
-    sheets: Vec<(&'static str, &'static str)>,
+    /// The file groups the start's `SnapshotConfiguration` names.
+    file_groups: Vec<Value>,
     /// Whether the fixture dashboard exists at all.
     dashboard_exists: bool,
     status: u16,
     code: &'static str,
+    /// The message the refusal states, where this rule fixes it.
+    message: Option<String>,
+}
+
+/// The sentence a selection of the sheet `sheet_id` is refused with. The sheet id is the one
+/// the request carried; nothing else is interpolated — the dashboard the request addressed is
+/// NOT part of the sentence.
+fn sheet_not_found_message(sheet_id: &str) -> String {
+    format!("Sheet {sheet_id} was not found in dashboard")
 }
 
 fn refusal_rows() -> Vec<Refusal> {
@@ -848,50 +870,111 @@ fn refusal_rows() -> Vec<Refusal> {
             dashboard_id: "absent-dashboard",
             job_id: "absent-dashboard-job",
             user_configuration: Some(anonymous_user_configuration()),
-            sheets: vec![(FIRST_SHEET, "ALL_VISUALS")],
+            file_groups: vec![file_group("PDF", &[(FIRST_SHEET, "ALL_VISUALS")])],
             dashboard_exists: false,
             status: 404,
             code: "ResourceNotFoundException",
+            message: None,
         },
         Refusal {
             case: "no user configuration at all",
             dashboard_id: "no-user-dashboard",
             job_id: "no-user-job",
             user_configuration: None,
-            sheets: vec![(FIRST_SHEET, "ALL_VISUALS")],
+            file_groups: vec![file_group("PDF", &[(FIRST_SHEET, "ALL_VISUALS")])],
             dashboard_exists: true,
             status: 400,
             code: "InvalidParameterValueException",
+            message: Some(NO_ANONYMOUS_USER_MESSAGE.to_string()),
         },
         Refusal {
             case: "a user configuration naming no anonymous user",
             dashboard_id: "empty-user-dashboard",
             job_id: "empty-user-job",
             user_configuration: Some(json!({})),
-            sheets: vec![(FIRST_SHEET, "ALL_VISUALS")],
+            file_groups: vec![file_group("PDF", &[(FIRST_SHEET, "ALL_VISUALS")])],
             dashboard_exists: true,
             status: 400,
             code: "InvalidParameterValueException",
+            message: Some(NO_ANONYMOUS_USER_MESSAGE.to_string()),
+        },
+        Refusal {
+            case: "no user configuration, and a CSV file group of both sheets",
+            dashboard_id: "no-user-csv-dashboard",
+            job_id: "no-user-csv-job",
+            user_configuration: None,
+            file_groups: vec![file_group(
+                "CSV",
+                &[(FIRST_SHEET, "ALL_VISUALS"), (SECOND_SHEET, "ALL_VISUALS")],
+            )],
+            dashboard_exists: true,
+            status: 400,
+            code: "InvalidParameterValueException",
+            message: Some(NO_ANONYMOUS_USER_MESSAGE.to_string()),
         },
         Refusal {
             case: "a sheet the dashboard does not present",
             dashboard_id: "unknown-sheet-dashboard",
             job_id: "unknown-sheet-job",
             user_configuration: Some(anonymous_user_configuration()),
-            sheets: vec![("appendix", "ALL_VISUALS")],
+            file_groups: vec![file_group("PDF", &[("appendix", "ALL_VISUALS")])],
             dashboard_exists: true,
-            status: 400,
-            code: "InvalidParameterValueException",
+            status: 404,
+            code: "ResourceNotFoundException",
+            message: Some(sheet_not_found_message("appendix")),
+        },
+        Refusal {
+            case: "an unknown sheet id of word characters, digits and a hyphen",
+            dashboard_id: "word-sheet-dashboard",
+            job_id: "word-sheet-job",
+            user_configuration: Some(anonymous_user_configuration()),
+            // `ShortRestrictiveResourceId` admits `^[\w\-]+$` (smithy_query shape
+            // SnapshotFileSheetSelection, member SheetId).
+            file_groups: vec![file_group("PDF", &[("Q4_report-2", "ALL_VISUALS")])],
+            dashboard_exists: true,
+            status: 404,
+            code: "ResourceNotFoundException",
+            message: Some(sheet_not_found_message("Q4_report-2")),
+        },
+        Refusal {
+            case: "an unknown sheet id of the shortest length the model admits",
+            dashboard_id: "short-sheet-dashboard",
+            job_id: "short-sheet-job",
+            user_configuration: Some(anonymous_user_configuration()),
+            // Length 1..512 on the same member: one character is the low bound.
+            file_groups: vec![file_group("PDF", &[("x", "ALL_VISUALS")])],
+            dashboard_exists: true,
+            status: 404,
+            code: "ResourceNotFoundException",
+            message: Some(sheet_not_found_message("x")),
         },
         Refusal {
             case: "one known and one unknown sheet in the same file",
             dashboard_id: "mixed-sheet-dashboard",
             job_id: "mixed-sheet-job",
             user_configuration: Some(anonymous_user_configuration()),
-            sheets: vec![(FIRST_SHEET, "ALL_VISUALS"), ("appendix", "ALL_VISUALS")],
+            file_groups: vec![file_group(
+                "PDF",
+                &[(FIRST_SHEET, "ALL_VISUALS"), ("appendix", "ALL_VISUALS")],
+            )],
             dashboard_exists: true,
-            status: 400,
-            code: "InvalidParameterValueException",
+            status: 404,
+            code: "ResourceNotFoundException",
+            message: Some(sheet_not_found_message("appendix")),
+        },
+        Refusal {
+            case: "an unknown sheet in the second file group only",
+            dashboard_id: "second-group-sheet-dashboard",
+            job_id: "second-group-sheet-job",
+            user_configuration: Some(anonymous_user_configuration()),
+            file_groups: vec![
+                file_group("PDF", &[(FIRST_SHEET, "ALL_VISUALS")]),
+                file_group("CSV", &[("extras", "SELECTED_VISUALS")]),
+            ],
+            dashboard_exists: true,
+            status: 404,
+            code: "ResourceNotFoundException",
+            message: Some(sheet_not_found_message("extras")),
         },
     ]
 }
@@ -907,7 +990,7 @@ async fn a_start_outside_the_rule_is_refused_and_records_nothing() {
         let mut body = json!({
             "SnapshotJobId": row.job_id,
             "SnapshotConfiguration": {
-                "FileGroups": [file_group("PDF", &row.sheets)],
+                "FileGroups": row.file_groups.clone(),
             },
         });
         if let Some(configuration) = row.user_configuration.clone() {
@@ -932,8 +1015,20 @@ async fn a_start_outside_the_rule_is_refused_and_records_nothing() {
             refusal["Message"].as_str().is_some_and(|message| !message.is_empty()),
             "case {case:?}: a refusal must carry a message: {refusal}"
         );
+        if let Some(expected) = &row.message {
+            assert_eq!(
+                refusal["Message"].as_str(),
+                Some(expected.as_str()),
+                "case {case:?}: expected the message {expected:?}, got {refusal}"
+            );
+            assert!(
+                !expected.contains(row.dashboard_id),
+                "case {case:?}: the refusal names no dashboard, got {refusal}"
+            );
+        }
 
-        // The refusal recorded nothing: the job the refused start named does not exist.
+        // The refusal recorded nothing: the job the refused start named does not exist, and
+        // a read of it states the one sentence a read of an absent job is refused with.
         let (status, missing) = harness
             .describe_snapshot_job(ACCOUNT, row.dashboard_id, row.job_id)
             .await;
@@ -941,6 +1036,53 @@ async fn a_start_outside_the_rule_is_refused_and_records_nothing() {
             status, 404,
             "case {case:?}: a refused start stores no job, got {status} with {missing}"
         );
+        assert_eq!(
+            missing["Message"].as_str(),
+            Some(JOB_NOT_FOUND_MESSAGE),
+            "case {case:?}: expected the message {JOB_NOT_FOUND_MESSAGE:?}, got {missing}"
+        );
+    }
+}
+
+/// A read of a snapshot job no dashboard of the account holds states this one sentence,
+/// whatever ids the request carried.
+#[tokio::test]
+async fn a_read_of_a_snapshot_job_that_does_not_exist_states_the_job_is_not_found() {
+    let harness = Harness::new();
+    let case = "a dashboard holding no job of that id";
+    harness.create_dashboard(case, ACCOUNT, "no-job-dashboard").await;
+    // The ids vary along what the rule generalises over: the job id's form and length.
+    for (stage, dashboard_id, job_id) in [
+        ("a job id nothing holds", "no-job-dashboard", "absent-job"),
+        ("a one-character job id", "no-job-dashboard", "j"),
+        ("a job id of word characters", "no-job-dashboard", "Q4_export-7"),
+    ] {
+        for (reader, body) in [
+            ("the job", harness.describe_snapshot_job(ACCOUNT, dashboard_id, job_id).await),
+            (
+                "its result",
+                harness.describe_snapshot_job_result(ACCOUNT, dashboard_id, job_id).await,
+            ),
+        ] {
+            let (status, refusal) = body;
+            assert_eq!(
+                status, 404,
+                "case {case:?} at {stage:?}: reading {reader} expected 404, got {status} with \
+                 {refusal}"
+            );
+            assert_eq!(
+                error_code(&refusal),
+                "ResourceNotFoundException",
+                "case {case:?} at {stage:?}: reading {reader} expected the not-found refusal, \
+                 got {refusal}"
+            );
+            assert_eq!(
+                refusal["Message"].as_str(),
+                Some(JOB_NOT_FOUND_MESSAGE),
+                "case {case:?} at {stage:?}: reading {reader} expected the message \
+                 {JOB_NOT_FOUND_MESSAGE:?}, got {refusal}"
+            );
+        }
     }
 }
 

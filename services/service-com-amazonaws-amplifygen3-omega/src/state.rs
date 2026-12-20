@@ -15,9 +15,14 @@
 //! The CloudWatch Logs log group an environment's access-log delivery writes to — the
 //! one the environment's `Web.AccessLogConfig` names — is provisioned by
 //! [`access_log_delivery`], which is also where the settings it is created with live.
+//!
+//! The Git provider accounts this account is connected to are a second root, beside the
+//! apps: they are addressed by the provider and the owner rather than by an app, and the
+//! operations that read a connected repository answer from [`git_connections`].
 
 pub mod access_log_delivery;
 pub mod environment_updates;
+pub mod git_connections;
 
 use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime};
@@ -30,6 +35,12 @@ pub use access_log_delivery::{
     ACCESS_LOG_DELIVERY_DISABLED, ACCESS_LOG_RETENTION_IN_DAYS,
     CLOUD_WATCH_LOGS_DELIVERY_ENABLED, DEFAULT_ACCESS_LOG_SAMPLING_RATE,
     DISABLED_ACCESS_LOG_SAMPLING_RATE,
+};
+pub use git_connections::{
+    branch_not_found_message, file_not_found_message, file_too_large_message,
+    git_blob_object_id, git_connection_disconnected_message, git_connection_key,
+    git_provider_display_name, repository_not_found_message, GitBranch, GitConnection,
+    GitRepository, MAX_FILE_BYTES,
 };
 pub use environment_updates::{
     enables_access_log_delivery, enables_database_log_delivery, enables_waf_log_delivery,
@@ -202,6 +213,13 @@ pub struct ComAmazonawsAmplifygen3OmegaState {
     /// `BTreeMap`, so `ListApps` walks one total order and a continuation token can
     /// name the position it stopped at.
     pub apps: BTreeMap<String, App>,
+    /// Every Git provider account this account is connected to, keyed by the provider and
+    /// the owner each connection is for ([`git_connection_key`]). A `BTreeMap` for the same
+    /// reason as [`Self::apps`]: one total order for a listing to walk.
+    ///
+    /// Empty until a connection is made, which is what makes a read of a repository answer
+    /// the modelled `GitConnectionDisconnectedException`.
+    pub git_connections: BTreeMap<(String, String), GitConnection>,
     /// The secret this store's continuation tokens are authenticated under, drawn from
     /// the system's randomness when the store is created.
     page_tokens: PageTokenKey,
@@ -216,6 +234,20 @@ impl ComAmazonawsAmplifygen3OmegaState {
     /// The app `app_name` addresses, for a caller about to write to it.
     pub fn app_mut(&mut self, app_name: &str) -> Option<&mut App> {
         self.apps.get_mut(app_name)
+    }
+
+    /// The connection to `owner`'s account at `provider`, or `None` when this account has
+    /// no connection to it.
+    pub fn git_connection(&self, provider: &str, owner: &str) -> Option<&GitConnection> {
+        self.git_connections
+            .get(&git_connection_key(provider, owner))
+    }
+
+    /// The connection to `owner`'s account at `provider`, for a caller about to write to
+    /// it.
+    pub fn git_connection_mut(&mut self, provider: &str, owner: &str) -> Option<&mut GitConnection> {
+        self.git_connections
+            .get_mut(&git_connection_key(provider, owner))
     }
 
     /// The key this store's page tokens are minted and read under. `Copy`, so a read

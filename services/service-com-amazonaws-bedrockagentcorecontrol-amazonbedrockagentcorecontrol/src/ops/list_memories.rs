@@ -170,10 +170,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             None => None,
             Some(token) => Some(crate::state::decode_page_token(token).ok_or_else(|| {
                 ListMemoriesErrorModeled::ValidationException(
-                    crate::state::field_validation_failed(
-                        NEXT_TOKEN_MEMBER,
-                        "must be a nextToken returned by a previous ListMemories call",
-                    ),
+                    crate::state::unissued_page_token(),
                 )
             })?),
         };
@@ -207,9 +204,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// default it carries (100), from `smithy_query operation=ListMemories`.
 const MAX_PAGE_SIZE: i32 = 100;
 const DEFAULT_PAGE_SIZE: i32 = 100;
-
-/// The request member a refused page token is reported against.
-const NEXT_TOKEN_MEMBER: &str = "nextToken";
 
 // The opaque `nextToken` codec is `crate::state`'s
 // (`encode_page_token`/`decode_page_token`): every `@paginated` listing in this

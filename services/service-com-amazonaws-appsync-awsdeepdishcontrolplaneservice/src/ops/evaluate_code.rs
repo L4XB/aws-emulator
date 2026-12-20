@@ -226,25 +226,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // "The map that holds all of the contextual information for your resolver
-        // invocation": a context that does not PARSE is not a refusal of the call —
-        // "evaluates the given code and returns the response", whose `error` member is
-        // "the payload of the response error" — so the parser's own diagnosis of the
-        // document is this call's ANSWER, the way a diagnostic of the submitted code is
-        // ([`crate::state::unreadable_context`]).
-        if let Some(message) = crate::state::unreadable_context(&input.context) {
-            return Ok(EvaluateCodeOutput {
-                error: Some(EvaluateCodeErrorDetail {
-                    message: Some(message),
-                    code_errors: None,
-                }),
-                ..Default::default()
-            });
-        }
-        // A document that parses but is not a map carries no member the code could read,
-        // so it is refused before anything runs.
-        let context = match ::serde_json::from_str::<::serde_json::Value>(&input.context) {
-            Ok(context) if context.is_object() => context,
-            _ => return Err(invalid_member("context")),
+        // invocation": the document is read the one way this service reads a mock context
+        // ([`crate::state::stated_context`]) — framed by whitespace of any kind, and with
+        // whatever follows the value it states ignored, both of which `Context`'s
+        // `^[\s\S]*$` admits. A context that does not PARSE is not a refusal of the call —
+        // "evaluates the given code and returns the response", whose `error` member is "the
+        // payload of the response error" — so the parser's own diagnosis of the document is
+        // this call's ANSWER, the way a diagnostic of the submitted code is.
+        let context = match crate::state::stated_context(&input.context) {
+            crate::state::StatedContext::Stated(stated) if stated.is_object() => stated,
+            // A document that states NO value states no resolver context at all, so the root
+            // `ctx` is itself the property of the mock that failed validation — the served
+            // answer below, like every other failed property.
+            crate::state::StatedContext::Nothing => {
+                return Ok(served_error(
+                    crate::state::mock_context::root_failed_validation_message(),
+                ))
+            }
+            crate::state::StatedContext::Unreadable(diagnosis) => {
+                return Ok(served_error(diagnosis))
+            }
+            // A value that parses but is not a map carries no member the code could read, so
+            // it is refused before anything runs.
+            crate::state::StatedContext::Stated(_) => return Err(invalid_member("context")),
         };
 
         // A map that IS one but is not shaped like a resolver context is a SERVED answer about
@@ -253,13 +257,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // (`crate::state::mock_context`, which the VELOCITY half reads the same way), because
         // both take the same `context` member of the same resolver context.
         if let Some(failed) = crate::state::mock_context::failed_validation(&context) {
-            return Ok(EvaluateCodeOutput {
-                error: Some(EvaluateCodeErrorDetail {
-                    message: Some(crate::state::mock_context::failed_validation_message(&failed)),
-                    code_errors: None,
-                }),
-                ..Default::default()
-            });
+            return Ok(served_error(
+                crate::state::mock_context::failed_validation_message(&failed),
+            ));
         }
         let context = resolver_context(context);
 
@@ -313,6 +313,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 const INVALID_RUNTIME_VERSION: &str = "Runtime version invalid.";
 /// See [`INVALID_RUNTIME_VERSION`].
 const MISSING_FUNCTION: &str = "Function must be provided";
+
+/// The response an answer about the submitted CONTEXT is reported as: nothing ran, and the
+/// `error` member carries what the service made of the document — a SERVED answer, because
+/// the call was answered and what the caller got wrong is the context it mocked up.
+fn served_error(message: String) -> EvaluateCodeOutput {
+    EvaluateCodeOutput {
+        error: Some(EvaluateCodeErrorDetail {
+            message: Some(message),
+            code_errors: None,
+        }),
+        ..Default::default()
+    }
+}
 
 /// The context the evaluated code is RUN with: the one the request states, with the members
 /// a resolver's own `ctx` carries that are not values a caller states.

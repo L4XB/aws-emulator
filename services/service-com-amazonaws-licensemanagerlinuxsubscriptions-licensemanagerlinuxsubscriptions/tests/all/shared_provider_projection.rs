@@ -170,12 +170,12 @@ fn seed(h: &Harness, sequence: usize, row: &Row) -> String {
         RED_HAT.to_string(),
         row.secret_arn.clone(),
         row.status.to_string(),
+        row.status_message.clone(),
         HashMap::new(),
         SystemTime::now(),
     );
-    // Stated by the row rather than by how the record was placed: these two members are
-    // exactly what the projection has to carry across.
-    record.status_message = row.status_message.clone();
+    // Stated by the row rather than by how the record was placed: this member is exactly
+    // what the projection has to carry across.
     record.last_successful_data_retrieval_time = row.retrieval_time.clone();
     let state = h.engine.state::<ServiceState>();
     state.lock().providers.insert(arn.clone(), record);

@@ -306,13 +306,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(unknown) =
             selected_sheets.into_iter().find(|selection| !sheet_ids.contains(&selection.sheet_id))
         {
+            // A sheet the dashboard does not present is a resource the request named and the
+            // service cannot find, not a parameter whose value is malformed: the selection is
+            // well-formed, it just resolves to nothing.
             return Err(
-                StartDashboardSnapshotJobErrorModeled::InvalidParameterValueException(
-                    InvalidParameterValueException {
+                StartDashboardSnapshotJobErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
                         message: Some(crate::state::snapshot_sheet_not_found_message(
-                            &input.dashboard_id,
                             &unknown.sheet_id,
                         )),
+                        // `ExceptionResourceType` declares no member for a sheet, so this
+                        // refusal reports none rather than an unmodelled value.
+                        resource_type: None,
                         request_id: Some(request_id),
                     },
                 )

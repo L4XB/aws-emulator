@@ -324,6 +324,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> DeleteObjects<Eng
             ));
         }
 
+        // A table bucket's warehouse storage does not serve object REMOVALS, and a batch is
+        // removals: "for each key, Amazon S3 performs a delete operation and returns the
+        // result of that delete, success or failure, in the response", so each identifier
+        // carries the refusal a single-object delete of it would be answered with —
+        // `AccessDenied` with that code's own fixed sentence — and nothing is taken away.
+        // Judged against the one question such an address asks
+        // ([`crate::state::table_bucket_files`]) and before this service's own store is
+        // reached: a name shaped like that storage which names no table of the S3 Tables
+        // store is storage that is not there at all, and the whole request is refused for
+        // the bucket's absence below.
+        if crate::state::table_bucket_files::addresses_table_storage(&*self.engine, &input.bucket)
+        {
+            return Ok(DeleteObjectsOutput {
+                deleted: None,
+                errors: Some(
+                    identifiers
+                        .iter()
+                        .map(|identifier| Error {
+                            key: Some(identifier.key.clone()),
+                            version_id: identifier.version_id.clone(),
+                            code: Some(crate::state::ACCESS_DENIED_CODE.to_string()),
+                            message: Some(crate::state::ACCESS_DENIED_MESSAGE.to_string()),
+                        })
+                        .collect(),
+                ),
+                // A Requester Pays charge this emulator does not model.
+                request_charged: None,
+            });
+        }
+
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             crate::scaffolded::Scaffolded::unmodeled(
                 "InternalError",

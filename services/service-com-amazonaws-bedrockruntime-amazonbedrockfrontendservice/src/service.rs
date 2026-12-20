@@ -233,6 +233,43 @@ fn in_service_value_order(refusal: &Refusal) -> Refusal {
     )
 }
 
+/// `refusal` with every clause about the guardrail VERSION quoting the version
+/// vocabulary this service publishes for that member, and everything else untouched.
+///
+/// A refusal names the requirement a value broke, and for `guardrailVersion` that
+/// requirement is the published vocabulary
+/// (`crate::state::guardrail_reference::PUBLISHED_VERSION_PATTERN`), which names the
+/// enforced revision beside the working one; the modelled `@pattern` the boundary
+/// CHECKS against is the same vocabulary anchored and admitting the empty value, so
+/// only the rendering differs. The lookup is by the member being refused, so no other
+/// member's pattern is touched.
+fn in_service_pattern_rendering(refusal: &Refusal) -> Refusal {
+    let Refusal::Invalid(violations) = refusal else {
+        return refusal.clone();
+    };
+    Refusal::Invalid(
+        violations
+            .iter()
+            .map(|violation| match &violation.kind {
+                ViolationKind::Pattern(_)
+                    if violation.path == crate::state::guardrail_reference::VERSION_MEMBER =>
+                {
+                    Violation {
+                        kind: ViolationKind::Pattern(
+                            crate::state::guardrail_reference::PUBLISHED_VERSION_PATTERN
+                                .to_owned(),
+                        ),
+                        path: violation.path.clone(),
+                        value: violation.value.clone(),
+                        sensitive: violation.sensitive,
+                    }
+                }
+                _ => violation.clone(),
+            })
+            .collect(),
+    )
+}
+
 /// The service's own wording for a boundary refusal that lands on a member
 /// naming a GUARDRAIL the operation is to apply, or `None` when no violation
 /// names one.
@@ -252,14 +289,37 @@ fn resource_reference_refusal(refusal: &Refusal) -> Option<Refused> {
     let Refusal::Invalid(violations) = refusal else {
         return None;
     };
-    let message = crate::state::RESOURCE_REFERENCES
-        .iter()
-        .find(|(member, _)| violations.iter().any(|violation| violation.path == *member))
-        .map(|(_, message)| *message)?;
-    Some(Refused {
+    let validation = |message: &str| Refused {
         code: "ValidationException".to_owned(),
         message: message.to_owned(),
-    })
+    };
+    for (member, message) in crate::state::RESOURCE_REFERENCES {
+        let Some(violation) = violations.iter().find(|violation| violation.path == member) else {
+            continue;
+        };
+        // The guardrail VERSION is reported by what the submitted value IS
+        // (`crate::state::guardrail_reference`): a value carrying a version the
+        // published vocabulary admits names a revision, so what it earns is the
+        // answer of the lookup it asked for; a version NUMBER outside that
+        // vocabulary is a member outside its constraint and keeps the per-member
+        // envelope (`None` here, rendered by the caller); and a value that is no
+        // version reference at all keeps the service's own sentence for an input it
+        // cannot read.
+        if member == crate::state::guardrail_reference::VERSION_MEMBER {
+            let value = violation.value.as_deref().unwrap_or_default();
+            return match crate::state::guardrail_reference::read_version(value) {
+                crate::state::guardrail_reference::VersionReading::NamesARevision => Some(
+                    validation(crate::state::guardrail_registry::GUARDRAIL_NOT_FOUND),
+                ),
+                crate::state::guardrail_reference::VersionReading::OutsideThePattern => None,
+                crate::state::guardrail_reference::VersionReading::Unreadable => {
+                    Some(validation(message))
+                }
+            };
+        }
+        return Some(validation(message));
+    }
+    None
 }
 
 /// Whether `path` is `/guardrail/{guardrailIdentifier}/version/{guardrailVersion}/apply`
@@ -301,6 +361,12 @@ fn apply_guardrail_identifier(path: &str) -> Option<String> {
 /// handler ran. Which values ARE readable is
 /// [`crate::state::reads_as_guardrail_identifier`]; the handler answers the same
 /// sentence for a request that reaches it.
+///
+/// The SPELLING is what this layer reads, and nothing else: whether the reference
+/// addresses a guardrail of the Region the request was served in is read by the
+/// handler, over the Region that request's own credential scope names
+/// (`crate::state::guardrail_reference::addresses_a_guardrail_of`), which the
+/// rendered response this layer is handed does not carry.
 ///
 /// Everything else stays as the renderer wrote it: the status, the error code, the
 /// headers, and every other body member — and a response whose body is not a
@@ -370,8 +436,8 @@ pub(crate) fn stated_refusal(
     if let Some(stated) = resource_reference_refusal(&refusal) {
         return stated.message;
     }
-    service_common::validation_message::aws_validation_refusal(&in_float_value_rendering(
-        &in_service_value_order(&refusal),
+    service_common::validation_message::aws_validation_refusal(&in_service_pattern_rendering(
+        &in_float_value_rendering(&in_service_value_order(&refusal)),
     ))
     .map_or_else(
         || {
@@ -590,11 +656,13 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         //
         // The value set of an ENUM requirement is listed in the order this service
         // lists those values in, which is not the order the model happens to declare
-        // them in (`in_service_value_order`), and a FLOATING-POINT member's submitted
+        // them in (`in_service_value_order`), a FLOATING-POINT member's submitted
         // value is quoted back the way this service writes one
-        // (`in_float_value_rendering`).
-        service_common::validation_message::aws_validation_refusal(&in_float_value_rendering(
-            &in_service_value_order(refusal),
+        // (`in_float_value_rendering`), and the guardrail VERSION's requirement is
+        // the vocabulary this service publishes for that member
+        // (`in_service_pattern_rendering`).
+        service_common::validation_message::aws_validation_refusal(&in_service_pattern_rendering(
+            &in_float_value_rendering(&in_service_value_order(refusal)),
         ))
     }
 

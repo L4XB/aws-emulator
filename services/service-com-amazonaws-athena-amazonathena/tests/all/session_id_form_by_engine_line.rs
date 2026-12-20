@@ -257,9 +257,15 @@ async fn an_id_of_that_form_that_was_never_issued_resolves_to_no_dashboard() {
     given_spark_work_group(&router, WORK_GROUP, APACHE_SPARK_ENGINE_VERSION).await;
 
     // Rows differ along the body of an id of the admitted form that this service minted for
-    // nothing: hexadecimal of the length a mint produces, a single character, and digits only.
+    // nothing: a body of the width a mint produces, a single character, and digits only.
     let unissued = [
-        ("a body of the minted length", format!("{SESSION_ID_PREFIX}{}", "0".repeat(32))),
+        (
+            "a body of the minted length",
+            format!(
+                "{SESSION_ID_PREFIX}{}",
+                "0".repeat(state::SESSION_ID_BODY_WIDTH)
+            ),
+        ),
         ("a one-character body", format!("{SESSION_ID_PREFIX}a")),
         ("a body of digits", format!("{SESSION_ID_PREFIX}1234567890")),
     ];

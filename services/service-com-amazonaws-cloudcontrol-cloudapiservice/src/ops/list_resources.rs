@@ -268,6 +268,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             None => None,
         };
 
+        // That model is also the INPUT the type's list handler is called with, and a provider
+        // declares what that handler cannot be called without: a type whose resources are
+        // enumerated through a resource the request has to name has no inventory to walk on its
+        // own, so a listing that names none is refused as the handler's own verdict about the
+        // input rather than answered with an empty page
+        // ([`crate::state::list_handler_input_failure`]).
+        if let Some(failure) =
+            crate::state::list_handler_input_failure(&input.type_name, selector.as_ref())
+        {
+            return Err(ListResourcesErrorModeled::InvalidRequestException(
+                InvalidRequestException {
+                    message: Some(failure),
+                },
+            )
+            .into());
+        }
+
         let now = ::std::time::SystemTime::now();
         // The Region this call addressed, as its SigV4 credential scope names it: a
         // listing reports the resources of one account and Region, so a type whose owning

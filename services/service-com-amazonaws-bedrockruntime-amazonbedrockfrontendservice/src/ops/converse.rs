@@ -342,6 +342,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Every tool result in that conversation has to address a tool request
         // the conversation carries, by the id that request was issued under.
         crate::state::validate_tool_results(messages).map_err(validation)?;
+        // And no TURN of it may both request tools and answer them
+        // (`crate::state::conversation_turns`), which is a conversation no model
+        // could have produced. `ConverseStream` states the same rule.
+        crate::state::conversation_turns::validate_turn_composition(messages)
+            .map_err(validation)?;
+        // The MEDIA that conversation carries, against what each block declared it
+        // to be (`crate::state::media_type`): the model reads the bytes, so a block
+        // whose bytes are of another type than its own `format` is a model-side
+        // error of the turn this request asked for — reported here as this
+        // operation's 400, and on the streaming surface, whose response has already
+        // begun, as the `validationException` event that ends its stream.
+        if let Some(mismatch) = crate::state::media_type::conversation_violation(
+            input.system.as_ref(),
+            input.messages.as_ref(),
+        ) {
+            return Err(validation(crate::state::context_window::model_errors_message(
+                &mismatch,
+            )));
+        }
         // The provider-level parameters this request passes the model BESIDE the
         // ones the Converse API models, against the ranges that provider publishes
         // for them (`crate::state::inference_bounds`): a value outside one is

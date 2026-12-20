@@ -382,20 +382,23 @@ async fn deleting_one_location_leaves_every_other_location_readable() {
 /// The ARNs span what the modelled `LocationArn` pattern generalises over — each
 /// partition the pattern admits
 /// (`^arn:(aws|aws-cn|aws-us-gov|aws-eusc|aws-iso|aws-iso-b):datasync:[a-z\-0-9]+:[0-9]{12}:location/loc-[0-9a-z]{17}$`),
-/// a region segment other than the signed one, another account's id, and a location id
-/// of digits only, letters only and both.
+/// another account's id, and a location id of digits only, letters only and both. Every one
+/// names the Region this endpoint serves: an ARN of another Region is refused for that
+/// Region before this service resolves anything, which the `arn_region_scope` suite owns.
 #[tokio::test]
 async fn a_location_the_account_never_held_is_refused_by_every_reader() {
     let router = service();
 
     let absent = [
         format!("arn:aws:datasync:{SIGNED_REGION}:{ACCOUNT}:location/loc-0abcdef1234567890"),
-        format!("arn:aws:datasync:eu-west-1:{ACCOUNT}:location/loc-00000000000000001"),
-        "arn:aws-cn:datasync:cn-north-1:123456789012:location/loc-abcdefghijklmnopq".to_string(),
-        "arn:aws-us-gov:datasync:us-gov-west-1:210987654321:location/loc-12345678901234567"
-            .to_string(),
-        "arn:aws-iso-b:datasync:us-isob-east-1:555555555555:location/loc-0a1b2c3d4e5f60718"
-            .to_string(),
+        format!("arn:aws:datasync:{SIGNED_REGION}:{ACCOUNT}:location/loc-00000000000000001"),
+        format!("arn:aws-cn:datasync:{SIGNED_REGION}:123456789012:location/loc-abcdefghijklmnopq"),
+        format!(
+            "arn:aws-us-gov:datasync:{SIGNED_REGION}:210987654321:location/loc-12345678901234567"
+        ),
+        format!(
+            "arn:aws-iso-b:datasync:{SIGNED_REGION}:555555555555:location/loc-0a1b2c3d4e5f60718"
+        ),
     ];
 
     for arn in &absent {

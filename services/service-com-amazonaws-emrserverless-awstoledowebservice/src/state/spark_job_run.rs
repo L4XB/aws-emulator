@@ -462,7 +462,11 @@ pub struct ExecutedWorkload {
     /// The lines the driver's own standard error carried, in the order it wrote them. Empty
     /// for an execution that produced no driver at all — a workload nothing ran, an
     /// application that could not be read.
-    pub driver_output: Vec<String>,
+    pub driver_stderr: Vec<String>,
+    /// The same, for the lines its standard OUTPUT carried: the two console streams a
+    /// client-mode driver leaves are kept apart, because that is how they are published
+    /// ([`super::job_run_logs`]).
+    pub driver_stdout: Vec<String>,
 }
 
 impl ExecutedWorkload {
@@ -471,7 +475,8 @@ impl ExecutedWorkload {
     pub fn of(outcome: WorkloadOutcome) -> Self {
         Self {
             outcome,
-            driver_output: Vec::new(),
+            driver_stderr: Vec::new(),
+            driver_stdout: Vec::new(),
         }
     }
 }
@@ -848,7 +853,7 @@ fn record_outcome(
         .get_mut(application_id)
         .and_then(|application| application.job_runs.get_mut(job_run_id))
     {
-        record.record_driver_output(&executed.driver_output);
+        record.record_driver_console(&executed.driver_stdout, &executed.driver_stderr);
         record.record_execution(&executed.outcome, SystemTime::now());
     }
 }
@@ -1344,8 +1349,9 @@ fn read_outcome(completion: &python::Completion) -> ExecutedWorkload {
 ///
 /// The status the application exited with IS the run's end — zero is an application that ran to
 /// its end and anything else is one that failed, carrying its own exception where it ended on
-/// one and the status it exited with where it did not — and the driver's standard error is what
-/// the run's driver log carries either way, whether the application succeeded or failed. A
+/// one and the status it exited with where it did not — and what the driver wrote on EACH of
+/// its console streams is what the run's logs carry either way, whether the application
+/// succeeded or failed. A
 /// document this emulator cannot read is one nothing is known from, so the run says it has no
 /// outcome rather than claiming one nothing reported.
 fn reported_run(answered: &str) -> ExecutedWorkload {
@@ -1366,12 +1372,18 @@ fn reported_run(answered: &str) -> ExecutedWorkload {
             .unwrap_or_default()
             .to_string()
     };
-    // The DRIVER's log is its standard error: the engine's own logging and whatever traceback
-    // the application ended on go there, which is what a client reads a failed run's log for.
-    let driver_output = text("stderr")
-        .lines()
-        .map(str::to_string)
-        .collect::<Vec<String>>();
+    // The driver leaves BOTH console streams: the engine's own logging and whatever traceback
+    // the application ended on go to its standard error, which is what a client reads a failed
+    // run's log for, and whatever the application printed goes to its standard output. Each is
+    // carried as the lines it wrote, so each is published as the artifact it is.
+    let lines = |member: &str| {
+        text(member)
+            .lines()
+            .map(str::to_string)
+            .collect::<Vec<String>>()
+    };
+    let driver_stderr = lines("stderr");
+    let driver_stdout = lines("stdout");
     let outcome = if status == 0 {
         WorkloadOutcome::Succeeded
     } else {
@@ -1387,7 +1399,8 @@ fn reported_run(answered: &str) -> ExecutedWorkload {
     };
     ExecutedWorkload {
         outcome,
-        driver_output,
+        driver_stderr,
+        driver_stdout,
     }
 }
 

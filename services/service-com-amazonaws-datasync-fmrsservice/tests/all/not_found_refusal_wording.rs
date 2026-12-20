@@ -416,14 +416,15 @@ async fn given_agent(router: &MultiServiceRouter, activation_key: &str, case: &s
 /// reasons it resolves to nothing.
 ///
 /// The rows differ along which operation of that surface was called — a read, a rename and
-/// a delete — and which unheld agent id it named, including one of another Region.
+/// a delete — and which unheld agent id it named. Every ARN names the Region this endpoint
+/// serves: one of another Region is refused for that Region instead, which the
+/// `arn_region_scope` suite owns.
 #[tokio::test]
 async fn the_agent_surface_refuses_an_agent_it_never_activated() {
     let router = service();
     let absent = never_minted("agent/agent-0abcdef1234567890");
     let other_absent = never_minted("agent/agent-1234567890abcdef0");
-    let other_region =
-        format!("arn:aws:datasync:eu-central-1:{account}:agent/agent-abcdef01234567890", account = engine::emulator_account_id());
+    let third_absent = never_minted("agent/agent-abcdef01234567890");
 
     // (case, operation, the extra members it carries, the ARN it named)
     let rows: [(&str, &str, Value, &String); 5] = [
@@ -432,10 +433,10 @@ async fn the_agent_surface_refuses_an_agent_it_never_activated() {
         ("a delete", "DeleteAgent", json!({}), &absent),
         ("another unheld agent", "DescribeAgent", json!({}), &other_absent),
         (
-            "an unheld agent of another Region",
+            "a third unheld agent",
             "DescribeAgent",
             json!({}),
-            &other_region,
+            &third_absent,
         ),
     ];
 
@@ -625,8 +626,10 @@ async fn each_activated_agent_resolves_to_its_own_record() {
 /// part is the `agent-…` id parsed off that ARN.
 ///
 /// The rows differ along what the rule generalises over: which operation of the agent
-/// surface was called, and the partition, Region, account and agent-id characters of the
-/// unheld ARN it named. Every ARN matches the modelled `AgentArn` pattern (member `AgentArn`
+/// surface was called, and the partition, account and agent-id characters of the unheld ARN
+/// it named. The Region stays the one this endpoint serves, because an ARN of another Region
+/// is refused for that Region before the agent is resolved at all (`arn_region_scope`).
+/// Every ARN matches the modelled `AgentArn` pattern (member `AgentArn`
 /// of `DescribeAgentRequest`: `^arn:(aws|aws-cn|aws-us-gov|aws-eusc|aws-iso|aws-iso-b)
 /// :datasync:[a-z\-0-9]+:[0-9]{12}:agent/agent-[0-9a-z]{17}$`), so each is refused for its
 /// STATE and not for its shape.
@@ -655,20 +658,17 @@ async fn the_unknown_agent_class_is_one_token_in_both_code_members() {
             never_minted("agent/agent-0a1b2c3d4e5f6g7h8"),
         ),
         (
-            "a read in another Region",
+            "a read, an id of digits and letters",
             "DescribeAgent",
             json!({}),
-            format!(
-                "arn:aws:datasync:eu-west-3:{account}:agent/agent-9z8y7x6w5v4u3t2s1",
-                account = engine::emulator_account_id()
-            ),
+            never_minted("agent/agent-9z8y7x6w5v4u3t2s1"),
         ),
         (
             "a read in the China partition",
             "DescribeAgent",
             json!({}),
             format!(
-                "arn:aws-cn:datasync:cn-north-1:{account}:agent/agent-cn0123456789abcde",
+                "arn:aws-cn:datasync:{SIGNED_REGION}:{account}:agent/agent-cn0123456789abcde",
                 account = engine::emulator_account_id()
             ),
         ),
@@ -676,14 +676,15 @@ async fn the_unknown_agent_class_is_one_token_in_both_code_members() {
             "a read in the GovCloud partition",
             "DescribeAgent",
             json!({}),
-            "arn:aws-us-gov:datasync:us-gov-west-1:123456789012:agent/agent-gov0123456789abcd"
-                .to_string(),
+            format!(
+                "arn:aws-us-gov:datasync:{SIGNED_REGION}:123456789012:agent/agent-gov0123456789abcd"
+            ),
         ),
         (
             "a read for another account",
             "DescribeAgent",
             json!({}),
-            "arn:aws:datasync:us-west-2:210987654321:agent/agent-zyxwvutsrqponmlkj".to_string(),
+            format!("arn:aws:datasync:{SIGNED_REGION}:210987654321:agent/agent-zyxwvutsrqponmlkj"),
         ),
     ];
 

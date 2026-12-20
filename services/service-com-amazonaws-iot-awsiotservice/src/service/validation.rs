@@ -29,35 +29,20 @@
 //!   member PATH, which the walk builds from the model's own shape path, so it holds for every
 //!   `@required` member of every operation alike and is keyed to no operation and to no
 //!   request;
-//! * a member outside a `@pattern` this service PUBLISHES with the value that missed it
-//!   ([`PATTERNS_STATED_WITH_THE_REJECTED_VALUE`]) is stated WITH that value, single-quoted,
-//!   beside the expression it had to match; every OTHER member outside its `@pattern` is
-//!   stated with no value at all, the clause naming the expression alone — which is what this
-//!   service's recorded refusals of a domain-configuration name, of a policy version id and
-//!   of a transfer's target account show. Which of the two a member takes is read first off
-//!   the EXPRESSION, and an expression belongs to the SHAPE the member targets, so it holds
-//!   for every operation that takes a member of that shape and wherever in the request the
-//!   value was carried. One expression of this model is carried by shapes whose recorded
-//!   refusals DIFFER, so where it is the split is read off the MEMBER as well, the same kind
-//!   of reference datum the two classes below use: the id a plane of this service addresses
-//!   one RUN by, and the id of a template of its own catalog
-//!   ([`PATTERN_MEMBERS_STATED_WITH_THE_REJECTED_VALUE`]), are stated WITH the id
-//!   that missed the expression, whatever expression its own id type declares;
-//! * a member outside either end of its `@length` is stated with no value as well: the
-//!   clause names the member and the bound it broke, and the text that was too long or too
-//!   short — which is the whole of what the caller sent for that member — is not reflected
-//!   back. A value and a length bound say the same thing twice, and this service's recorded
-//!   refusals of a member that broke its bound AND its expression together state neither
-//!   clause with a value. The class splits the way the `@pattern` class does, along the same
-//!   kind of reference datum: the member that carries the ID OF A TASK, the id or name a
-//!   TEMPLATE catalog of this service is addressed by, or the certificate id a RESOURCE
-//!   IDENTIFIER names
-//!   ([`LENGTH_BOUND_MEMBERS_STATED_WITH_THE_REJECTED_VALUE`]), is stated WITH the text that
-//!   broke the bound — `Value '<value>' at '<member path>' failed to satisfy constraint:
-//!   Member must have length less than or equal to <bound>` — which is what this service's
-//!   recorded refusals of a task id, of a job template's id and of a managed job template's
-//!   name longer than their maximum show against its recorded
-//!   refusals of a certificate id, of a policy name and of a transfer's target account;
+//! * a STRING member outside its `@pattern` or outside either end of its `@length` is stated
+//!   WITH the text the request submitted, single-quoted, beside the expression it had to
+//!   match or the bound it broke — `Value '<value>' at '<member path>' failed to satisfy
+//!   constraint: Member must have length less than or equal to <bound>`. The text is the one
+//!   part of such a clause the caller cannot reconstruct from the model, and a caller
+//!   sweeping many ids, names or tokens recovers the refused one from it. The few members
+//!   whose recorded refusals name the expression or the bound ALONE are the exception, held
+//!   as reference data about the member
+//!   ([`PATTERN_MEMBERS_STATED_WITHOUT_THE_REJECTED_VALUE`],
+//!   [`LENGTH_BOUND_MEMBERS_STATED_WITHOUT_THE_REJECTED_VALUE`]) — a domain-configuration
+//!   name and a policy version id outside their expressions, and a transfer's target account
+//!   outside both its expression and its bound. A member is named there, not an operation or
+//!   a request, so the decision holds for every operation that carries that member, in
+//!   whatever binding and against whatever expression or bound its own type declares;
 //! * a COLLECTION member outside its `@length` is the one length clause that DOES state a
 //!   value, and the value is the collection ITSELF — a list as `[…]`, a map as `{…}`. The
 //!   framework's walk, which length-checks the member before it descends into the entries,
@@ -102,9 +87,13 @@
 //! ([`::service_common::validation::unanchored_keeping_inner_anchors`], whose own docs carry
 //! the derivation: dropping that pair from such a text states a requirement of neither
 //! branch, so what a caller lifts out of the message would admit values this service
-//! refuses). It is decided from the expression's own syntax, so it belongs to the `@pattern`
-//! and covers every member of every operation that carries one; the CHECK always runs the
-//! model's pattern as written.
+//! refuses). That reading is decided from the expression's own syntax, so it belongs to the
+//! `@pattern` and covers every member of every operation that carries one; the expressions
+//! this service publishes with their OPENING anchor kept
+//! ([`EXPRESSIONS_PUBLISHED_KEEPING_THE_OPENING_ANCHOR`],
+//! [`::service_common::validation::unanchored_at_the_close`]) belong to the SHAPE that
+//! declares them and so cover every member targeting it. The CHECK always runs the model's
+//! pattern as written.
 //!
 //! The next thing chosen here is the ORDER an enumerated type's value set is listed in: the
 //! front door in front of this service holds a type's admissible values in a HASH TABLE
@@ -117,13 +106,11 @@
 //!
 //! Nothing here is keyed to an operation or to a submitted value, so one rule covers every
 //! `@required` member, every `@length` and `@range` bound, every `@pattern` and every enum
-//! of every operation alike — and the splits the classes make are read off the SHAPE the
-//! model gives the member, or off the MEMBER the model gives that shape to, rather than off
-//! the request: the expressions published with the rejected value against every other
-//! expression, the page size every paginated reader of this service carries against every
-//! other numeric member, the task id every task-running plane of this service addresses a run
-//! by against every other length-bound member, and the ids a plane addresses a run by against
-//! every other member sharing their expression.
+//! of every operation alike — and the exceptions the classes carry are read off the MEMBER the
+//! model binds, rather than off the request: the handful of members whose recorded refusals
+//! name an expression or a length bound alone against every other string member, the page size
+//! every paginated reader of this service carries against every other numeric member, and the
+//! status a certificate registration proposes against every other enumerated member.
 //!
 //! The error-shape NAME this chooses is the bare one, because naming it on the wire is not
 //! this seam's: the shape name a chosen refusal carries is reduced by the framework to the
@@ -237,88 +224,63 @@ fn as_this_service_states(refusal: &Refusal) -> (Refusal, HashSet<String>) {
 /// The published `@pattern` is the expression this service advertises with the whole-value
 /// anchors written around it by the model, so a clause quotes it with that pair dropped —
 /// except where what the pair encloses carries an anchor of its OWN, which is already a
-/// whole-value expression before any wrapping and is quoted as the model declares it. The
-/// reading of the pair, and of an anchor, is the shared one
-/// ([`::service_common::validation::unanchored_keeping_inner_anchors`], whose docs carry the
-/// derivation), called rather than restated; only this RENDERING is chosen here, and the
-/// check a violation comes from always ran the model's pattern as written.
+/// whole-value expression before any wrapping and is quoted as the model declares it, and
+/// except at the expressions this service publishes with the anchor that OPENS them kept
+/// ([`EXPRESSIONS_PUBLISHED_KEEPING_THE_OPENING_ANCHOR`]). Both readings of an anchor are the
+/// shared ones ([`::service_common::validation::unanchored_keeping_inner_anchors`] and
+/// [`::service_common::validation::unanchored_at_the_close`], whose own docs carry the
+/// derivation: dropping a pair from a text whose branches anchor themselves states a
+/// requirement of neither branch, so what a caller lifts out of the message would admit values
+/// this service refuses), called rather than restated; only WHICH of them an expression takes
+/// is chosen here, and the check a violation comes from always ran the model's pattern as
+/// written.
 fn quoted_expression(expression: &str) -> String {
+    if EXPRESSIONS_PUBLISHED_KEEPING_THE_OPENING_ANCHOR.contains(&expression) {
+        return ::service_common::validation::unanchored_at_the_close(expression);
+    }
     ::service_common::validation::unanchored_keeping_inner_anchors(expression)
 }
 
-/// The expression every name type of the THING REGISTRY carries, as a clause quotes it:
-/// without the whole-value anchors the model writes around it.
+/// The expressions this service publishes with the `^` that OPENS them kept and only the `$`
+/// that closes them dropped.
 ///
-/// `ThingName`, `ThingGroupName`, `ThingTypeName` and `BillingGroupName` are one string type
-/// repeated — `length 1..128, pattern ^[a-zA-Z0-9:_-]+$`
-/// (`smithy_query(query="shape",shape="ThingName,ThingGroupName,ThingTypeName,BillingGroupName")`)
-/// — so recognising the expression recognises a member that carries a registry NAME, on any
-/// operation that takes one and wherever in the request it is bound. The anchors are already
-/// off by the time a clause is stated ([`quoted_expression`]), which is the form this names.
-///
-/// This text is the MODEL's, so it cannot be allowed to drift from it silently: the suite
-/// `tests/all/not_found_wording/clause_value_classes.rs` drives all four of those name types
-/// through the generated schemas over the wire and asserts the clause quotes exactly this
-/// expression, so a model that re-spells the registry's pattern — or a change in how a
-/// `@pattern` is requoted — fails there rather than quietly reclassifying the whole class.
-const REGISTRY_NAME_EXPRESSION: &str = "[a-zA-Z0-9:_-]+";
+/// Which rendering a shape is published with cannot be read off the text — every one of them
+/// is spelled `^…$` in the model — so it is reference data about the SHAPE: this service's
+/// recorded refusal of a managed job template asked for at a version outside
+/// `com.amazonaws.iot#ManagedTemplateVersion`, `pattern ^[1-9]+.[0-9]+$`
+/// (`smithy_query(query="shape",shape="ManagedTemplateVersion")`), quotes `^[1-9]+.[0-9]+`,
+/// while its recorded refusals of a thing name, of a domain-configuration name, of a policy
+/// version id and of a transfer's target account quote theirs with both anchors dropped. A row
+/// here holds for every member targeting the shape that declares it, on every operation and in
+/// whatever binding; an expression no row names is quoted with the whole-value pair dropped.
+const EXPRESSIONS_PUBLISHED_KEEPING_THE_OPENING_ANCHOR: &[&str] = &["^[1-9]+.[0-9]+$"];
 
-/// The expression the DAY OF MONTH a Device Defender audit schedule runs on carries, as a
-/// clause quotes it: the model's own text, because its two branches each carry the anchors
-/// that make this a whole-value match ([`quoted_expression`]).
+/// The members whose `@pattern` clause this service states WITHOUT the value that missed the
+/// expression: the name a domain configuration is addressed by, the id of a policy version
+/// and the account a certificate transfer names.
 ///
-/// `com.amazonaws.iot#DayOfMonth` is `pattern ^([1-9]|[12][0-9]|3[01])$|^LAST$`
-/// (`smithy_query(query="shape",shape="DayOfMonth")`), the type of the `dayOfMonth` member of
-/// every operation that schedules an audit, so recognising the expression recognises such a
-/// member on each of them.
-const DAY_OF_MONTH_EXPRESSION: &str = "^([1-9]|[12][0-9]|3[01])$|^LAST$";
-
-/// The expressions whose `@pattern` clause this service states the REJECTED VALUE beside,
-/// each as [`quoted_expression`] quotes it.
-///
-/// Which half of such a clause is stated is reference data about the member's SHAPE rather
-/// than something readable off the request or off the requirement: this service's recorded
-/// refusals quote the submitted value beside some of its expressions (a thing-registry name,
-/// the day of month an audit schedule runs on) and name the expression alone beside others (a
-/// domain-configuration name, a policy version id, a transfer's target account). An
-/// expression belongs to the shape, and the shape to every member targeting it, so a row here
-/// holds for every operation that carries such a member, in whatever binding — and an
-/// expression no row names keeps the valueless clause.
-const PATTERNS_STATED_WITH_THE_REJECTED_VALUE: &[&str] =
-    &[REGISTRY_NAME_EXPRESSION, DAY_OF_MONTH_EXPRESSION];
-
-/// The members whose `@pattern` clause this service states the rejected value beside whatever
-/// expression their own type declares: the id a plane of this service addresses one RUN by,
-/// under each of the two names this model gives such an id, and the id of a template of the
-/// jobs plane's own catalog.
-///
-/// An expression alone cannot decide this half for every member, because ONE expression of
-/// this model — `^[a-zA-Z0-9_-]+$`, which `MitigationActionsTaskId`, `CommandExecutionId`,
-/// `CommandId`, `JobTemplateId` and `ScheduledAuditName` all declare
-/// (`smithy_query(query="shape",shape="MitigationActionsTaskId,CommandExecutionId,CommandId,JobTemplateId,ScheduledAuditName")`)
-/// — is carried by shapes whose recorded refusals differ: this service's recorded refusals of
-/// a mitigation-action task id, of a command execution id and of a job template's id outside
-/// that expression quote the id that missed it,
-/// while the refusals it is held to for a command id and for a scheduled audit's name outside
-/// the very same expression name the expression alone (the suites
-/// `tests/all/not_found_wording/modelled_refusal_shape.rs` and
-/// `tests/all/pattern_clause_expression.rs` pin those two). What splits them is the
-/// MEMBER, the same kind of reference datum
-/// [`NUMERIC_MEMBERS_STATED_WITH_THE_REJECTED_VALUE`] and
-/// [`LENGTH_BOUND_MEMBERS_STATED_WITH_THE_REJECTED_VALUE`] already read: a `taskId`, an
-/// `executionId` and a `jobTemplateId` address one RUN or one template of a catalog, where a
-/// `commandId` and a `scheduledAuditName` name the definition a run is made from. A row here
-/// therefore holds for every operation that addresses one that way, in whatever binding and
-/// against whatever expression that id's own type declares — and a member no row names keeps
-/// the decision its expression makes.
-const PATTERN_MEMBERS_STATED_WITH_THE_REJECTED_VALUE: &[&str] =
-    &["taskId", "executionId", "jobTemplateId"];
+/// A clause states the text the request submitted, so this list is the EXCEPTION and not the
+/// rule, and which members are on it is reference data about the MEMBER rather than something
+/// readable off the request or off the requirement: this service's recorded refusals of a
+/// domain-configuration name and of a policy version id outside their expressions, and of a
+/// transfer's target account outside both its expression and its bound, name the expression
+/// alone, while its recorded refusals of a thing name, of a job id, of a mitigation-action
+/// task id, of a command execution id, of a command id and of a software package's name
+/// outside theirs quote what was submitted. A row here holds for every operation that carries
+/// such a member, in whatever binding and against whatever expression that member's own type
+/// declares; every other member is stated with the text the request sent.
+const PATTERN_MEMBERS_STATED_WITHOUT_THE_REJECTED_VALUE: &[&str] = &[
+    "domainConfigurationName",
+    "policyVersionId",
+    "targetAwsAccount",
+];
 
 /// The NUMERIC members whose `@range` clause this service states the rejected number beside:
 /// the page size of a paginated reader, under each of the two names this model gives it.
 ///
-/// Like [`PATTERNS_STATED_WITH_THE_REJECTED_VALUE`], which half of such a clause is stated is
-/// reference data about the member rather than something readable off the request: this
+/// Like [`PATTERN_MEMBERS_STATED_WITHOUT_THE_REJECTED_VALUE`], which half of such a clause is
+/// stated is reference data about the member rather than something readable off the request:
+/// this
 /// service's recorded refusal of a listing asked for more rows than its maximum quotes the
 /// number that was asked for, and its recorded refusal of a role alias's credential duration
 /// past its own maximum names the bound alone. A page size is the one numeric member class
@@ -330,37 +292,22 @@ const PATTERN_MEMBERS_STATED_WITH_THE_REJECTED_VALUE: &[&str] =
 /// clause.
 const NUMERIC_MEMBERS_STATED_WITH_THE_REJECTED_VALUE: &[&str] = &["maxResults", "pageSize"];
 
-/// The members whose `@length` clause this service states the rejected TEXT beside: the id
-/// of a TASK, the id or name a TEMPLATE catalog of this service is addressed by, and the
-/// certificate id a resource identifier names, under the names this model gives them.
+/// The members whose `@length` clause this service states WITHOUT the text that broke the
+/// bound: the account a certificate transfer names.
 ///
-/// Like [`PATTERNS_STATED_WITH_THE_REJECTED_VALUE`] and
-/// [`NUMERIC_MEMBERS_STATED_WITH_THE_REJECTED_VALUE`], which half of such a clause is stated
-/// is reference data about the MEMBER rather than something readable off the request: this
-/// service's recorded refusals of a task id, of a job template's id, of a managed job
-/// template's name and of the device-certificate id inside a resource identifier outside
-/// their bounds quote the text that was rejected, while its
-/// recorded refusals of a certificate id addressed on its own, of a policy name, of a thing
-/// name, of a transfer's target account and of a transfer message past their own bounds name
-/// the bound alone. A task id is the member class the task-running planes of this model carry
-/// — bulk thing provisioning, the Device Defender audit, and the mitigation-action runs over
-/// an audit's findings
-/// (`smithy_query(query="shape",shape="TaskId,AuditTaskId,MitigationActionsTaskId")` are the
-/// types those members target, each a `@length`-bound string) — `jobTemplateId` and
-/// `templateName` are the two names the jobs plane addresses a template of its catalogs by,
-/// the account's own job templates and the catalog of managed ones
-/// (`smithy_query(query="shape",shape="JobTemplateId,ManagedJobTemplateName")`), and
-/// `deviceCertificateId` is how the `ResourceIdentifier` every Device Defender operation
-/// takes names a device certificate (`smithy_query(query="shape",shape="ResourceIdentifier")`)
-/// — each a `@length`-bound string. A row here holds for every operation that addresses a
-/// task, a template or such a resource that way, in whatever binding, and for either end of
-/// whatever bound its own type declares; a member no row names keeps the valueless clause.
-const LENGTH_BOUND_MEMBERS_STATED_WITH_THE_REJECTED_VALUE: &[&str] = &[
-    "taskId",
-    "jobTemplateId",
-    "templateName",
-    "deviceCertificateId",
-];
+/// The exception to the same default, read off the same kind of reference datum as
+/// [`PATTERN_MEMBERS_STATED_WITHOUT_THE_REJECTED_VALUE`]: this service's recorded refusal of a
+/// transfer's target account, `length 12..12, pattern ^[0-9]+$`
+/// (`smithy_query(query="operation",operation="TransferCertificate")`), states neither its
+/// length clause nor its expression clause with a value, while its recorded refusals of a
+/// thing name, a thing type name, a job id, a job template's id, a managed job template's
+/// name, a task id, a command execution id, an audit finding's id, a cancellation reason code,
+/// a destination confirmation token, a mitigation action's name and an audit suppression's
+/// description past their own bounds all quote the text that broke them. A row here holds for
+/// every operation that carries such a member, in whatever binding and at either end of
+/// whatever bound its own type declares; every other string member is stated with the text the
+/// request sent.
+const LENGTH_BOUND_MEMBERS_STATED_WITHOUT_THE_REJECTED_VALUE: &[&str] = &["targetAwsAccount"];
 
 /// The members whose ENUMERATED-set clause this service states with NO value: the status a
 /// registration of a certificate PROPOSES, under the one name this model gives it.
@@ -399,46 +346,46 @@ fn reached_inside_a_carried_shape(path: &str) -> bool {
     path.contains('.')
 }
 
-/// Whether the clause for `violation` states no value: it fell outside a `@pattern` this
-/// service does not publish with the
-/// value that missed it AND is no member it publishes such a value for, whose clause names
-/// the expression alone; it fell outside the `@length` of a member this service does not
-/// publish with the text that broke it, or outside the `@range` of a member it does not
-/// publish with the number that broke it, whose clause names the bound; or it is one this
-/// service never discloses.
+/// Whether the clause for `violation` states no value: it is a member the request did not
+/// carry at a position the request itself binds; it fell outside the `@pattern` or the
+/// `@length` of one of the few members this service states the expression or the bound alone
+/// for, or outside the `@range` of a member it does not publish the number with, or it is a
+/// value outside a set this service advertises alone; the value half the framework stored is
+/// the validating walk's own SUMMARY of a COLLECTION rather than anything a caller sent; or it
+/// is one this service never discloses.
 ///
-/// What those classes have in common is that the clause already states the REQUIREMENT the
-/// value broke — an expression, a length bound, a numeric bound — so quoting the value says
-/// the same thing twice. The classes stated WITH a value are the one whose requirement is a
-/// SET of admissible values, which the framework already writes that way and this service
-/// restates for one member alone ([`ENUM_MEMBERS_STATED_WITHOUT_THE_REJECTED_VALUE`]), a
-/// value outside one of the expressions this service publishes with it
-/// ([`PATTERNS_STATED_WITH_THE_REJECTED_VALUE`]) or outside the expression of one of the
-/// members it publishes with it ([`PATTERN_MEMBERS_STATED_WITH_THE_REJECTED_VALUE`]), a
-/// number outside the bound of one of the members it publishes with it
-/// ([`NUMERIC_MEMBERS_STATED_WITH_THE_REJECTED_VALUE`]) and text
-/// outside the length bound of one of the members it publishes with it
-/// ([`LENGTH_BOUND_MEMBERS_STATED_WITH_THE_REJECTED_VALUE`]). The first of those is why this
-/// is asked about the violation rather than about its member path alone: the same member path
-/// states its value for this requirement and withholds it for the `@length` bound of the very
+/// What a clause states by default is the value the REQUEST submitted, for a string outside
+/// its expression as for one outside its length bound: the member name, the bound and the
+/// expression all come from the model, so the submitted text is the one part of the sentence
+/// a caller cannot reconstruct, and the member classes whose recorded refusals name the
+/// requirement alone are held as the two exception lists
+/// ([`PATTERN_MEMBERS_STATED_WITHOUT_THE_REJECTED_VALUE`],
+/// [`LENGTH_BOUND_MEMBERS_STATED_WITHOUT_THE_REJECTED_VALUE`]). The `@range` class runs the
+/// other way round — the number is withheld except for the members
+/// [`NUMERIC_MEMBERS_STATED_WITH_THE_REJECTED_VALUE`] names — and so does the enumerated
+/// class, whose set the framework already states beside the rejected value and which this
+/// service withholds for one member alone ([`ENUM_MEMBERS_STATED_WITHOUT_THE_REJECTED_VALUE`]).
+/// This is therefore asked about the VIOLATION and not about its member path alone: one
+/// member path states its value for one requirement and withholds it for another of the very
 /// same type.
 ///
-/// A `@length` broken by a COLLECTION is the one length clause stated WITH a value: the clause
-/// states the collection itself, because the walk's own rendering of one is a size no caller
-/// sent rather than a value that would say the bound twice. `quoting_a_collection` names the
-/// member paths where the collection was restored into the clause; a collection NOBODY could
-/// restore keeps the summary the walk left, which the shared clause builder drops the same
-/// way.
+/// A `@length` broken by a COLLECTION is the one case where the stored value half is no
+/// caller's text at all: the walk renders a size it counted (`<n> items`, `<n> entries`) in
+/// place of a value it cannot spell, so the clause states the collection the request carried
+/// where a layer holding that request restored it — `quoting_a_collection` names those member
+/// paths — and the requirement alone where nobody could restore it, rather than a size nobody
+/// submitted. That reading is the shared one
+/// ([`::service_common::validation_message::submitted_collection`], which owns the one
+/// collision it accepts); the walk's summary of a BLOB is NOT read here, because telling it
+/// from a caller's own text of the same spelling needs the KIND of shape that broke the bound,
+/// which a violation does not carry — the shared collecting walk is where that would be added.
 fn states_no_value(violation: &Violation, quoting_a_collection: &HashSet<String>) -> bool {
     let withheld_by_class = match &violation.kind {
-        // An expression this service publishes with the value that missed it states that
-        // value; so does a member it publishes one for, which is how the members sharing
-        // ONE expression with members stated the other way are told apart.
-        ViolationKind::Pattern(expression) => {
-            !PATTERNS_STATED_WITH_THE_REJECTED_VALUE.contains(&expression.as_str())
-                && !PATTERN_MEMBERS_STATED_WITH_THE_REJECTED_VALUE
-                    .contains(&member_of(&violation.path))
-        }
+        // The expression comes from the model and the value that missed it from the request,
+        // so the clause states that value — except at the few members whose recorded refusals
+        // name the expression alone.
+        ViolationKind::Pattern(_) => PATTERN_MEMBERS_STATED_WITHOUT_THE_REJECTED_VALUE
+            .contains(&member_of(&violation.path)),
         // A member the request BINDS itself has nothing of the caller's to state — nothing
         // was carried at that position at all — and the requirement (`Member must not be
         // null`) already says the member was absent, so the clause names the member and that
@@ -455,13 +402,17 @@ fn states_no_value(violation: &Violation, quoting_a_collection: &HashSet<String>
         ViolationKind::MinValue(_) | ViolationKind::MaxValue(_) => {
             !NUMERIC_MEMBERS_STATED_WITH_THE_REJECTED_VALUE.contains(&member_of(&violation.path))
         }
-        // The text that broke a length bound says the bound twice; the COLLECTION that
-        // broke one is the value the clause states, and so is the id of a TASK — the member
-        // class this service's recordings state the rejected text beside.
+        // The text that broke a length bound is the caller's own, so the clause states it —
+        // except at the members whose recorded refusals name the bound alone. A COLLECTION has
+        // no such text: the walk stored the size it counted, so that clause states the
+        // collection a layer holding the request restored and nothing otherwise.
         ViolationKind::MinLength(_) | ViolationKind::MaxLength(_) => {
-            !quoting_a_collection.contains(&violation.path)
-                && !LENGTH_BOUND_MEMBERS_STATED_WITH_THE_REJECTED_VALUE
+            if ::service_common::validation_message::submitted_collection(violation).is_some() {
+                !quoting_a_collection.contains(&violation.path)
+            } else {
+                LENGTH_BOUND_MEMBERS_STATED_WITHOUT_THE_REJECTED_VALUE
                     .contains(&member_of(&violation.path))
+            }
         }
         // The classes whose requirement is a SET of admissible values, or the elements
         // themselves, are stated BESIDE the value they rejected — except for the member
@@ -496,30 +447,26 @@ mod tests {
     /// RULE: a member the request did not carry is stated with NO value where the request
     /// BINDS that member itself, the clause naming the member and the requirement alone, and
     /// with the `null` the walk read for it where the member sits inside a structure or a
-    /// collection element the request carried; a member outside a `@pattern` this service
-    /// publishes with neither the expression nor the member stated beside its value, a member
-    /// whose own TEXT is outside
-    /// the `@length` of a member this service does not publish with the rejected text and a
+    /// collection element the request carried; a STRING outside its `@pattern` or outside
+    /// either end of its `@length` is stated WITH the text the request submitted, except at
+    /// the few members whose recorded refusals name the expression or the bound alone; a
     /// member outside the `@range` of a member this service does not publish with the
-    /// rejected number are each stated with NO value; a value outside one
-    /// of the expressions this service DOES publish with it or outside the expression of one
-    /// of the members it publishes with it, a page size outside its own
-    /// bound, a task id outside its own length bound, a COLLECTION outside its `@length`
-    /// (stated with the collection itself where
-    /// the walk's summary determines it) and every other constraint class state the value
-    /// the request submitted; and a `@pattern` is quoted without the whole-value anchors a
-    /// model wraps it in, unless what they enclose carries an anchor of its own, in which
-    /// case the model's own text is quoted.
+    /// rejected number is stated with NO value, while a page size outside its own bound is
+    /// stated with it; a COLLECTION outside its `@length` is stated with the collection
+    /// itself where the walk's summary determines it and with no value where nothing can
+    /// restore it; every other constraint class states the value the request submitted,
+    /// except the one set this service advertises alone; and a `@pattern` is quoted without
+    /// the whole-value anchors a model wraps it in, unless what they enclose carries an
+    /// anchor of its own, in which case the model's own text is quoted.
     #[test]
     fn each_withheld_class_states_no_value_and_an_absent_nested_member_states_null() {
         // The rows span the classes the framework reports: an absent member the request
         // binds itself and two absent members reached inside a shape it carried (one a
         // structure member, one reached through a list element), a value
-        // outside a pattern (one whose expression this service publishes with the value and
-        // one it does not, an expression that anchors its own branches, and three members
-        // carrying ONE expression that split on the member), one past each
-        // end of a length bound of a member stated without its text and one of a member
-        // stated with it, one past each end of a range bound of a member stated
+        // outside a pattern (two stated with the text that missed it — one against an
+        // expression that anchors its own branches — and one of a member stated without it),
+        // one past each end of a length bound of a member stated with its text and one of the
+        // member stated without it, one past each end of a range bound of a member stated
         // without its value and one of a member stated with it, and one outside an
         // enumerated set.
         let rows = [
@@ -556,9 +503,9 @@ mod tests {
                  constraint: Member must not be null",
             ),
             (
-                // A registry NAME is the one `@pattern` class stated with its value: the
-                // same expression covers a thing, a thing group, a thing type and a
-                // billing group, so this row stands for all four.
+                // A registry NAME is quoted beside the expression it missed: the same
+                // expression covers a thing, a thing group, a thing type and a billing
+                // group, so this row stands for all four.
                 "a registry name outside its expression",
                 violation(
                     "thingName",
@@ -570,25 +517,28 @@ mod tests {
                  pattern: [a-zA-Z0-9:_-]+",
             ),
             (
-                "a member of another plane outside its pattern",
+                // The exception: a domain configuration's name is one of the members whose
+                // recorded refusal names the expression alone.
+                "a member stated without the value that missed its pattern",
                 violation(
-                    "policyName",
-                    ViolationKind::Pattern("^[\\w+=,.@-]+$".to_owned()),
-                    Some("not a policy name"),
+                    "domainConfigurationName",
+                    ViolationKind::Pattern("^[\\w.-]+$".to_owned()),
+                    Some("IoT:reserved"),
                 ),
-                "1 validation error detected: Value at 'policyName' \
+                "1 validation error detected: Value at 'domainConfigurationName' \
                  failed to satisfy constraint: Member must satisfy regular expression \
-                 pattern: [\\w+=,.@-]+",
+                 pattern: [\\w.-]+",
             ),
             (
                 // An expression whose own BRANCHES carry the anchors: the pair at the two
                 // ends of the text belongs to those branches, so the expression is quoted as
-                // the model declares it, and this is the second shape whose clause states the
-                // value that missed it.
+                // the model declares it, with the value that missed it beside it.
                 "a day of month outside its expression",
                 violation(
                     "dayOfMonth",
-                    ViolationKind::Pattern(DAY_OF_MONTH_EXPRESSION.to_owned()),
+                    ViolationKind::Pattern(
+                        "^([1-9]|[12][0-9]|3[01])$|^LAST$".to_owned(),
+                    ),
                     Some("99"),
                 ),
                 "1 validation error detected: Value '99' at 'dayOfMonth' failed to satisfy \
@@ -596,9 +546,8 @@ mod tests {
                  ^([1-9]|[12][0-9]|3[01])$|^LAST$",
             ),
             (
-                // The three rows below carry ONE expression and split on the MEMBER: the id
-                // of a task run and the id of a command execution state the id that missed
-                // the expression, and the id of the command a run is made from states none.
+                // Every member carrying `^[a-zA-Z0-9_-]+$` is stated the same way, whichever
+                // plane addresses a run, an execution or a definition by it.
                 "a task id outside its expression",
                 violation(
                     "taskId",
@@ -626,26 +575,28 @@ mod tests {
                     ViolationKind::Pattern("^[a-zA-Z0-9_-]+$".to_owned()),
                     Some("cmd.v2"),
                 ),
-                "1 validation error detected: Value at 'commandId' failed to satisfy \
+                "1 validation error detected: Value 'cmd.v2' at 'commandId' failed to satisfy \
                  constraint: Member must satisfy regular expression pattern: [a-zA-Z0-9_-]+",
             ),
             (
                 "a member past its length maximum",
                 violation("policyName", ViolationKind::MaxLength(128), Some("pppp")),
-                "1 validation error detected: Value at 'policyName' failed to satisfy \
+                "1 validation error detected: Value 'pppp' at 'policyName' failed to satisfy \
                  constraint: Member must have length less than or equal to 128",
             ),
             (
-                "a member short of its length minimum",
+                // The exception at the other end of a bound: a transfer's target account is
+                // the member whose recorded refusal names the bound alone.
+                "a member stated without the text short of its length minimum",
                 violation("targetAwsAccount", ViolationKind::MinLength(12), Some("12345")),
                 "1 validation error detected: Value at 'targetAwsAccount' failed to satisfy \
                  constraint: Member must have length greater than or equal to 12",
             ),
             (
-                // The id of a TASK is the length class stated WITH the text that broke the
-                // bound, under the one name this model gives it, so this row stands for the
-                // bulk thing-provisioning task and for the audit and mitigation-action runs
-                // alike — at either end of whatever bound their own id types declare.
+                // The id of a TASK, under the one name this model gives it, so this row
+                // stands for the bulk thing-provisioning task and for the audit and
+                // mitigation-action runs alike — at either end of whatever bound their own
+                // id types declare.
                 "a task id past its length maximum",
                 violation(
                     "taskId",

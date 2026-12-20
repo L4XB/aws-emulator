@@ -421,6 +421,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
 
+        // The FILESYSTEM of that session as it stands, which this invocation runs over: a
+        // session has ONE filesystem and every call of it works over that one, so the agent
+        // reads what the session's earlier calls left there. A session a `StopRuntimeSession`
+        // ENDED runs nothing more, so its filesystem is not handed to this invocation, which
+        // establishes a fresh session under the same id.
+        let files: ::std::collections::BTreeMap<String, String> = {
+            let store = state.lock();
+            store
+                .runtime_session(&addressed.agent_runtime_id, &session_id)
+                .filter(|session| session.is_running())
+                .map(|session| session.session_files.clone())
+                .unwrap_or_default()
+        };
+
         // One of the service's run slots, waited for only as long as [`PERMIT_WAIT`]: past
         // that the caller is throttled rather than left queueing behind other callers'
         // agents. Held until this run ends, however it ends.
@@ -436,7 +450,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 })
             })?
             .map_err(|error| internal(format!("the run slots are gone: {error}")))?;
-        let invoked = crate::state::run_agent(&crate::state::AgentRun {
+        let mut invoked = crate::state::run_agent(&crate::state::AgentRun {
             modules: &modules,
             entry_point: &deployed.entry_point,
             payload: &input.payload,
@@ -446,20 +460,48 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             user_id: input.runtime_user_id.as_deref(),
             invoked_arn: &input.agent_runtime_arn,
             environment: &deployed.environment,
+            files: &files,
         })
         .await;
         drop(permit);
 
         // The invocation really ran in the session, so the session is recorded whatever the
-        // agent came to: a stop addresses the session an invocation established.
+        // agent came to: a stop addresses the session an invocation established, and the
+        // filesystem it holds is the one this run LEFT — what the agent wrote there is what
+        // the next call of this session, a command or another invocation, reads. A run that
+        // ANSWERED NOTHING reported no account of that directory, so the session keeps the
+        // filesystem it had: an invocation that raised, was stopped or never ran does not
+        // empty the container it ran in.
         {
+            let now = SystemTime::now();
+            let left = match invoked.files.take() {
+                Some(reported) => crate::state::session_files_after(
+                    &files,
+                    crate::state::SESSION_STORAGE_ROOT,
+                    reported,
+                ),
+                None => files.clone(),
+            };
             let mut store = state.lock();
-            store.insert_runtime_session(crate::state::RuntimeSessionRecord::started(
-                &addressed.agent_runtime_id,
-                &addressed.endpoint_name,
-                &session_id,
-                SystemTime::now(),
-            ));
+            let running = store
+                .runtime_session_mut(&addressed.agent_runtime_id, &session_id)
+                .filter(|session| session.is_running());
+            match running {
+                Some(session) => {
+                    session.session_files = left;
+                    session.written_at = now;
+                }
+                None => {
+                    let mut session = crate::state::RuntimeSessionRecord::started(
+                        &addressed.agent_runtime_id,
+                        &addressed.endpoint_name,
+                        &session_id,
+                        now,
+                    );
+                    session.session_files = left;
+                    store.insert_runtime_session(session);
+                }
+            }
         }
 
         // What the agent's own process wrote goes where the runtime's logs are read: the

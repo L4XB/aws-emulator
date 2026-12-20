@@ -160,16 +160,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let resume_after = match input.next_token.as_deref() {
             None => None,
             Some(token) => Some(crate::state::decode_page_token(token).ok_or_else(|| {
-                ListConfigurationBundlesErrorModeled::ValidationException(ValidationException {
-                    message: "nextToken is not a token this service issued".to_string(),
-                    reason: "FieldValidationFailed".to_string(),
-                    field_list: Some(vec![ValidationExceptionField {
-                        name: "nextToken".to_string(),
-                        message: "must be a nextToken returned by a previous \
-                                  ListConfigurationBundles call"
-                            .to_string(),
-                    }]),
-                })
+                ListConfigurationBundlesErrorModeled::ValidationException(
+                    crate::state::unissued_page_token(),
+                )
             })?),
         };
 

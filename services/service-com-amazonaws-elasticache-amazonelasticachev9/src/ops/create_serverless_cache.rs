@@ -343,26 +343,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // If not specified, no integrations are enabled."
         //
         // An entry that names no `IntegrationType` asks for no integration at
-        // all, and an integration on an `Engine` / `MajorEngineVersion` pair that
+        // all; a type naming no integration this API offers is refused as that
+        // (`crate::state::normalize_integration_type`, which also resolves the
+        // type a request writes in another case to the one the service stores);
+        // and an integration on an `Engine` / `MajorEngineVersion` pair that
         // cannot carry one is the incompatible combination — the same capability
         // rule a `ModifyServerlessCache` reads against the pair the cache ends up
         // on, so one implementation decides it
-        // (`crate::state::integration_engine_refusal`). Both are refused before
-        // anything is stored, so a 200 never claims an integration the cache
-        // could not carry. The TYPE is the integration's identity on the cache,
-        // so a list naming one twice enables the one integration of that type.
+        // (`crate::state::integration_engine_refusal`). All three are refused
+        // before anything is stored, so a 200 never claims an integration the
+        // cache could not carry. The TYPE is the integration's identity on the
+        // cache, so a list naming one twice enables the one integration of that
+        // type.
         let mut integrations: Vec<String> = Vec::new();
         for requested in input.integrations.unwrap_or_default() {
-            let Some(integration_type) = requested.integration_type else {
+            // A member that arrived EMPTY names no type either: the request asked
+            // for an integration without saying which.
+            let named = requested
+                .integration_type
+                .filter(|requested| !requested.trim().is_empty());
+            let Some(integration_type) = named else {
                 return Err(invalid_value(
                     crate::state::INTEGRATION_TYPE_REQUIRED_MESSAGE,
                 ));
             };
-            if let Some(message) = crate::state::integration_engine_refusal(
-                &integration_type,
-                &engine,
-                &major_engine_version,
-            ) {
+            let integration_type = match crate::state::normalize_integration_type(&integration_type)
+            {
+                Ok(integration_type) => integration_type,
+                Err(message) => return Err(invalid_value(message)),
+            };
+            if let Some(message) =
+                crate::state::integration_engine_refusal(&engine, &major_engine_version)
+            {
                 return Err(invalid_combination(message));
             }
             if !integrations.contains(&integration_type) {

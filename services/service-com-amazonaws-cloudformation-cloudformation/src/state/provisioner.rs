@@ -1444,6 +1444,34 @@ pub(super) enum Provisioner {
     SchedulerScheduleGroup,
     SchedulerSchedule,
     CognitoUserPoolGroup,
+    /// `AWS::Cognito::LogDeliveryConfiguration`: the logging destinations of ONE user pool,
+    /// which `SetLogDeliveryConfiguration` writes and `GetLogDeliveryConfiguration` reports.
+    /// The pool it is on IS its identity, there being at most one such configuration per pool
+    /// ([`cognito_user_pool_bindings`]).
+    CognitoLogDeliveryConfiguration,
+    /// `AWS::Cognito::UserPoolRiskConfigurationAttachment`: the threat-protection settings of
+    /// one pool or of one of its app clients, which `SetRiskConfiguration` writes and
+    /// `DescribeRiskConfiguration` reports — identified by the level the settings are stored
+    /// at ([`cognito_user_pool_bindings`]).
+    CognitoUserPoolRiskConfigurationAttachment,
+    /// `AWS::Cognito::UserPoolUICustomizationAttachment`: the classic hosted-UI branding of one
+    /// pool or of one of its app clients, which `SetUICustomization` writes and
+    /// `GetUICustomization` serves — identified the same way
+    /// ([`cognito_user_pool_bindings`]).
+    CognitoUserPoolUICustomizationAttachment,
+    /// `AWS::Cognito::UserPoolUserToGroupAttachment`: the membership of one user in one group
+    /// of one pool, which `AdminAddUserToGroup` makes and `AdminRemoveUserFromGroup` takes
+    /// away. Amazon Cognito mints no identifier for one, so the three values every call on it
+    /// names it by are its identity ([`cognito_user_pool_bindings`]).
+    CognitoUserPoolUserToGroupAttachment,
+    /// `AWS::Cognito::ManagedLoginBranding`: the managed-login style of one app client, whose
+    /// `ManagedLoginBrandingId` `CreateManagedLoginBranding` MINTS — so the identity in force
+    /// is the pool and that id ([`cognito_user_pool_bindings`]).
+    CognitoManagedLoginBranding,
+    /// `AWS::Cognito::Terms`: the terms-of-use or privacy-policy documents managed login
+    /// presents for one app client, whose `TermsId` `CreateTerms` MINTS — the same position the
+    /// branding style is in ([`cognito_user_pool_bindings`]).
+    CognitoTerms,
     AcmAcmeEndpoint,
     /// `AWS::CertificateManager::AcmeExternalAccountBinding`: the binding
     /// `CreateAcmeExternalAccountBinding` mints under an ACME endpoint, whose ARN that
@@ -3092,6 +3120,15 @@ pub(in crate::state) mod autoscaling_plans;
 /// The AWS Systems Manager DOCUMENT arms: visible to the rest of this service's state because
 /// the type's own NAME lives here, beside the arms that provision it.
 pub(in crate::state) mod ssm_documents;
+/// The six Amazon Cognito user-pool types a template declares ON a pool that exists — the
+/// pool's log delivery configuration, the threat-protection and hosted-UI configurations of one
+/// of its app clients, the membership of one of its users in one of its groups, and the
+/// managed-login branding style and terms documents of an app client. Visible to the rest of
+/// this service's state because each type's own NAME, the parts of its primary identifier and
+/// the attributes it publishes live here, beside the arms that provision it — which the
+/// registry of recognised types, the return-value catalogue and the replacement rules each key
+/// their entries by.
+pub(in crate::state) mod cognito_user_pool_bindings;
 mod resource_groups;
 /// The Amazon CloudWatch Application Insights arm: the application an
 /// `AWS::ApplicationInsights::Application` declares, created in the service that owns it so a

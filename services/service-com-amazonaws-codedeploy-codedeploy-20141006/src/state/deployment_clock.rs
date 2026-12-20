@@ -23,10 +23,11 @@
 //! increment either, and the next call through the store still materialises what
 //! the clock owed.
 //!
-//! One thing the tick does beyond that pass: it PUBLISHES the trigger
-//! notifications the pass came to owe ([`super::trigger_notifications`]), because
-//! a deployment group's topic is told about an outcome whether or not anybody
-//! called CodeDeploy to observe it.
+//! One thing the tick does beyond that pass: it PUBLISHES the announcements the
+//! pass came to owe ([`super::trigger_notifications`] for a deployment group's
+//! topics, [`super::deployment_state_change_events`] for the account's event bus),
+//! because both are told about an outcome whether or not anybody called CodeDeploy
+//! to observe it.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -122,8 +123,8 @@ impl DeploymentClock {
 ///
 /// The callback is what this clock reaches the rest of the emulator through: the
 /// lifecycle event hooks of a deployment in flight are INVOKED through it
-/// ([`super::hook_invocation`]), and the trigger notifications its own transitions
-/// owe are PUBLISHED through it ([`super::trigger_notifications`]) — so both reach
+/// ([`super::hook_invocation`]), and the announcements its own transitions owe are
+/// PUBLISHED through it ([`super::publish_due_announcements`]) — so both reach
 /// the same handlers a client's own calls reach.
 pub fn drive_deployment_clock<Eng: Send + Sync + 'static>(
     engine: &Arc<Eng>,
@@ -158,11 +159,11 @@ pub fn drive_deployment_clock<Eng: Send + Sync + 'static>(
             // validation function and so needs both a runtime to dispatch on and
             // the callback to dispatch through.
             hook_invocation::dispatch_due_hooks(&engine, &callback);
-            // The trigger notifications that pass came to owe, published before
-            // the loop can end: a deployment's LAST transition is the one that
-            // takes it out of flight, so a drain only on the next tick would
-            // never happen for it.
-            super::trigger_notifications::deliver(&*engine, &callback).await;
+            // The announcements that pass came to owe, published before the loop
+            // can end: a deployment's LAST transition is the one that takes it out
+            // of flight, so a drain only on the next tick would never happen for
+            // it.
+            super::publish_due_announcements(&*engine, &callback).await;
             if in_flight != Some(true) {
                 break;
             }

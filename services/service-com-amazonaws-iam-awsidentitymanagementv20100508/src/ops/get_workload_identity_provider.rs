@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetWorkloadIdentityProvider
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetWorkloadIdentityProvider`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetWorkloadIdentityProvider::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports the workload identity provider the collection holds at the ARN the request
+//! addresses: the name, id, scope, scheme, domain, description, tags and creation instant
+//! `CreateWorkloadIdentityProvider` persisted, plus the signing material IAM created with
+//! the provider. A reporting operation — nothing is written.
 //!
 //! ## Shape of an operation
 //!
@@ -171,18 +167,69 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetWorkloadIdentityProvider` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetWorkloadIdentityProviderErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetWorkloadIdentityProvider"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                GetWorkloadIdentityProviderErrorModeled::ServiceFailureException(
+                    ServiceFailureException {
+                        message: Some("the IAM store is unavailable".to_string()),
+                    },
+                )
+                .into(),
+            );
+        };
+        let store = state.lock();
+
+        // IAM authorizes its own API: the caller's identity-based policies are evaluated
+        // before the provider is reported, and before the store is consulted for it, so a
+        // caller that may not read a provider learns that it may not rather than whether the
+        // collection holds that provider. The decision is made on the ARN the request
+        // addresses, while the refusal NAMES the entity that ARN identifies.
+        crate::state::authorization::authorize_named(
+            &store,
+            ctx,
+            crate::state::authorization::GET_WORKLOAD_IDENTITY_PROVIDER,
+            &input.workload_identity_provider_arn,
+            &format!(
+                "{} {}",
+                crate::state::WORKLOAD_IDENTITY_PROVIDER_RESOURCE_TYPE,
+                input.workload_identity_provider_arn
+            ),
+        )?;
+
+        // The provider is held under its ARN, so the ARN the request carries resolves it
+        // directly; an ARN the collection holds no provider under names no provider at all
+        // (`NoSuchEntityException`).
+        let Some(provider) = store
+            .workload_identity_providers
+            .get(&input.workload_identity_provider_arn)
+        else {
+            return Err(
+                GetWorkloadIdentityProviderErrorModeled::NoSuchEntityException(
+                    NoSuchEntityException {
+                        message: Some(crate::state::workload_identity_provider_not_found(
+                            &input.workload_identity_provider_arn,
+                        )),
+                    },
+                )
+                .into(),
+            );
+        };
+        Ok(GetWorkloadIdentityProviderOutput {
+            arn: input.workload_identity_provider_arn.clone(),
+            resource_scope: provider.resource_scope.clone(),
+            provider_name: provider.provider_name.clone(),
+            provider_id: provider.provider_id.clone(),
+            description: provider.description.clone(),
+            scheme: provider.scheme.clone(),
+            workload_identity_domain: provider.workload_identity_domain.clone(),
+            // The signing material IAM created with the provider, reported through the one
+            // reading of it this crate holds
+            // (`crate::state::WorkloadIdentityProviderRecord::reported_outbound_signers`), so
+            // a read and the create answer the same signers and the same publishing
+            // endpoints.
+            outbound_signers: Some(provider.reported_outbound_signers(ctx.endpoint().as_str())),
+            tags: provider.tags.clone(),
+            create_date: provider.create_date,
+        })
     }
 }

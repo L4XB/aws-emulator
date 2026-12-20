@@ -37,7 +37,11 @@
 //! In IAM's own order: an explicit `Deny` about the call in an identity-based document
 //! refuses it whatever grants it; otherwise the call needs an `Allow` about it in those
 //! documents; with neither it is refused, which is IAM's implicit deny, and the rule is left
-//! exactly as it was.
+//! exactly as it was. A grant is then CAPPED by the session policies the mint of the calling
+//! credential passed, which take permissions away and grant nothing of their own — the whole
+//! decision is [`super::authorization::CallerDocuments::refusal_reason`], the one reading
+//! every gate of this service takes, so the clause a refusal closes with names the document
+//! that really decided it.
 //!
 //! The two callers this gate does not bound are the two
 //! [`super::authorization`] names, for the same reasons: the account's own published
@@ -80,7 +84,7 @@
 //! request's own tags onto the context is what closes it.
 
 use ::serde_json::{Map, Value};
-use ::service_common::iam_authorization::{self as iam, Decision};
+use ::service_common::iam_authorization as iam;
 
 use super::authorization::Caller;
 use super::*;
@@ -494,23 +498,10 @@ fn action_denial(
     let request = iam::Request::new(action, rule_arn, &caller.principals)
         .with_context(&context)
         .with_published_keys(&published);
-    match iam::identity_decision(&caller.documents, &request) {
-        // An explicit deny in a document that CAN be read refuses the call whatever else
-        // the principal carries.
-        Decision::Denied => Some(not_authorized(
-            &caller.arn,
-            action,
-            rule_arn,
-            "with an explicit deny in an identity-based policy",
-        )),
-        Decision::Allowed => None,
-        // The two callers this gate does not bound (see the module docs).
-        Decision::NotStated if caller.account_credential || caller.unreadable_attachment => None,
-        Decision::NotStated => Some(not_authorized(
-            &caller.arn,
-            action,
-            rule_arn,
-            &format!("because no identity-based policy allows the {action} action"),
-        )),
-    }
+    // The module docs' rule, in IAM's own order and capped by the session policies the mint
+    // of this credential passed — the ONE reading of the documents in force every gate of
+    // this service takes ([`super::authorization::CallerDocuments::refusal_reason`]), so the
+    // clause a refusal closes with names the document that really decided it.
+    let reason = caller.refusal_reason(&request, action)?;
+    Some(not_authorized(&caller.arn, action, rule_arn, &reason))
 }

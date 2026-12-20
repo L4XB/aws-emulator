@@ -515,14 +515,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &input.bucket,
             &input.key,
         ) {
-            Some(Err(message)) => {
+            Some(crate::state::table_bucket_files::ReadTableFile::Refused(message)) => {
                 return Err(crate::scaffolded::Scaffolded::unmodeled(
                     crate::state::ACCESS_DENIED_CODE,
                     crate::state::ACCESS_DENIED_STATUS,
                     message,
                 ))
             }
-            Some(Ok(file)) => {
+            Some(crate::state::table_bucket_files::ReadTableFile::Served(file)) => {
                 return Ok(GetObjectOutput {
                     content_length: Some(i64::try_from(file.body.len()).unwrap_or(i64::MAX)),
                     e_tag: Some(file.etag),
@@ -532,6 +532,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     body: file.body,
                     ..GetObjectOutput::default()
                 })
+            }
+            // The storage is THERE and holds nothing at this address: what is absent is
+            // the key, so this read is answered about the key and not about the bucket.
+            Some(crate::state::table_bucket_files::ReadTableFile::Absent) => {
+                return Err(GetObjectErrorModeled::NoSuchKey(NoSuchKey {}).into())
             }
             None => {}
         }

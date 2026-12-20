@@ -170,6 +170,29 @@ pub const TRANSIT_ENCRYPTION_PREFERRED: &str = "preferred";
 /// See [`TRANSIT_ENCRYPTION_PREFERRED`].
 pub const TRANSIT_ENCRYPTION_REQUIRED: &str = "required";
 
+/// `mode` as `TransitEncryptionMode` spells it when it names one of that enum's
+/// values, else the sentence a value outside the enum is refused with.
+///
+/// The mode a request names is READ rather than held to the enum's lexical
+/// spelling: ElastiCache takes the mode without regard to case and goes on to
+/// the rest of the request, so a value naming one of the two modes however it is
+/// written IS that mode, and the spelling stored on the resource — and reported
+/// back from it — is the one the enum declares. A value naming neither is the
+/// bad parameter value every operation taking the member models
+/// (`InvalidParameterValueException`), stated in the template this service words
+/// such a value in ([`crate::service::enum_value::invalid_parameter_value`]), so
+/// the sentence does not drift from the one a member still held to its enum at
+/// the request boundary is refused with.
+pub fn normalize_transit_encryption_mode(mode: &str) -> Result<String, String> {
+    [TRANSIT_ENCRYPTION_PREFERRED, TRANSIT_ENCRYPTION_REQUIRED]
+        .into_iter()
+        .find(|value| value.eq_ignore_ascii_case(mode))
+        .map(str::to_string)
+        .ok_or_else(|| {
+            crate::service::enum_value::invalid_parameter_value("TransitEncryptionMode", mode)
+        })
+}
+
 /// The in-transit encryption mode a cache resource RESOLVES to, from whether
 /// in-transit encryption is enabled on it at all and the mode the request named
 /// (`None` when it named none).

@@ -80,6 +80,18 @@ pub fn failed_validation_message(failed: &[String]) -> String {
     format!("{FAILED_VALIDATION}{}.", failed.join(", "))
 }
 
+/// How a document that states NO resolver context at all is REPORTED: the context itself is
+/// the property that failed validation, so the path the sentence ends in is the ROOT one,
+/// with no property of the map named after it — there is no map to name one in.
+///
+/// Served the same way every other failed property is, through the sandbox's own `error`
+/// member: the call was answered, and what the caller got wrong is the context it mocked up
+/// ([`failed_validation_message`]).
+#[must_use]
+pub fn root_failed_validation_message() -> String {
+    failed_validation_message(&[CONTEXT_PATH.to_string()])
+}
+
 /// The root every reported path is written from: the name a mock context's own properties are
 /// addressed under.
 const CONTEXT_PATH: &str = "ctx";

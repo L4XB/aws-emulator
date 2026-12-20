@@ -2574,7 +2574,7 @@ fn is_user_pool_id_shaped(candidate: &str) -> bool {
 
 /// Whether `candidate` has the form of a `ClientIdType`: the modelled pattern
 /// `^[\w+]+$` and length 1..128 (this service's model), which the pool-level
-/// default [`crate::state::UI_CUSTOMIZATION_ALL_CLIENTS`] also satisfies.
+/// default [`crate::state::ALL_APP_CLIENTS`] also satisfies.
 fn is_client_id_shaped(candidate: &str) -> bool {
     !candidate.is_empty()
         && candidate.len() <= 128

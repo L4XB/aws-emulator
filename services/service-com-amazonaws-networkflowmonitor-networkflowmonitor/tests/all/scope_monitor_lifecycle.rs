@@ -18,8 +18,8 @@ use serde_json::{json, Value};
 // The ONE harness every suite in this crate dispatches through
 // (`tests/all/harness.rs`).
 use crate::harness::{
-    client_token, extra_region, is_uuid_shaped, recent_window, targets, Answer, Emulator,
-    ACCOUNT_ID, PAST_PROVISIONING, REGION, SIGNING_NAME,
+    client_token, extra_region, is_query_handle, is_uuid_shaped, recent_window, targets, Answer,
+    Emulator, ACCOUNT_ID, PAST_PROVISIONING, REGION, SIGNING_NAME,
 };
 
 /// The statuses `MonitorStatus` declares, from the model
@@ -2625,8 +2625,8 @@ async fn a_performance_monitor_query_runs_on_the_clock_and_reports_its_result_se
         );
         let query_id = started.text("queryId");
         assert!(
-            is_uuid_shaped(&query_id),
-            "case {case:?}: expected a minted query id, got {query_id:?}"
+            is_query_handle(&query_id),
+            "case {case:?}: expected a minted query handle, got {query_id:?}"
         );
         assert!(
             ids.insert(query_id.clone()),

@@ -23,9 +23,16 @@ const REGION: &str = "us-east-1";
 /// Another Region, for the rows that assert a mute rule belongs to the Region it was written in.
 const OTHER_REGION: &str = "us-west-2";
 
-/// How CloudWatch words a refusal of a schedule whose expression is in neither documented form:
-/// one sentence about the SCHEDULE, carrying nothing of the submitted expression.
+/// How CloudWatch words a refusal of a schedule whose expression names NEITHER of the two
+/// documented forms: one sentence about the SCHEDULE, carrying nothing of the submitted expression.
 pub(crate) const SCHEDULE_MALFORMED: &str = "Schedule is malformed.";
+
+/// How CloudWatch words a refusal of a schedule whose expression DOES name one of those forms but
+/// whose body states no instants that form can name — the six-field cron another scheduling API
+/// takes, a cron field the grammar does not read, an `at` body that is no instant: one sentence
+/// about the EXPRESSION, carrying nothing of the submitted expression.
+pub(crate) const SCHEDULE_EXPRESSION_NOT_VALID: &str =
+    "The Alarm Mute Rule Schedule expression provided is not valid";
 
 /// How CloudWatch words a refusal of a window longer than the published maximum: one sentence
 /// naming that maximum ("maximum of 15 days (`P15D`)", `Schedule$Duration`), carrying nothing of
@@ -418,15 +425,17 @@ async fn a_schedule_naming_no_mute_window_is_refused_and_stores_nothing() {
     // (case, the schedule, the sentence the refusal is worded in).
     //
     // Rows differ along WHICH of the three unmodelled rules the schedule breaks and how: an
-    // expression in neither documented form (prose, the wrong number of cron fields, a cron field
-    // the grammar does not read, an instant that is no instant, another API's expression form), a
-    // duration outside the published range or naming no fixed span, and a time zone no IANA zone
-    // answers to.
+    // expression naming neither documented form (prose, another API's expression keyword, no
+    // closing parenthesis), an expression naming one of them whose body states no instants that
+    // form can name (the wrong number of cron fields, a cron field the grammar does not read, an
+    // instant that is no instant), a duration outside the published range or naming no fixed span,
+    // and a time zone no IANA zone answers to.
     //
-    // Two of those classes CloudWatch words in a sentence of their own, fixed text that
-    // interpolates nothing from the request — an expression it cannot read at all, and a window
-    // longer than the published maximum — and every other unusable value is refused in the
-    // sentence this service states an unusable parameter value in, naming the member path.
+    // Three of those classes CloudWatch words in a sentence of their own, fixed text of the class
+    // that interpolates nothing from the request — text naming no mute-schedule form at all, a
+    // form whose body it cannot read, and a window longer than the published maximum — and every
+    // other unusable value is refused in the sentence this service states an unusable parameter
+    // value in, naming the member path.
     let unusable = |value: &str, parameter: &str| {
         format!("The value {value} for parameter {parameter} is invalid.")
     };
@@ -437,34 +446,59 @@ async fn a_schedule_naming_no_mute_window_is_refused_and_stores_nothing() {
             SCHEDULE_MALFORMED.to_string(),
         ),
         (
+            "the rate expression another schedule member takes",
+            schedule("rate(5 minutes)", "PT1H", None),
+            SCHEDULE_MALFORMED.to_string(),
+        ),
+        (
+            "a cron expression never closed",
+            schedule("cron(0 2 * * *", "PT1H", None),
+            SCHEDULE_MALFORMED.to_string(),
+        ),
+        (
+            "an at expression never closed",
+            schedule("at(2024-05-10T14:00", "PT1H", None),
+            SCHEDULE_MALFORMED.to_string(),
+        ),
+        (
             "a cron expression one field short",
             schedule("cron(0 2 * *)", "PT1H", None),
-            SCHEDULE_MALFORMED.to_string(),
+            SCHEDULE_EXPRESSION_NOT_VALID.to_string(),
         ),
         (
             "a cron expression one field long",
             schedule("cron(0 2 * * * *)", "PT1H", None),
-            SCHEDULE_MALFORMED.to_string(),
+            SCHEDULE_EXPRESSION_NOT_VALID.to_string(),
+        ),
+        (
+            "the six-field cron form another scheduling API takes",
+            schedule("cron(0 20 * * ? *)", "PT1H", None),
+            SCHEDULE_EXPRESSION_NOT_VALID.to_string(),
+        ),
+        (
+            "a cron expression with no fields at all",
+            schedule("cron()", "PT1H", None),
+            SCHEDULE_EXPRESSION_NOT_VALID.to_string(),
         ),
         (
             "a cron field the grammar does not read",
             schedule("cron(0 nope * * *)", "PT1H", None),
-            SCHEDULE_MALFORMED.to_string(),
+            SCHEDULE_EXPRESSION_NOT_VALID.to_string(),
         ),
         (
             "an at expression naming no instant",
             schedule("at(2024-13-45T99:99)", "PT1H", None),
-            SCHEDULE_MALFORMED.to_string(),
+            SCHEDULE_EXPRESSION_NOT_VALID.to_string(),
         ),
         (
             "an at expression without the date-time separator",
             schedule("at(2024-05-10 14:00)", "PT1H", None),
-            SCHEDULE_MALFORMED.to_string(),
+            SCHEDULE_EXPRESSION_NOT_VALID.to_string(),
         ),
         (
-            "the rate expression another schedule member takes",
-            schedule("rate(5 minutes)", "PT1H", None),
-            SCHEDULE_MALFORMED.to_string(),
+            "an at expression naming no body at all",
+            schedule("at()", "PT1H", None),
+            SCHEDULE_EXPRESSION_NOT_VALID.to_string(),
         ),
         (
             "a window one second shorter than the shortest published",

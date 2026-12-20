@@ -1,6 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetStorageProfileForQueue
+//! Reads a storage profile through one of the queues that allows it.
+//!
+//! The profile is reached through the queue's own path, so each missing level of that path is
+//! the modelled 404 naming the level that is missing — the farm, the queue, or a storage
+//! profile the farm does not hold. A profile the farm DOES hold that the queue does not allow
+//! is a different answer: the resource exists and the request's own values do not hold together,
+//! which is the modelled 400 naming the profile and the queue
+//! ([`crate::state::storage_profile_not_allowed_for_queue`]).
 //!
 //! ## Shape of an operation
 //!
@@ -180,15 +188,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // A queue's `allowedStorageProfileIds` is what names the storage profiles that queue
-        // works with, so a profile the queue does not allow is no more reachable through the
-        // queue's path than one its farm does not hold at all.
-        let allowed = queue
-            .allowed_storage_profile_ids
-            .as_deref()
-            .is_some_and(|allowed| allowed.contains(&input.storage_profile_id));
-        let Some(profile) = store
-            .storage_profile(&input.farm_id, &input.storage_profile_id)
-            .filter(|_| allowed)
+        // works with, and a profile the farm holds is a resource that EXISTS — so a request for
+        // one the queue does not allow is not a request for something missing: the path's own
+        // values do not hold together, which is the modelled 400. Only a profile the farm does
+        // not hold at all is the 404 the rest of the path answers with.
+        let Some(profile) = store.storage_profile(&input.farm_id, &input.storage_profile_id)
         else {
             return Err(GetStorageProfileForQueueErrorModeled::ResourceNotFoundException(
                 crate::state::not_found(
@@ -198,6 +202,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
+        if queue
+            .allowed_storage_profile_ids
+            .as_deref()
+            .is_none_or(|allowed| !allowed.contains(&input.storage_profile_id))
+        {
+            return Err(GetStorageProfileForQueueErrorModeled::ValidationException(
+                crate::state::storage_profile_not_allowed_for_queue(
+                    &input.storage_profile_id,
+                    &input.queue_id,
+                ),
+            )
+            .into());
+        }
 
         Ok(GetStorageProfileForQueueOutput {
             storage_profile_id: profile.storage_profile_id.clone(),

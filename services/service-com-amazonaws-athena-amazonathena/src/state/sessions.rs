@@ -881,18 +881,51 @@ impl SessionRegistry {
 /// ([`SESSION_ID_PATTERN`]).
 pub const SESSION_ID_PREFIX: &str = "s-";
 
+/// How many characters the BODY of a `SessionId` of Athena's Apache Spark line carries after
+/// [`SESSION_ID_PREFIX`].
+///
+/// RECORDED behaviour: an id Athena mints for a session of that line is written `s-` and
+/// exactly this many characters of [`SESSION_ID_BODY_ALPHABET`], so the whole identifier is 18
+/// characters long — well inside the modelled `SessionId` length (1..256).
+pub const SESSION_ID_BODY_WIDTH: usize = 16;
+
+/// The characters the body of such an id is drawn from: the decimal digits and the lower-case
+/// ASCII letters.
+///
+/// A subset of the charset this service measures a submitted `SessionId` against
+/// ([`SESSION_ID_PATTERN`]) and of the class the session segment of the published ARN
+/// expression admits ([`RESOURCE_ARN_PATTERN`], whose session segment is `s-` followed by
+/// lower-case alphanumerics), so an id of this form is one every session-addressed operation
+/// accepts and one an ARN a client assembles can name.
+const SESSION_ID_BODY_ALPHABET: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
+
+/// `bits` written as exactly [`SESSION_ID_BODY_WIDTH`] characters of
+/// [`SESSION_ID_BODY_ALPHABET`], most significant character first.
+///
+/// The low `36^16` of the value are what the body carries; a wider value is reduced into that
+/// range rather than widening the body, so the width is the same for every draw.
+fn session_id_body(mut bits: u128) -> String {
+    let radix = SESSION_ID_BODY_ALPHABET.len() as u128;
+    let mut body = ['0'; SESSION_ID_BODY_WIDTH];
+    for slot in body.iter_mut().rev() {
+        *slot = char::from(SESSION_ID_BODY_ALPHABET[(bits % radix) as usize]);
+        bits /= radix;
+    }
+    body.iter().collect()
+}
+
 /// A fresh `SessionId` for a session of a workgroup that selected `engine_version`.
 ///
 /// The FORM follows the engine line the session runs on — RECORDED behaviour on BOTH lines,
 /// and the reason the two are told apart in one place ([`is_apache_spark_line`]):
 ///
-/// * Athena's Apache Spark line writes an id as [`SESSION_ID_PREFIX`] and a version-4 UUID's
-///   lower-case hexadecimal body, which is exactly what the session segment of the ARN
-///   expression this service publishes admits ([`RESOURCE_ARN_PATTERN`]) — so an ARN a client
-///   assembles from such an id is read, and the session's dashboard is served for it. That is
-///   what the recorded `GetResourceDashboard` of a LIVE session of an `Apache Spark version
-///   3.5` workgroup answers: HTTP 200 with a URL, for an ARN whose session segment is
-///   `s-<lower-case alphanumerics>`.
+/// * Athena's Apache Spark line writes an id as [`SESSION_ID_PREFIX`] and exactly
+///   [`SESSION_ID_BODY_WIDTH`] characters of [`SESSION_ID_BODY_ALPHABET`], which is exactly
+///   what the session segment of the ARN expression this service publishes admits
+///   ([`RESOURCE_ARN_PATTERN`]) — so an ARN a client assembles from such an id is read, and
+///   the session's dashboard is served for it. That is what the recorded `GetResourceDashboard`
+///   of a LIVE session of an `Apache Spark version 3.5` workgroup answers: HTTP 200 with a URL,
+///   for an ARN whose session segment is `s-<lower-case alphanumerics>`.
 /// * Every other line — the PySpark line Athena documents its notebooks on among them —
 ///   writes an id as a HYPHENATED version-4 UUID, which that session segment does NOT admit:
 ///   an ARN assembled from one is outside the published expression, and the recorded
@@ -902,10 +935,15 @@ pub const SESSION_ID_PREFIX: &str = "s-";
 /// Both forms are well inside the modelled `SessionId` length (1..256) and inside the charset
 /// this service measures a `SessionId` against ([`SESSION_ID_PATTERN`], which admits the
 /// hyphen), so either id is one every session-addressed operation accepts and reads a session
-/// back by. The randomness comes from the maintained crate rather than being laid out here.
+/// back by. The randomness comes from the maintained crate rather than being laid out here:
+/// the body of the Apache Spark line's id is the random bits of a version-4 UUID written in
+/// that alphabet, which is far more than the `36^16` the width carries.
 pub fn new_session_id(engine_version: Option<&str>) -> String {
     if is_apache_spark_line(engine_version) {
-        return format!("{SESSION_ID_PREFIX}{}", ::uuid::Uuid::new_v4().simple());
+        return format!(
+            "{SESSION_ID_PREFIX}{}",
+            session_id_body(::uuid::Uuid::new_v4().as_u128())
+        );
     }
     ::uuid::Uuid::new_v4().as_hyphenated().to_string()
 }
@@ -1756,6 +1794,111 @@ mod tests {
                 bound, expected,
                 "case {case:?}: expected {expected:?}, got {bound:?}"
             );
+        }
+    }
+
+    /// RULE: the body of an Apache Spark line id is the value written in the digits-and-
+    /// lower-case-letters alphabet at a FIXED width, so every draw — the smallest value, the
+    /// largest the width carries, one past it and the widest value there is — yields exactly
+    /// [`SESSION_ID_BODY_WIDTH`] characters of that alphabet.
+    #[test]
+    fn the_body_of_a_minted_id_is_one_fixed_width_word_of_its_alphabet() {
+        let radix = SESSION_ID_BODY_ALPHABET.len() as u128;
+        let span = radix.pow(SESSION_ID_BODY_WIDTH as u32);
+        let cases = [
+            ("the smallest value", 0u128, Some("0".repeat(SESSION_ID_BODY_WIDTH))),
+            ("one", 1, None),
+            ("the first two-character value", radix, None),
+            (
+                "the largest value the width carries",
+                span - 1,
+                Some("z".repeat(SESSION_ID_BODY_WIDTH)),
+            ),
+            ("one past it", span, Some("0".repeat(SESSION_ID_BODY_WIDTH))),
+            ("the widest value there is", u128::MAX, None),
+        ];
+        for (case, bits, expected) in cases {
+            let body = session_id_body(bits);
+            assert_eq!(
+                body.chars().count(),
+                SESSION_ID_BODY_WIDTH,
+                "case {case:?}: expected {SESSION_ID_BODY_WIDTH} characters, got {body:?}"
+            );
+            assert!(
+                body.bytes().all(|byte| SESSION_ID_BODY_ALPHABET.contains(&byte)),
+                "case {case:?}: every character must come from the minted alphabet, got {body:?}"
+            );
+            if let Some(expected) = expected {
+                assert_eq!(
+                    body, expected,
+                    "case {case:?}: expected {expected:?}, got {body:?}"
+                );
+            }
+        }
+    }
+
+    /// RULE: the form of a minted `SessionId` follows the engine line the session's workgroup
+    /// selected — the Apache Spark line's is `s-` and a fixed-width word of digits and
+    /// lower-case letters, every other line's a hyphenated UUID — and each draw is its own id.
+    #[test]
+    fn a_minted_session_id_has_the_form_of_its_engine_line() {
+        // The rows differ along the engine version a workgroup selected: both Spark offers the
+        // catalog publishes, Athena's SQL line, the Auto option and a workgroup that selected
+        // nothing (`SELECTABLE_ENGINE_VERSIONS` is where the catalog states them).
+        let rows = [
+            ("the Apache Spark line", Some(APACHE_SPARK_ENGINE_VERSION), true),
+            ("the PySpark line", Some(PYSPARK_ENGINE_VERSION), false),
+            (
+                "Athena's SQL line",
+                Some(DEFAULT_EFFECTIVE_ENGINE_VERSION),
+                false,
+            ),
+            ("the Auto option", Some(ENGINE_VERSION_AUTO), false),
+            ("no selected version", None, false),
+        ];
+        for (case, selected, apache_spark) in rows {
+            // Several draws of one line, so the form is asserted of more than one id and two
+            // draws are never one id.
+            let minted: Vec<String> = (0..8).map(|_| new_session_id(selected)).collect();
+            let distinct: ::std::collections::BTreeSet<&String> = minted.iter().collect();
+            assert_eq!(
+                distinct.len(),
+                minted.len(),
+                "case {case:?}: every draw must be its own id, got {minted:?}"
+            );
+            for id in &minted {
+                assert!(
+                    session_id_pattern_refusal::<()>(id).is_none(),
+                    "case {case:?}: the minted id {id:?} must be inside the charset the service \
+                     measures a SessionId against"
+                );
+                let body = id.strip_prefix(SESSION_ID_PREFIX);
+                if apache_spark {
+                    let body = body.unwrap_or_else(|| {
+                        panic!("case {case:?}: expected an id under the session prefix, got {id:?}")
+                    });
+                    assert_eq!(
+                        body.chars().count(),
+                        SESSION_ID_BODY_WIDTH,
+                        "case {case:?}: expected a {SESSION_ID_BODY_WIDTH}-character body, got \
+                         {id:?}"
+                    );
+                    assert!(
+                        body.bytes()
+                            .all(|byte| SESSION_ID_BODY_ALPHABET.contains(&byte)),
+                        "case {case:?}: the body must be digits and lower-case letters, got {id:?}"
+                    );
+                } else {
+                    assert!(
+                        body.is_none(),
+                        "case {case:?}: an id of this line carries no session prefix, got {id:?}"
+                    );
+                    assert!(
+                        ::uuid::Uuid::parse_str(id).is_ok() && id.len() == 36,
+                        "case {case:?}: expected a hyphenated UUID, got {id:?}"
+                    );
+                }
+            }
         }
     }
 }

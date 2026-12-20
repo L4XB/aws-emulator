@@ -130,7 +130,11 @@ pub const DEFAULT_REGION: &str = "us-east-1";
 pub const MAX_REGION_LENGTH: usize = 64;
 
 /// The `datasync` ARN namespace, as the Smithy model's `awsService` trait declares it.
-const ARN_NAMESPACE: &str = "datasync";
+///
+/// `pub(crate)`: the boundary that reads a caller-supplied ARN before any handler runs
+/// (`crate::service::refusal`) asks whether that value addresses a resource of THIS service,
+/// which is this one namespace rather than a second spelling of it.
+pub(crate) const ARN_NAMESPACE: &str = "datasync";
 
 /// The ARN namespace of the service that holds a location's access credentials, as the
 /// modelled `SecretArn` pattern spells it

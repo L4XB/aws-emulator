@@ -180,12 +180,13 @@ fn error_message(body: &Value) -> String {
 }
 
 /// Whether `arn` is the ARN of a license asset ruleset in `region`:
-/// `arn:aws:license-manager:<region>:<account>:license-asset-ruleset:lar-<32 hex>`.
+/// `arn:aws:license-manager:<region>:<account>:license-asset-ruleset:<32 lowercase hex>`
+/// — a license-asset identity carries no kind prefix before its hex id.
 fn is_ruleset_arn(arn: &str, region: &str) -> bool {
     let prefix = format!("arn:aws:license-manager:{region}:{ACCOUNT_ID}:license-asset-ruleset:");
-    arn.strip_prefix(&prefix)
-        .and_then(|id| id.strip_prefix("lar-"))
-        .is_some_and(|hex| hex.len() == 32 && hex.chars().all(|c| c.is_ascii_hexdigit()))
+    arn.strip_prefix(&prefix).is_some_and(|hex| {
+        hex.len() == 32 && hex.chars().all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c))
+    })
 }
 
 /// The fixed sentence every operation of this service that reaches a ruleset by ARN
@@ -632,10 +633,10 @@ async fn an_arn_that_names_no_ruleset_is_refused() {
     // service's other resources', another service's, and one whose id this service never
     // minted.
     let other_region = stored.replace(DEFAULT_REGION, "eu-central-1");
-    let other_resource = stored.replace("license-asset-ruleset:lar-", "license:l-");
+    let other_resource = stored.replace("license-asset-ruleset:", "license:l-");
     let other_service = stored.replace("license-manager", "license-manager-user-subscriptions");
     let unminted = format!(
-        "arn:aws:license-manager:{DEFAULT_REGION}:{ACCOUNT_ID}:license-asset-ruleset:lar-{}",
+        "arn:aws:license-manager:{DEFAULT_REGION}:{ACCOUNT_ID}:license-asset-ruleset:{}",
         "0".repeat(32)
     );
     let cases = [

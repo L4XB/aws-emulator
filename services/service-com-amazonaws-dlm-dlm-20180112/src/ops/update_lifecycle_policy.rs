@@ -473,14 +473,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // 2-to-14 days, and a retention period greater than the creation
         // frequency. An update may state only one of the two, so the ordering is
         // judged against what the policy already holds for the other — unless
-        // THIS request states the configuration structure, which replaces that
-        // configuration wholesale and so leaves nothing of it to compare
-        // against, in which case the omitted member's documented default is
-        // what the policy would run on and what the ordering is judged against.
+        // THIS request's configuration structure REPLACES that configuration
+        // wholesale and so leaves nothing of it to compare against, in which case
+        // the omitted member's documented default is what the policy would run on
+        // and what the ordering is judged against.
+        //
+        // Whether it does is the very question the write below applies the
+        // structure by, and it is asked ONCE here, of the kind of policy whose
+        // configuration the structure is, where that derivation lives
+        // ([`crate::state::LifecyclePolicyRecord::
+        // replacement_replaces_either_place_configuration`]): a request stating
+        // no structure keeps the stored configuration, and one stating a
+        // structure that only speaks for the members it states keeps it too. So
+        // the ordering is judged against exactly the configuration this request
+        // leaves stored, whichever kind of policy it addresses.
+        //
         // Refused before the first write, so the stored policy is left
         // exactly as it was.
         let replaced_details = input.policy_details.as_ref();
-        let keeps_stored_configuration = replaced_details.is_none();
+        let replaces_the_configuration =
+            policy.replacement_replaces_either_place_configuration(replaced_details);
+        let keeps_stored_configuration = !replaces_the_configuration;
         if let Some(refusal) = (crate::state::Cadence {
             body_create_interval: input.create_interval,
             body_retain_interval: input.retain_interval,
@@ -548,8 +561,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // policy of no class holds no member of the set at all (refused
             // above), so for one of those this moves nothing and replaces
             // nothing either way. The question is asked once, of the kind
-            // ([`crate::state::PolicyKind::
-            // configuration_structure_holds_either_place_members`]).
+            // ([`crate::state::LifecyclePolicyRecord::
+            // replacement_replaces_either_place_configuration`]), and the answer
+            // it gave is the one `replaces_the_configuration` holds from the
+            // cadence check above — the same reading, so the ordering that
+            // request was judged by and the configuration this write leaves
+            // stored cannot disagree.
             //
             // WHICH members the materialization stamps follows the kind of
             // policy this record IS, which this update cannot change (refused
@@ -567,8 +584,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // ([`crate::state::LifecyclePolicyRecord::replacement_configuration_kind`]).
             let stated_resource_type = policy_details.resource_type.clone();
             let kind = policy.replacement_configuration_kind(stated_resource_type.as_deref());
-            let replaces_the_configuration =
-                kind.configuration_structure_holds_either_place_members();
             let mut details = crate::state::materialized_policy_details(policy_details, kind);
             let configuration =
                 crate::state::EitherPlaceConfiguration::taken_from_policy_details(&mut details);

@@ -525,9 +525,10 @@ async fn create_refuses_a_user_the_service_could_not_serve() {
             ],
             400,
             // `InputAuthenticationType` is a modelled enum, so the boundary
-            // validator refuses a token outside it before the handler runs; on
-            // the query protocols that refusal is `ValidationError`.
-            "ValidationError",
+            // validator refuses a token outside it before the handler runs; the
+            // answer is the fault this operation MODELS for a value it cannot
+            // take.
+            "InvalidParameterValue",
         ),
         (
             "passwords and NoPasswordRequired together",

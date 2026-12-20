@@ -9,6 +9,11 @@
 //! system table configuration decides (`crate::state::system_tables`) — the same state a
 //! read of any workgroup reports under `WorkGroupConfiguration$SystemTableStatuses`.
 //!
+//! AUTHORIZED against the system tables it reports: each table is an IAM resource of this
+//! service (`system-table/<name>`), so a caller whose identity-based policies do not cover
+//! them is answered `AccessDeniedException` (HTTP 400) and nothing of the account's state is
+//! reported. See `crate::state::authorization`.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -146,8 +151,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // A system table is an IAM resource of this service
+        // (`arn:aws:athena:<region>:<account>:system-table/<name>`), and this listing reports
+        // the status of EVERY table of the catalog, so it is authorized against each of those
+        // tables' ARNs before the store is read: a caller whose policies do not cover them —
+        // one scoped to the account's configuration (`system-table/ALL`) among them — is
+        // refused rather than served account-wide state it was scoped out of. See
+        // `crate::state::authorization`.
+        crate::state::authorization::authorize_each(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &crate::state::SYSTEM_TABLES
+                .iter()
+                .map(|table| crate::state::authorization::system_table_arn(ctx, table))
+                .collect::<Vec<String>>(),
+        )
+        .map_err(ListSystemTableStatusesError::AccessDenied)?;
+
         // "Specifies the maximum number of results to return", bounded by the modelled
         // maximum of `MaxSystemTableStatusesCount`, which is also the page a request naming
         // none gets and the most `SystemTableStatusList` can carry.

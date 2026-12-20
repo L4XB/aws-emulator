@@ -236,13 +236,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // about which rule lists the service accepts — nor about which of the two
         // refusals a list gets, neither of which names the offending rule or the
         // member it arrived on.
-        for value in [
-            input.access_string.as_deref(),
-            input.append_access_string.as_deref(),
-        ]
-        .into_iter()
-        .flatten()
-        {
+        //
+        // A value that names NO rule at all is not such a list. `AccessString`
+        // is "access permissions string used for this user" and
+        // `AppendAccessString` "adds additional user permissions to the access
+        // string": a value made only of whitespace names no permission, so it
+        // is read as the rules it names — none — rather than as a rule list the
+        // service cannot read. What that leaves differs with the member, and
+        // each follows from what the member SAYS: the one that states the whole
+        // list states an EMPTY one (stored in the expanded form every list is
+        // stored in, which for a list naming no command rule is the deny-all
+        // baseline `crate::state::ACCESS_STRING_DENY_ALL`), while the one that
+        // adds to the list adds nothing and leaves it exactly as it was.
+        let stated = input
+            .access_string
+            .as_deref()
+            .filter(|rules| !rules.trim().is_empty());
+        let appended = input
+            .append_access_string
+            .as_deref()
+            .filter(|rules| !rules.trim().is_empty());
+        for value in [stated, appended].into_iter().flatten() {
             if let Some(message) = crate::service::access_string_categories::refusal(value) {
                 return Err(ModifyUserErrorModeled::InvalidParameterValueException(
                     InvalidParameterValueException {
@@ -379,7 +393,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // of it exactly as it was.
         if let Some(access_string) = input.access_string.as_deref() {
             user.access_string = crate::state::canonical_access_string(access_string);
-        } else if let Some(appended) = input.append_access_string.as_deref() {
+        } else if let Some(appended) = appended {
             // "Adds additional user permissions to the access string": the
             // rules asked for follow the ones the user already has, and the
             // result is stored in the expanded form the service reports — the

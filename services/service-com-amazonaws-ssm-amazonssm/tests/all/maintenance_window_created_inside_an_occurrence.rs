@@ -11,25 +11,33 @@
 //! that occurrence and opens its run at it, rather than sitting out the rest of that minute and
 //! waiting for the next one — while a schedule stating an instant INSIDE a minute (a `cron(...)`
 //! body carrying its own seconds field) or anchored at the window's own creation (a `rate(...)`
-//! series) is read to the second exactly as it states it, so an occurrence of one that the clock
-//! has not reached opens no run.
+//! series) is read to the second exactly as it states it, so an occurrence of one the clock has not
+//! reached, standing past the lead a window's first run is brought forward from, opens no run.
 //!
 //! The run such an occurrence opens never stands before the window existed: it opens at the
 //! create, so a caller reading straight after it still sees the run `PENDING`.
 //!
+//! Every occurrence a row here expects NO run for stands further ahead of the create than the
+//! lead-in this emulator compresses
+//! (`service_com_amazonaws_ssm_amazonssm::state::maintenance_window_runs::FIRST_RUN_LEAD`, pinned
+//! by `all/maintenance_window_first_run_inside_the_lead.rs`), so what each of those rows is about
+//! is the minute its schedule names and nothing else. Which instant a schedule's own search for the
+//! first occurrence starts after — the minute the window was created in, or the create itself for a
+//! body stating a second of its own — is pinned per schedule form by the unit table of
+//! `MaintenanceWindowRecord::first_run_searches_after`.
+//!
 //! The rows span the class the rule generalises over: WHICH minutes the schedule names relative to
 //! the one the window is created in (every minute, this minute by name, a minute that is not this
-//! one, every fifth minute phased off this minute) and WHETHER the schedule states its occurrences
-//! to the minute at all (a body stating its own seconds, a rate anchored at the create). Every row
+//! one) and WHETHER the schedule states its occurrences to the minute at all (a body stating its own
+//! seconds, a rate anchored at the create). Every row
 //! goes through the front door a client uses, and nothing here sleeps for a transition or asserts
 //! on elapsed time: the minutes a row names are taken off the clock, so the row holds however it
 //! is timed.
 
 use serde_json::json;
+use service_com_amazonaws_ssm_amazonssm::state::maintenance_window_runs::FIRST_RUN_LEAD;
 
-use crate::maintenance_window_first_run_lead::{
-    fifth_minute_phase, fifth_minute_schedule, runs, upcoming, window_on, LOOKS,
-};
+use crate::maintenance_window_first_run_lead::{runs, upcoming, window_on, LOOKS};
 use crate::parameter_store::{call, router_with_engine};
 
 /// Every `MaintenanceWindowExecutionStatus` the modelled enum declares
@@ -56,6 +64,13 @@ const SECONDS_IN_A_MINUTE: u32 = 60;
 /// Half a minute, in seconds: how far from the clock a row places an instant INSIDE a minute, so
 /// that the row is never timed into that instant either side of it.
 const HALF_A_MINUTE: u32 = SECONDS_IN_A_MINUTE / 2;
+
+/// How many minutes ahead of the create a row places an occurrence it expects NO run for: past the
+/// lead the first run of a window is brought forward from, with two minutes to spare so the row
+/// holds however the create falls against the minute boundary.
+fn minutes_past_the_lead() -> u32 {
+    (FIRST_RUN_LEAD.as_secs() / u64::from(SECONDS_IN_A_MINUTE)) as u32 + 2
+}
 
 /// The minute of the hour the clock stands in.
 fn this_minute() -> u32 {
@@ -98,7 +113,7 @@ fn cron_naming_a_second_inside_minutes_from_now(ahead: u32) -> String {
 #[tokio::test]
 async fn a_window_runs_at_the_occurrence_it_was_created_inside() {
     // (case, the schedule, whether the occurrence the window was created inside opened a run)
-    let rows: [(&str, String, bool); 7] = [
+    let rows: [(&str, String, bool); 6] = [
         (
             "a cron naming every minute",
             "cron(0/1 * * * ? *)".to_string(),
@@ -116,29 +131,23 @@ async fn a_window_runs_at_the_occurrence_it_was_created_inside() {
         ),
         (
             "a cron naming a minute of the hour that is not the one the window is created in",
-            cron_naming_minutes_from_now(2),
+            cron_naming_minutes_from_now(minutes_past_the_lead()),
             false,
         ),
         (
-            // The same five-minute series `all/maintenance_window_first_run.rs` waits on, phased
-            // off the minute the window is created in.
-            "a cron naming every fifth minute, phased off the minute the window is created in",
-            fifth_minute_schedule(fifth_minute_phase()),
-            false,
-        ),
-        (
-            // A body stating its own seconds names an instant INSIDE the minute, so the minute
-            // the window was created in is no occurrence of it: whichever side of that second the
-            // create fell, the occurrence is either still ahead or already behind the create.
-            "a cron stating a second of its own inside the minute the window is created in",
-            cron_naming_a_second_inside_minutes_from_now(0),
+            // A body stating its own seconds names an instant INSIDE the minute, so the minute it
+            // names is no occurrence of it: the window runs at the instant itself, which stands
+            // past the lead here.
+            "a cron stating a second of its own inside a minute past the lead",
+            cron_naming_a_second_inside_minutes_from_now(minutes_past_the_lead()),
             false,
         ),
         (
             // A rate series is anchored at the window's own creation, so its first occurrence
-            // stands a whole period after the create however the create is timed.
-            "a rate of one minute, anchored at the window's creation",
-            "rate(1 minute)".to_string(),
+            // stands a whole period after the create however the create is timed — a period past
+            // the lead here.
+            "a rate of ten minutes, anchored at the window's creation",
+            "rate(10 minutes)".to_string(),
             false,
         ),
     ];

@@ -568,6 +568,40 @@ mod tests {
                 );
             }
         }
+
+        // The same reading against the clock as it stands, which is the moment every caller of
+        // this reading hands in: a sync resuming from the start of the epoch is outside every
+        // window a log can keep, whatever the clock says, and one stating no moment at all is
+        // inside every window.
+        let resumed = |last_sync: Json| {
+            json!({
+                "operation": "Sync",
+                LAST_SYNC_MEMBER: last_sync,
+                "limit": 10,
+            })
+        };
+        assert_eq!(
+            whole_table_sync(
+                &source(Some("log"), 60),
+                "tickets",
+                &resumed(json!(1)),
+                versioned::now_millis()
+            ),
+            Some(json!({"operation": "Sync", "limit": 10})),
+            "case \"the clock as it stands, a cursor at the start of the epoch\": expected the \
+             request without its moment"
+        );
+        assert_eq!(
+            whole_table_sync(
+                &source(Some("log"), 60),
+                "tickets",
+                &resumed(Json::Null),
+                versioned::now_millis()
+            ),
+            None,
+            "case \"the clock as it stands, a sync stating no moment\": expected the sync to be \
+             left as it stands"
+        );
     }
 
     /// RULE: a record's partition names the base table, the day the change was made in and —

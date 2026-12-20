@@ -254,33 +254,73 @@ pub fn model_identifier(
 /// The primary identifier of the resource `properties` describes, for a type whose schema
 /// points `primaryIdentifier` at several properties — or which of them keeps the model from
 /// identifying a resource at all.
+///
+/// A pointer the model does not carry AT ALL is the service's to name where the type's schema
+/// leaves it to the service ([`super::property_left_to_the_service`]): "if you don't specify a
+/// name, CloudFormation generates a unique physical ID", and a create-only name a desired
+/// state omits is generated the same way here rather than required of the caller — the
+/// generated value travels back as part of the resource model, so the resource answers to the
+/// identifier it was given. A pointer the schema declares `required` is the CALLER's, and the
+/// validation of the model against that schema is what refuses a model without one before any
+/// identifier is derived; a pointer carrying something that cannot be an identifier is named as
+/// the offending property, whichever of the two it is.
 pub fn derive_compound_identifier(
     properties: &Value,
+    type_name: &str,
     pointers: &'static [&'static str],
 ) -> DerivedIdentifier {
     let mut segments = Vec::with_capacity(pointers.len());
+    let mut named: Vec<(String, String)> = Vec::new();
     for pointer in pointers {
-        // A segment the model does not carry, or carries something that cannot be an
-        // identifier in, is named as the offending property: the combination identifies a
-        // resource only when every one of its parts does.
-        let value = property_named(properties, pointer).and_then(|(_, value)| identifier_text(value));
-        match value {
-            Some(segment) => segments.push(segment),
+        let unusable = || DerivedIdentifier::Unusable {
+            property: (*pointer).to_string(),
+        };
+        match property_named(properties, pointer) {
+            // A segment the model CARRIES has to be one a resource can be named by: the
+            // combination identifies a resource only when every one of its parts does.
+            Some((_, value)) => match identifier_text(value) {
+                Some(segment) => segments.push(segment),
+                None => return unusable(),
+            },
+            // One the model does not carry at all is named here, where the type's schema says
+            // the caller need not — and left to the stage that refuses it where it says the
+            // caller must.
             None => {
-                return DerivedIdentifier::Unusable {
-                    property: (*pointer).to_string(),
-                };
+                if !super::property_left_to_the_service(type_name, pointer) {
+                    return unusable();
+                }
+                let generated = generated_name();
+                segments.push(generated.clone());
+                named.push(((*pointer).to_string(), generated));
             }
         }
     }
-    DerivedIdentifier::Carried {
-        // Of the properties the identifier is made of, the first is the one recorded as
-        // carrying it: the whole combination is the type's, which
-        // [`identifier_properties`] answers from the type's own schema wherever the set is
-        // needed.
-        property: pointers.first().copied().unwrap_or_default().to_string(),
-        identifier: segments.join(&COMPOUND_IDENTIFIER_DELIMITER.to_string()),
+    // Of the properties the identifier is made of, the first is the one recorded as carrying
+    // it: the whole combination is the type's, which [`identifier_properties`] answers from the
+    // type's own schema wherever the set is needed.
+    let property = pointers.first().copied().unwrap_or_default().to_string();
+    let identifier = segments.join(&COMPOUND_IDENTIFIER_DELIMITER.to_string());
+    if named.is_empty() {
+        DerivedIdentifier::Carried {
+            property,
+            identifier,
+        }
+    } else {
+        DerivedIdentifier::Generated {
+            property,
+            identifier,
+            named,
+        }
     }
+}
+
+/// A name this service generates for a resource the desired state left unnamed.
+///
+/// The form every identifier this service assigns itself is written in ([`mint_token`]): a
+/// random UUID, whose characters are the unreserved ones of a URL, so a generated segment can
+/// be carried in an identifier, a path and a query alike.
+fn generated_name() -> String {
+    mint_token()
 }
 
 /// The resource types whose handler names the resource as the PRIMARY-IDENTIFIER OBJECT
@@ -616,7 +656,7 @@ mod tests {
             let pointers = compound_identifier_properties(type_name).unwrap_or_else(|| {
                 panic!("case {case:?}: expected {type_name:?} to declare a compound identifier")
             });
-            let derived = derive_compound_identifier(&properties, pointers);
+            let derived = derive_compound_identifier(&properties, type_name, pointers);
             let expected = match expected {
                 Ok(identifier) => DerivedIdentifier::Carried {
                     property: pointers[0].to_string(),
@@ -641,6 +681,108 @@ mod tests {
                      {read:?}"
                 );
             }
+        }
+    }
+
+    /// RULE: a pointer of a compound identifier the model does not carry is GENERATED where
+    /// the type's schema leaves that property to the service, and the generated value travels
+    /// back with the property it was generated for; a pointer the schema declares `required`,
+    /// and one of a type whose schema is not recorded, keep the refusal.
+    #[test]
+    fn a_pointer_the_schema_leaves_to_the_service_is_generated() {
+        let stream = "AWS::Logs::LogStream";
+        let pointers = compound_identifier_properties(stream).expect("a compound identifier");
+        // The rows differ along which pointer the model leaves out and whether the type's
+        // schema leaves it to the service: a create-only name the schema does not require, the
+        // same model under a type whose schema states nothing, and the required pointer.
+        let generated_rows = [
+            (
+                "a stream named only by the group it is in",
+                ::serde_json::json!({ "LogGroupName": "orders" }),
+                "orders",
+            ),
+            (
+                "a group whose name carries the punctuation the class admits",
+                ::serde_json::json!({ "LogGroupName": "/aws/orders-v2" }),
+                "/aws/orders-v2",
+            ),
+        ];
+        for (case, properties, group) in generated_rows {
+            let derived = derive_compound_identifier(&properties, stream, pointers);
+            let DerivedIdentifier::Generated {
+                property,
+                identifier,
+                named,
+            } = &derived
+            else {
+                panic!("case {case:?}: expected a generated name, got {derived:?}");
+            };
+            assert_eq!(
+                property, pointers[0],
+                "case {case:?}: expected the identifier recorded under {:?}, got {property:?}",
+                pointers[0]
+            );
+            let Some((generated_property, name)) = named.first() else {
+                panic!("case {case:?}: expected the generated property to travel back, got {named:?}");
+            };
+            assert_eq!(
+                (named.len(), generated_property.as_str()),
+                (1, pointers[1]),
+                "case {case:?}: expected only {:?} to be generated, got {named:?}",
+                pointers[1]
+            );
+            assert_eq!(
+                identifier,
+                &format!("{group}{COMPOUND_IDENTIFIER_DELIMITER}{name}"),
+                "case {case:?}: expected the carried segment joined to the generated one, got \
+                 {identifier:?}"
+            );
+            // The generated name is one the identifier, a path and a query can all carry: the
+            // unreserved characters of a URL and nothing else.
+            assert!(
+                !name.is_empty()
+                    && name
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_' | '~')),
+                "case {case:?}: expected a URL-safe generated name, got {name:?}"
+            );
+            // And it names THIS resource: a second create of the same model is a second
+            // resource, so the two cannot be handed the same name.
+            let again = derive_compound_identifier(&properties, stream, pointers);
+            assert_ne!(
+                &again, &derived,
+                "case {case:?}: expected each create its own generated name, got {again:?} twice"
+            );
+        }
+
+        // A pointer the schema declares `required` is the caller's: the model that leaves it
+        // out is refused, not named here. So is every pointer of a type whose schema this
+        // emulator does not record.
+        let refused = [
+            (
+                "a stream naming no group to be in",
+                stream,
+                pointers,
+                ::serde_json::json!({ "LogStreamName": "host-1" }),
+                "LogGroupName",
+            ),
+            (
+                "a web ACL whose service-assigned id the model does not carry",
+                "AWS::WAFv2::WebACL",
+                compound_identifier_properties("AWS::WAFv2::WebACL").expect("a compound identifier"),
+                ::serde_json::json!({ "Name": "edge-acl", "Scope": "REGIONAL" }),
+                "Id",
+            ),
+        ];
+        for (case, type_name, pointers, properties, expected) in refused {
+            let derived = derive_compound_identifier(&properties, type_name, pointers);
+            assert_eq!(
+                derived,
+                DerivedIdentifier::Unusable {
+                    property: expected.to_string()
+                },
+                "case {case:?}: expected the missing {expected:?} to be refused, got {derived:?}"
+            );
         }
     }
 

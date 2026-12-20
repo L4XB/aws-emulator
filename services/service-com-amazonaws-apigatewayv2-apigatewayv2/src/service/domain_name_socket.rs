@@ -180,15 +180,15 @@ const MAX_CERTIFICATES_PRESENTED: usize =
 /// to serve a connection that has no request context of its own
 /// ([`super::websocket::transport::WebSocketPlane`]).
 pub async fn open_for_domain_name<Eng: Send + Sync + 'static>(
-    engine: &Eng,
+    engine: &::std::sync::Arc<Eng>,
     callback: EmbeddedEmulator,
     identity: ::smithy_server_runtime::ServiceIdentity,
     domain_name: &str,
 ) -> Result<Opened, String> {
-    let shared = (engine as &dyn ::std::any::Any)
+    let shared = (&**engine as &dyn ::std::any::Any)
         .downcast_ref::<::engine::InMemoryEngine>()
         .ok_or_else(|| "this emulator's engine has no listener surface".to_string())?;
-    let state = crate::state::service_state(engine)
+    let state = crate::state::service_state(&**engine)
         .ok_or_else(|| "this emulator's engine does not carry this service's store".to_string())?;
     let listeners = shared.listeners();
     let handler = DomainNameSocket {
@@ -216,7 +216,7 @@ pub async fn open_for_domain_name<Eng: Send + Sync + 'static>(
         // lives in: that certificate is Certificate Manager's resource, in that service's
         // store, which this one cannot see.
         key_material: crate::state::domain_name_transport::certificate_key_material_directory(
-            engine,
+            &**engine,
         ),
         // The core's own TLS server, for a client that dialled `https` where this address has
         // no certificate of the account's to present. A core that cannot prepare it leaves

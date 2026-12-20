@@ -57,10 +57,16 @@ const MAX_RESOURCE_ARN_CHARS: usize = 1011;
 
 /// The sentence a value outside the catalog-name expression at `member` is refused with: AWS's
 /// validation envelope over one clause naming the member, quoting the expression, and quoting
-/// the value that broke it.
-fn expected_catalog_name_message(member: &str, value: &str) -> String {
+/// the value that broke it where the sentence can carry that value — `quoted` says whether it
+/// can, which is a fact of the value and not of the operation that carried it.
+fn expected_catalog_name_message(member: &str, value: &str, quoted: bool) -> String {
+    let stated = if quoted {
+        format!("Value '{value}' at '{member}'")
+    } else {
+        format!("Value at '{member}'")
+    };
     format!(
-        "1 validation error detected: Value '{value}' at '{member}' failed to satisfy \
+        "1 validation error detected: {stated} failed to satisfy \
          constraint: Member must satisfy regular expression pattern: \
          {PUBLISHED_CATALOG_NAME_PATTERN}"
     )
@@ -137,35 +143,46 @@ fn catalog_name_carriers() -> Vec<CatalogNameCarrier> {
     ]
 }
 
-/// The catalog names the modelled expression EXCLUDES: the class it writes admits the tab and
-/// `U+0020`..`U+D7FF`, `U+E000`..`U+FFFD` and the astral planes, so what it excludes is a
-/// control character other than the tab and the two non-characters at the end of the basic
-/// plane. The rows differ along WHICH excluded character the value carries and WHERE it sits.
-fn refused_catalog_names() -> Vec<(&'static str, String)> {
+/// The catalog names the modelled expression EXCLUDES, each with whether the clause refusing it
+/// QUOTES the value: the class it writes admits the tab and `U+0020`..`U+D7FF`,
+/// `U+E000`..`U+FFFD` and the astral planes, so what it excludes is a control character other
+/// than the tab and the two non-characters at the end of the basic plane. A clause is a line of
+/// text, so it quotes the value unless the value holds a character text cannot hold — one of
+/// the controls below the space that is not the tab, the newline or the carriage return. The
+/// rows differ along WHICH excluded character the value carries, WHERE it sits, and whether a
+/// sentence can carry it.
+fn refused_catalog_names() -> Vec<(&'static str, String, bool)> {
     vec![
-        ("a newline inside the value", "absent\ncatalog".to_string()),
-        ("a carriage return", "orders\rcatalog".to_string()),
-        ("a control character at the end", "orders\u{1}".to_string()),
-        ("a control character alone", "\u{7}".to_string()),
+        ("a newline inside the value", "absent\ncatalog".to_string(), true),
+        ("a carriage return", "orders\rcatalog".to_string(), true),
+        (
+            "a control character at the end",
+            "orders\u{1}".to_string(),
+            false,
+        ),
+        ("a control character alone", "\u{7}".to_string(), false),
         (
             "a non-character at the end of the basic plane",
             "orders\u{FFFE}catalog".to_string(),
+            true,
         ),
         (
             "a newline in the longest name the model admits",
             format!("{}\n", "c".repeat(255)),
+            true,
         ),
     ]
 }
 
 /// RULE: the clause a value outside the catalog-name expression is refused with quotes THAT
-/// value, verbatim and whole, whichever operation and whichever member path carried it.
+/// value, verbatim and whole, whichever operation and whichever member path carried it — and
+/// states no value where the value is one a sentence cannot carry.
 #[tokio::test]
 async fn a_refused_catalog_name_is_quoted_back_in_its_clause() {
     let router = router();
 
     for carrier in catalog_name_carriers() {
-        for (broken, name) in refused_catalog_names() {
+        for (broken, name, quoted) in refused_catalog_names() {
             let case = format!("{}: {broken}", carrier.operation);
             let mut request = carrier.beside.clone();
             request[carrier.carried_in] = Value::String(name.clone());
@@ -175,7 +192,7 @@ async fn a_refused_catalog_name_is_quoted_back_in_its_clause() {
                 status,
                 &refused,
                 ERROR_CODE_INVALID_INPUT,
-                &expected_catalog_name_message(carrier.member, &name),
+                &expected_catalog_name_message(carrier.member, &name, quoted),
             );
         }
     }

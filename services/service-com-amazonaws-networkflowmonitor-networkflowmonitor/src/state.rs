@@ -35,6 +35,7 @@ use crate::ops::types::{
 mod create_tokens;
 mod page_tokens;
 mod performance_monitors;
+mod query_handles;
 mod update_tokens;
 mod query_window;
 pub use query_window::*;
@@ -42,6 +43,7 @@ pub use query_window::*;
 pub use create_tokens::*;
 pub use page_tokens::*;
 pub use performance_monitors::*;
+pub use query_handles::*;
 pub use update_tokens::*;
 
 /// The Region an ARN carries when the request is unsigned, so no SigV4 credential
@@ -1191,6 +1193,11 @@ pub struct ComAmazonawsNetworkflowmonitorNetworkflowmonitorState {
     /// page of this store handed out resumes no walk here ([`page_token`],
     /// [`decode_page_token`]).
     pub page_token_key: PageTokenKey,
+    /// The secret this store seals every PERFORMANCE-MONITOR query handle it mints
+    /// under ([`performance_query_handle`]). Its own secret rather than the listings'
+    /// ([`Self::page_token_key`]), so the two kinds of opaque value this store hands
+    /// out are sealed independently and neither can be turned into the other.
+    pub query_handle_key: PageTokenKey,
 }
 
 impl ComAmazonawsNetworkflowmonitorNetworkflowmonitorState {
@@ -1445,6 +1452,13 @@ impl ComAmazonawsNetworkflowmonitorNetworkflowmonitorState {
     /// `started_at` is the instant the call ran, which is what the two due instants
     /// are measured from, so the lifecycle a later reader materializes is the one
     /// this call started rather than one measured from whenever that reader ran.
+    ///
+    /// The KIND of value the `queryId` is, is the one its own plane hands out: an
+    /// internally-generated identifier on the three top-contributors planes
+    /// ([`query_id`]), whose own operations examine a `queryId` for that form, and the
+    /// opaque encoded handle of the started query on the performance-monitor plane
+    /// ([`performance_query_handle`]). Whichever it is, it is the key this store holds
+    /// the record under, so every reader resolves it the same way.
     #[allow(clippy::too_many_arguments)]
     pub fn start_query(
         &mut self,
@@ -1456,22 +1470,29 @@ impl ComAmazonawsNetworkflowmonitorNetworkflowmonitorState {
         limit: Option<i32>,
         started_at: SystemTime,
     ) -> String {
-        let id = query_id(self.next_sequence());
-        self.queries.insert(
-            id.clone(),
-            Query {
-                query_id: id.clone(),
-                kind,
-                owner: owner.to_string(),
-                terms,
-                start_time,
-                end_time,
-                limit,
-                status: QueryStatus::Queued,
-                running_at: started_at + QUERY_RUNNING_DELAY,
-                succeeded_at: started_at + QUERY_COMPLETION_DELAY,
-            },
-        );
+        let sequence = self.next_sequence();
+        let mut query = Query {
+            query_id: String::new(),
+            kind,
+            owner: owner.to_string(),
+            terms,
+            start_time,
+            end_time,
+            limit,
+            status: QueryStatus::Queued,
+            running_at: started_at + QUERY_RUNNING_DELAY,
+            succeeded_at: started_at + QUERY_COMPLETION_DELAY,
+        };
+        let id = match kind {
+            QueryKind::PerformanceMonitor => {
+                performance_query_handle(&self.query_handle_key, &query, sequence)
+            }
+            QueryKind::MonitorTopContributors
+            | QueryKind::WorkloadInsightsTopContributors
+            | QueryKind::WorkloadInsightsTopContributorsData => query_id(sequence),
+        };
+        query.query_id = id.clone();
+        self.queries.insert(id.clone(), query);
         id
     }
 
@@ -1541,25 +1562,31 @@ pub fn is_scope_id(value: &str) -> bool {
     is_uuid_shaped(value)
 }
 
-/// A `queryId` for sequence number `sequence`.
+/// A `queryId` for sequence number `sequence` on the TOP-CONTRIBUTORS query planes.
 ///
-/// `queryId` is a plain `String` in the model with no pattern, and the real
-/// service's are "internally-generated identifier[s]", so this is UUID-shaped for
-/// the same reason [`scope_id`] is — with RFC 4122's version (4) nibble and a
-/// DIFFERENT variant nibble (9 rather than 8), so a minted query id is never equal
-/// to a minted scope id even though both draw on the one store sequence.
+/// `queryId` is a plain `String` in the model with no pattern, and the identifier
+/// those three planes address a query by is an "internally-generated identifier":
+/// their own stops refuse any value that is not a UUID
+/// ([`is_query_id`], [`invalid_query_id`]), so what they mint is UUID-shaped for the
+/// same reason [`scope_id`] is — with RFC 4122's version (4) nibble and a DIFFERENT
+/// variant nibble (9 rather than 8), so a minted query id is never equal to a minted
+/// scope id even though both draw on the one store sequence.
+///
+/// The PERFORMANCE-MONITOR plane hands out a handle rather than an identifier
+/// ([`performance_query_handle`]), so it does not mint through here.
 pub fn query_id(sequence: u64) -> String {
     format!("00000000-0000-4000-9000-{sequence:012x}")
 }
 
-/// Whether `value` has the FORM of a `queryId`: the same UUID shape
+/// Whether `value` has the FORM of a top-contributors `queryId`: the same UUID shape
 /// ([`is_uuid_shaped`]) every identifier this service generates takes, and the one
 /// [`query_id`] mints.
 ///
 /// `queryId` is a plain `String` in the model, so nothing before a handler runs
 /// narrows it; the form is still part of the request's SHAPE, and the operations that
 /// have no absence to report about an id ([`invalid_query_id`]) refuse it on that form
-/// alone.
+/// alone. The performance-monitor plane's reads report an absence instead, and its
+/// handles are not identifiers at all, so none of them asks this.
 pub fn is_query_id(value: &str) -> bool {
     is_uuid_shaped(value)
 }

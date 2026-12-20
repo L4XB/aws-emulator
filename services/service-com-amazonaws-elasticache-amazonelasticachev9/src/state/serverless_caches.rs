@@ -249,10 +249,30 @@ pub const PUBLIC_CONNECTION_MIN_MAJOR: u32 = 9;
 
 /// The one `IntegrationType` this API offers (`smithy_query(query="shape",
 /// shape="IntegrationType")`: `dynamodb`) — "ElastiCache supports DynamoDB
-/// integration" (`Integration`). A value outside the enum never reaches a
-/// handler: the framework refuses it while the request is validated, the same
-/// way it refuses a `ConnectionType` or a `NetworkType` outside theirs.
+/// integration" (`Integration`). It is the spelling the service STORES and
+/// reports, which a request naming the type in another case resolves to (see
+/// [`normalize_integration_type`]).
 pub const INTEGRATION_TYPE_DYNAMODB: &str = "dynamodb";
+
+/// `integration_type` as the enum spells it when it names the one type this API
+/// offers, else the sentence a type the service does not support is refused
+/// with.
+///
+/// The type a request names is READ rather than held to the enum's lexical
+/// spelling: ElastiCache takes the name of the integration without regard to
+/// case — the type names a PRODUCT, which a caller writes the way that product
+/// is spelled — and goes on to the rest of the request, so what is stored and
+/// reported is the spelling the enum declares. A value naming no integration
+/// this API offers is refused as the integration it is, naming the type the
+/// request sent and neither the member nor the position it arrived at.
+pub fn normalize_integration_type(integration_type: &str) -> Result<String, String> {
+    if INTEGRATION_TYPE_DYNAMODB.eq_ignore_ascii_case(integration_type) {
+        return Ok(INTEGRATION_TYPE_DYNAMODB.to_string());
+    }
+    Err(format!(
+        "Integration type {integration_type} not supported."
+    ))
+}
 
 /// `IntegrationStatus`'s values this slice writes and reads (the enum's are
 /// `enabled | disabled | enabling | disabling | failed`, from
@@ -279,30 +299,38 @@ pub const INTEGRATION_TYPE_REQUIRED_MESSAGE: &str =
     "Invalid value for Integrations: an integration must name the IntegrationType to enable.";
 
 /// How a request is refused when the cache would run an `Engine` /
-/// `MajorEngineVersion` pair that cannot carry `integration_type`, or `None`
-/// when the pair can carry it.
+/// `MajorEngineVersion` pair that cannot carry an integration, or `None` when the
+/// pair can carry it.
 ///
 /// "DynamoDB integration requires the Valkey engine with a major engine version
 /// of 9 or above" (`CreateServerlessCache$Integrations`), so the requirement is
 /// the engine and version the cache ends up on rather than anything about the
 /// request that asked for it — which is why one statement serves the create that
 /// enables an integration and the modify that moves a cache carrying one onto
-/// another engine. Worded the way this service words the other capability a pair
-/// either has or does not (a `public` `ConnectionType`, see
-/// [`PUBLIC_CONNECTION_ENGINE`]): the requirement, then the pair this request
-/// would leave the cache on.
-pub fn integration_engine_refusal(
-    integration_type: &str,
-    engine: &str,
-    major_engine_version: &str,
-) -> Option<String> {
+/// another engine, and why neither sentence carries the integration type the
+/// request named.
+///
+/// Two sentences, because the pair can miss the requirement two ways and the
+/// service states the half that is missing. Each names the engine and the
+/// integration by the PRODUCT names they are published under rather than by the
+/// enum values a request carries, and neither reports the pair the request would
+/// leave the cache on. The version sentence is INFERRED from its sibling: what is
+/// recorded is the engine half, and the two are the same rule about the same
+/// capability, so the version half is worded the same way until a recording of it
+/// corrects this.
+pub fn integration_engine_refusal(engine: &str, major_engine_version: &str) -> Option<String> {
+    if engine != INTEGRATION_ENGINE {
+        return Some(
+            "The Valkey engine is required when DynamoDB integration is enabled.".to_string(),
+        );
+    }
     let major = major_version_number(major_engine_version).unwrap_or(0);
-    if engine == INTEGRATION_ENGINE && major >= INTEGRATION_MIN_MAJOR {
+    if major >= INTEGRATION_MIN_MAJOR {
         return None;
     }
     Some(format!(
-        "Integration {integration_type} requires {INTEGRATION_ENGINE} {INTEGRATION_MIN_MAJOR} or \
-         above, not {engine} {major_engine_version}."
+        "Valkey engine version {INTEGRATION_MIN_MAJOR} or above is required when DynamoDB \
+         integration is enabled."
     ))
 }
 

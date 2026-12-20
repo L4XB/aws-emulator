@@ -43,11 +43,14 @@
 //!    response at all maps nothing, so the backend's own answer is what the client reads.
 //!
 //! The BACKEND is reached the one way this data plane reaches one: an `AWS` integration of a
-//! WebSocket api names an action's resource in its `IntegrationUri`, and the action this
-//! emulator performs over a socket is Lambda's own `Invoke` ([`super::super::invoke::lambda`],
-//! the same in-process hop every other Lambda-backed step of this service makes). A URI
-//! naming anything else names a backend this data plane does not call, which is reported as
-//! unperformable rather than answered as if something had run.
+//! WebSocket api names an action's resource in its `IntegrationUri`, in the documented form
+//! `arn:aws:apigateway:{region}:{subdomain.service|service}:path|action/{service_api}`. The
+//! Lambda function-invoking action — the one `Integration$IntegrationType` names in the same
+//! sentence as this type — is invoked over the in-process transport this service reaches every
+//! function through ([`super::super::invoke::lambda`]), and an AWS SERVICE ACTION of another
+//! service is performed against the service that owns it over that same transport
+//! ([`super::aws_service`]). A URI naming neither names a backend this data plane does not
+//! call, which is reported as unperformable rather than answered as if something had run.
 
 use std::collections::BTreeMap;
 
@@ -76,6 +79,7 @@ const NEVER: &str = "NEVER";
 /// `call` of `connection`, and answer what it replied.
 pub async fn perform(
     callback: &EmbeddedEmulator,
+    role: &super::aws_service::IntegrationRole,
     connection: &Connection,
     selected: &Selected,
     integration: &Integration,
@@ -101,6 +105,44 @@ pub async fn perform(
         document.as_ref(),
         template_call,
     )?;
+    // The integration's URI names WHICH backend the rendered body is relayed to. An AWS
+    // SERVICE ACTION of another service is performed against the service that owns it, and
+    // what the route answers is that service's own answer document — a refusal it stated
+    // included, which is an answer the route RELAYS rather than a reply it could not produce
+    // ([`super::aws_service`]).
+    let uri = service_action_uri(integration, connection);
+    if let Some(addressed) =
+        uri.as_deref()
+            .and_then(|uri| super::aws_service::addressed(uri, &connection.region, &body))
+    {
+        let addressed = addressed?;
+        let relayed = ::tokio::time::timeout(
+            super::integration::deadline(integration),
+            super::aws_service::answered(
+                callback,
+                role,
+                integration.credentials_arn.as_deref(),
+                &addressed,
+            ),
+        )
+        .await
+        .map_err(|_elapsed| {
+            Unserved::Undelivered(format!(
+                "this route's integration had not been answered {} ms after the call was made",
+                super::integration::deadline(integration).as_millis()
+            ))
+        })??;
+        let status = relayed.status.to_string();
+        let payload = reply_payload(integration, &context, connection, &status, &relayed.document)?;
+        return Ok(Answered {
+            status_code: Some(status),
+            payload: (!payload.is_empty()).then(|| payload.into_bytes()),
+            // A non-proxy integration's backend states no response fields of its own: what the
+            // client reads back is the rendering of the selected integration response's
+            // template.
+            headers: Vec::new(),
+        });
+    }
     let target = backend(integration, connection)?;
     // The invocation is made with the RENDERED body as the payload: a non-proxy integration
     // sends the backend what its template produced, which is the whole point of the type.
@@ -138,7 +180,13 @@ pub async fn perform(
         )));
     }
     let answered = String::from_utf8_lossy(&ran.payload).to_string();
-    let payload = reply_payload(integration, &context, connection, &answered)?;
+    let payload = reply_payload(
+        integration,
+        &context,
+        connection,
+        &ANSWERED_STATUS.to_string(),
+        &answered,
+    )?;
     Ok(Answered {
         status_code: Some(ANSWERED_STATUS.to_string()),
         payload: (!payload.is_empty()).then(|| payload.into_bytes()),
@@ -272,6 +320,10 @@ fn selected_value(
 /// own `ResponseTemplates` entry, and the backend's own answer for an integration that holds
 /// no integration response at all.
 ///
+/// `status` is the status THE CALL PRODUCED, which is what selects among the integration's
+/// responses: `200` for a backend that answered the gateway's invocation, and the status the
+/// service serving an AWS service action answered for a call it served or refused.
+///
 /// `Err` when the integration DOES hold integration responses and the status the call
 /// produced selects none of them: API Gateway then has no mapping to answer from, which is a
 /// fault of the api's configuration.
@@ -279,13 +331,13 @@ fn reply_payload(
     integration: &Integration,
     context: &BTreeMap<String, String>,
     connection: &Connection,
+    status: &str,
     answered: &str,
 ) -> Result<String, Unserved> {
     if integration.integration_responses.is_empty() {
         return Ok(answered.to_string());
     }
-    let status = ANSWERED_STATUS.to_string();
-    let selected = dispatch::selected_integration_response(integration, Some(&status))
+    let selected = dispatch::selected_integration_response(integration, Some(status))
         .ok_or(Unserved::NoSelectableResponse)?;
     // The response template reads the BACKEND's answer as `$input`: that is the payload being
     // mapped here, where a request template reads the frame. WHICH entry of a template map
@@ -297,14 +349,11 @@ fn reply_payload(
     dispatch::rendered_template(template, Some(call))
 }
 
-/// The function the integration's `IntegrationUri` names, with this stage's variables
+/// The `IntegrationUri` this integration names its backend with, with this stage's variables
 /// interpolated into it first — the same resolution every other backend of this data plane is
-/// addressed through.
-fn backend(
-    integration: &Integration,
-    connection: &Connection,
-) -> Result<lambda::FunctionTarget, Unserved> {
-    let uri = integration
+/// addressed through. `None` for an integration naming none this stage can reach.
+fn service_action_uri(integration: &Integration, connection: &Connection) -> Option<String> {
+    integration
         .integration_uri
         .as_deref()
         .map(str::trim)
@@ -312,11 +361,20 @@ fn backend(
         .and_then(|uri| {
             crate::service::data_plane::resolve_stage_variables(uri, &connection.stage_variables)
         })
-        .ok_or_else(|| {
-            Unserved::Unperformable(
-                "this route's integration names no backend this stage can reach".to_string(),
-            )
-        })?;
+}
+
+/// The function the integration's `IntegrationUri` names, with this stage's variables
+/// interpolated into it first — the same resolution every other backend of this data plane is
+/// addressed through.
+fn backend(
+    integration: &Integration,
+    connection: &Connection,
+) -> Result<lambda::FunctionTarget, Unserved> {
+    let uri = service_action_uri(integration, connection).ok_or_else(|| {
+        Unserved::Unperformable(
+            "this route's integration names no backend this stage can reach".to_string(),
+        )
+    })?;
     lambda::function_target(&uri).ok_or_else(|| {
         Unserved::Unperformable(
             "this route's integration names an action this data plane does not perform over a \

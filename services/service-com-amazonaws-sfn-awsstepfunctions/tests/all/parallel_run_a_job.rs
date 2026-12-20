@@ -17,9 +17,10 @@
 //! * a branch whose job is still running does not finish the `Parallel`, so a SIBLING
 //!   branch that fails fails the whole state, and the job that was in flight is
 //!   STOPPED — it is work of another service that nothing will wait for any more;
-//! * a `Map` ITERATION still refuses such a task, because a Map Run counts its items
-//!   as they finish and an iteration parked at a job has finished nothing: the task is
-//!   not run, and no job is started for it.
+//! * an item of a DISTRIBUTED `Map` still refuses such a task, because that item runs as a
+//!   CHILD workflow execution and the job would belong to that child rather than to the
+//!   execution this walk parks: the task is not run, and no job is started for it. An
+//!   INLINE iteration DOES park at its job, which `map_iteration_run_a_job` pins.
 //!
 //! The integration driven here is the nested execution
 //! (`arn:aws:states:::states:startExecution.sync`), whose three calls — `StartExecution`,
@@ -333,11 +334,13 @@ async fn a_sibling_branch_that_fails_stops_the_job_in_flight() {
     }
 }
 
-/// A `Map` ITERATION still refuses a run-a-job task, and no job is started for it: a
-/// Map Run counts its items as they finish and an iteration parked at a job has
-/// finished none, so nothing is run rather than run as though the job had ended.
+/// An item of a DISTRIBUTED `Map` still refuses a run-a-job task, and no job is started
+/// for it: the item runs as a CHILD workflow execution, so the job would be started by that
+/// child and reported against it rather than by the execution this walk can park — nothing
+/// is run rather than run as though the job had ended. An INLINE iteration DOES park at its
+/// job, which `map_iteration_run_a_job` pins.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_run_a_job_task_in_a_map_iteration_starts_no_job() {
+async fn a_run_a_job_task_in_a_distributed_map_item_starts_no_job() {
     let emulator = Emulator::new();
     let child_arn = create_machine(&emulator, "unreached-child", CHILD_SUCCEEDS).await;
     let definition = json!({
@@ -346,6 +349,7 @@ async fn a_run_a_job_task_in_a_map_iteration_starts_no_job() {
             "Each": {
                 "Type": "Map",
                 "ItemProcessor": {
+                    "ProcessorConfig": { "Mode": "DISTRIBUTED", "ExecutionType": "STANDARD" },
                     "StartAt": "CallChild",
                     "States": { "CallChild": sync_task(&child_arn) }
                 },
@@ -367,7 +371,7 @@ async fn a_run_a_job_task_in_a_map_iteration_starts_no_job() {
         .await;
     let execution_arn = string(&started, "executionArn");
 
-    let case = "a run-a-job task inside a Map iteration";
+    let case = "a run-a-job task inside a Distributed Map's item";
     let settled = settled(&emulator, case, &execution_arn).await;
     assert_eq!(
         settled.get("status").and_then(Value::as_str),
@@ -376,10 +380,12 @@ async fn a_run_a_job_task_in_a_map_iteration_starts_no_job() {
     );
     assert_eq!(
         settled.get("error").and_then(Value::as_str),
-        Some("States.Runtime"),
-        "case {case:?}: expected the interpreter's own error name, got {settled:?}"
+        Some("States.ExceedToleratedFailureThreshold"),
+        "case {case:?}: expected the item's refusal to break the run's failure budget, got \
+         {settled:?}"
     );
-    // Nothing was started for it: the child state machine has no execution at all.
+    // Nothing was started for it: the child state machine the task names has no execution
+    // at all.
     let listed = emulator
         .ok(
             "ListExecutions",
@@ -394,14 +400,32 @@ async fn a_run_a_job_task_in_a_map_iteration_starts_no_job() {
         executions.is_empty(),
         "case {case:?}: expected no child execution to have been started, got {executions:?}"
     );
-    // And the task's failure is attributed to the task itself, as every other task
-    // failure of this interpreter is.
-    let failed = history(&emulator, &execution_arn, json!({}))
+    // And the refusal is attributed to the task itself, in the history of the child
+    // workflow execution the item ran as — the parent records the Map Run instead.
+    let runs = emulator
+        .ok("ListMapRuns", &json!({ "executionArn": &execution_arn }))
+        .await;
+    let map_run = runs
+        .get("mapRuns")
+        .and_then(Value::as_array)
+        .and_then(|runs| runs.first())
+        .map(|run| string(run, "mapRunArn"))
+        .unwrap_or_else(|| panic!("case {case:?}: expected the state's Map Run in {runs:?}"));
+    let children = emulator
+        .ok("ListExecutions", &json!({ "mapRunArn": map_run }))
+        .await;
+    let item = children
+        .get("executions")
+        .and_then(Value::as_array)
+        .and_then(|executions| executions.first())
+        .map(|execution| string(execution, "executionArn"))
+        .unwrap_or_else(|| panic!("case {case:?}: expected the item's child in {children:?}"));
+    let failed = history(&emulator, &item, json!({}))
         .await
         .into_iter()
         .find(|event| event.get("type").and_then(Value::as_str) == Some(EVENT_TASK_FAILED));
     assert!(
         failed.is_some(),
-        "case {case:?}: expected a {EVENT_TASK_FAILED} event in the history"
+        "case {case:?}: expected a {EVENT_TASK_FAILED} event in the item's own history"
     );
 }

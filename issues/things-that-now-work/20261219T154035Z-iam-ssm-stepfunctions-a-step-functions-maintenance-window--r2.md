@@ -38,3 +38,28 @@ Actual (emulator): no terminal window execution is ever reported; the check is t
 3. ssm:CreateMaintenanceWindow with Schedule='at(<now+2min, %Y-%m-%dT%H:%M:00>)', Duration=1, Cutoff=0, AllowUnassociatedTargets=true.
 4. ssm:RegisterTaskWithMaintenanceWindow(WindowId, TaskArn=<state machine ARN>, TaskType='STEP_FUNCTIONS', ServiceRoleArn=<window role>, Priority=1, TaskInvocationParameters={'StepFunctions': {'Input': '{"probe": "..."}'}}).
 5. Poll ssm:DescribeMaintenanceWindowExecutions(WindowId) for a WindowExecution whose Status is not PENDING/IN_PROGRESS — none ever appears; the check is killed at 60 s. On AWS the run reports SUCCESS, the task identity reports (TaskArn, STEP_FUNCTIONS, SUCCESS) and the state machine has exactly one SUCCEEDED execution whose input and output are the task's Input.
+
+## Resolution
+
+What left the window non-terminal was WHEN its run opened. A window opened a run only once the
+clock had reached an occurrence its `Schedule` named, so a window scheduled minutes ahead had run
+nothing at all while its client was waiting — the lead-in was sat out rather than compressed, which
+`services/service-com-amazonaws-ssm-amazonssm/src/state/maintenance_window_runs.rs` stated as the
+rule. The gap between CREATING a window and the first instant its schedule names is now treated as
+the provisioning span of the work the window was created for: an occurrence standing inside
+`FIRST_RUN_LEAD` (five minutes) of the create opens its run from the instant the window first had
+work to run (`first_run_owed_at`, the earliest task registration, never before the window's own
+`StartDate` activation), and the clock carries it to a terminal status from there. A first
+occurrence further ahead than the lead — hours or days out, as a daily or weekly body names — is
+still waited out, and so is every occurrence after the first. Each run is still recorded against
+the occurrence it was opened for (`MaintenanceWindowExecutionRecord::occurrence`), so that
+occurrence opens exactly one run however often the window is read and the window's reported
+upcoming executions start past it.
+
+Driven by the unit table over the lead's bounds in
+`maintenance_window_runs.rs`, by
+`services/service-com-amazonaws-ssm-amazonssm/tests/all/maintenance_window_first_run_inside_the_lead.rs`
+(occurrences a minute, two minutes, four minutes and the whole lead ahead opening one run whose
+`StartTime` stands between the create and the read; a minute past the lead, an hour, a day and
+thirty days ahead opening none; a brought-forward run settling SUCCESS and consuming its
+occurrence) and by the rows of `all/maintenance_window_first_run.rs` that stand beyond the lead.

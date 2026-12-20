@@ -662,6 +662,24 @@ pub fn seed_provider(
     secret_arn: &str,
     tags: &[(&str, &str)],
 ) -> String {
+    seed_settled_provider(h, id, secret_arn, ACTIVE, None, tags)
+}
+
+/// [`seed_provider`], in the TERMINAL `status` a case means the placed registration to
+/// report, with `status_message` as what the service has to say about the token it holds.
+///
+/// The same seam and the same constructor: a suite whose rule is about a registration the
+/// service's own validation REJECTED has to place one reporting that, and a record reports
+/// a status, a message about its token and the verdict that status materializes as ONE
+/// consistent whole — which the constructor, not its caller, is what decides.
+pub fn seed_settled_provider(
+    h: &Harness,
+    id: &str,
+    secret_arn: &str,
+    status: &str,
+    status_message: Option<&str>,
+    tags: &[(&str, &str)],
+) -> String {
     let arn = provider_arn_for(id);
     let state = h
         .engine
@@ -673,7 +691,8 @@ pub fn seed_provider(
             arn.clone(),
             RED_HAT.to_string(),
             secret_arn.to_string(),
-            ACTIVE.to_string(),
+            status.to_string(),
+            status_message.map(str::to_string),
             tags.iter()
                 .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
                 .collect::<HashMap<String, String>>(),

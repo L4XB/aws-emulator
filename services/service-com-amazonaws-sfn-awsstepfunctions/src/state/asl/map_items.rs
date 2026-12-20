@@ -192,6 +192,12 @@ struct Tallied {
     /// The iteration that failed FIRST, with the offset it failed at: the failure an
     /// intolerant state reports, and the instant its other iterations stopped.
     first_failure: Option<(Failure, Duration)>,
+    /// And the offset the LAST failure this attempt counted happened at: the iterations
+    /// are counted in the order they finish, so it is the instant the failure that took
+    /// the attempt past its budget was counted — which is the instant a Map Run whose
+    /// budget was breached FAILED at ([`super::super::MapRun::advance`] counts the same
+    /// instant), rather than the instant its other items would have finished at.
+    last_failure_at: Option<Duration>,
     /// Each item that finished, with the offset it finished at.
     items: Vec<MapItemOutcome>,
     /// The child workflow execution each item of a DISTRIBUTED attempt ran as, with the
@@ -224,6 +230,14 @@ struct Tallied {
     /// Whether the dispatch STOPPED at the state's failure budget with items it had not
     /// started: what the Map Run is holding back ([`MapTally::holding_back`]).
     holding_back: bool,
+    /// The item whose iteration PARKED at the job a run-a-job `Task` state of it started:
+    /// one execution waits at one such job, so at most one item of an attempt has one, and
+    /// the frame this state contributes is recorded on the parked job itself
+    /// ([`Interpreter::frame_suspended_items`]).
+    parked: Option<usize>,
+    /// Whether the attempt failed BEFORE any iteration of it ran
+    /// ([`MapTally::before_any_iteration`]).
+    before_any_iteration: bool,
 }
 
 /// What starting one item left to be scheduled.
@@ -306,6 +320,7 @@ impl Interpreter<'_> {
             results_bytes: 0,
             failures: 0,
             first_failure: None,
+            last_failure_at: None,
             items: Vec::new(),
             children: Vec::new(),
             units: Vec::new(),
@@ -314,12 +329,15 @@ impl Interpreter<'_> {
             started: 0,
             outstanding: Vec::new(),
             holding_back: false,
+            before_any_iteration: false,
+            parked: None,
         };
         let attempt = self.run_item_chunks(plan, effective, context, at, &mut tallied);
         // What this attempt's items did, however it ended: the counts belong to the
         // attempt rather than to its result, so they are reported by every path out.
         tally.items = std::mem::take(&mut tallied.items);
         tally.holding_back = tallied.holding_back;
+        tally.before_any_iteration = tallied.before_any_iteration;
         let mut children = std::mem::take(&mut tallied.children);
         children.sort_by_key(|(index, _)| *index);
         tally.children = children.into_iter().map(|(_, child)| child).collect();
@@ -388,29 +406,38 @@ impl Interpreter<'_> {
                 *slot = Some(value.clone());
             }
         }
+        let frame = |index: usize| ParkedFrame {
+            state_name: plan.name.to_string(),
+            state_type: MAP_STATE_TYPE,
+            state_input: plan.raw_input.clone(),
+            branch: index,
+            done: done.clone(),
+            // A Map Run the ITERATION this frame is for started is not one the clock
+            // holds the execution at: an iteration is a unit of this walk that no
+            // record re-enters, so such a run is worked to its outcome by the walk
+            // that started it ([`Interpreter::holds_its_map_run`]) and there is none
+            // for this frame to carry.
+            held: Vec::new(),
+        };
         for (index, waiting, refreshed) in &tallied.suspended {
-            let frame = ParkedFrame {
-                state_name: plan.name.to_string(),
-                state_type: MAP_STATE_TYPE,
-                state_input: plan.raw_input.clone(),
-                branch: *index,
-                done: done.clone(),
-                // A Map Run the ITERATION this frame is for started is not one the clock
-                // holds the execution at: an iteration is a unit of this walk that no
-                // record re-enters, so such a run is worked to its outcome by the walk
-                // that started it ([`Interpreter::holds_its_map_run`]) and there is none
-                // for this frame to carry.
-                held: Vec::new(),
-            };
             for slot in waiting.clone() {
                 if let Some(record) = self.waiting.get_mut(slot) {
-                    record.frames.insert(0, frame.clone());
+                    record.frames.insert(0, frame(*index));
                 }
             }
             for slot in refreshed.clone() {
                 if let Some(record) = self.refreshed.get_mut(slot) {
-                    record.frames.insert(0, frame.clone());
+                    record.frames.insert(0, frame(*index));
                 }
+            }
+        }
+        // And the frame for the item whose own iteration PARKED at a job: the record that
+        // job travels in is the one the continuation re-enters this state through
+        // ([`ParkedJob::frames`]), which is where a `Parallel` branch writes its own frame
+        // too ([`Interpreter::run_branches`]).
+        if let Some(index) = tallied.parked {
+            if let Some(parked) = self.parked.as_mut() {
+                parked.frames.insert(0, frame(index));
             }
         }
     }
@@ -521,12 +548,16 @@ impl Interpreter<'_> {
         // item's error, which is what the service's own sentence for it says
         // ([`TOLERATED_FAILURE_CAUSE`]).
         if tolerant {
+            // The run FAILED at the failure that breached its budget, so that is the
+            // instant the state reached its outcome at: the items it was still working on
+            // are stopped with it rather than waited out
+            // ([`Interpreter::map_state`]).
             return (
                 Err(named(
                     TOLERATED_FAILURE_ERROR,
                     TOLERATED_FAILURE_CAUSE.to_string(),
                 )),
-                at,
+                tallied.last_failure_at.unwrap_or(at),
             );
         }
         let Some((mut failure, when)) = tallied.first_failure.take() else {
@@ -594,7 +625,19 @@ impl Interpreter<'_> {
         // call's answer — once there is no sibling left to start work for.
         let mut in_flight: BinaryHeap<Reverse<(Duration, usize, usize)>> = BinaryHeap::new();
         let mut begun = 0usize;
+        // Whether this walk was ALREADY parked at a job when the chunk began, so the one an
+        // iteration of it parks at is told from a job the states before this one started.
+        let parked_before = self.parked.is_some();
         loop {
+            // An iteration of this chunk has PARKED at the job one of its states started:
+            // ONE execution waits at ONE job, so neither its siblings nor the items this
+            // chunk has not dispatched yet are walked past it — they are run by the entry
+            // that follows the job ending ([`Interpreter::frame_suspended_items`]), exactly
+            // as the items a chunk whose iteration waits at an activity task has not
+            // reached are.
+            if !parked_before && self.parked.is_some() {
+                break;
+            }
             // Every item admitted by the concurrency is dispatched FIRST, before any of
             // their bodies is walked, so the chunk's started events are recorded together
             // and in item order.
@@ -702,6 +745,12 @@ impl Interpreter<'_> {
             // recorded on the child, the item is counted as one the run is WORKING on,
             // and the siblings this chunk admits are started beside it as ever.
             if branch.suspended {
+                // Or it has PARKED at the job a run-a-job `Task` state of it started: the
+                // job is this execution's, so the item waits at it and the frame that
+                // re-enters this item travels on the parked job itself.
+                if !parked_before && self.parked.is_some() {
+                    tallied.parked = Some(iteration.index);
+                }
                 match self.suspended_item.take() {
                     // A DISTRIBUTED item: the task is recorded on the CHILD workflow
                     // execution it runs as, and the item is counted as one the run is
@@ -787,6 +836,11 @@ impl Interpreter<'_> {
                 }
                 Err(failure) => {
                     tallied.failures += processed;
+                    tallied.last_failure_at = Some(
+                        tallied
+                            .last_failure_at
+                            .map_or(branch.end, |last| last.max(branch.end)),
+                    );
                     // "The output is a JSON array, where each element is the result of an
                     // iteration": a run whose threshold TOLERATES this failure succeeds,
                     // and the array it puts out holds one element per item all the same —
@@ -927,7 +981,14 @@ impl Interpreter<'_> {
         let item_input = match (&resumed, plan.selector) {
             (Some((_, state_input)), _) => state_input.clone(),
             (None, Some(template)) => {
-                self.render_selector(plan.language, template, effective, &item_context)?
+                // The document one iteration is handed is built BEFORE that iteration
+                // runs, so a template that cannot be rendered is the state failing while
+                // it PREPARES an iteration rather than an iteration of it failing
+                // ([`MapTally::before_any_iteration`]).
+                self.render_selector(plan.language, template, effective, &item_context)
+                    .inspect_err(|_| {
+                        tallied.before_any_iteration = true;
+                    })?
             }
             (None, None) => item.clone(),
         };
@@ -946,23 +1007,35 @@ impl Interpreter<'_> {
             if let Some(claimed) = tallied.claimed.get_mut(position) {
                 *claimed = true;
             }
-            tallied.items.push(MapItemOutcome {
-                // The item was run by the attempt being continued, so this one neither
-                // started nor finished it: both instants are the one its child
-                // execution already reports, which the record it keeps carries.
-                started_at: batch_start,
-                finished_at: batch_start,
-                kept_at: Some(kept.stop_date),
-                failed: kept.failed,
-                // The items the child it KEPT processed, which that execution already
-                // reports ([`super::super::integration::FinishedChild::item_count`]).
-                count: u64::try_from(kept.item_count).unwrap_or(1),
-            });
+            // An item whose child the stop of its Map Run caught IN FLIGHT reached no
+            // outcome of its own: the run counts it among the items it aborted, so this
+            // attempt contributes none for it — while the execution it ran as is kept
+            // exactly as it stands, which is what leaves the item unrun
+            // ([`super::super::integration::FinishedChild::aborted`]).
+            if !kept.aborted {
+                tallied.items.push(MapItemOutcome {
+                    // The item was run by the attempt being continued, so this one neither
+                    // started nor finished it: both instants are the one its child
+                    // execution already reports, which the record it keeps carries.
+                    started_at: batch_start,
+                    finished_at: batch_start,
+                    kept_at: Some(kept.stop_date),
+                    failed: kept.failed,
+                    // The items the child it KEPT processed, which that execution already
+                    // reports ([`super::super::integration::FinishedChild::item_count`]).
+                    count: u64::try_from(kept.item_count).unwrap_or(1),
+                });
+            }
             // An item whose child FAILED is one of the failures this attempt's budget is
             // weighed against, exactly as one that failed here is: it really failed, and
             // the Map Run's own status follows from how many of its items did.
-            if kept.failed {
+            if kept.failed && !kept.aborted {
                 tallied.failures += u64::try_from(kept.item_count).unwrap_or(1);
+                tallied.last_failure_at = Some(
+                    tallied
+                        .last_failure_at
+                        .map_or(batch_start, |last| last.max(batch_start)),
+                );
                 // And its element of the array marks that failure, exactly as the element
                 // of an item that failed in THIS attempt does
                 // ([`failed_item_entry`]).
@@ -975,11 +1048,20 @@ impl Interpreter<'_> {
                 tallied.results_bytes = tallied.results_bytes.saturating_add(bytes);
                 tallied.results.push((index, entry));
             } else {
-                let value = kept
-                    .output
-                    .as_deref()
-                    .and_then(|output| serde_json::from_str(output).ok())
-                    .unwrap_or(Value::Null);
+                let value = match kept.aborted {
+                    // A child the stop of its run caught in flight produced nothing, and its
+                    // element marks what it reached exactly as a failed one's does.
+                    true => failed_item_entry(
+                        super::super::EXECUTION_STATUS_ABORTED,
+                        kept.error.as_deref(),
+                        kept.cause.as_deref(),
+                    ),
+                    false => kept
+                        .output
+                        .as_deref()
+                        .and_then(|output| serde_json::from_str(output).ok())
+                        .unwrap_or(Value::Null),
+                };
                 let bytes = measure_payload(&value, UNNAMED_PRODUCER)?;
                 tallied.results_bytes = tallied.results_bytes.saturating_add(bytes);
                 tallied.results.push((index, value));
@@ -993,9 +1075,10 @@ impl Interpreter<'_> {
                     output: kept.output.clone(),
                     error: kept.error.clone(),
                     cause: kept.cause.clone(),
-                    status: match kept.failed {
-                        true => super::super::EXECUTION_STATUS_FAILED,
-                        false => super::super::EXECUTION_STATUS_SUCCEEDED,
+                    status: match (kept.aborted, kept.failed) {
+                        (true, _) => super::super::EXECUTION_STATUS_ABORTED,
+                        (false, true) => super::super::EXECUTION_STATUS_FAILED,
+                        (false, false) => super::super::EXECUTION_STATUS_SUCCEEDED,
                     },
                     started_at: batch_start,
                     finished_at: batch_start,

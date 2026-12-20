@@ -207,6 +207,41 @@ impl Provisioner {
             // those reaches Amazon Cognito through it — while the two members that make the
             // group's identity are not members of that call at all.
             Self::CognitoUserPoolGroup => update_group(ctx, region, resource, declared).await,
+            // Each CONFIGURATION type's update is the call that wrote it, which REPLACES what
+            // the level holds, and each managed-login type's is Amazon Cognito's own update of
+            // the resource, addressed by the id that service minted — so none of the five is
+            // replaced for a change to the settings it carries
+            // ([`cognito_user_pool_bindings`]). A MEMBERSHIP has no update at all: all three of
+            // its properties are its identity, so a declaration that restates any of them names
+            // a different membership and is replaced ([`super::super::template::
+            // replacement_properties`]).
+            Self::CognitoLogDeliveryConfiguration => {
+                cognito_user_pool_bindings::update_log_delivery_configuration(
+                    ctx, region, resource, declared,
+                )
+                .await
+            }
+            Self::CognitoUserPoolRiskConfigurationAttachment => {
+                cognito_user_pool_bindings::update_risk_configuration_attachment(
+                    ctx, region, resource, declared,
+                )
+                .await
+            }
+            Self::CognitoUserPoolUICustomizationAttachment => {
+                cognito_user_pool_bindings::update_ui_customization_attachment(
+                    ctx, region, resource, declared,
+                )
+                .await
+            }
+            Self::CognitoManagedLoginBranding => {
+                cognito_user_pool_bindings::update_managed_login_branding(
+                    ctx, region, resource, declared,
+                )
+                .await
+            }
+            Self::CognitoTerms => {
+                cognito_user_pool_bindings::update_terms(ctx, region, resource, declared).await
+            }
             // A role's identity is its NAME, and every other property of
             // `AWS::IAM::Role` has an IAM call that changes it on the role that name
             // belongs to — the trust policy through `UpdateAssumeRolePolicy` — so a

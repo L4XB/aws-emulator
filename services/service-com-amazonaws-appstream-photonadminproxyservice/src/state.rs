@@ -137,12 +137,16 @@
 //! from the request alone — an entry that names no endpoint at all, a list naming one
 //! endpoint type twice — is read before that hop is made ([`access_endpoints`]).
 //!
-//! The other thing a stack's record REFERENCES rather than holds is the KMS key its agent
-//! access configuration names — the key its Replay Session artifacts are encrypted under —
-//! which is the key service's resource: whether that key can be used at all, and whether
-//! the key's own policy admits this service's path to it, lives in its own module
-//! ([`replay_key_refusal`]) and is what every write of the reference — `CreateStack` and
-//! `UpdateStack` — asks before it stores one.
+//! Two more things a stack's record REFERENCES rather than holds belong to its agent access
+//! configuration. One is the Amazon S3 bucket that configuration stores screenshots and
+//! Replay Session artifacts in, which is Amazon S3's resource and carries Amazon S3's policy:
+//! whether the account holds such a bucket and whether this service may list it are asked
+//! THERE, in that reference's own module ([`agent_artifact_bucket_refusal`]), by every write
+//! that turns such an upload on. The other is the KMS key that configuration names — the key
+//! its Replay Session artifacts are encrypted under — which is the key service's resource:
+//! whether that key can be used at all, and whether the key's own policy admits this
+//! service's path to it, lives in its own module ([`replay_key_refusal`]) and is what every
+//! write of the reference — `CreateStack` and `UpdateStack` — asks before it stores one.
 //!
 //! What a stack's record holds for a configuration member its create did NOT name is the
 //! value the service configures itself, stated once in its own module
@@ -155,6 +159,7 @@
 //! ([`stack_attribute_conflicts`]).
 
 mod access_endpoints;
+mod agent_artifact_bucket;
 mod app_block_builder_updates;
 mod entitlements;
 mod image_builders;
@@ -168,6 +173,7 @@ mod vpc_access_endpoints;
 mod wire_refusals;
 
 pub use access_endpoints::*;
+pub use agent_artifact_bucket::*;
 pub use app_block_builder_updates::*;
 pub use entitlements::*;
 pub use image_builders::*;

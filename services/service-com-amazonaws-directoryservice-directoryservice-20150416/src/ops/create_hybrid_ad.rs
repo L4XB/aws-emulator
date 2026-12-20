@@ -10,9 +10,10 @@
 //! it ([`crate::state::secret_defect`], over the in-process callback): its AWSCURRENT value
 //! has to carry the two documented credential entries, it is read ONCE — "this secret is
 //! used once and not stored" — and no part of it reaches the store or the response. A
-//! `SecretArn` the account holds no usable secret for is refused as the invalid parameter it
-//! is, naming the reference; a value that was retrieved and carries the entries no hybrid
-//! service account can be made of is refused as a client fault. The
+//! `SecretArn` the owner of secrets holds no value under is refused as the invalid parameter
+//! it is, naming the reference; a secret that IS held and whose current value that owner
+//! withholds, and a value that was retrieved and carries the entries no hybrid
+//! service account can be made of, are refused as client faults. The
 //! assessment is this service's own record: it has to exist, and it has to have SUCCEEDED,
 //! since "you must have a successful directory assessment ... before you use this operation".
 //!
@@ -198,10 +199,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // held across the hop, and before anything is minted, so a create refused for its
         // secret leaves no directory behind. The value is read once and kept nowhere.
         // Which class the refusal belongs to follows from WHAT the hop established: a
-        // reference that resolves to no usable secret is a value of `SecretArn` that is not
-        // valid, so it is refused as the invalid parameter it is, naming the reference(s) the
-        // request carried; a value that was retrieved and does not carry the two documented
-        // entries is the client fault the documented rule states.
+        // reference the owner of secrets holds no value under is a value of `SecretArn` that
+        // is not valid, so it is refused as the invalid parameter it is, naming the
+        // reference(s) the request carried; a secret that IS held and whose current value the
+        // owner withholds in the state it is in resolves perfectly well, so it is refused as
+        // the access this service did not get rather than as a reference that is not valid;
+        // and a value that was retrieved and does not carry the two documented entries is the
+        // client fault the documented rule states.
         let region = crate::state::region_from_request(ctx.parts());
         match crate::state::secret_defect(ctx, &input.secret_arn, &region).await {
             Some(crate::state::SecretDefect::UnresolvableArn(message)) => {
@@ -212,9 +216,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .into(),
                 )
             }
-            Some(crate::state::SecretDefect::Entries(message)) => {
-                return Err(client_exception(message))
-            }
+            Some(
+                crate::state::SecretDefect::Inaccessible(message)
+                | crate::state::SecretDefect::Entries(message),
+            ) => return Err(client_exception(message)),
             None => {}
         }
 
@@ -478,8 +483,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 }
 
 /// Refuse the request with the modelled `ClientException`, the class this service answers a
-/// reference it resolved and still could not act on in: the secret whose retrieved value
-/// carries no usable credentials, and the assessment the create is created from.
+/// reference it resolved and still could not act on in: the secret whose current value the
+/// owner of secrets withholds, the secret whose retrieved value carries no usable
+/// credentials, and the assessment the create is created from.
 fn client_exception(message: String) -> CreateHybridADError {
     CreateHybridADErrorModeled::ClientException(crate::state::refusal(message)).into()
 }

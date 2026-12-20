@@ -107,6 +107,10 @@ pub use license_endpoints::*;
 mod search;
 pub use search::*;
 
+/// Whether the storage profiles a queue allows define the file system locations it requires.
+mod queue_storage_profiles;
+pub use queue_storage_profiles::*;
+
 /// `QueueStatus` value a freshly created queue carries.
 ///
 /// From `smithy_query(query="shape", shape="QueueStatus")`: `IDLE`, `SCHEDULING`,

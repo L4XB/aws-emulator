@@ -1003,6 +1003,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // A fresh table streams nothing: the first `PutRows` write is what
             // opens its channel.
             channel: None,
+            // Nor does it hold a file of its own yet: its warehouse storage
+            // holds whatever is written under it, and nothing has been
+            // ([`crate::state::warehouse_objects`]). The metadata document the
+            // create wrote is not held there — it is the table's own
+            // description, rendered from the record.
+            warehouse_objects: ::std::collections::BTreeMap::new(),
             // `CreateTable` takes no policy member: a table carries a
             // resource-based policy only once `PutTablePolicy` attaches one.
             policy: None,

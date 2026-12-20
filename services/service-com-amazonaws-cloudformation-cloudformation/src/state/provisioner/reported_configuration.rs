@@ -650,6 +650,40 @@ impl Provisioner {
             // The read is addressed by the group's name AND the pool that holds it, which
             // only the resource's own record carries.
             Self::CognitoUserPoolGroup => describe_group(ctx, region, resource).await,
+            // Each of the six types a template declares ON a pool is read back through the one
+            // call of Amazon Cognito's that reports it, addressed by the values the resource's
+            // own record carries ([`cognito_user_pool_bindings`]).
+            Self::CognitoLogDeliveryConfiguration => {
+                cognito_user_pool_bindings::describe_log_delivery_configuration(
+                    ctx, region, resource,
+                )
+                .await
+            }
+            Self::CognitoUserPoolRiskConfigurationAttachment => {
+                cognito_user_pool_bindings::describe_risk_configuration_attachment(
+                    ctx, region, resource,
+                )
+                .await
+            }
+            Self::CognitoUserPoolUICustomizationAttachment => {
+                cognito_user_pool_bindings::describe_ui_customization_attachment(
+                    ctx, region, resource,
+                )
+                .await
+            }
+            Self::CognitoUserPoolUserToGroupAttachment => {
+                cognito_user_pool_bindings::describe_user_to_group_attachment(
+                    ctx, region, resource,
+                )
+                .await
+            }
+            Self::CognitoManagedLoginBranding => {
+                cognito_user_pool_bindings::describe_managed_login_branding(ctx, region, resource)
+                    .await
+            }
+            Self::CognitoTerms => {
+                cognito_user_pool_bindings::describe_terms(ctx, region, resource).await
+            }
             Self::AcmAcmeEndpoint => {
                 describe_acme_endpoint(ctx, region, physical_resource_id).await
             }

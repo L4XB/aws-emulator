@@ -7,12 +7,13 @@
 //! The rule under test: `SetRiskConfiguration` SETS the whole threat-protection
 //! configuration of the level its request names — the user pool, or the one app
 //! client a `ClientId` names — so the stored settings are exactly the three the
-//! request carries and a request that carries none leaves that level with no
-//! settings at all; both that call's response and a later
-//! `DescribeRiskConfiguration` of the same level render the STORED configuration,
-//! identified by the level it is stored at, with the instant of the last call that
-//! set it, while a level nothing has ever configured is reported by NO
-//! `RiskConfiguration` member at all. The two levels are independent.
+//! request carries and a request that carries none puts that level back on the
+//! service's own defaults, which is the state a level nothing ever configured is
+//! in; both that call's response and a later `DescribeRiskConfiguration` of the
+//! same level render the configuration the call put in force, identified by the
+//! level it was stored at, with the instant of the last call that set it, while a
+//! level holding no configuration is reported by NO `RiskConfiguration` member at
+//! all. The two levels are independent.
 //!
 //! The pool's threat-protection add-on state gates NEITHER call: a configuration is
 //! stored and reported whatever that state is, because the add-on decides whether a
@@ -209,9 +210,13 @@ async fn set_add_on_mode(
 
 /// The settings a write carries, one row per combination the add-on state is
 /// driven against: the compromised-credentials setting alone, beside the
-/// adaptive-authentication one, the adaptive-authentication settings alone, the
-/// IP-address lists, and a request that carries no setting at all. NONE of them
-/// needs the pool's threat-protection add-on on.
+/// adaptive-authentication one, the adaptive-authentication settings alone, and
+/// the IP-address lists. NONE of them needs the pool's threat-protection add-on
+/// on.
+///
+/// A request that carries NO setting is not one of them: it stores nothing at all
+/// — it puts the level back on the service's own defaults — so what it leaves
+/// behind is asserted by the tests that drive that reset rather than here.
 fn gate_cases() -> Vec<Value> {
     vec![
         json!({
@@ -251,7 +256,6 @@ fn gate_cases() -> Vec<Value> {
                 "SkippedIPRangeList": ip_ranges(1)
             }
         }),
-        json!({}),
     ]
 }
 
@@ -366,10 +370,6 @@ struct RiskCase {
 /// (`smithy_query(query="closure",operation="SetRiskConfiguration")`).
 fn risk_cases() -> Vec<RiskCase> {
     vec![
-        RiskCase {
-            case: "no setting at all: the level is set to its defaults",
-            settings: json!({}),
-        },
         RiskCase {
             case: "compromised credentials blocked on every event filter value",
             settings: json!({
@@ -582,8 +582,11 @@ async fn a_set_replaces_every_setting_the_request_leaves_out() {
     );
 
     // "To set the risk configuration for the user pool to defaults, send this
-    // request with only the UserPoolId parameter": every setting is gone, and the
-    // instant of this call is what the level reports.
+    // request with only the UserPoolId parameter": the answer renders the
+    // configuration the call put in force — every setting gone, under the instant
+    // of this call — and the level is back on the service's own defaults, so a
+    // later read of it reports NO configuration member at all, exactly as it did
+    // before anything configured the level.
     let reset = configuration(
         &ok(
             &router,
@@ -603,17 +606,16 @@ async fn a_set_replaces_every_setting_the_request_leaves_out() {
          got {reset}"
     );
 
-    let described = configuration(
-        &ok(
-            &router,
-            "DescribeRiskConfiguration",
-            &json!({ "UserPoolId": user_pool_id }),
-        )
-        .await,
-    );
-    assert_eq!(
-        described, reset,
-        "case {case:?}: the describe must agree with the set that stored it, got {described}"
+    let described = ok(
+        &router,
+        "DescribeRiskConfiguration",
+        &json!({ "UserPoolId": user_pool_id }),
+    )
+    .await;
+    assert!(
+        !carries_configuration(&described),
+        "case {case:?}: a level put back on its defaults holds no configuration, so the \
+         read carries no RiskConfiguration member, got {described}"
     );
 }
 
@@ -738,9 +740,10 @@ async fn the_two_levels_hold_separate_configurations() {
 async fn a_level_nothing_configured_carries_no_configuration_member() {
     // A level that has never had a configuration written holds none, so the read
     // carries NO `RiskConfiguration` member — whatever the pool's add-on state,
-    // which says nothing about what has been stored. An absent member is what
-    // tells a caller "never configured" from "configured to defaults", which is
-    // the stored configuration a set carrying no setting leaves behind.
+    // which says nothing about what has been stored. A level a set put back on the
+    // service's own DEFAULTS is in that same state: "to set the risk configuration
+    // for the user pool to defaults, send this request with only the UserPoolId
+    // parameter", and those defaults are what a level nothing configured holds.
     for (mode, _add_ons_on) in ADD_ON_STATES {
         let router = router();
         let case = format!("a pool and a client nothing has configured, add-ons {mode:?}");
@@ -767,17 +770,25 @@ async fn a_level_nothing_configured_carries_no_configuration_member() {
         }
     }
 
-    // "Configured to defaults" is the other answer: a set carrying no setting
-    // stores a configuration, so the member is present from then on.
+    // A level put back on its defaults answers the same way: the set reports the
+    // configuration it put in force, and the level holds none from then on.
     let router = router();
     let case = "the pool level, set to its defaults";
     let user_pool_id = pool_in_mode(&router, case, None).await;
-    ok(
-        &router,
-        "SetRiskConfiguration",
-        &json!({ "UserPoolId": user_pool_id }),
-    )
-    .await;
+    let reset = configuration(
+        &ok(
+            &router,
+            "SetRiskConfiguration",
+            &json!({ "UserPoolId": user_pool_id }),
+        )
+        .await,
+    );
+    assert_eq!(
+        without_last_modified(&reset),
+        json!({ "UserPoolId": user_pool_id }),
+        "case {case:?}: the set reports the configuration it put in force, which holds no \
+         setting, got {reset}"
+    );
     let described = ok(
         &router,
         "DescribeRiskConfiguration",
@@ -785,14 +796,9 @@ async fn a_level_nothing_configured_carries_no_configuration_member() {
     )
     .await;
     assert!(
-        carries_configuration(&described),
-        "case {case:?}: a level set to its defaults holds a configuration, so the read \
-         carries the member, got {described}"
-    );
-    assert_eq!(
-        without_last_modified(&configuration(&described)),
-        json!({ "UserPoolId": user_pool_id }),
-        "case {case:?}: that configuration holds no setting, got {described}"
+        !carries_configuration(&described),
+        "case {case:?}: a level on its defaults holds no configuration, so the read carries \
+         no RiskConfiguration member, got {described}"
     );
 }
 
@@ -1136,6 +1142,117 @@ async fn a_refused_write_leaves_the_stored_configuration_untouched() {
                      alone, got {described}"
                 );
             }
+        }
+    }
+}
+
+/// The `ClientId` that names a pool's POOL-LEVEL configuration: "set the default
+/// configuration for all clients with a ClientId of ALL" (`SetUICustomization`,
+/// the sibling per-app-client setting of this service), which is also the level
+/// "applied to all the clients in the userPool" (this operation's `ClientId`).
+const ALL_CLIENTS: &str = "ALL";
+
+#[tokio::test]
+async fn the_pool_level_configuration_is_one_record_under_both_spellings() {
+    // RULE: the pool-level threat-protection configuration — the one every app
+    // client with no settings of its own inherits — is ONE record, addressed
+    // either by carrying no `ClientId` at all or by naming `ALL`, which names no
+    // app client and is never looked up as one. The answer carries the `ClientId`
+    // the REQUEST addressed the level by.
+    //
+    // The rows span the spellings a caller addresses that level in and which of
+    // them wrote it: a write with no `ClientId` read back by `ALL`, a write by
+    // `ALL` read back with no `ClientId`, and the same pair on a pool holding no
+    // app client at all — which is where naming `ALL` would be a lookup of one if
+    // it were an app client id.
+    let rows: &[(&str, Option<&str>, Option<&str>, bool)] = &[
+        (
+            "written with no ClientId, read back by ALL",
+            None,
+            Some(ALL_CLIENTS),
+            true,
+        ),
+        (
+            "written by ALL, read back with no ClientId",
+            Some(ALL_CLIENTS),
+            None,
+            true,
+        ),
+        (
+            "written and read by ALL on a pool with no app client",
+            Some(ALL_CLIENTS),
+            Some(ALL_CLIENTS),
+            false,
+        ),
+        (
+            "written with no ClientId on a pool with no app client, read by ALL",
+            None,
+            Some(ALL_CLIENTS),
+            false,
+        ),
+    ];
+    let settings = json!({
+        "RiskExceptionConfiguration": { "BlockedIPRangeList": ["192.0.2.0/24"] }
+    });
+    for (case, written_as, read_as, holds_a_client) in rows {
+        let router = router();
+        let user_pool_id = pool(&router, case).await;
+        let client_id = if *holds_a_client {
+            Some(app_client(&router, case, &user_pool_id).await)
+        } else {
+            None
+        };
+
+        let set = configuration(
+            &ok(
+                &router,
+                "SetRiskConfiguration",
+                &with_level(&user_pool_id, *written_as, &settings),
+            )
+            .await,
+        );
+        assert_eq!(
+            without_last_modified(&set),
+            with_level(&user_pool_id, *written_as, &settings),
+            "case {case:?}: the write answers the level it was addressed by, got {set}"
+        );
+
+        let read = configuration(
+            &ok(
+                &router,
+                "DescribeRiskConfiguration",
+                &with_level(&user_pool_id, *read_as, &json!({})),
+            )
+            .await,
+        );
+        assert_eq!(
+            without_last_modified(&read),
+            with_level(&user_pool_id, *read_as, &settings),
+            "case {case:?}: the other spelling reads back the same record, under the \
+             ClientId the read named, got {read}"
+        );
+        assert_eq!(
+            last_modified(&read),
+            last_modified(&set),
+            "case {case:?}: both spellings name one record, so the read reports the \
+             instant the write stored, got {read}"
+        );
+
+        // An app client of the pool holds no settings OF ITS OWN: the pool-level
+        // record is not the client's, so a read of the client's level reports no
+        // configuration at all.
+        if let Some(client_id) = client_id {
+            let client_level = ok(
+                &router,
+                "DescribeRiskConfiguration",
+                &with_level(&user_pool_id, Some(&client_id), &json!({})),
+            )
+            .await;
+            assert!(
+                !carries_configuration(&client_level),
+                "case {case:?}: the pool-level record is not the app client's own, so the \
+                 client's level carries no RiskConfiguration member, got {client_level}"
+            );
         }
     }
 }

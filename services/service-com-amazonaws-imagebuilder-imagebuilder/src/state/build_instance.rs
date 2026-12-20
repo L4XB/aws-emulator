@@ -71,10 +71,6 @@ pub const CREATED_BY_VALUE: &str = "EC2 Image Builder";
 /// handed to the launch in that form and resolved by the service that owns the parameter.
 const EC2_SSM_IMAGE_REFERENCE_PREFIX: &str = "resolve:ssm:";
 
-/// The prefix the `parentImage` documentation requires in front of a Systems Manager
-/// parameter: "prefixed by `ssm:`, followed by the parameter name or ARN".
-const PARENT_IMAGE_SSM_PREFIX: &str = "ssm:";
-
 /// How many build instances this process images at once.
 const MAX_CONCURRENT_BUILD_IMAGINGS: usize = 16;
 
@@ -193,10 +189,7 @@ async fn base_image_reference(
     if super::is_ami_id(reference) {
         return Some(reference.to_string());
     }
-    if let Some(parameter) = reference
-        .strip_prefix(PARENT_IMAGE_SSM_PREFIX)
-        .filter(|parameter| !parameter.is_empty())
-    {
+    if let Some(parameter) = super::ssm_parameter_reference(reference) {
         return Some(format!("{EC2_SSM_IMAGE_REFERENCE_PREFIX}{parameter}"));
     }
     if let Some((published, _)) = super::managed_image(reference, &planned.region) {

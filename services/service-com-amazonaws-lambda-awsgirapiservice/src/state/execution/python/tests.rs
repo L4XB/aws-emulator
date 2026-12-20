@@ -64,7 +64,17 @@ fn ran(source: &str, handler: &str, event: Option<&str>) -> Finished {
     ran_with(source, handler, event, &BTreeMap::new(), budget())
 }
 
-/// [`ran`] with an environment and a budget of its own, against this host's own clock.
+/// [`ran`] with an environment and a budget of its own.
+///
+/// Judged against a clock that does NOT advance ([`Clock::still`]), because a row that reaches
+/// here is a row about what the run COMES TO — the value it answered, the exception it raised,
+/// the bound that is not a span of time that stopped it — and the deadline is the one bound
+/// whose reading is a span of host time: judged against this host's own clock, such a row is
+/// answered by the deadline instead whenever the host is slow or loaded enough to spend the
+/// span the row's function is configured for, so what the row reports would be decided by how
+/// fast the host happens to be running rather than by what the run did. Nothing of this host's
+/// time moves a clock that stands still, so the bound the row is about is the only one that can
+/// answer it. A row that IS about the deadline names its own clock ([`ran_against`]).
 fn ran_with(
     source: &str,
     handler: &str,
@@ -78,8 +88,8 @@ fn ran_with(
         event,
         environment,
         budget,
-        &Clock::host(),
-        "a run against this host's own clock",
+        &Clock::still(),
+        "a run against a clock that stands still",
     )
 }
 
@@ -151,6 +161,78 @@ fn returned(finished: &Finished, case: &str) -> ::serde_json::Value {
         Completion::Returned(payload) => ::serde_json::from_str(payload)
             .unwrap_or_else(|_| panic!("case {case}: expected JSON, got {payload:?}")),
         other => panic!("case {case}: expected a returned value, got {other:?}"),
+    }
+}
+
+/// RULE: a row of this module that is not about the DEADLINE is judged against a clock whose
+/// span this host's speed cannot spend ([`ran_with`]), so what the row reports is the bound its
+/// own run reached — the same on an idle host as on a loaded one, and never the deadline
+/// because the host was slow.
+///
+/// The rows differ along the span the row's function is configured for, down to one no host
+/// could stand an interpreter up inside, and along what the run reaches: the handler's own
+/// answer, and a bound that is NOT a span of time, which such a clock leaves answering exactly
+/// as it did.
+#[test]
+fn a_row_about_anything_but_the_deadline_is_not_answered_by_one() {
+    // (case, the span the row's function is configured for, the handler's body, the bound the
+    //  run is stopped on, or `None` for a run that answers)
+    let rows: &[(&str, Duration, &str, Option<Stop>)] = &[
+        (
+            "a span far shorter than standing an interpreter up takes",
+            Duration::from_micros(1),
+            "return {'answered': True}\n",
+            None,
+        ),
+        (
+            "a millisecond, which a loaded host spends on any run",
+            Duration::from_millis(1),
+            "return {'answered': True}\n",
+            None,
+        ),
+        (
+            "the span these rows are given",
+            budget().wall_clock,
+            "return {'answered': True}\n",
+            None,
+        ),
+        (
+            "a response larger than one may be, under a span no host could serve a run in",
+            Duration::from_micros(1),
+            "return 'x' * 200000\n",
+            Some(Stop::Response),
+        ),
+    ];
+    for (case, wall_clock, body, expected) in rows {
+        let source = format!("def handler(event, context):\n    {body}");
+        let finished = ran_with(
+            &source,
+            "lambda_function.handler",
+            None,
+            &BTreeMap::new(),
+            Budget {
+                wall_clock: *wall_clock,
+                ..budget()
+            },
+        );
+        match (expected, &finished.completion) {
+            (None, Completion::Returned(payload)) => {
+                let answered: ::serde_json::Value = ::serde_json::from_str(payload)
+                    .unwrap_or_else(|_| panic!("case {case:?}: expected JSON, got {payload:?}"));
+                assert_eq!(
+                    answered,
+                    ::serde_json::json!({ "answered": true }),
+                    "case {case:?}: expected the handler's own answer, got {answered}"
+                );
+            }
+            (Some(expected), Completion::Stopped(stopped)) => assert_eq!(
+                stopped, expected,
+                "case {case:?}: expected the run to be stopped on {expected:?}, got {stopped:?}"
+            ),
+            (_, other) => {
+                panic!("case {case:?}: expected {expected:?}, got {other:?}")
+            }
+        }
     }
 }
 
@@ -994,6 +1076,12 @@ fn the_span_spent_standing_an_environment_up_is_charged_to_neither_phase() {
 }
 
 /// The deadline is the host's too: a sleep the guest asks for never outlasts the run.
+///
+/// This row IS about the deadline and about a wait that really passes, so it names this host's
+/// own clock — the clock every invocation this emulator serves is bounded against — rather than
+/// the one a row about any other bound is judged against ([`ran_with`]). A host slower than this
+/// one spends that deadline sooner and still answers the row with the deadline, so what the row
+/// reports is the same on an idle host and on a loaded one.
 #[test]
 fn a_sleep_past_the_deadline_does_not_outlast_the_run() {
     let source = "import time\n\
@@ -1002,12 +1090,14 @@ fn a_sleep_past_the_deadline_does_not_outlast_the_run() {
                           return {'slept': True}\n";
     let mut tight = budget();
     tight.wall_clock = Duration::from_secs(2);
-    let finished = ran_with(
+    let finished = ran_against(
         source,
         "lambda_function.handler",
         None,
         &BTreeMap::new(),
         tight,
+        &Clock::host(),
+        "a sleep past the deadline",
     );
     // The wait is clamped to what the run has LEFT, so what the run came to is its own
     // deadline — never the value the handler would have returned after waiting out the ten

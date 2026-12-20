@@ -703,6 +703,41 @@ impl Provisioner {
             // The delete addresses the group by the PAIR that identifies it, and the pool
             // half of that pair is on the resource's own declaration.
             Self::CognitoUserPoolGroup => delete_group(ctx, region, resource).await,
+            // None of the four CONFIGURATION types has a delete of its own: what each created
+            // is a record Amazon Cognito keeps about resources that already exist, so its
+            // deletion is the call that puts the level back where a pool no stack ever
+            // configured stands. A membership, a branding style and a set of terms documents do
+            // have one, each addressed by the values that identify the resource
+            // ([`cognito_user_pool_bindings`]).
+            Self::CognitoLogDeliveryConfiguration => {
+                cognito_user_pool_bindings::delete_log_delivery_configuration(
+                    ctx, region, resource,
+                )
+                .await
+            }
+            Self::CognitoUserPoolRiskConfigurationAttachment => {
+                cognito_user_pool_bindings::delete_risk_configuration_attachment(
+                    ctx, region, resource,
+                )
+                .await
+            }
+            Self::CognitoUserPoolUICustomizationAttachment => {
+                cognito_user_pool_bindings::delete_ui_customization_attachment(
+                    ctx, region, resource,
+                )
+                .await
+            }
+            Self::CognitoUserPoolUserToGroupAttachment => {
+                cognito_user_pool_bindings::delete_user_to_group_attachment(ctx, region, resource)
+                    .await
+            }
+            Self::CognitoManagedLoginBranding => {
+                cognito_user_pool_bindings::delete_managed_login_branding(ctx, region, resource)
+                    .await
+            }
+            Self::CognitoTerms => {
+                cognito_user_pool_bindings::delete_terms(ctx, region, resource).await
+            }
             Self::AcmAcmeEndpoint => delete_acme_endpoint(ctx, region, physical_resource_id).await,
             // A binding is deleted by the ARN ACM minted for it, which is this resource's
             // physical id.

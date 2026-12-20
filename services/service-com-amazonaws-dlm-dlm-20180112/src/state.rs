@@ -1298,6 +1298,38 @@ impl LifecyclePolicyRecord {
         }
     }
 
+    /// Whether the replacement configuration an update states, `details`,
+    /// replaces this policy's `[Default policies only]` configuration
+    /// ([`EitherPlaceConfiguration`]) WHOLESALE — the ONE derivation of that
+    /// question the update path reads.
+    ///
+    /// A request stating NO replacement structure says nothing about that
+    /// configuration, so every member of it keeps the value the create or an
+    /// earlier update stored. A request that states one replaces it wholesale
+    /// only for the kind of policy whose configuration the structure IS
+    /// ([`PolicyKind::configuration_structure_holds_either_place_members`], read
+    /// off the kind the replacement configures,
+    /// [`Self::replacement_configuration_kind`]); for every other kind the
+    /// structure speaks for the members it STATES and for no other, so the rest
+    /// keep what is stored.
+    ///
+    /// Both rules an update asks the question for come through here — which
+    /// stored cadence members an update stating one interval is ordered against
+    /// ([`Cadence::violation`]) and whether the replacement is applied wholesale
+    /// ([`Self::replace_either_place_configuration`]) or member by member
+    /// ([`Self::apply_stated_either_place_configuration`]) — so a request's
+    /// cadence is judged against the very configuration that request leaves
+    /// stored, whichever kind of policy it addresses.
+    pub fn replacement_replaces_either_place_configuration(
+        &self,
+        details: Option<&PolicyDetails>,
+    ) -> bool {
+        details.is_some_and(|details| {
+            self.replacement_configuration_kind(details.resource_type.as_deref())
+                .configuration_structure_holds_either_place_members()
+        })
+    }
+
     /// Replace this policy's `[Default policies only]` configuration with
     /// `configuration`.
     ///

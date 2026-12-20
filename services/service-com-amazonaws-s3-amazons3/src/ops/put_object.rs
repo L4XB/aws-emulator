@@ -470,6 +470,55 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutObject<Eng> {
             return Err(crate::scaffolded::Scaffolded::not_implemented("PutObject"));
         };
 
+        // The warehouse storage of an S3 Tables table serves object WRITES through this API:
+        // a client stages a table's data files under the location that table reports
+        // (`GetTable$warehouseLocation`), so such an address is stored on the table it
+        // belongs to, in the store that OWNS the tables
+        // ([`crate::state::table_bucket_files`]), and a later read of the same address
+        // answers the bytes this write stored. It is resolved before this service's own
+        // guard is taken — the lock order that module states — and before anything the
+        // write says about a bucket of THIS store, since the warehouse is no bucket of it.
+        // WHO is asking is decided there, before anything is stored: a table bucket's
+        // storage is never public, so a request presenting no credential is refused, and
+        // one that presents a credential is authorized against the permission a write of
+        // that table's data takes, with nothing stored for a refused one. The refusal is
+        // S3's authorization code, the same channel a refused write of this service's own
+        // object answers on.
+        if crate::state::table_bucket_files::addresses_table_storage(&*self.engine, &input.bucket) {
+            match crate::state::table_bucket_files::write_table_file(
+                &*self.engine,
+                ctx,
+                &input.bucket,
+                &input.key,
+                ::std::mem::take(&mut input.body),
+                input.content_type.as_deref(),
+            ) {
+                Some(crate::state::table_bucket_files::WriteTableFile::Refused(message)) => {
+                    return Err(crate::scaffolded::Scaffolded::unmodeled(
+                        ACCESS_DENIED_CODE,
+                        ACCESS_DENIED_STATUS,
+                        message,
+                    ))
+                }
+                // The memory guard that keeps this emulator's object store bounded
+                // whatever a caller does, which is no quota of the API: the same bound
+                // and the same answer a write into a bucket of this store reaches
+                // ([`crate::service::object_write::store_full`]), with nothing stored.
+                Some(crate::state::table_bucket_files::WriteTableFile::StoreFull) => {
+                    return Err(crate::service::object_write::store_full())
+                }
+                Some(crate::state::table_bucket_files::WriteTableFile::Stored { etag }) => {
+                    return Ok(PutObjectOutput {
+                        e_tag: Some(etag),
+                        ..PutObjectOutput::default()
+                    })
+                }
+                // The table went away between the two questions: its storage went with
+                // it, so the write is answered about the absence below.
+                None => {}
+            }
+        }
+
         // And the class has to be one a write may NAME and one the addressed bucket can HOST:
         // a class only another AWS service places objects in is refused `InvalidArgument` and
         // a class belonging to another kind of bucket `InvalidStorageClass`

@@ -27,7 +27,9 @@
 //!   route bound to one produced no reply at all, and the handshake is refused.
 //! * `AWS` — the non-proxy integration — relays what its own request template RENDERS to the
 //!   backend, and reads the backend's answer back through the selected integration response's
-//!   template ([`super::non_proxy`]).
+//!   template ([`super::non_proxy`]). The backend is the one its `IntegrationUri` names: the
+//!   Lambda function-invoking action, or an AWS SERVICE ACTION performed against the service
+//!   that owns it, under the role the integration names ([`super::aws_service`]).
 //! * `HTTP_PROXY` RELAYS the call to the endpoint its `IntegrationUri` names, over that same
 //!   in-process transport, and that endpoint's own answer is what the call produced
 //!   ([`super::http_proxy`]).
@@ -148,8 +150,13 @@ pub fn select_message(
 /// `request_id` is the id of THIS call, minted by the socket that carries it: the event the
 /// backend is handed reports it, and so does the stage's access-log record of the same call
 /// ([`super::access_logs`]), which is how a client joins the two.
+///
+/// `role` is what a call this integration makes UNDER THE ROLE its record names is signed with
+/// ([`super::aws_service::IntegrationRole`]) — the records a session is minted in belong to the
+/// shared engine, which a connection arriving on a socket reaches no handle of.
 pub async fn perform(
     callback: &EmbeddedEmulator,
+    role: &super::aws_service::IntegrationRole,
     connection: &Connection,
     selected: &Selected,
     call: &Call,
@@ -206,6 +213,7 @@ pub async fn perform(
             // ([`super::non_proxy`]).
             return super::non_proxy::perform(
                 callback,
+                role,
                 connection,
                 selected,
                 integration,

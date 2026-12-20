@@ -108,7 +108,11 @@
 //! ran. Such a value is taken out of the body the walk reads and carried beside the run, so
 //! the handler that stores or scopes by it sees exactly what the caller sent
 //! ([`unenforced_lengths`]) — the same seam a reserved pagination member is dropped through
-//! ([`reserved_pagination`]).
+//! ([`reserved_pagination`]). Where the value has to reach the handler INSIDE the input it is
+//! nested in — a priority an instance fleet's type configuration carries, the id a fleet
+//! modification resolves, the application an interface read selects — the request is read,
+//! handled and serialized past the walk instead, by the same three steps the framework's own
+//! sequence runs ([`unenforced_constraints`]).
 //!
 //! It is also where the CALLER's own permissions are judged: a cluster is a resource an IAM
 //! policy statement can be written about, so a request that names one is decided against that
@@ -133,6 +137,7 @@ pub mod request_authorization;
 pub mod request_layer;
 pub mod reserved_pagination;
 pub mod stated_request_id;
+pub mod unenforced_constraints;
 pub mod unenforced_lengths;
 
 /// The wire error code of `com.amazonaws.emr#InvalidRequestException`, this
@@ -346,25 +351,54 @@ fn cluster_id_refusal_of(operation: &str) -> fn(&str) -> InvalidRequestException
     }
 }
 
-/// The operations that word a value outside the value set of one of their OWN enum-valued
-/// input members themselves: the member, then the value the request sent, quoted.
-///
-/// RECORDED for the on-cluster application-UI read, whose `OnClusterAppUIType` outside the
-/// listed values is refused under the generic validator's code with that sentence — the same
-/// `<thing> '<value>' is not valid.` tail that surface states an unresolvable cluster id and
-/// an unusable target resource with ([`crate::state::not_valid_message`]). Which sentence an
-/// operation words is a per-OPERATION fact here as it is for every other table above: the
-/// collection-valued filters enumerate their rejected values, the Studio/notebook plane states
-/// its backend's own sentence, and a metric alarm's members are stated in prose.
-///
-/// Sorted, which [`words_its_own_enum_member`] relies on for `binary_search` and
-/// `the_operations_that_word_their_own_enum_member_are_sorted` pins.
-const WORDS_ITS_OWN_ENUM_MEMBER: &[&str] = &["GetOnClusterAppUIPresignedURL"];
+/// How an operation that words a value outside one of its OWN enum-valued input members
+/// states that refusal: given the member as a validator member path spells it and the value
+/// the request sent.
+type OwnEnumMemberMessage = fn(&str, &str) -> String;
 
-/// Whether `operation` words a value outside one of its own enum-valued input members
-/// itself.
-fn words_its_own_enum_member(operation: &str) -> bool {
-    WORDS_ITS_OWN_ENUM_MEMBER.binary_search(&operation).is_ok()
+/// The operations that word a value outside the value set of one of their OWN enum-valued
+/// input members themselves, and the sentence each states.
+///
+/// RECORDED for both: the on-cluster application-UI read states the member and then the value
+/// the request sent, quoted ([`member_and_value_not_valid`]) — the same `<thing> '<value>' is
+/// not valid.` tail that surface states an unresolvable cluster id and an unusable target
+/// resource with ([`crate::state::not_valid_message`]) — while the persistent application-UI
+/// read states the MEMBER alone ([`member_not_valid`]), which is the one sentence it states
+/// for every type it cannot open an interface for. Which sentence an operation words is a
+/// per-OPERATION fact here as it is for every other table above: the collection-valued filters
+/// enumerate their rejected values, the Studio/notebook plane states its backend's own
+/// sentence, and a metric alarm's members are stated in prose.
+///
+/// Sorted, which [`own_enum_member_message_of`] relies on for `binary_search_by_key` and
+/// `the_operations_that_word_their_own_enum_member_are_sorted` pins.
+const WORDS_ITS_OWN_ENUM_MEMBER: &[(&str, OwnEnumMemberMessage)] = &[
+    ("GetOnClusterAppUIPresignedURL", member_and_value_not_valid),
+    ("GetPersistentAppUIPresignedURL", member_not_valid),
+];
+
+/// The member, then the value the request sent, quoted, through the tail every quoted-value
+/// sentence of this service ends in ([`crate::state::not_valid_message`]).
+fn member_and_value_not_valid(member: &str, value: &str) -> String {
+    format!("{} {}", opening(member), crate::state::not_valid_message(value))
+}
+
+/// The MEMBER alone, with no value in it: the sentence the persistent application-UI read
+/// states for a `PersistentAppUIType` that names no interface it could open
+/// ([`crate::state::PRESIGNED_URL_NO_SUCH_UI_MESSAGE`]) — the same sentence its handler states
+/// for a type the request omitted and for one the user interface it resolved does not publish,
+/// so the three cannot come to be worded three ways. That member is the only enum-valued one
+/// of its input shape.
+fn member_not_valid(_member: &str, _value: &str) -> String {
+    crate::state::PRESIGNED_URL_NO_SUCH_UI_MESSAGE.to_string()
+}
+
+/// How `operation` words a value outside one of its own enum-valued input members, where it
+/// words one itself.
+fn own_enum_member_message_of(operation: &str) -> Option<OwnEnumMemberMessage> {
+    WORDS_ITS_OWN_ENUM_MEMBER
+        .binary_search_by_key(&operation, |(named, _)| *named)
+        .ok()
+        .map(|at| WORDS_ITS_OWN_ENUM_MEMBER[at].1)
 }
 
 /// The per-operation facts [`EmulatedService::override_refusal`] needs, which the
@@ -382,9 +416,9 @@ struct ServedOperation {
     /// Whether it is served by the Studio/notebook backend, which words every refusal it
     /// raises its own way ([`editors_plane`]).
     editors_plane: bool,
-    /// Whether it words a value outside one of its own enum-valued input members itself
-    /// ([`WORDS_ITS_OWN_ENUM_MEMBER`]).
-    words_its_own_enum_member: bool,
+    /// How it words a value outside one of its own enum-valued input members, where it words
+    /// one itself ([`WORDS_ITS_OWN_ENUM_MEMBER`]).
+    own_enum_member_message: Option<OwnEnumMemberMessage>,
 }
 
 impl ServedOperation {
@@ -395,7 +429,7 @@ impl ServedOperation {
             resolves_cluster_id: resolves_cluster_id(operation),
             cluster_id_refusal: cluster_id_refusal_of(operation),
             editors_plane: editors_plane::on_editors_plane(operation),
-            words_its_own_enum_member: words_its_own_enum_member(operation),
+            own_enum_member_message: own_enum_member_message_of(operation),
         }
     }
 }
@@ -567,10 +601,15 @@ impl<Eng: Send + Sync + 'static> OperationScopedRefusal<Eng> {
             // applying them: a value outside one is refused HERE, before the handler reads
             // or writes anything, so the read path and the write path answer one member's
             // expression alike ([`declared_patterns`]).
-            let outside_a_declared_pattern = {
+            let outside_a_declared_pattern: Vec<Violation> = {
                 let protocol = svc.definition().wire_protocol(req);
                 declared_patterns::refused_values::<Eng>(operation, protocol.protocol(), req)
-            };
+            }
+            .into_iter()
+            // Except on a member whose requirements Amazon EMR applies to no value at all,
+            // which this expression is one of ([`unenforced_constraints`]).
+            .filter(|violation| !unenforced_constraints::is_unenforced(operation, violation))
+            .collect();
             if !outside_a_declared_pattern.is_empty() {
                 let answered = self
                     .pattern_refusal_response(
@@ -595,6 +634,26 @@ impl<Eng: Send + Sync + 'static> OperationScopedRefusal<Eng> {
                 request_authorization::explicit_deny_refusal(&*self.engine, ctx, operation, req)
             {
                 if let Some(response) = access_denied_refusal_response(svc, req, message) {
+                    return response;
+                }
+            }
+            // A modelled bound Amazon EMR does not apply on the wire refuses nothing: a
+            // request whose only faults are those is read, handled and serialized past the
+            // walk that would otherwise refuse it, so the operation answers it — with its
+            // success, or with the refusal the value really earns
+            // ([`unenforced_constraints`]). Every other request travels into the walk
+            // exactly as it arrived. It stands behind the authorization above, so a call the
+            // caller may not make is refused rather than served here.
+            if unenforced_constraints::serves_values_past_a_constraint(operation) {
+                let served = unenforced_constraints::response_served_past_the_walk(
+                    operation,
+                    &self.engine,
+                    svc,
+                    req,
+                    ctx,
+                )
+                .await;
+                if let Some(response) = served {
                     return response;
                 }
             }
@@ -1111,9 +1170,7 @@ fn rejected_enum_values_refusal(violations: &[Violation]) -> Option<InvalidReque
 /// ([`rejected_values_message`]), and a value carried inside a nested request structure is the
 /// generic validator's.
 fn own_enum_member_message(served: ServedOperation, violations: &[Violation]) -> Option<String> {
-    if !served.words_its_own_enum_member {
-        return None;
-    }
+    let state_it = served.own_enum_member_message?;
     violations
         .iter()
         .filter(|violation| matches!(violation.kind, ViolationKind::EnumValue(_)))
@@ -1125,11 +1182,7 @@ fn own_enum_member_message(served: ServedOperation, violations: &[Violation]) ->
                 return None;
             }
             let value = violation.value.as_deref()?;
-            Some(format!(
-                "{} {}",
-                opening(&violation.path),
-                crate::state::not_valid_message(value)
-            ))
+            Some(state_it(&violation.path, value))
         })
 }
 
@@ -1456,12 +1509,12 @@ mod tests {
     }
 
     /// An undeclared value of an operation's OWN enum-valued member, on an operation that
-    /// words that refusal itself: the member in the casing the model spells it, the value the
-    /// request sent, quoted, and the tail every quoted-value sentence of this service ends
-    /// in. Rows span the values a caller sends outside such a set and the positions a value
-    /// sits in: a member of the input shape itself, one element of a collection of it, and a
-    /// member of a nested structure — the last two being other surfaces' sentences, which
-    /// this one does not state.
+    /// words that refusal itself: the sentence that operation states for such a value. Rows
+    /// span the values a caller sends outside such a set, the positions a value sits in — a
+    /// member of the input shape itself, one element of a collection of it, and a member of a
+    /// nested structure, the last two being other surfaces' sentences — and both forms an
+    /// operation of this service states: the member with the value quoted, and the member
+    /// alone.
     #[test]
     fn an_operation_that_words_its_own_enum_member_names_the_member_and_the_value() {
         let enum_violation = |path: &str, value: &str| Violation {
@@ -1505,6 +1558,19 @@ mod tests {
             );
         }
 
+        // The persistent application-UI read states the MEMBER alone, whatever the value: the
+        // one sentence it states for every type it cannot open an interface for.
+        let presigned = ServedOperation::of("GetPersistentAppUIPresignedURL");
+        for value in ["SPARK", "shs", ""] {
+            let said =
+                own_enum_member_message(presigned, &[enum_violation("persistentAppUIType", value)]);
+            assert_eq!(
+                said.as_deref(),
+                Some("PersistentAppUIType is not valid."),
+                "case {value:?}: expected the member's own sentence, got {said:?}"
+            );
+        }
+
         // An operation that does NOT word its own states nothing here, whatever the member.
         let other = ServedOperation::of("ListInstances");
         let said = own_enum_member_message(other, &[enum_violation("instanceFleetType", "WORKER")]);
@@ -1515,15 +1581,17 @@ mod tests {
         );
     }
 
-    /// The table is searched with `binary_search`, so it must be sorted and hold no
+    /// The table is searched with `binary_search_by_key`, so it must be sorted and hold no
     /// duplicate.
     #[test]
     fn the_operations_that_word_their_own_enum_member_are_sorted() {
+        let named: Vec<&str> = WORDS_ITS_OWN_ENUM_MEMBER
+            .iter()
+            .map(|(named, _)| *named)
+            .collect();
         assert!(
-            WORDS_ITS_OWN_ENUM_MEMBER
-                .windows(2)
-                .all(|pair| pair[0] < pair[1]),
-            "case {WORDS_ITS_OWN_ENUM_MEMBER:?}: the table must be sorted and hold no duplicate"
+            named.windows(2).all(|pair| pair[0] < pair[1]),
+            "case {named:?}: the table must be sorted and hold no duplicate"
         );
     }
 

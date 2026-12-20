@@ -161,6 +161,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // version it published, before this listing reads.
         store.expire_deleted_agent_runtimes(now);
 
+        // The token is opaque on the wire: it carries the version key the previous
+        // page ended on, and the next page starts strictly after it. The request's own
+        // members are judged before any resource it names is resolved, so a cursor this
+        // service never issued is the modelled 400 and not a report that the runtime is
+        // gone.
+        let resume_after = match input.next_token.as_deref() {
+            None => None,
+            Some(token) => Some(crate::state::decode_page_token(token).ok_or_else(|| {
+                ListAgentRuntimeVersionsErrorModeled::ValidationException(
+                    crate::state::unissued_page_token(),
+                )
+            })?),
+        };
+
         // A version is addressed only THROUGH its runtime, so a listing for a runtime
         // this account does not hold is the modelled 404 — never an empty page, which
         // would say the runtime is there and has published nothing. This operation
@@ -171,20 +185,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::agent_runtime_not_found_without_version(&input.agent_runtime_id),
             )
         })?;
-
-        // The token is opaque on the wire: it carries the version key the previous
-        // page ended on, and the next page starts strictly after it.
-        let resume_after = match input.next_token.as_deref() {
-            None => None,
-            Some(token) => Some(crate::state::decode_page_token(token).ok_or_else(|| {
-                ListAgentRuntimeVersionsErrorModeled::ValidationException(
-                    crate::state::field_validation_failed(
-                        NEXT_TOKEN_MEMBER,
-                        "must be a nextToken returned by a previous ListAgentRuntimeVersions call",
-                    ),
-                )
-            })?),
-        };
 
         // `maxResults` has the modelled range 1..100; absent, a page holds that same
         // documented maximum. The page walk is `crate::state`'s, so every listing of
@@ -207,6 +207,3 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// The modelled upper bound of `maxResults` (`MaxResults`, range 1..100), used as
 /// the page size when the caller names none.
 const MAX_PAGE_SIZE: i32 = 100;
-
-/// The request member a refused page token is reported against.
-const NEXT_TOKEN_MEMBER: &str = "nextToken";

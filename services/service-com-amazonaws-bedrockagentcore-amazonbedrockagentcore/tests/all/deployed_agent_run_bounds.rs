@@ -174,6 +174,7 @@ async fn invoke(
     let entry_point = vec![ENTRY_FILE.to_string(), "answer".to_string()];
     let payload = ::serde_json::json!({"prompt": marker}).to_string();
     let environment = BTreeMap::new();
+    let files = BTreeMap::new();
     agentcore::state::run_agent(&agentcore::state::AgentRun {
         modules: &modules,
         entry_point: &entry_point,
@@ -184,6 +185,8 @@ async fn invoke(
         user_id: None,
         invoked_arn: RUNTIME_ARN,
         environment: &environment,
+        // The session this run is the only call of, so its filesystem holds nothing yet.
+        files: &files,
     })
     .await
     .answered

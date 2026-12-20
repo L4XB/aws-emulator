@@ -743,10 +743,11 @@ const TAGGING_RESOURCE_ARN_MEMBER: &str = "resourceArn";
 /// surface reports the empty value as the modelled minimum it failed, under the operation's own
 /// code — which is what the recorded refusal of a blank `resourceArn` states.
 ///
-/// `pub(crate)` for that surface's HANDLERS, which answer the same sentence for a value the
-/// modelled walk admits and they cannot read as an ARN either
-/// ([`crate::ops::list_tags_for_resource`]).
-pub(crate) const INVALID_RESOURCE_ARN_MESSAGE: &str = "Invalid resourceArn";
+/// `pub` for that surface's HANDLERS, which answer the same sentence for a value the modelled
+/// walk admits and they cannot read as an ARN either ([`crate::ops::list_tags_for_resource`]) —
+/// and for the resource handler of `AWS::Logs::LogGroup`, which relays this service's refusal of
+/// the `resourceArn` it could not build when Cloud Control API hands it one.
+pub const INVALID_RESOURCE_ARN_MESSAGE: &str = "Invalid resourceArn";
 
 /// The refusal the resource-tagging surface states for an ARN it will not take, or `None`
 /// when no violation is about that member or the only one is its empty value.

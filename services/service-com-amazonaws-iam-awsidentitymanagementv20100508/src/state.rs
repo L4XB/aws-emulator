@@ -79,6 +79,7 @@ pub mod trust_policy_principal_forms;
 pub mod trust_policy_principal_types;
 pub mod trust_policy_principals;
 pub mod virtual_mfa_devices;
+pub mod workload_identity_providers;
 mod managed_policy_catalog;
 mod reserved_role_identifiers;
 mod saml_metadata;
@@ -134,6 +135,7 @@ pub use trust_policy_principal_forms::*;
 pub use trust_policy_principal_types::*;
 pub use trust_policy_principals::*;
 pub use virtual_mfa_devices::*;
+pub use workload_identity_providers::*;
 
 /// IAM's default entity path: every entity whose request omits `Path` is created
 /// directly under the account root. The model's `pathType` documentation states

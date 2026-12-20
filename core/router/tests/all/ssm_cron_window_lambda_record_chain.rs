@@ -943,8 +943,8 @@ struct FreshRow {
     /// What a failing assertion calls this row.
     case: &'static str,
     /// The recurring `cron(...)` expression the window is scheduled on, whose next occurrence
-    /// therefore stands at most its own interval ahead of the clock.
-    schedule: &'static str,
+    /// stands far enough ahead of the clock that the window is still one a client is waiting for.
+    schedule: String,
     /// "The duration of the maintenance window in hours".
     duration: i64,
     /// "The number of hours before the end of the maintenance window that Amazon Web Services
@@ -953,6 +953,33 @@ struct FreshRow {
     /// Whether the register STATES a `ServiceRoleArn`, rather than leaving the task to the
     /// account's service-linked role.
     names_role: bool,
+}
+
+/// How far the clock stands from the epoch, in whole seconds — what the two bodies below read
+/// the current hour and weekday off, so a row's schedule is far from the clock it runs at.
+fn seconds_since_the_epoch() -> u64 {
+    ::std::time::SystemTime::now()
+        .duration_since(::std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+/// A daily `cron(...)` body naming ONE hour of the day — the hour standing half a day from the
+/// clock, so the occurrence it names is far ahead whenever the row runs.
+fn daily_cron_hours_ahead() -> String {
+    let hour = (seconds_since_the_epoch() / 3_600 + 12) % 24;
+    format!("cron(0 {hour} ? * * *)")
+}
+
+/// A weekly `cron(...)` body naming ONE weekday — the day three days from today, so the
+/// occurrence it names is days ahead whenever the row runs. The day-of-week field states the
+/// three-letter name the service's cron reference documents.
+fn weekly_cron_days_ahead() -> String {
+    const WEEKDAYS: [&str; 7] = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"];
+    // 1970-01-01 was a Thursday, the fifth day of a week starting on Sunday.
+    let today = ((seconds_since_the_epoch() / 86_400 + 4) % 7) as usize;
+    let day = WEEKDAYS[(today + 3) % WEEKDAYS.len()];
+    format!("cron(0 2 ? * {day} *)")
 }
 
 /// RULE: a client that has just created a window on a recurring `cron(...)` schedule and
@@ -980,20 +1007,21 @@ async fn drive_fresh_rows() {
     let function_arn = deployed_function(&router, setup).await;
     let role_arn = window_service_role(&router, setup, "fresh-cron-window-lambda-role").await;
 
-    // Every row's schedule names its next occurrence a day or more ahead, so no occurrence of it
+    // Every row's schedule names its next occurrence hours or more ahead, so no occurrence of it
     // can come round while the row is being read: what the rows are about is the window a client
-    // is still WAITING for.
+    // is still WAITING for. The daily and weekly bodies name the hour and the weekday against the
+    // clock the row runs at, so the instant they name is far ahead whenever that is.
     let rows = [
         FreshRow {
             case: "a daily cron at a fixed hour, no service role stated",
-            schedule: "cron(0 3 ? * * *)",
+            schedule: daily_cron_hours_ahead(),
             duration: 1,
             cutoff: 0,
             names_role: false,
         },
         FreshRow {
             case: "a weekly cron on one weekday, no service role stated",
-            schedule: "cron(0 2 ? * SUN *)",
+            schedule: weekly_cron_days_ahead(),
             duration: 2,
             cutoff: 1,
             names_role: false,
@@ -1001,7 +1029,7 @@ async fn drive_fresh_rows() {
         FreshRow {
             case: "a dialect cron naming one instant years ahead, the window's own service role \
                    stated",
-            schedule: "cron(0 0 L 1 ? 2099)",
+            schedule: "cron(0 0 L 1 ? 2099)".to_string(),
             duration: 24,
             cutoff: 23,
             names_role: true,
@@ -1017,7 +1045,7 @@ async fn drive_fresh_rows() {
             "CreateMaintenanceWindow",
             &json!({
                 "Name": format!("fresh-cron-window-lambda-{ordinal}"),
-                "Schedule": row.schedule,
+                "Schedule": row.schedule.as_str(),
                 "Duration": row.duration,
                 "Cutoff": row.cutoff,
                 "AllowUnassociatedTargets": true,

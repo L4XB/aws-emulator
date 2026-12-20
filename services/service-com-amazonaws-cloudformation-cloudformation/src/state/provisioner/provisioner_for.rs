@@ -217,6 +217,24 @@ pub(in crate::state) fn provisioner_for(resource_type: &str) -> Option<Provision
         SCHEDULER_SCHEDULE_GROUP => Some(Provisioner::SchedulerScheduleGroup),
         SCHEDULER_SCHEDULE => Some(Provisioner::SchedulerSchedule),
         COGNITO_USER_POOL_GROUP => Some(Provisioner::CognitoUserPoolGroup),
+        // The six types a template declares ON a user pool that exists, each provisioned by the
+        // one call of Amazon Cognito's that writes it ([`super::cognito_user_pool_bindings`]).
+        super::cognito_user_pool_bindings::COGNITO_LOG_DELIVERY_CONFIGURATION => {
+            Some(Provisioner::CognitoLogDeliveryConfiguration)
+        }
+        super::cognito_user_pool_bindings::COGNITO_USER_POOL_RISK_CONFIGURATION_ATTACHMENT => {
+            Some(Provisioner::CognitoUserPoolRiskConfigurationAttachment)
+        }
+        super::cognito_user_pool_bindings::COGNITO_USER_POOL_UI_CUSTOMIZATION_ATTACHMENT => {
+            Some(Provisioner::CognitoUserPoolUICustomizationAttachment)
+        }
+        super::cognito_user_pool_bindings::COGNITO_USER_POOL_USER_TO_GROUP_ATTACHMENT => {
+            Some(Provisioner::CognitoUserPoolUserToGroupAttachment)
+        }
+        super::cognito_user_pool_bindings::COGNITO_MANAGED_LOGIN_BRANDING => {
+            Some(Provisioner::CognitoManagedLoginBranding)
+        }
+        super::cognito_user_pool_bindings::COGNITO_TERMS => Some(Provisioner::CognitoTerms),
         ACM_ACME_ENDPOINT => Some(Provisioner::AcmAcmeEndpoint),
         // The EXTERNAL ACCOUNT BINDING of such an endpoint, created in ACM itself
         // ([`super::acm_resources`]).

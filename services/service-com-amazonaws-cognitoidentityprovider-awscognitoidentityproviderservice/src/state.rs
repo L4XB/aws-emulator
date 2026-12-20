@@ -2518,18 +2518,34 @@ pub fn branding_for_client_not_found_message(client_id: &str) -> String {
 pub const CONCURRENT_BRANDING_MODIFICATION_MESSAGE: &str =
     "Only one request to modify a ManagedLoginBranding can be processed at a time";
 
-/// The `ClientId` that names a user pool's POOL-LEVEL classic hosted UI
-/// branding: "Set the default configuration for all clients with a ClientId of
-/// ALL" (`SetUICustomization`), which is also the level an app client without
-/// branding of its own is served from.
-pub const UI_CUSTOMIZATION_ALL_CLIENTS: &str = "ALL";
+/// The `ClientId` that names a user pool's POOL-LEVEL record of a setting an app
+/// client may hold one of its own: "Set the default configuration for all clients
+/// with a ClientId of ALL" (`SetUICustomization`), which is also the level an app
+/// client without a record of its own is served from. No app client ever carries
+/// this id, so a call naming it is never a lookup of one
+/// ([`addressed_app_client`]).
+pub const ALL_APP_CLIENTS: &str = "ALL";
+
+/// The app client a call on one of those pool settings addresses, or `None` for the
+/// pool-level record every app client with no record of its own inherits.
+///
+/// Both spellings name that record: a call carrying no `ClientId` at all ("if
+/// ClientId is null, then the risk configuration is mapped to UserPoolId",
+/// `SetRiskConfiguration`; "when this value isn't present, the customization applies
+/// to all user pool app clients that don't have client-level settings",
+/// `UICustomizationType.ClientId`) and one naming [`ALL_APP_CLIENTS`]. The ONE
+/// reading of that question, so the writes and the reads of both settings cannot
+/// resolve the same `ClientId` to different levels.
+pub fn addressed_app_client(client_id: Option<&str>) -> Option<&str> {
+    client_id.filter(|id| *id != ALL_APP_CLIENTS)
+}
 
 /// One stored classic hosted UI branding configuration of a user pool: what
 /// `SetUICustomization` persisted for one level, and what every later read of
 /// that level renders.
 ///
 /// The level is the app client the branding applies to, or
-/// [`UI_CUSTOMIZATION_ALL_CLIENTS`] for the pool-level default: "When the
+/// [`ALL_APP_CLIENTS`] for the pool-level default: "When the
 /// ClientId value is an app client ID, the settings you pass in this request
 /// apply to that app client and override the default ALL configuration"
 /// (`SetUICustomization`).

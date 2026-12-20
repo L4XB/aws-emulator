@@ -689,7 +689,35 @@ pub fn model_validation_failure(type_name: &str, model: &Value) -> Option<String
 /// How the model validator states a property the model must carry and does not: the key it
 /// looked for, at the root of the document it looked in.
 fn required_failure(property: &str) -> String {
-    format!("Model validation failed ({ROOT}: required key [{property}] not found)")
+    format!("Model validation failed {}", required_key_clause(property))
+}
+
+/// The validator's clause ALONE for a key it looked for and did not find — the key and the
+/// location it looked at.
+///
+/// Published because TWO stages state it, each wording its own sentence around the same clause:
+/// the validation of a resource model against the type's schema ([`required_failure`]), and the
+/// reading a type's LIST handler makes of the model a listing carries
+/// ([`super::list_handler_input`]). Held once so the two cannot drift apart.
+pub fn required_key_clause(property: &str) -> String {
+    format!("({ROOT}: required key [{property}] not found)")
+}
+
+/// Whether `type_name`'s recorded schema leaves `property` for the SERVICE to name: a property
+/// that schema declares and does NOT declare `required`.
+///
+/// Asked where a create has to decide whether a property of the type's primary identifier the
+/// desired state does not carry is one the caller had to supply or one the service names itself
+/// ([`super::primary_identifiers::derive_compound_identifier`]). A property the schema declares
+/// `required` is the caller's, and is refused by the validation above before any identifier is
+/// derived; a type whose schema this stage does not record answers `false`, the position every
+/// catalogue of this crate takes about what it does not state, so such a type is treated exactly
+/// as it was.
+pub fn property_left_to_the_service(type_name: &str, property: &str) -> bool {
+    TYPE_SCHEMAS
+        .iter()
+        .find(|schema| schema.type_name == type_name)
+        .is_some_and(|schema| schema.declares(property) && !schema.required.contains(&property))
 }
 
 /// How the model validator states a property the type's schema does not declare: a schema

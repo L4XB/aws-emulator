@@ -4263,8 +4263,25 @@ pub struct Deleted {
 /// association, the operation fails with `DependencyViolation`" (`DeleteSecurityGroup`), and
 /// the same code answers the subnet an instance is still in and the VPC a subnet is still in
 /// (`DeleteSubnet`, `DeleteVpc`): one code, for one meaning. A service that words that class
-/// with another code belongs in this list beside it.
-pub const HELD_BY_ANOTHER_RESOURCE: &[&str] = &["DependencyViolation"];
+/// with another code belongs in this list beside it — which is why the list is not EC2's code
+/// alone:
+///
+/// * `ConflictException` (HTTP 409) is how Amazon API Gateway words it. `DeleteAuthorizer`
+///   answers it while a `Method` of the api still names the authorizer in its `authorizerId`,
+///   and the same code refuses a deployment a stage still serves and a model a method still
+///   names. The holder is a CHILD of the api — a method lives on a `Resource`, which is a
+///   stack resource of its own whose delete takes its methods with it — so it can be on its
+///   way out of the same teardown.
+/// * `DeleteConflict` (HTTP 409) is how Identity and Access Management words it: "the request
+///   was rejected because it attempted to delete a resource that has attached subordinate
+///   entities" (`DeleteConflictException`), which is what a role that still holds a policy, an
+///   instance profile that still holds a role and a group that still holds a user answer.
+///
+/// Each of those is about something ELSE holding the resource, which is the one class a
+/// teardown re-asks; a refusal about the resource's OWN state keeps its own code and is
+/// reported as it stands.
+pub const HELD_BY_ANOTHER_RESOURCE: &[&str] =
+    &["DependencyViolation", "ConflictException", "DeleteConflict"];
 
 /// What a teardown does with a resource the service that owns it REFUSES to delete.
 ///

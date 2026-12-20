@@ -382,7 +382,7 @@ pub async fn perform<Eng: Send + Sync + 'static>(
     // backend stated ([`credentials`]).
     let identity = match credentials::assumed_role_identity(
         engine,
-        ctx,
+        ctx.credential_store(),
         integration.credentials_arn.as_deref(),
     ) {
         Ok(identity) => identity,

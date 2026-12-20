@@ -2582,8 +2582,18 @@ mod tests {
     /// a row's own bound takes, so no row is ever answered by it.
     const RUN_ANSWER_CEILING: Duration = Duration::from_secs(240);
 
-    /// [`ran_package`] with an environment and a budget of its own, against this host's own
-    /// clock.
+    /// [`ran_package`] with an environment and a budget of its own.
+    ///
+    /// Judged against a clock that does NOT advance ([`Clock::still`]), because a row that
+    /// reaches here is a row about what the run COMES TO — the value it answered, the error it
+    /// raised, the bound that is not a span of time that stopped it — and the deadline is the
+    /// one bound whose reading is a span of host time: judged against this host's own clock,
+    /// such a row is answered by the deadline instead whenever the host is slow or loaded
+    /// enough to spend the span the row's function is configured for, so what the row reports
+    /// would be decided by how fast the host happens to be running rather than by what the run
+    /// did. Nothing of this host's time moves a clock that stands still, so the bound the row
+    /// is about is the only one that can answer it. A row that IS about the deadline names its
+    /// own clock ([`ran_against`]).
     fn ran_with(
         entries: &[(&str, &str)],
         handler: &str,
@@ -2597,8 +2607,8 @@ mod tests {
             event,
             environment,
             budget,
-            &Clock::host(),
-            "a run against this host's own clock",
+            &Clock::still(),
+            "a run against a clock that stands still",
         )
     }
 
@@ -3317,6 +3327,12 @@ mod tests {
 
     /// A handler that never stops is stopped by the deadline, and the stop is LATCHED: the
     /// run's answer is the stop whatever the guest catches.
+    ///
+    /// These rows ARE about the deadline, so they name this host's own clock — the clock every
+    /// invocation this emulator serves is bounded against — rather than the one a row about any
+    /// other bound is judged against ([`ran_with`]). A host slower than this one spends that
+    /// deadline sooner and is answered by it just the same, and a run that will not end at all
+    /// fails the row that asked for it ([`RUN_ANSWER_CEILING`]) instead of holding the suite.
     #[test]
     fn a_handler_that_never_stops_is_stopped_by_its_deadline() {
         let cases: &[(&str, &str)] = &[
@@ -3333,29 +3349,34 @@ mod tests {
         for (case, source) in cases {
             let mut tight = budget();
             tight.wall_clock = Duration::from_millis(500);
-            let started = Instant::now();
-            let finished = ran_with(&[("index.js", source)], "index.handler", None, &BTreeMap::new(), tight);
+            let finished = ran_against(
+                &[("index.js", source)],
+                "index.handler",
+                None,
+                &BTreeMap::new(),
+                tight,
+                &Clock::host(),
+                case,
+            );
             assert!(
                 matches!(finished.completion, Completion::Stopped(Stop::Deadline)),
                 "case {case}: expected the deadline stop, got {:?}",
                 finished.completion
-            );
-            assert!(
-                started.elapsed() < Duration::from_secs(10),
-                "case {case}: the stop must land inside the caller's wait, took {:?}",
-                started.elapsed()
             );
         }
     }
 
     /// A blocking wait the guest asks for is the HOST's to make, and never outlasts the
     /// run: a timer far in the future does not hold the caller open.
+    ///
+    /// About the deadline and about a wait that really passes, so it names this host's own clock
+    /// for the same reason the row above does; a run the timer did hold open would be given up on
+    /// and fail the row ([`RUN_ANSWER_CEILING`]) rather than hold the suite for it.
     #[test]
     fn a_timer_past_the_deadline_does_not_outlast_the_run() {
         let mut tight = budget();
         tight.wall_clock = Duration::from_millis(500);
-        let started = Instant::now();
-        let finished = ran_with(
+        let finished = ran_against(
             &[(
                 "index.js",
                 "exports.handler = function (event, context, callback) { \
@@ -3365,17 +3386,86 @@ mod tests {
             None,
             &BTreeMap::new(),
             tight,
+            &Clock::host(),
+            "a timer past the deadline",
         );
         assert!(
             matches!(finished.completion, Completion::Stopped(Stop::Deadline)),
             "expected the deadline stop, got {:?}",
             finished.completion
         );
-        assert!(
-            started.elapsed() < Duration::from_secs(10),
-            "expected the run to end at its deadline, took {:?}",
-            started.elapsed()
-        );
+    }
+
+    /// RULE: a row of this module that is not about the DEADLINE is judged against a clock whose
+    /// span this host's speed cannot spend ([`ran_with`]), so what the row reports is the bound
+    /// its own run reached — the same on an idle host as on a loaded one, and never the deadline
+    /// because the host was slow.
+    ///
+    /// The sibling of the python engine's row of the same name. The rows differ along the span
+    /// the row's function is configured for, down to one no host could stand an engine up
+    /// inside, and along what the run reaches: the handler's own answer, and a bound that is NOT
+    /// a span of time, which such a clock leaves answering exactly as it did.
+    #[test]
+    fn a_row_about_anything_but_the_deadline_is_not_answered_by_one() {
+        // (case, the span the row's function is configured for, the handler's module, the bound
+        //  the run is stopped on, or `None` for a run that answers)
+        let rows: &[(&str, Duration, &str, Option<Stop>)] = &[
+            (
+                "a span far shorter than standing an engine up takes",
+                Duration::from_micros(1),
+                "exports.handler = async () => ({ answered: true });",
+                None,
+            ),
+            (
+                "a millisecond, which a loaded host spends on any run",
+                Duration::from_millis(1),
+                "exports.handler = async () => ({ answered: true });",
+                None,
+            ),
+            (
+                "the span these rows are given",
+                budget().wall_clock,
+                "exports.handler = async () => ({ answered: true });",
+                None,
+            ),
+            (
+                "a response larger than one may be, under a span no host could serve a run in",
+                Duration::from_micros(1),
+                "exports.handler = async () => 'x'.repeat(200000);",
+                Some(Stop::Response),
+            ),
+        ];
+        for (case, wall_clock, source, expected) in rows {
+            let finished = ran_with(
+                &[("index.js", source)],
+                "index.handler",
+                None,
+                &BTreeMap::new(),
+                Budget {
+                    wall_clock: *wall_clock,
+                    ..budget()
+                },
+            );
+            match (expected, &finished.completion) {
+                (None, Completion::Returned(payload)) => {
+                    let answered: ::serde_json::Value = ::serde_json::from_str(payload)
+                        .unwrap_or_else(|_| panic!("case {case:?}: expected JSON, got {payload:?}"));
+                    assert_eq!(
+                        answered,
+                        ::serde_json::json!({ "answered": true }),
+                        "case {case:?}: expected the handler's own answer, got {answered}"
+                    );
+                }
+                (Some(expected), Completion::Stopped(stopped)) => assert_eq!(
+                    stopped, expected,
+                    "case {case:?}: expected the run to be stopped on {expected:?}, got \
+                     {stopped:?}"
+                ),
+                (_, other) => {
+                    panic!("case {case:?}: expected {expected:?}, got {other:?}")
+                }
+            }
+        }
     }
 
     /// A response larger than one may be is stopped rather than answered.

@@ -97,18 +97,40 @@ fn a_violation_sets_both_modeled_members() {
     }
 }
 
-/// The page-size member of a paged list is refused with the discriminator the model
-/// names for THAT member, whichever bound of the paginated range the requested size fell
-/// outside — while the same constraint classes at any other member stay the class values
-/// asserted above.
+/// A declared constraint is reported by the CLASS it violated whichever member carried
+/// it: the page-size member of a paged list, whose only declared constraint is the
+/// paginated `@range`, is refused with the same `MEMBER_MIN_VALUE`/`MEMBER_MAX_VALUE` as
+/// any other member whose declared range the request fell outside — the member path in
+/// the message, not the discriminator, is what says which member it was.
 #[test]
-fn a_page_size_violation_carries_the_pagination_discriminator() {
-    for kind in [
-        ViolationKind::MinValue("1".to_string()),
-        ViolationKind::MaxValue("100".to_string()),
+fn a_bound_violation_carries_the_constraint_class_at_every_member() {
+    // Each bound of a declared range, at the page-size member and at a body member that
+    // declares a range of its own, so the discriminator is shown to follow the class and
+    // not the member.
+    for (path, kind, expected_type) in [
+        (
+            "maxResults",
+            ViolationKind::MinValue("1".to_string()),
+            "MEMBER_MIN_VALUE",
+        ),
+        (
+            "maxResults",
+            ViolationKind::MaxValue("100".to_string()),
+            "MEMBER_MAX_VALUE",
+        ),
+        (
+            "segment.segmentDurationSeconds",
+            ViolationKind::MinValue("1".to_string()),
+            "MEMBER_MIN_VALUE",
+        ),
+        (
+            "segment.segmentDurationSeconds",
+            ViolationKind::MaxValue("30".to_string()),
+            "MEMBER_MAX_VALUE",
+        ),
     ] {
         let violation = Violation {
-            path: MAX_RESULTS_MEMBER.to_string(),
+            path: path.to_string(),
             kind: kind.clone(),
             value: Some("101".to_string()),
             sensitive: false,
@@ -116,14 +138,14 @@ fn a_page_size_violation_carries_the_pagination_discriminator() {
         let error = member_validation_failed(&violation);
         assert_eq!(
             error.validation_exception_type.as_deref(),
-            Some("INVALID_PAGINATION_MAX_RESULTS"),
-            "case {kind:?}: wrong ValidationExceptionType, got {:?}",
+            Some(expected_type),
+            "case {path} {kind:?}: wrong ValidationExceptionType, got {:?}",
             error.validation_exception_type
         );
         let message = error.message.clone().unwrap_or_default();
         assert!(
-            message.starts_with("Validation error encountered at request.maxResults: "),
-            "case {kind:?}: expected the member path in the message, got {message:?}"
+            message.starts_with(&format!("Validation error encountered at request.{path}: ")),
+            "case {path} {kind:?}: expected the member path in the message, got {message:?}"
         );
     }
 }

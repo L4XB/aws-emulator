@@ -103,6 +103,11 @@ fn validation(message: impl Into<String>) -> ConverseStreamErrorModeled {
     })
 }
 
+/// The member of this operation's output union a model-side failure of a turn
+/// whose response has already begun is delivered as
+/// (`smithy_query(query="shape",shape="ConverseStreamOutput")`).
+const VALIDATION_EXCEPTION_MEMBER: &str = "validationException";
+
 fn internal(message: impl Into<String>) -> ConverseStreamErrorModeled {
     ConverseStreamErrorModeled::InternalServerException(InternalServerException {
         message: Some(message.into()),
@@ -203,6 +208,11 @@ impl<Eng: Send + Sync + 'static> ConverseStream<Eng> {
         // conversation carries, by the id that request was issued under — the
         // rule `Converse` applies too.
         crate::state::validate_tool_results(messages).map_err(validation)?;
+        // And no TURN of it may both request tools and answer them, the rule
+        // `Converse` applies over the same conversation
+        // (`crate::state::conversation_turns`).
+        crate::state::conversation_turns::validate_turn_composition(messages)
+            .map_err(validation)?;
         // The provider-level parameters this request passes the model BESIDE the ones
         // the Converse API models, against the ranges that provider publishes for them
         // (`crate::state::inference_bounds`): a value outside one is refused before
@@ -213,6 +223,38 @@ impl<Eng: Send + Sync + 'static> ConverseStream<Eng> {
             input.additional_model_request_fields.as_ref(),
         ) {
             return Err(validation(message));
+        }
+        // The MEDIA that conversation carries, against what each block declared it
+        // to be (`crate::state::media_type`) — the rule `Converse` applies over the
+        // same conversation, reported as THIS surface reports a model-side error of
+        // a turn it was asked to serve: its HTTP response has already begun (an
+        // event stream opens before the model is reached), so the error reaches the
+        // client as the `validationException` member of this operation's output
+        // union (`smithy_query(query="shape",shape="ConverseStreamOutput")`). That
+        // one frame is the whole stream — no content block, no `messageStop` and no
+        // metadata — because no turn was served, and nothing is logged or metered
+        // for a turn that never ran.
+        if let Some(mismatch) = crate::state::media_type::conversation_violation(
+            input.system.as_ref(),
+            input.messages.as_ref(),
+        ) {
+            let frame = frame_event(
+                protocol,
+                VALIDATION_EXCEPTION_MEMBER,
+                true,
+                &ValidationException {
+                    message: Some(crate::state::context_window::model_errors_message(
+                        &mismatch,
+                    )),
+                },
+                &SCHEMA_VALIDATION_EXCEPTION,
+            )
+            .map_err(|error| {
+                internal(format!(
+                    "the {VALIDATION_EXCEPTION_MEMBER} frame could not be framed: {error}"
+                ))
+            })?;
+            return Ok(event_stream_only_response(frame));
         }
 
         // The CPU-bound stage of this turn, run OFF the async worker, through the

@@ -163,7 +163,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             None => None,
             Some(token) => Some(crate::state::decode_page_token(token).ok_or_else(|| {
                 ListOauth2CredentialProvidersErrorModeled::ValidationException(
-                    crate::state::invalid_pagination_token(NEXT_TOKEN_MEMBER),
+                    crate::state::invalid_pagination_token(),
                 )
             })?),
         };
@@ -189,9 +189,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
 /// The modeled upper bound of `maxResults` (range 1..20).
 const MAX_PAGE_SIZE: i32 = 20;
-
-/// The pagination member a refused token is reported against.
-const NEXT_TOKEN_MEMBER: &str = "nextToken";
 
 // The opaque `nextToken` codec is `crate::state`'s
 // (`encode_page_token`/`decode_page_token`): every `@paginated` listing in this

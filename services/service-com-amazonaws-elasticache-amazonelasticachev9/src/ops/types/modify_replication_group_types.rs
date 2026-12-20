@@ -11,7 +11,23 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-elasticache-amazonelasticachev9.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.elasticache#ModifyReplicationGroupMessage")]
+// `skip_validation = ["UserGroupIdsToAdd", "UserGroupIdsToRemove", "TransitEncryptionMode"]`:
+// the user group members because this change RESOLVES each user group it is given against the
+// account's groups instead of holding the id to `UserGroupIdList`'s member form
+// (`@length(min: 1)` and `^[a-zA-Z][a-zA-Z0-9\-]*$`). An id the form excludes is an id no group
+// of the account carries, and the operation models `UserGroupNotFoundFault` ("the user group
+// was not found or does not exist", HTTP 404) for exactly that — AWS answers the lookup rather
+// than the form, so the boundary walk must not pre-empt a modelled 404 with a 400 under a code
+// no operation of this service models. The handler resolves every id in both members and words
+// that fault itself.
+//
+// `TransitEncryptionMode` because the handler READS the mode the request names
+// (`crate::state::normalize_transit_encryption_mode`): the member names one of the two modes
+// however it is written, and the handler answers a value naming neither.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.elasticache#ModifyReplicationGroupMessage",
+    skip_validation = ["UserGroupIdsToAdd", "UserGroupIdsToRemove", "TransitEncryptionMode"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct ModifyReplicationGroupInput {
     pub replication_group_id: String,

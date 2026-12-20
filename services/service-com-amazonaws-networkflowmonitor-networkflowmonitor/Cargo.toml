@@ -34,6 +34,10 @@ hex = { workspace = true }
 # `state::update_fingerprint`): a maintained hash rather than a hand-rolled one,
 # so what the store retains per token is a fixed number of bytes.
 sha2 = { workspace = true }
+# The unpadded URL-safe base64 an opaque performance-monitor query handle is written
+# in (see `state::performance_query_handle`): the maintained codec every service in
+# this tree codes base64 with, not a second alphabet written here.
+base64 = "0.22"
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

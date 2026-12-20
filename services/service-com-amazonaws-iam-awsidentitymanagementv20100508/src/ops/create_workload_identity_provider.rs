@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateWorkloadIdentityProvider
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateWorkloadIdentityProvider`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateWorkloadIdentityProvider::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Creates a workload identity provider in the collection its `ResourceScope` names: the
+//! provider is named by its `ProviderName`, its ARN is derived from that name and that
+//! collection, the id IAM mints for it is the account's own and never its name, the domain
+//! it claims roots the identifiers of no other provider, and the record this writes is what
+//! `GetWorkloadIdentityProvider` reports.
 //!
 //! ## Shape of an operation
 //!
@@ -215,18 +212,228 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateWorkloadIdentityProvider` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateWorkloadIdentityProviderErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateWorkloadIdentityProvider"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                CreateWorkloadIdentityProviderErrorModeled::ServiceFailureException(
+                    ServiceFailureException {
+                        message: Some("the IAM store is unavailable".to_string()),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        // "The scope the provider is created at, which is fixed at creation … If you do not
+        // include this parameter, it defaults to ACCOUNT" (`$ResourceScope`), so the provider
+        // is created at the scope the request named or, naming none, in the calling account —
+        // and that resolved value is what the response reports ("the resolved scope of the
+        // provider, so ACCOUNT is reported when the request omitted it"). The boundary
+        // validator has already refused any value outside the set
+        // `workloadIdentityProviderScopeType` declares.
+        let resource_scope = input
+            .resource_scope
+            .unwrap_or_else(|| crate::state::WORKLOAD_IDENTITY_SCOPE_ACCOUNT.to_string());
+
+        // The naming scheme decides whether the provider claims a domain at all: "this
+        // parameter is required when Scheme is SPIFFE, because the domain is the naming root
+        // rendered into every identifier. Do not include it when Scheme is NONE"
+        // (`$WorkloadIdentityDomain`). Read through the one reading of that pair this crate
+        // holds (`crate::state::workload_identity_domain_refusal`) and before anything is
+        // written, so no provider is created.
+        if let Some(message) = crate::state::workload_identity_domain_refusal(
+            &input.scheme,
+            input.workload_identity_domain.as_deref(),
+        ) {
+            return Err(
+                CreateWorkloadIdentityProviderErrorModeled::InvalidInputException(
+                    InvalidInputException {
+                        message: Some(message),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // "If any one of the tags is invalid or if you exceed the allowed maximum number of
+        // tags, then the entire request fails and the resource is not created" (`$Tags`), so
+        // the whole supplied list is judged before anything is written, through the one
+        // validation of a tag list this crate holds (`crate::state::supplied_tag_refusal`),
+        // which every `Tag*` and `Create*` call shares.
+        let supplied_tags = input.tags.unwrap_or_default();
+        if let Some(refusal) = crate::state::supplied_tag_refusal(
+            crate::state::TagListTarget::Resource,
+            supplied_tags.iter().map(|tag| tag.key.as_str()),
+        ) {
+            return Err(
+                CreateWorkloadIdentityProviderErrorModeled::InvalidInputException(
+                    InvalidInputException {
+                        message: Some(refusal.to_string()),
+                    },
+                )
+                .into(),
+            );
+        }
+        // The provider's tags are held sorted by key, as every tagged IAM resource's are.
+        let Some(mut tags) =
+            crate::state::merge_tags(crate::state::TagListTarget::Resource, None, supplied_tags)
+        else {
+            return Err(
+                CreateWorkloadIdentityProviderErrorModeled::LimitExceededException(
+                    LimitExceededException {
+                        message: Some(format!(
+                            "Cannot exceed quota for TagsPerResource: {}",
+                            crate::state::MAX_TAGS_PER_ENTITY
+                        )),
+                    },
+                )
+                .into(),
+            );
+        };
+        tags.sort_by(|left, right| left.key.cmp(&right.key));
+        // "The tags attached to the provider. Present only when the provider carries tags"
+        // (`$Tags`), so a provider created with none carries none and reports no element at
+        // all — unlike the tag set this service's OIDC and SAML providers report.
+        let tags = (!tags.is_empty()).then_some(tags);
+
+        let mut store = state.lock();
+
+        // The provider lives in the collection `ResourceScope` names, and that collection
+        // fills the account segment of its ARN — so it is resolved BEFORE the ARN the
+        // decision below is made against. An ORGANIZATION-scoped create is served only where
+        // the account's organization owns IAM resources
+        // (`crate::state::ComAmazonawsIamAwsidentitymanagementv20100508State::organization_level_resources_collection`);
+        // otherwise the parameter names a collection the account has none of, which is "an
+        // invalid … value … supplied for an input parameter" and nothing is created.
+        let collection = if resource_scope == crate::state::WORKLOAD_IDENTITY_SCOPE_ORGANIZATION {
+            match store.organization_level_resources_collection() {
+                Ok(organization_id) => organization_id.to_string(),
+                Err(message) => {
+                    return Err(
+                        CreateWorkloadIdentityProviderErrorModeled::InvalidInputException(
+                            InvalidInputException {
+                                message: Some(message.to_string()),
+                            },
+                        )
+                        .into(),
+                    );
+                }
+            }
+        } else {
+            ::engine::emulator_account_id().to_string()
+        };
+        let arn = crate::state::workload_identity_provider_arn(&collection, &input.provider_name);
+
+        // IAM authorizes its own API: the caller's identity-based policies are evaluated
+        // before the provider is created, and before the store is consulted for a name or a
+        // domain collision — so a caller that may not create a provider learns that it may
+        // not, never which names or domains the collection already holds. The decision is
+        // made on the ARN the provider WOULD carry — which the refusal names too, because the
+        // provider does not exist yet — with the tags the request attaches handed to the
+        // gate, because they are part of the request a statement may be conditioned on
+        // (`aws:RequestTag/<key>`, `aws:TagKeys`). Nothing is created when it refuses.
+        crate::state::authorization::authorize_written(
+            &store,
+            ctx,
+            crate::state::authorization::CREATE_WORKLOAD_IDENTITY_PROVIDER,
+            &arn,
+            &arn,
+            crate::state::authorization::WrittenTags::Pairs(tags.as_deref().unwrap_or_default()),
+        )?;
+
+        // "The provider's name must be unique within the collection it is created in. A name
+        // conflict returns EntityAlreadyExistsException" (`CreateWorkloadIdentityProvider`) —
+        // the name is the provider's identity within its collection and its ARN is derived
+        // from both, so a held ARN is a held name.
+        if store.workload_identity_providers.contains_key(&arn) {
+            return Err(
+                CreateWorkloadIdentityProviderErrorModeled::EntityAlreadyExistsException(
+                    EntityAlreadyExistsException {
+                        message: Some(crate::state::workload_identity_provider_name_taken(
+                            &input.provider_name,
+                        )),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // A domain "roots the identifiers minted under the provider"
+        // (`$WorkloadIdentityDomain`) and a provider "is the issuer and the trust boundary for
+        // every workload identifier minted under it", so one domain roots the identifiers of
+        // ONE provider: a create claiming a domain the collection already roots a provider at
+        // is a create of a resource that already exists, refused with the same modelled error
+        // the name conflict is and before anything is written.
+        if let Some(domain) = input.workload_identity_domain.as_deref() {
+            if store.workload_identity_provider_claiming(domain).is_some() {
+                return Err(
+                    CreateWorkloadIdentityProviderErrorModeled::EntityAlreadyExistsException(
+                        EntityAlreadyExistsException {
+                            message: Some(crate::state::workload_identity_domain_taken(domain)),
+                        },
+                    )
+                    .into(),
+                );
+            }
+        }
+
+        // A collection holds a bounded number of providers, so a caller cannot grow it
+        // without limit; past the quota IAM refuses the create.
+        if store.workload_identity_providers.len()
+            >= crate::state::MAX_WORKLOAD_IDENTITY_PROVIDERS
+        {
+            return Err(
+                CreateWorkloadIdentityProviderErrorModeled::LimitExceededException(
+                    LimitExceededException {
+                        message: Some(format!(
+                            "Cannot exceed quota for WorkloadIdentityProvidersPerAccount: {}",
+                            crate::state::MAX_WORKLOAD_IDENTITY_PROVIDERS
+                        )),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // The id is minted from the account's own counter, never derived from the name: it
+        // "does not change for the life of the provider" (`$ProviderId`), so the provider is
+        // what it names — and a name given up and taken again names a NEW provider, which
+        // carries a new id.
+        let provider_id = store.next_workload_identity_provider_id(&resource_scope);
+        let record = crate::state::WorkloadIdentityProviderRecord {
+            provider_name: input.provider_name,
+            provider_id,
+            resource_scope,
+            scheme: input.scheme,
+            // "A description of the provider. If you omit it, the provider carries no
+            // description and responses omit the Description element" (`$Description`).
+            description: input.description,
+            workload_identity_domain: input.workload_identity_domain,
+            create_date: crate::state::now(),
+            tags,
+        };
+        store
+            .workload_identity_providers
+            .insert(arn.clone(), record.clone());
+        drop(store);
+
+        // The response reports the stored record, so a caller sees exactly what a later
+        // `GetWorkloadIdentityProvider` reports — including the signing material IAM created
+        // with the provider ("IAM creates one JSON Web Token (JWT) outbound signer for each
+        // supported signing algorithm along with the provider"), whose publishing endpoints
+        // are addresses of this emulator under the provider
+        // (`crate::state::WorkloadIdentityProviderRecord::reported_outbound_signers`).
+        let outbound_signers = record.reported_outbound_signers(ctx.endpoint().as_str());
+        Ok(CreateWorkloadIdentityProviderOutput {
+            arn,
+            resource_scope: record.resource_scope,
+            provider_name: record.provider_name,
+            provider_id: record.provider_id,
+            description: record.description,
+            scheme: record.scheme,
+            workload_identity_domain: record.workload_identity_domain,
+            outbound_signers: Some(outbound_signers),
+            tags: record.tags,
+            create_date: record.create_date,
+        })
     }
 }

@@ -281,7 +281,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The stop is a lifecycle event of the deployment, and the rollback it
         // created is one too: both were queued by the pass above, and are
         // published here with the store unlocked.
-        crate::state::trigger_notifications::deliver(&*self.engine, ctx.callback()).await;
+        crate::state::publish_due_announcements(&*self.engine, ctx.callback()).await;
 
         // `StopStatus` is Pending | Succeeded
         // (`smithy_query(query="shape",shape="StopStatus")`), where Pending means

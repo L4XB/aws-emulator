@@ -148,6 +148,54 @@ pub const CREATE_CERTIFICATE_AUTHORITY_ACTION: &str = "CreateCertificateAuthorit
 /// (same docs.)
 pub const TAG_CERTIFICATE_AUTHORITY_ACTION: &str = "TagCertificateAuthority";
 
+/// The resource a decision about a private CA THAT DOES NOT EXIST YET is taken against: every
+/// private CA of this account in `region`, written as an ARN of this service with `*` under its
+/// resource type ([`crate::state::CERTIFICATE_AUTHORITY_RESOURCE`]).
+///
+/// A request that creates a CA names no CA to be judged against, yet the tags it carries are
+/// written onto the CA it is about to mint, so the tag decision addresses a resource rather
+/// than [`ANY_RESOURCE`]: the one whose name is not known yet. IAM writes such a resource as
+/// the wildcard over the type, which is also what a policy scoped to the account's private CAs
+/// matches, so a grant written that way decides a tag-on-create.
+#[must_use]
+pub fn any_certificate_authority(region: &str) -> String {
+    ::emulator_server::emulator_arn(
+        crate::state::ARN_SERVICE,
+        region,
+        &format!("{}/*", crate::state::CERTIFICATE_AUTHORITY_RESOURCE),
+    )
+}
+
+/// Authorize the TAGS a create carries, beside the decision about the create itself.
+///
+/// Tagging a resource while creating it is a tag write of its own, so it takes the tagging
+/// action as well as the action that creates: "If you tag the replicas, you must also have the
+/// acm-pca:TagCertificateAuthority permission"
+/// (`BatchCreateCertificateAuthorityReplica` docs) states it for the replica path, and it is
+/// the same rule for every create of this service that accepts tags. `tagged` says whether the
+/// request carries any tag at all — a request without them asks for no tag write and takes no
+/// tag decision — and `region` is the Region the CA would live in, which is what names the
+/// resource the decision is taken against ([`any_certificate_authority`]).
+///
+/// Called BESIDE the create's own decision and before anything is read or written, so a caller
+/// without the tag grant is refused and no resource is left behind.
+pub fn authorize_tags_on_create<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    tagged: bool,
+) -> Result<(), AccessDeniedException> {
+    if !tagged {
+        return Ok(());
+    }
+    authorize(
+        engine,
+        ctx,
+        TAG_CERTIFICATE_AUTHORITY_ACTION,
+        &any_certificate_authority(region),
+    )
+}
+
 /// Authorize this request, where `action_name` is the action AWS documents the call as being
 /// checked against — the operation's own name wherever its documentation names no other
 /// ([`smithy_server_runtime::Operation::NAME`]) — and `resource` the ARN the request NAMES

@@ -217,6 +217,7 @@ impl<Eng: Send + Sync + 'static> InvokeModelWithResponseStream<Eng> {
                 body,
                 guardrail_identifier: input.guardrail_identifier.as_deref(),
                 guardrail_version: input.guardrail_version.as_deref(),
+                region,
             },
             |identifier| crate::state::guardrail_registry::holds(&*self.engine, identifier),
         )

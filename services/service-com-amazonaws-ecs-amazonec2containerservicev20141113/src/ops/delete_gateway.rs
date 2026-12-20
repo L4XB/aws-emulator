@@ -12,13 +12,15 @@
 //! caller: the gateway's own deletion protection is still on ("Before you can delete a gateway,
 //! deletion protection must be disabled"), which is the one control a client has to make a
 //! mis-scoped delete fail safely, so the gateway survives and the refusal says what to turn off
-//! (`ClientException`); the request addresses a gateway this account held and has already
-//! deleted, which is what the operation's own doc states the answer for, naming the identifier
-//! it could not act on (`GatewayNotFoundException`); and the request addresses a reference this
-//! account resolves no gateway of its own for, which this surface refuses with the one sentence
-//! it publishes for a gateway it will not act on — deliberately conflating "you may not" with
-//! "there is none", so a caller cannot probe for gateways it cannot see
-//! (`AccessDeniedException`, at the status this surface answers one with,
+//! (`ClientException`); the request addresses a reference that identified ONE gateway resource
+//! and resolved nothing all the same — a complete gateway ARN, or either form of a gateway this
+//! account held and has already deleted, which is what the operation's own doc states the answer
+//! for — naming the identifier it could not act on (`GatewayNotFoundException`,
+//! [`crate::state::ComAmazonawsEcsAmazonec2containerservicev20141113State::gateway_absence_is_reported`]);
+//! and the request addresses a NAME this account merely holds no gateway under, which this
+//! surface refuses with the one sentence it publishes for a gateway it will not act on —
+//! deliberately conflating "you may not" with "there is none", so a caller cannot probe for
+//! gateways it cannot see (`AccessDeniedException`, at the status this surface answers one with,
 //! [`crate::state::GatewayWireRefusal`]).
 //!
 //! ## Shape of an operation
@@ -205,6 +207,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // Only the transitions the clock already made due, which were owed at this instant
             // whether or not anybody called.
             guard.advance_clock(now);
+            // WHICH refusal a reference that resolves no gateway earns is decided from the store
+            // as it stands BEFORE anything is removed, since this call's own delete is what would
+            // make the name one this account held and deleted.
+            let absence_reported = guard.gateway_absence_is_reported(&input.gateway);
             guard
                 .delete_gateway(&input.gateway, now)
                 .map_err(|refusal| -> Self::Error {
@@ -233,26 +239,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         })
                         .into()
                     }
-                    // A gateway of this account whose delete has already been carried out:
-                    // "After you delete a gateway, subsequent requests for it return a
-                    // GatewayNotFoundException", naming the identifier this call could not act
-                    // on.
-                    crate::state::GatewayDeleteRefusal::AlreadyDeleted => {
-                        DeleteGatewayErrorModeled::GatewayNotFoundException(
-                            GatewayNotFoundException {
-                                message: Some(crate::state::gateway_not_found_message(
-                                    &input.gateway,
-                                )),
-                            },
-                        )
-                        .into()
-                    }
-                    // A reference this account resolves no gateway of its own for: the one
-                    // refusal this surface publishes for a gateway it will not act on, which
-                    // says no more to a caller that may not see it than to one naming a gateway
-                    // that was never there.
-                    crate::state::GatewayDeleteRefusal::Unresolvable => {
-                        crate::state::GatewayWireRefusal::reference_denied().into()
+                    // A reference that identified ONE gateway resource and resolved nothing all
+                    // the same — a complete gateway ARN, or either form of a gateway of this
+                    // account whose delete has already been carried out: "After you delete a
+                    // gateway, subsequent requests for it return a GatewayNotFoundException",
+                    // naming the identifier this call could not act on. A NAME this account merely
+                    // holds no gateway under earns instead the one refusal this surface publishes
+                    // for a gateway it will not act on, which says no more to a caller that may not
+                    // see it than to one naming a gateway that was never there.
+                    crate::state::GatewayDeleteRefusal::AlreadyDeleted
+                    | crate::state::GatewayDeleteRefusal::Unresolvable => {
+                        if absence_reported {
+                            DeleteGatewayErrorModeled::GatewayNotFoundException(
+                                GatewayNotFoundException {
+                                    message: Some(crate::state::gateway_not_found_message(
+                                        &input.gateway,
+                                    )),
+                                },
+                            )
+                            .into()
+                        } else {
+                            crate::state::GatewayWireRefusal::reference_denied().into()
+                        }
                     }
                 }
             })?

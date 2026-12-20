@@ -2148,6 +2148,12 @@ pub struct FinishedChild {
     /// with: an item whose child failed really failed, so the attempt that keeps it
     /// counts it against the Map Run's failure budget rather than as a result.
     pub failed: bool,
+    /// Whether it was ABORTED rather than having reached an outcome of its own work: the
+    /// Map Run around it was stopped while this child was still working, so the item it
+    /// ran is one the run counts as ABORTED and never one of the failures its budget is
+    /// weighed against ([`super::MapRun::aborted_items`]). The attempt that keeps it
+    /// therefore reports the execution unchanged and contributes no outcome for its item.
+    pub aborted: bool,
     pub error: Option<String>,
     pub cause: Option<String>,
     /// The instants that execution really ran between, as its own record carries them:

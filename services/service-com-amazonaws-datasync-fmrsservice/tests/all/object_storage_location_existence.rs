@@ -246,8 +246,8 @@ fn flip_id_char(id: &str, offset: usize) -> String {
 ///
 /// The partitions are the ones the modelled `LocationArn` pattern admits
 /// (`^arn:(aws|aws-cn|aws-us-gov|aws-eusc|aws-iso|aws-iso-b):datasync:[a-z\-0-9]+:[0-9]{12}:location/loc-[0-9a-z]{17}$`),
-/// so each row differs from a held ARN in exactly one place: the partition, the region,
-/// the account id, or one character of the location id at either end or in the middle.
+/// so each row differs from a held ARN in exactly one place: the partition, the account id,
+/// or one character of the location id at either end or in the middle.
 fn near_misses(held: &str, case: &str) -> Vec<(String, String)> {
     let parts = ArnParts::of(held, case);
     let mut rows = Vec::new();
@@ -263,14 +263,9 @@ fn near_misses(held: &str, case: &str) -> Vec<(String, String)> {
         ));
     }
 
-    rows.push((
-        "another region".to_string(),
-        ArnParts {
-            region: "eu-west-1".to_string(),
-            ..ArnParts::of(held, case)
-        }
-        .arn(),
-    ));
+    // The REGION segment is not a near miss of this kind: an ARN naming another Region is
+    // refused for that Region before this service resolves anything, so the region rows live
+    // in `arn_region_scope` instead. Every row here keeps the held ARN's own Region.
     rows.push((
         "another account".to_string(),
         ArnParts {

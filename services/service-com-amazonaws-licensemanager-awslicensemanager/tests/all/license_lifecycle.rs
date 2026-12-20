@@ -1838,12 +1838,12 @@ fn unacceptable_arns(resource: &str) -> Vec<(&'static str, String)> {
         ),
         (
             "an identifier that is no ARN at all",
-            format!("{resource}:lag-00000000000000000000000000000000"),
+            format!("{resource}:00000000000000000000000000000000"),
         ),
         (
             "a service field past the grammar's field bound",
             format!(
-                "arn:aws:{}:us-west-2:{ACCOUNT_ID}:{resource}:lag-0",
+                "arn:aws:{}:us-west-2:{ACCOUNT_ID}:{resource}:0",
                 "license-manager".repeat(5)
             ),
         ),

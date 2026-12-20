@@ -1556,6 +1556,41 @@ impl ComAmazonawsLicensemanagerAwslicensemanagerState {
     }
 }
 
+/// How many hexadecimal characters the id of a LICENSE-ASSET resource carries.
+///
+/// A license asset group and a license asset ruleset are identified by a BARE id —
+/// this many lowercase hex characters and no kind prefix at all — where the older
+/// resources of this service carry a short kind prefix before the same width of hex
+/// (`l-`, `g-`, `lic-` and `r-` in the model's own ARN examples,
+/// `smithy_query(query="doc",shape="TagResourceRequest",member="ResourceArn")`). The
+/// model publishes no pattern for either identity
+/// (`smithy_query(query="operation",operation="CreateLicenseAssetGroup,CreateLicenseAssetRuleset")`
+/// types both ARNs as plain `String`), so the unprefixed form is recorded behavior.
+pub const ASSET_ID_HEX_LEN: usize = 32;
+
+/// Whether `id` is spelled like the id this service mints for a license-asset
+/// resource: exactly [`ASSET_ID_HEX_LEN`] LOWERCASE hex characters and nothing else —
+/// no kind prefix, no hyphen groups, no upper case.
+///
+/// Shared by the group and the ruleset, which are minted and recognised by the one
+/// rule, so a spelling one of them accepts the other accepts too.
+pub fn is_asset_id(id: &str) -> bool {
+    id.len() == ASSET_ID_HEX_LEN
+        && id
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// One id of the license-asset form ([`is_asset_id`]) that `taken` does not already
+/// claim.
+///
+/// The same generator every other id of this service comes from, called with NO kind
+/// prefix: that absence is the whole difference between a license-asset id and the
+/// prefixed ids beside it.
+fn fresh_asset_id(counter: &mut u64, stored: usize, taken: impl Fn(&str) -> bool) -> String {
+    fresh_id(counter, "", stored, taken)
+}
+
 /// One `<prefix><32 hex>` id that `taken` does not already claim.
 ///
 /// Shared by every id this service mints, so each kind differs only in its prefix

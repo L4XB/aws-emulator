@@ -29,9 +29,12 @@
 //! on the three operations' inputs) and their handlers apply the combined bound
 //! ([`super::batch_update_targets`]).
 //!
-//! A member the table does not hold keeps the framework's whole answer, for the reasons
-//! [`super::enum_value`] records: the code and the sentence are one choice, and a member joins
-//! the table when the sentence AWS words for it is known.
+//! A member the table does not hold keeps the framework's whole answer: unlike an enum
+//! violation, whose code and sentence are the class's own for every member of this API
+//! ([`super::enum_value`]), which end of which bound a request missed is a different fault from
+//! member to member — a list that is too long is a bad value, a list that names nothing is a
+//! request asking for nothing — so a member joins the table when the fault AWS answers and the
+//! sentence it words are known.
 
 use smithy_server_runtime::{Refusal, Refused, ViolationKind};
 

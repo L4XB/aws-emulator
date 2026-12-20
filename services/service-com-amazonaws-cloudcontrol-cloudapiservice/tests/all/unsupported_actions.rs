@@ -198,6 +198,8 @@ async fn an_action_whose_handler_the_type_does_not_declare_is_unsupported() {
         "AWS::AppStream::AppBlock",
         "AWS::Bedrock::Guardrail",
         "AWS::Bedrock::GuardrailVersion",
+        "AWS::LakeFormation::PrincipalPermissions",
+        "AWS::LakeFormation::TagAssociation",
         "AWS::Scheduler::ScheduleGroup",
     ]
     .into_iter()

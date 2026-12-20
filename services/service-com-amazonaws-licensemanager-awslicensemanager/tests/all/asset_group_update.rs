@@ -730,7 +730,7 @@ async fn an_update_of_a_group_that_does_not_exist_is_refused() {
     // STORE can tell it apart from one that was minted.
     let never_created = deleted.replace(
         deleted.rsplit(':').next().unwrap_or_default(),
-        &format!("lag-{}", "0".repeat(32)),
+        &"0".repeat(32),
     );
 
     for (what, arn) in [

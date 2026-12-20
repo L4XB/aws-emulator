@@ -98,6 +98,16 @@ pub struct RunAJob {
     /// ([`RunAJob::outcome_of`]). Empty for an integration whose report carries no
     /// document of the job's own.
     pub redacted_in_cause: &'static [&'static str],
+    /// The members of the reporting call's response the task's REPORT of the job does not
+    /// carry at all, named as that response spells them.
+    ///
+    /// RECORDED: what the pattern reports is the JOB, and a member of the invoked
+    /// service's answer that describes how the run is OBSERVED rather than what the job
+    /// did — a nested execution's X-Ray trace header, the correlation the run's own trace
+    /// is followed by — is not part of it. Dropped from the result and from a failure's
+    /// cause alike ([`RunAJob::reported`]), because both are that one report. Empty for an
+    /// integration whose report carries every member its service answered.
+    pub absent_from_report: &'static [&'static str],
     /// Where the resource the pattern's OWN calls are taken on is named, for the
     /// access request each is subject to ([`JobTarget`]); `None` for an integration
     /// whose target resource is not stated, whose calls are then made as before.
@@ -410,7 +420,13 @@ impl RunAJob {
             }
         }
         let unwrapped = member_at(&reported, self.reports_at).cloned();
-        unwrapped.unwrap_or(reported)
+        let mut reported = unwrapped.unwrap_or(reported);
+        if let Some(members) = reported.as_object_mut() {
+            for member in self.absent_from_report {
+                members.remove(*member);
+            }
+        }
+        reported
     }
 }
 
@@ -483,6 +499,9 @@ pub const RUN_A_JOB: &[RunAJob] = &[
         // the input it was handed only where the configuration asks for execution data:
         // `input` and the `inputDetails` that says whether it was included.
         redacted_in_cause: &["input", "inputDetails"],
+        // The report says what the nested EXECUTION did; the X-Ray header its own trace is
+        // correlated by says how the run is observed, so the report carries none of it.
+        absent_from_report: &["traceHeader"],
         // Both of those calls are taken on the EXECUTION the start minted, whose ARN
         // is the identifier it answered.
         acts_on: Some(JobTarget::Identifier),
@@ -532,6 +551,8 @@ pub const RUN_A_JOB: &[RunAJob] = &[
         instants_at: &[],
         // The report of a query carries no document of the query's own.
         redacted_in_cause: &[],
+        // Every member this service's own report of the job answered is part of it.
+        absent_from_report: &[],
         // Both of those calls are taken on the WORKGROUP the query runs in, which the
         // starting request named ([`TARGET_RESOURCES`]).
         acts_on: Some(JobTarget::Started("athena:startQueryExecution")),
@@ -584,6 +605,8 @@ pub const RUN_A_JOB: &[RunAJob] = &[
         instants_at: &[],
         // The report of a job run carries no document of the run's own.
         redacted_in_cause: &[],
+        // Every member this service's own report of the job answered is part of it.
+        absent_from_report: &[],
         // Both of those calls are taken on the JOB the run belongs to, which the
         // starting request named ([`TARGET_RESOURCES`]).
         acts_on: Some(JobTarget::Started("glue:startJobRun")),
@@ -646,6 +669,8 @@ pub const RUN_A_JOB: &[RunAJob] = &[
         instants_at: &[],
         // The report of a task carries no document of the task's own.
         redacted_in_cause: &[],
+        // Every member this service's own report of the job answered is part of it.
+        absent_from_report: &[],
         // Both of those calls are taken on the TASK the start placed, whose ARN is the
         // identifier it answered — the resource `ecs:DescribeTasks` and `ecs:StopTask`
         // are taken on, which neither call's own request names as a resource.

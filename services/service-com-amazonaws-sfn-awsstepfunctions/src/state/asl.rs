@@ -531,6 +531,74 @@ fn states_a_negative_bound(cause: &str) -> bool {
         .is_some_and(|rest| rest.starts_with(CANNOT_BE_NEGATIVE_CLAUSE))
 }
 
+/// The member a `Map` state's tolerated-failure threshold is held under when it is
+/// stated as a COUNT, whichever of the two forms the definition wrote it in: the
+/// threshold itself is `ToleratedFailureCount`, and a `ToleratedFailureCountPath` is a
+/// way of naming its value.
+pub(super) const TOLERATED_COUNT_MEMBER: &str = "ToleratedFailureCount";
+
+/// And the member it is held under when it is stated as a SHARE of the state's items.
+pub(super) const TOLERATED_PERCENTAGE_MEMBER: &str = "ToleratedFailurePercentage";
+
+/// The largest share of its items a `Map` state may tolerate failing, with the RANGE the
+/// service states for the member it is declared in: "the maximum percentage of failed
+/// items" is a percentage, which the model bounds at 100 (`DescribeMapRun`'s
+/// `toleratedFailurePercentage`, range 0..100), so no state tolerates more of its items
+/// failing than all of them.
+///
+/// A figure past it is the failure of the state that READ it where a `*Path` form of the
+/// member resolved it as the state ran ([`Interpreter::threshold_member`]) — never a run
+/// weighed against a share no reading of its items can reach. The COUNT form has no such
+/// ceiling: a count past the state's own item total tolerates every one of them failing,
+/// which is a threshold the run can be weighed against.
+pub(super) const MAX_TOLERATED_PERCENTAGE: (f64, &str) = (100.0, "between 0 and 100");
+
+/// The tolerated-failure thresholds a `Map` state declares, each with the largest figure
+/// its member carries ([`MAX_TOLERATED_PERCENTAGE`]).
+const TOLERATED_FAILURE_THRESHOLDS: &[(&str, Option<(f64, &str)>)] = &[
+    (TOLERATED_COUNT_MEMBER, None),
+    (TOLERATED_PERCENTAGE_MEMBER, Some(MAX_TOLERATED_PERCENTAGE)),
+];
+
+/// Why the figure `value` is no tolerated-failure threshold for `member`, whose largest
+/// figure is `maximum` where it has one; `None` for a figure inside that range.
+///
+/// RECORDED text: the service states the member's own rule as a sentence of its own,
+/// naming the THRESHOLD rather than the `*Path` member a definition may have written —
+/// what is wrong with the figure is wrong with it however it was named. The state names
+/// itself around the whole of it ([`executing_state`], through [`names_its_state`]).
+fn threshold_out_of_range(
+    member: &str,
+    maximum: Option<(f64, &str)>,
+    value: f64,
+) -> Option<String> {
+    if value < 0.0 {
+        return Some(format!("{member}{CANNOT_BE_NEGATIVE_SENTENCE}"));
+    }
+    maximum
+        .filter(|(maximum, _)| value > *maximum)
+        .map(|(_, range)| format!("{member}{MUST_BE_INSIDE_CLAUSE}{range}."))
+}
+
+/// How the diagnosis of a threshold the definition resolved BELOW none at all ends
+/// ([`threshold_out_of_range`]).
+const CANNOT_BE_NEGATIVE_SENTENCE: &str = " cannot be negative.";
+
+/// And how the diagnosis of one resolved outside the range its member publishes opens
+/// after the member's name, with that range after it.
+const MUST_BE_INSIDE_CLAUSE: &str = " must be ";
+
+/// Whether `cause` is the diagnosis of a tolerated-failure threshold outside the range
+/// its member publishes, which names that member first and so carries no fixed opening of
+/// its own ([`names_its_state`]).
+fn states_a_threshold_out_of_range(cause: &str) -> bool {
+    TOLERATED_FAILURE_THRESHOLDS.iter().any(|(member, _)| {
+        cause.strip_prefix(member).is_some_and(|rest| {
+            rest == CANNOT_BE_NEGATIVE_SENTENCE || rest.starts_with(MUST_BE_INSIDE_CLAUSE)
+        })
+    })
+}
+
 /// A value a diagnosis states as the one a member carried, rendered the way the
 /// service's own sentences state it.
 ///
@@ -1078,6 +1146,7 @@ fn names_its_state(cause: &str) -> bool {
         || (cause.starts_with(ACTIVITY_MISSING_OPENING)
             && cause.ends_with(ACTIVITY_MISSING_CLOSING))
         || states_a_negative_bound(cause)
+        || states_a_threshold_out_of_range(cause)
         || names_a_parameter(cause)
 }
 
@@ -4203,6 +4272,14 @@ struct MapTally {
     /// come due — so a run holding items back has not failed yet while a child it started
     /// is still working ([`Interpreter::map_state`]).
     holding_back: bool,
+    /// Whether the attempt failed BEFORE any iteration of it ran: it could not read the
+    /// state's items, or could not build the document an iteration is handed (its
+    /// `ItemSelector`).
+    ///
+    /// `MapStateFailed` reports the failure of the state's ITERATIONS, so a state that
+    /// iterated nothing records none: the execution's own failure is what reports it
+    /// ([`Interpreter::map_state`]).
+    before_any_iteration: bool,
 }
 
 /// The members every event of a `Task` state's own work reports: "the service name of

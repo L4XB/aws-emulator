@@ -429,7 +429,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // socket: a frame arriving on it carries no request of its own, and an
             // `AWS_PROXY` route's answer is the answer of a function another service holds.
             match crate::service::websocket::transport::open_for_api(
-                &*self.engine,
+                &self.engine,
                 ctx.callback().clone(),
                 ctx.identity().clone(),
                 &api_id,

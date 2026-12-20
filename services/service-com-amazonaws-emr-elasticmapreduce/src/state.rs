@@ -50,6 +50,11 @@ use crate::ops::types::{
 mod instance_catalog;
 pub use instance_catalog::*;
 
+/// The release catalog's PAGE TOKENS — what one hands back and what it is refused for —
+/// split out of this root as its own concern and re-exported the same way.
+mod release_label_tokens;
+pub use release_label_tokens::*;
+
 /// The account's system tables configuration, one record per Amazon EMR platform, split out
 /// of this root as its own concern and re-exported the same way.
 mod system_tables;
@@ -940,27 +945,37 @@ pub fn unknown_cluster(cluster_id: &str) -> InvalidRequestException {
     }
 }
 
-/// The characters a cluster id is drawn from, beside ASCII letters and digits.
+/// The characters every id Amazon EMR mints is drawn from, beside ASCII letters and digits.
 ///
-/// Amazon EMR mints a cluster id as [`CLUSTER_ID_PREFIX`] and a body of letters and
-/// digits, so the hyphen and the underscore are the only non-alphanumerics one can
-/// carry. `ClusterId` is constrained by length alone (`len 0..256`, no `@pattern`:
-/// `smithy_query(query="shape", shape="ClusterId")`), so the boundary validator passes
-/// anything that fits and this class is what the service itself then enforces
-/// ([`is_cluster_id_shaped`]) — the same division the session surface follows
-/// ([`is_session_id_shaped`]).
-const CLUSTER_ID_PUNCTUATION: [char; 2] = ['-', '_'];
+/// Amazon EMR mints an id as a short prefix and a body of letters and digits, so the hyphen
+/// and the underscore are the only non-alphanumerics one can carry.
+const MINTED_ID_PUNCTUATION: [char; 2] = ['-', '_'];
 
-/// Whether `cluster_id` could be a cluster id at all: every character is an ASCII letter
-/// or digit, or one of [`CLUSTER_ID_PUNCTUATION`].
+/// Whether `value` could be an id Amazon EMR minted at all: every character is an ASCII
+/// letter or digit, or one of [`MINTED_ID_PUNCTUATION`].
 ///
-/// A value carrying anything else — an ARN's colons and slashes, a URL, a path, a space
-/// — names no cluster Amazon EMR could ever have minted, so it is refused on its SHAPE
-/// rather than looked up (see [`malformed_cluster_id_message`]).
-pub fn is_cluster_id_shaped(cluster_id: &str) -> bool {
-    cluster_id
+/// A value carrying anything else — an ARN's colons and slashes, a URL, a path, a space, a
+/// control character, a character outside the Basic Multilingual Plane — names no resource
+/// Amazon EMR could ever have minted, so it is refused on its SHAPE rather than looked up.
+/// Every identifier member of this service is judged by this one class, wherever that member
+/// is read: in front of the walk ([`crate::service::identifier_class`]) and at the surfaces
+/// that resolve a cluster ([`is_cluster_id_shaped`]) or a session
+/// ([`is_session_id_shaped`]).
+pub fn is_minted_id_shaped(value: &str) -> bool {
+    value
         .chars()
-        .all(|c| c.is_ascii_alphanumeric() || CLUSTER_ID_PUNCTUATION.contains(&c))
+        .all(|c| c.is_ascii_alphanumeric() || MINTED_ID_PUNCTUATION.contains(&c))
+}
+
+/// Whether `cluster_id` could be a cluster id at all: it is drawn from the characters every
+/// minted id is ([`is_minted_id_shaped`]).
+///
+/// `ClusterId` is constrained by length alone (`len 0..256`, no `@pattern`:
+/// `smithy_query(query="shape", shape="ClusterId")`), so the boundary validator passes
+/// anything that fits and this class is what the service itself then enforces — the same
+/// division the session surface follows ([`is_session_id_shaped`]).
+pub fn is_cluster_id_shaped(cluster_id: &str) -> bool {
+    is_minted_id_shaped(cluster_id)
 }
 
 /// How a cluster-scoped operation refuses a `ClusterId` that is not a cluster id at all.
@@ -2339,6 +2354,11 @@ pub struct ComAmazonawsEmrElasticmapreduceState {
     /// ([`ComAmazonawsEmrElasticmapreduceState::mint_session_id`]); the sessions
     /// themselves hang off the cluster they were started on.
     pub next_session_seq: u64,
+    /// The secret this store's release-catalog page tokens are sealed under
+    /// ([`release_label_tokens`]), drawn from the system's randomness when the store is
+    /// created and never reported: a caller cannot produce a token for a position of its
+    /// own, and a token another store minted names no position here.
+    pub release_label_page_tokens: ::service_common::page_tokens::PageTokenKey,
     /// The cluster state last ANNOUNCED on the event bus, per cluster id: what a
     /// transition is recognised against ([`Self::record_cluster_state_changes`]), so no
     /// state change is announced twice and none is missed. Bounded by the cluster map
@@ -2420,6 +2440,7 @@ impl Default for ComAmazonawsEmrElasticmapreduceState {
             next_persistent_app_ui_seq: 0,
             security_configurations: BTreeMap::new(),
             next_session_seq: 0,
+            release_label_page_tokens: ::service_common::page_tokens::PageTokenKey::new(),
             announced_cluster_states: BTreeMap::new(),
             pending_cluster_events: Vec::new(),
             managed_groups_authorized: BTreeSet::new(),
@@ -4491,18 +4512,6 @@ pub fn persistent_app_ui_type_of_profiler(profiler: &str) -> Option<&'static str
 /// completed application's event logs.
 pub const DEFAULT_PERSISTENT_APP_UI_TYPE: &str = "SHS";
 
-/// How `GetPersistentAppUIPresignedURL` refuses a request whose `PersistentAppUIId`
-/// resolves to no user interface of this account.
-///
-/// Recorded behavior for the text, which is fixed and has no variable part: the member AWS
-/// names is the PROFILER id behind `PersistentAppUIId` — a persistent application UI is
-/// created from a profiler (`CreatePersistentAppUI$ProfilerType`,
-/// [`persistent_app_ui_type_of_profiler`]) and that id is what did not resolve. The TYPE is
-/// a different refusal ([`PRESIGNED_URL_NO_SUCH_UI_MESSAGE`]): naming it for an id the
-/// service holds nothing under would send a caller to correct the one member that was well
-/// formed.
-pub const PRESIGNED_URL_NO_SUCH_PROFILER_MESSAGE: &str = "ProfilerId is not valid.";
-
 /// How `GetPersistentAppUIPresignedURL` refuses a request whose `PersistentAppUIType` names
 /// a user interface the UI it resolved does not publish.
 ///
@@ -4658,60 +4667,6 @@ pub fn release_bundles_application(label: &str, filter: &str) -> bool {
                         .is_some_and(|bundled| bundled.eq_ignore_ascii_case(wanted))
                 })
         })
-}
-
-/// A `NextToken` this listing did not mint for the filters it came back with.
-#[derive(Debug, Clone, Copy)]
-pub struct InvalidNextToken;
-
-/// The marker every `ListReleaseLabels` page token carries, before the filters
-/// it is bound to and the label it resumes after. It is what makes a token
-/// verifiable: a string that merely happens to be base64 is not a resume point.
-const RELEASE_LABEL_TOKEN_PREFIX: &str = "emr/v1/releaseLabels/";
-
-/// The filters a page token is bound to, rendered with each half's length ahead
-/// of it so no two different filter pairs render the same string.
-pub fn release_label_filter_fingerprint(
-    prefix: Option<&str>,
-    application: Option<&str>,
-) -> String {
-    let prefix = prefix.unwrap_or_default();
-    let application = application.unwrap_or_default();
-    format!(
-        "{}:{prefix}|{}:{application}",
-        prefix.len(),
-        application.len()
-    )
-}
-
-/// The opaque token that resumes a `fingerprint`-filtered listing after the
-/// release label `cursor`.
-pub fn encode_release_label_token(fingerprint: &str, cursor: &str) -> String {
-    ::aws_smithy_types::base64::encode(format!(
-        "{RELEASE_LABEL_TOKEN_PREFIX}{fingerprint}/{cursor}"
-    ))
-}
-
-/// The release label a token resumes after, or [`InvalidNextToken`] when the
-/// token was not minted by this listing for these filters.
-///
-/// "The ListReleaseLabels request fails if the identity (Amazon Web Services
-/// account ID) and all filtering parameters are different from the original
-/// request, or if the NextToken is expired or tampered with."
-/// (`ListReleaseLabelsInput$NextToken` doc) — binding the filters into the token
-/// and checking them back out is what detects both.
-pub fn decode_release_label_token(
-    token: &str,
-    fingerprint: &str,
-) -> Result<String, InvalidNextToken> {
-    let bytes = ::aws_smithy_types::base64::decode(token).map_err(|_| InvalidNextToken)?;
-    let decoded = String::from_utf8(bytes).map_err(|_| InvalidNextToken)?;
-    decoded
-        .strip_prefix(RELEASE_LABEL_TOKEN_PREFIX)
-        .and_then(|rest| rest.strip_prefix(fingerprint))
-        .and_then(|rest| rest.strip_prefix('/'))
-        .map(str::to_string)
-        .ok_or(InvalidNextToken)
 }
 
 /// A stored instant as the wire timestamp the model declares.

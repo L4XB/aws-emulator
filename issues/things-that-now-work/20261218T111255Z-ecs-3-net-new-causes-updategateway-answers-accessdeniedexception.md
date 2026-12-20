@@ -16,6 +16,36 @@ Issue-Commit: 25208730feb4a9edc212952d5e0098fe67f1a24d
 ## Operation
 UpdateGateway
 
+## Resolution
+Cause 1 FIXED. Cause 2 and cause 3 are NOT addressed by this change — see below.
+
+Cause 1 — the gateway-lookup refusal of `src/ops/update_gateway.rs` no longer decides the class from
+the PROVENANCE of the reference alone. What the reference left Amazon ECS to RESOLVE decides it
+(`state::…::gateway_absence_is_reported`): a COMPLETE gateway ARN identifies one gateway resource by
+itself — partition, Region, account, the gateway's name and the id minted with it — so a call that
+acts on one gateway's record and resolves nothing for such a reference reports the absence itself,
+the modelled `GatewayNotFoundException` at HTTP 400 carrying this surface's one sentence for that
+class with the reference the request carried after it; so does either form of a gateway this account
+held and has deleted. A NAME this account merely holds no gateway under, which names a gateway only
+once Amazon ECS has resolved it among the ones the caller may see, keeps the conflated
+authorization/absence refusal. `DeleteGateway`, the other call that acts on one gateway's record and
+is recorded splitting the same two classes, follows the same rule; the read keeps the conflated
+refusal for a reference of either form, as it is recorded doing.
+
+Cause 2 is NOT a gateway defect and carries none of this issue's replay keys: the capability it asks
+for — a CloudFormation-declared `AWS::ECS::CapacityProvider` over an Auto Scaling group whose
+instances register as container instances and then take placements — is implemented and pinned by
+`core/router/tests/all/cfn_deployed_managed_scaling_provider_acquires_its_capacity.rs` and
+`core/router/tests/all/cloudformation_ec2_capacity_ecs_service_converges.rs`. Nothing refuses the
+recorded chain; it does not finish inside the check's 60 s process budget.
+
+Cause 3 is NOT addressed. Its control-plane half is already served —
+`state/fargate_features.rs::fargate_capability_not_allowed_message` refuses a FARGATE registration
+adding any capability but `SYS_PTRACE` with `ClientException` and `<capability> is not allowed on
+Fargate.`, leaving no revision. Its data-plane half needs the recorded container program — a probe
+of the container's own Linux capability set — to RUN and exit with the status it computes, which the
+in-process container session cannot perform for a probe of a real kernel's capability view.
+
 ## Description
 Three net-new root causes under the `ecs` heading of this replay. None of the three checks carried an ALREADY FILED or OWNED marker. The open issue 20261217T071158Z-ecs-8-net-new-causes-gateway-refusals-and.md covers other gateway refusals (CreateGateway configuration, DeleteGateway wording, DisassociateGatewayFromCluster) and does NOT carry cause 1's check or its refusal class; 20261108T150857Z-ecs-2-net-new-causes-updatecapacityprovider-is-a.md covers UpdateCapacityProvider, not cause 2's CFN-provisioned provider becoming usable for RunTask.
 

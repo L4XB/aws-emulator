@@ -108,6 +108,14 @@ pub mod body_schema;
 /// to be.
 pub mod media_type;
 
+/// Which guardrail revision a request addresses: the Region its identifier names, and the
+/// version vocabulary that selects one of a guardrail's revisions.
+pub mod guardrail_reference;
+
+/// What ONE turn of a submitted conversation may carry, beside what each of its blocks
+/// says.
+pub mod conversation_turns;
+
 /// How a streamed turn's content is cut into the increments its event stream delivers.
 pub mod stream_framing;
 
@@ -1514,6 +1522,11 @@ const GUARDRAIL_ARN_RESOURCE_TYPE: &str = "guardrail";
 /// ([`GUARDRAIL_REFERENCE_FORMAT_MESSAGE`]); one inside them that names no
 /// guardrail of this account is the absent-guardrail refusal
 /// ([`guardrail_registry::GUARDRAIL_NOT_FOUND`]).
+///
+/// The SPELLING is all this answers. Which Region's guardrails a reference
+/// addresses is the other half of the same question, and a surface that knows the
+/// Region it was served in reads both through
+/// [`guardrail_reference::addresses_a_guardrail_of`].
 #[must_use]
 pub fn reads_as_guardrail_identifier(value: &str) -> bool {
     let id = match ::service_common::arn::parse(value) {
@@ -1569,9 +1582,18 @@ pub const INVALID_REQUEST_MESSAGE: &str = "The provided request is not valid";
 /// envelope on both surfaces. The second is resolved by its own operation
 /// ([`resolve_invocation_arn`]) rather than at the boundary, because its REGION
 /// and its OWNER are answered before its form is.
+///
+/// The VERSION's wording is the one a value that is no version reference at all
+/// earns: a submitted version is reported by what it IS
+/// ([`guardrail_reference::read_version`]), so a value carrying a version the
+/// published vocabulary admits is answered by the revision lookup it asked for and
+/// a version NUMBER outside that vocabulary keeps the per-member envelope.
 pub const RESOURCE_REFERENCES: [(&str, &str); 2] = [
     ("guardrailIdentifier", GUARDRAIL_REFERENCE_FORMAT_MESSAGE),
-    ("guardrailVersion", INVALID_REQUEST_MESSAGE),
+    (
+        guardrail_reference::VERSION_MEMBER,
+        INVALID_REQUEST_MESSAGE,
+    ),
 ];
 
 /// The order this service lists its CONTENT-FILTER CATEGORIES in wherever it

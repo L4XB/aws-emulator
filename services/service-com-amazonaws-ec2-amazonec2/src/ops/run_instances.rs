@@ -1066,7 +1066,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 root_block_device.as_ref(),
                 input.block_device_mappings.as_deref().unwrap_or_default(),
             ) {
-                volume_key_refusal = crate::state::volume_key_refusal(ctx, &region, &key_id).await;
+                volume_key_refusal =
+                    crate::state::volume_key_refusal(ctx, &region, &key_id, None).await;
                 if volume_key_refusal.is_some() {
                     break;
                 }

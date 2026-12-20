@@ -366,11 +366,11 @@ pub const GATEWAY_LISTENER_MESSAGE: &str = "The gateway supports only HTTPS at p
 /// rather than the conflated refusal this surface also publishes
 /// ([`GATEWAY_REFERENCE_DENIED_MESSAGE`]), is recorded per operation: the two LISTINGS whose
 /// model declares the class answer it for any reference they resolve nothing for, and the two
-/// calls that CHANGE one gateway's record — the DELETE and the UPDATE — answer it for a gateway
-/// this account held and has already deleted ("After you delete a gateway, subsequent requests
-/// for it return a GatewayNotFoundException"), telling that apart from a reference this account
-/// never held, which earns the conflated refusal. The read answers the conflated refusal for
-/// either.
+/// calls that CHANGE one gateway's record — the DELETE and the UPDATE — answer it for a
+/// reference that identified ONE gateway resource and resolved nothing all the same
+/// ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::gateway_absence_is_reported`]),
+/// telling that apart from a NAME this account merely holds no gateway under, which earns the
+/// conflated refusal. The read answers the conflated refusal for either.
 pub fn gateway_not_found_message(reference: &str) -> String {
     format!("Gateway not found: {}", reference.trim())
 }
@@ -834,6 +834,30 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
     pub fn gateway_was_deleted(&self, reference: &str) -> bool {
         self.deleted_gateways
             .contains_key(gateway_name_from_reference(reference))
+    }
+
+    /// Whether an operation that ACTS ON one gateway's record answers a `reference` this
+    /// account resolves no gateway for as the gateway that is not there
+    /// ([`gateway_not_found_message`]), rather than with the conflated refusal this surface
+    /// publishes for a gateway it will not act on ([`GATEWAY_REFERENCE_DENIED_MESSAGE`]).
+    ///
+    /// What tells the two apart is what the reference left Amazon ECS to RESOLVE. A complete
+    /// gateway ARN ([`super::is_gateway_arn`]) spells the partition, the Region, the account,
+    /// the gateway's name and the id minted with it, so it identifies ONE gateway resource by
+    /// itself, whatever this account holds under it — which is why a listing takes such a value
+    /// as the filter it is without consulting what the account holds — and the only thing left
+    /// to say about one that resolves nothing is what the modelled class says: "The specified
+    /// gateway wasn't found. Check that the gateway name or ARN is correct and that the gateway
+    /// exists in your account and Region." So does a reference to a gateway this account HELD
+    /// and has deleted ([`Self::gateway_was_deleted`]), whichever form names it: "After you
+    /// delete a gateway, subsequent requests for it return a GatewayNotFoundException."
+    ///
+    /// Any OTHER name identifies a gateway only once Amazon ECS has resolved it among the
+    /// gateways the caller may SEE, and the miss of that resolution is not disclosed: it earns
+    /// the one sentence conflating "you may not" with "there is none", so a caller cannot probe
+    /// for gateways it cannot see by spelling names.
+    pub fn gateway_absence_is_reported(&self, reference: &str) -> bool {
+        super::is_gateway_arn(reference.trim()) || self.gateway_was_deleted(reference)
     }
 
     /// Materialise the gateway transitions the clock has already made due, as of `now`: an

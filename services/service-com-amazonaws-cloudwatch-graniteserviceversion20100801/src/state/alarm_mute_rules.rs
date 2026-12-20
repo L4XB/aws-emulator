@@ -538,7 +538,7 @@ impl MuteWindows {
     /// naming no fixed span.
     pub fn of(schedule: &Schedule) -> Option<Self> {
         Some(Self {
-            form: schedule_form(&schedule.expression)?,
+            form: schedule_form(&schedule.expression).ok()?,
             timezone: schedule_timezone(schedule.timezone.as_deref())?,
             duration_secs: schedule_duration_secs(&schedule.duration)?,
         })
@@ -570,27 +570,61 @@ impl MuteWindows {
     }
 }
 
-/// The instants `expression` names, or `None` when it is in neither documented form.
+/// Why an expression names no mute window: the two ways reading it fails, which CloudWatch words
+/// in two different sentences.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ScheduleExpressionError {
+    /// The text names NEITHER of the two documented forms — it is not `cron(…)` and not `at(…)`,
+    /// so there is no mute schedule to read at all.
+    Malformed,
+    /// The text names one of those forms, but the body inside it states no instants that form can
+    /// name — the wrong number of cron fields, a cron field the grammar does not read, or an `at`
+    /// body that is no instant.
+    Invalid,
+}
+
+impl ScheduleExpressionError {
+    /// The sentence CloudWatch words this failure in.
+    fn message(self) -> &'static str {
+        match self {
+            Self::Malformed => SCHEDULE_MALFORMED_MESSAGE,
+            Self::Invalid => SCHEDULE_EXPRESSION_NOT_VALID_MESSAGE,
+        }
+    }
+}
+
+/// The instants `expression` names, or why it names none ([`ScheduleExpressionError`]).
 ///
 /// "You can use one of two expression formats: Cron expressions - For recurring mute windows.
 /// Format: `cron(Minutes Hours Day-of-month Month Day-of-week)` […] At expressions - For one-time
 /// mute windows. Format: `at(yyyy-MM-ddThh:mm)`" (`Schedule$Expression`). The cron body is read by
 /// the shared grammar, which takes the seconds field the documented five do not carry.
-fn schedule_form(expression: &str) -> Option<ScheduleForm> {
-    let inside = expression.trim().strip_suffix(')')?;
+///
+/// Reading happens in two steps, and WHICH of them fails is what the caller is told: first the
+/// FORM — the keyword and the parentheses around it — and only then the BODY that form states its
+/// instants in. A body its own form cannot read leaves the expression recognised but unusable,
+/// which is a different answer from text naming no mute-schedule form at all.
+fn schedule_form(expression: &str) -> Result<ScheduleForm, ScheduleExpressionError> {
+    let inside = expression
+        .trim()
+        .strip_suffix(')')
+        .ok_or(ScheduleExpressionError::Malformed)?;
     if let Some(at) = inside.strip_prefix("at(") {
         return NaiveDateTime::parse_from_str(at.trim(), AT_EXPRESSION_FORMAT)
-            .ok()
-            .map(ScheduleForm::Once);
+            .map(ScheduleForm::Once)
+            .map_err(|_| ScheduleExpressionError::Invalid);
     }
-    let fields: Vec<&str> = inside.strip_prefix("cron(")?.split_whitespace().collect();
+    let body = inside
+        .strip_prefix("cron(")
+        .ok_or(ScheduleExpressionError::Malformed)?;
+    let fields: Vec<&str> = body.split_whitespace().collect();
     if fields.len() != CRON_FIELDS {
-        return None;
+        return Err(ScheduleExpressionError::Invalid);
     }
     format!("{CRON_SECONDS_FIELD} {}", fields.join(" "))
         .parse::<::cron::Schedule>()
-        .ok()
         .map(|schedule| ScheduleForm::Recurring(Box::new(schedule)))
+        .map_err(|_| ScheduleExpressionError::Invalid)
 }
 
 /// The zone a schedule with no `Timezone` of its own is evaluated in: "If you don't specify a time
@@ -663,14 +697,25 @@ const SCHEDULE_DURATION_PARAMETER: &str = "Rule.Schedule.Duration";
 /// The request member path a refusal of the time zone names.
 const SCHEDULE_TIMEZONE_PARAMETER: &str = "Rule.Schedule.Timezone";
 
-/// How CloudWatch states that a schedule's expression is in neither form a mute window may be
-/// stated in: one sentence about the SCHEDULE, carrying nothing of the expression the request
-/// submitted.
+/// How CloudWatch states that a schedule's expression names neither of the two forms a mute window
+/// may be stated in: one sentence about the SCHEDULE, carrying nothing of the expression the
+/// request submitted.
 ///
 /// "You can use one of two expression formats: Cron expressions […] At expressions"
-/// (`Schedule$Expression`) — an expression in neither form leaves the schedule unreadable rather
-/// than merely out of range, which is what this sentence says and why it names no value.
+/// (`Schedule$Expression`) — text naming neither form leaves the schedule unreadable rather than
+/// merely out of range, which is what this sentence says and why it names no value.
 pub const SCHEDULE_MALFORMED_MESSAGE: &str = "Schedule is malformed.";
+
+/// How CloudWatch states that a schedule's expression DOES name one of those two forms but states
+/// no instants that form can name: one sentence about the EXPRESSION, fixed text of its class,
+/// carrying nothing of the expression the request submitted.
+///
+/// A mute schedule's cron form carries the five fields `Schedule$Expression` documents, so the
+/// six-field form another scheduling API takes is recognised as a cron expression and then found
+/// to state no mute window — a body refused in this sentence rather than in the one above, which
+/// says there is no schedule at all.
+pub const SCHEDULE_EXPRESSION_NOT_VALID_MESSAGE: &str =
+    "The Alarm Mute Rule Schedule expression provided is not valid";
 
 /// How CloudWatch states that a mute window would stay open longer than the longest published:
 /// one sentence naming that published maximum, carrying nothing of the duration submitted.
@@ -756,14 +801,15 @@ pub fn alarm_mute_rule_precision_error(
 /// handler so every operation that stores or reads a schedule is judged by one rule.
 ///
 /// Two of those have a sentence of their own, which is fixed text of their class and interpolates
-/// nothing: an unreadable expression ([`SCHEDULE_MALFORMED_MESSAGE`]) and a window longer than the
-/// published maximum ([`MUTE_DURATION_TOO_LONG_MESSAGE`]). Every other unusable value — a zone no
-/// zone answers to, a duration that names no fixed span or one shorter than the published minimum
-/// — is refused in the sentence this service states an unusable parameter value in
-/// ([`super::value_is_invalid_message`]), naming the member that has to change.
+/// nothing: an expression this service can read at all ([`SCHEDULE_MALFORMED_MESSAGE`] and
+/// [`SCHEDULE_EXPRESSION_NOT_VALID_MESSAGE`], told apart by which step of the reading failed) and
+/// a window longer than the published maximum ([`MUTE_DURATION_TOO_LONG_MESSAGE`]). Every other
+/// unusable value — a zone no zone answers to, a duration that names no fixed span or one shorter
+/// than the published minimum — is refused in the sentence this service states an unusable
+/// parameter value in ([`super::value_is_invalid_message`]), naming the member that has to change.
 pub fn alarm_mute_rule_schedule_error(schedule: &Schedule) -> Option<String> {
-    if schedule_form(&schedule.expression).is_none() {
-        return Some(SCHEDULE_MALFORMED_MESSAGE.to_string());
+    if let Err(why) = schedule_form(&schedule.expression) {
+        return Some(why.message().to_string());
     }
     if schedule_timezone(schedule.timezone.as_deref()).is_none() {
         return Some(super::value_is_invalid_message(
@@ -808,8 +854,10 @@ pub fn alarm_mute_rule_window_error(
     start_date: Option<f64>,
     expire_date: Option<f64>,
 ) -> Option<String> {
-    if matches!(schedule_form(&schedule.expression), Some(ScheduleForm::Once(_)))
-        && (start_date.is_some() || expire_date.is_some())
+    if matches!(
+        schedule_form(&schedule.expression),
+        Ok(ScheduleForm::Once(_))
+    ) && (start_date.is_some() || expire_date.is_some())
     {
         return Some(AT_EXPRESSION_DATES_MESSAGE.to_string());
     }

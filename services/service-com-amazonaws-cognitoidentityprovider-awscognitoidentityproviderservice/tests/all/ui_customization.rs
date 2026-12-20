@@ -310,7 +310,7 @@ fn customization_cases() -> Vec<CustomizationCase> {
             media_type: None,
         },
         CustomizationCase {
-            case: "a style sheet at the modelled length minimum 0",
+            case: "a style sheet at the modelled length minimum 0, which clears the level",
             css: Some(String::new()),
             image_file: None,
             media_type: None,
@@ -398,7 +398,12 @@ fn assert_rendered(
         json!(client_id),
         "case {label:?}: the branding must name the level it is stored at, got {rendered}"
     );
-    match &case.css {
+    // A style sheet of no text carries no style sheet at all, so the level holds
+    // none and reports none — the same reading an image of no bytes gets, and what
+    // "to clear the UI customization for a user pool or app client, send a request
+    // with blank or empty parameters and the ClientId" (`SetUICustomization`) asks
+    // for.
+    match case.css.as_deref().filter(|css| !css.is_empty()) {
         Some(css) => assert_eq!(
             rendered["CSS"],
             json!(css),

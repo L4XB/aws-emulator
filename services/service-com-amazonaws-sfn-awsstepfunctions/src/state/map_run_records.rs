@@ -447,6 +447,23 @@ impl MapRun {
         true
     }
 
+    /// Whether the failures this Map Run has COUNTED are already past the failure budget
+    /// it is running under ([`within_tolerated_failures`]).
+    ///
+    /// "The maximum number of failed items before the Map Run fails" is weighed against
+    /// the failures counted so far, so a run whose items are not all done can be past it
+    /// already: the run is over from that instant, whatever its remaining children would
+    /// have reached ([`ComAmazonawsSfnAwsstepfunctionsState::settle`] stops them).
+    pub(super) fn budget_breached(&self) -> bool {
+        self.failed_items > 0
+            && !within_tolerated_failures(
+                self.failed_items,
+                self.total_items,
+                self.tolerated_failure_count,
+                f64::from(self.tolerated_failure_percentage),
+            )
+    }
+
     /// Whether this run is still WORKING on an item whose child workflow execution has
     /// not reached an outcome: one waiting at an activity task of its own, which nothing
     /// has answered yet ([`MapRunItem::due_at`]).

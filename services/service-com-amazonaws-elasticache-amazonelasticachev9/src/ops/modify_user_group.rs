@@ -497,10 +497,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         group.pending_user_ids_to_add = additions;
         group.pending_user_ids_to_remove = removals;
         // `UserGroup$Status` "can be creating, active, modifying, deleting": the
-        // group is modifying from here, and the clock owes it `active` — with the
-        // membership change applied — a span later.
-        group.status = crate::state::STATUS_MODIFYING.to_string();
-        group.pending_status = crate::state::user_group_transition(now);
+        // group is `modifying` while it carries a change the clock has not
+        // applied yet, which is the MEMBERSHIP change above — the group settles
+        // back to `active`, with that change applied, a span later. A call that
+        // changes only what it applies AT the call leaves nothing owed, so the
+        // group is never anything but `active` for it.
+        if !group.pending_user_ids_to_add.is_empty()
+            || !group.pending_user_ids_to_remove.is_empty()
+        {
+            group.status = crate::state::STATUS_MODIFYING.to_string();
+            group.pending_status = crate::state::user_group_transition(now);
+        }
 
         // Read back out of the store, so the answer is the persisted group rather
         // than the request echoed. `UserGroup` is generated once per operation,

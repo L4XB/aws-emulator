@@ -65,7 +65,11 @@
 //!   session the command runs in.
 //! * `body` (InvokeAgentRuntimeCommandRequestBody, `@httpPayload`) **required** — `command`,
 //!   the shell command line, and `timeout`, how long the caller allows it.
-//! * `contentType`, `accept` and the tracing headers — the rest of the invocation.
+//! * `contentType`, `accept` and the tracing headers — the rest of the invocation. The two
+//!   media types are the HTTP exchange's own metadata, and the command is performed whatever
+//!   length the caller's header value has, so the `@length` their members declare is not
+//!   applied to a request ([`unenforced_media_type_length`]); every other member is held to
+//!   its own.
 //!
 //! ## Output
 //!
@@ -88,8 +92,9 @@
 #[allow(unused_imports)]
 use super::types::*;
 use aws_smithy_runtime_api::http::{Request, Response};
+use aws_smithy_schema_server::{Violation, ViolationKind};
 use service_common::event_stream::{
-    error_response, event_stream_response, frame_event, read_request, RequestRefusal,
+    error_response, event_stream_response, frame_event, read_request_admitting, RequestRefusal,
     EVENT_STREAM_CONTENT_TYPE,
 };
 use smithy_server_runtime::{BoxFuture, OperationContext, ServerHttpProtocol, Service};
@@ -188,6 +193,29 @@ fn stated(refusal: RequestRefusal) -> InvokeAgentRuntimeCommandErrorModeled {
     }
 }
 
+/// The members this request carries the HTTP media types of the exchange in: `contentType` is
+/// bound to `Content-Type` and `accept` to `Accept` (source:
+/// `smithy_query(query="operation", operation="InvokeAgentRuntimeCommand")`), named by the
+/// MODELLED member name, which is the path the validating walk reports a violation of one at.
+const MEDIA_TYPE_MEMBERS: [&str; 2] = ["contentType", "accept"];
+
+/// Whether `violation` is one this operation does NOT hold a request to: the `@length` of a
+/// member carrying one of the exchange's media types ([`MEDIA_TYPE_MEMBERS`]).
+///
+/// A media type is the HTTP exchange's own metadata — what the body is in, and what the caller
+/// will read an answer in — carried in the header fields HTTP defines for it, and the
+/// invocation is performed whatever length the caller's header value has: a parameterised
+/// vendor media type is long, and nothing about serving the command depends on how long it is.
+/// So the bound the model declares on those two members is not applied to a request, while
+/// every other member of this operation — the session id, the trace context, the account and
+/// the body — is held to its own.
+fn unenforced_media_type_length(violation: &Violation) -> bool {
+    matches!(
+        violation.kind,
+        ViolationKind::MinLength(_) | ViolationKind::MaxLength(_)
+    ) && MEDIA_TYPE_MEMBERS.contains(&violation.path.as_str())
+}
+
 /// This operation's modelled 500, for what is this emulator's fault rather than the
 /// request's.
 fn internal(message: impl Into<String>) -> InvokeAgentRuntimeCommandErrorModeled {
@@ -236,8 +264,13 @@ impl<Eng: Send + Sync + 'static> InvokeAgentRuntimeCommand<Eng> {
         req: &Request,
         ctx: &OperationContext<'_>,
     ) -> Result<Response, InvokeAgentRuntimeCommandErrorModeled> {
-        let input: InvokeAgentRuntimeCommandInput =
-            read_request(protocol, req, &InvokeAgentRuntimeCommandInput::SCHEMA).map_err(stated)?;
+        let input: InvokeAgentRuntimeCommandInput = read_request_admitting(
+            protocol,
+            req,
+            &InvokeAgentRuntimeCommandInput::SCHEMA,
+            &unenforced_media_type_length,
+        )
+        .map_err(stated)?;
 
         // IAM decides FIRST: the resource this call addresses is the agent its ARN names,
         // taken from the request alone.
@@ -316,17 +349,18 @@ impl<Eng: Send + Sync + 'static> InvokeAgentRuntimeCommand<Eng> {
                 crate::state::mint_runtime_session_id(seq)
             }
         };
-        // The working tree of that session as it stands, so this command reads what the
-        // session's earlier commands wrote. A session a `StopRuntimeSession` ENDED runs nothing
-        // more, so its tree is not handed to this command: an invocation establishes the
-        // session it runs in ([`crate::state::RuntimeSessionRecord`]), and this one establishes
-        // a fresh one under the same id rather than reviving what the stopped session held.
+        // The FILESYSTEM of that session as it stands, so this command reads what the
+        // session's earlier calls — its commands and the invocations delivered to its agent
+        // alike — left there. A session a `StopRuntimeSession` ENDED runs nothing more, so its
+        // filesystem is not handed to this command: an invocation establishes the session it
+        // runs in ([`crate::state::RuntimeSessionRecord`]), and this one establishes a fresh
+        // one under the same id rather than reviving what the stopped session held.
         let files: BTreeMap<String, String> = {
             let store = state.lock();
             store
                 .runtime_session(&addressed.agent_runtime_id, &session_id)
                 .filter(|session| session.is_running())
-                .map(|session| session.command_files.clone())
+                .map(|session| session.session_files.clone())
                 .unwrap_or_default()
         };
 
@@ -375,7 +409,7 @@ impl<Eng: Send + Sync + 'static> InvokeAgentRuntimeCommand<Eng> {
                 .filter(|session| session.is_running());
             match running {
                 Some(session) => {
-                    session.command_files = files;
+                    session.session_files = files;
                     session.written_at = now;
                 }
                 None => {
@@ -385,7 +419,7 @@ impl<Eng: Send + Sync + 'static> InvokeAgentRuntimeCommand<Eng> {
                         &session_id,
                         now,
                     );
-                    session.command_files = files;
+                    session.session_files = files;
                     store.insert_runtime_session(session);
                 }
             }

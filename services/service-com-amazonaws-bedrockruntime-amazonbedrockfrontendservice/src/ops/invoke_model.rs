@@ -314,6 +314,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 body,
                 guardrail_identifier: input.guardrail_identifier.as_deref(),
                 guardrail_version: input.guardrail_version.as_deref(),
+                region: &crate::state::request_region(ctx.parts()),
             },
             |identifier| crate::state::guardrail_registry::holds(&*self.engine, identifier),
         )

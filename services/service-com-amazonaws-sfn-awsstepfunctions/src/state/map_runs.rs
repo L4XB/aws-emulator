@@ -65,8 +65,10 @@ pub fn resumed<Eng: Send + Sync + 'static>(
     Some(Arc::new(move |occurrence: usize, label: &str| {
         let state = super::service_state(&*engine)?;
         let store = state.lock();
-        // The Map Runs this execution has, in the order their states were entered,
-        // which is the order a second entry into the same state follows.
+        // The Map Runs this execution has, in the order their states were entered, which
+        // is the order a second entry into the same state follows: a state whose `Retry`
+        // made several attempts has one run per attempt, so the position among them
+        // carries the attempt's own ([`Interpreter::map_state`]).
         let arn = store
             .map_runs_by_execution
             .get(&execution_arn)?
@@ -137,6 +139,11 @@ fn finished_child(
         input: child.input.clone(),
         output: child.output.clone(),
         failed: !succeeded,
+        // A child the stop of its Map Run caught in flight reached no outcome of its own
+        // work: the run counts the item it ran among the items it ABORTED
+        // ([`ComAmazonawsSfnAwsstepfunctionsState::stop_what_a_failed_map_run_was_working`]),
+        // so the entry that keeps it counts nothing for that item itself.
+        aborted: child.status == super::EXECUTION_STATUS_ABORTED,
         error: child.error.clone(),
         cause: child.cause.clone(),
         start_date: child.start_date,

@@ -174,10 +174,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // words the absent pool for a `UserPoolId` Amazon Cognito could have
         // issued and the app client of the pool asked for when the value is no
         // issued pool id at all.
-        let client_level = input
-            .client_id
-            .as_deref()
-            .filter(|id| *id != crate::state::UI_CUSTOMIZATION_ALL_CLIENTS);
+        let client_level = crate::state::addressed_app_client(input.client_id.as_deref());
         let Some(pool) = guard.pool(&input.user_pool_id) else {
             return Err(match client_level {
                 Some(client_id) => client_not_found(guard.app_client_lookup_refusal(

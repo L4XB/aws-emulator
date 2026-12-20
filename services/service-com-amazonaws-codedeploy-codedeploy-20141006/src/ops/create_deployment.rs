@@ -686,10 +686,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 traffic_increments: increments,
                 traffic_increments_applied: 0,
                 region: region.clone(),
-                // No lifecycle event of this deployment has been published yet:
+                // No lifecycle event of this deployment has been announced yet:
                 // the clock owes it its start and then its outcome, and each is
-                // published as it is reached.
-                published_trigger_events: Vec::new(),
+                // announced as it is reached.
+                published_lifecycle_events: Vec::new(),
                 ecs_blue_green,
                 // Nothing has been installed or replaced yet: the clock owes the
                 // replacement task set, then the traffic that moves onto it, then
@@ -718,10 +718,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // owed whether or not anybody calls CodeDeploy again: a client watching the
         // alias for the first increment makes no further call here.
         crate::state::deployment_clock::drive_deployment_clock(&self.engine, ctx.callback());
-        // Whatever this pass already came to owe the group's triggers — nothing,
-        // for a deployment that has only just been created — is published here;
-        // the clock publishes what its own transitions owe.
-        crate::state::trigger_notifications::deliver(&*self.engine, ctx.callback()).await;
+        // Whatever this pass already came to owe the group's triggers and the
+        // account's event bus — nothing, for a deployment that has only just been
+        // created — is published here; the clock publishes what its own
+        // transitions owe.
+        crate::state::publish_due_announcements(&*self.engine, ctx.callback()).await;
 
         Ok(CreateDeploymentOutput {
             deployment_id: Some(deployment_id),

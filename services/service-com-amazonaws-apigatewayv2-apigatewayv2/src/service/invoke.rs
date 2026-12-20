@@ -242,7 +242,11 @@ mod request_parameters;
 /// How an integration's own `ResponseParameters` transform the response its backend
 /// answered, before the client reads it.
 mod response_parameters;
-mod service_action;
+/// The AWS SERVICE ACTION an api's integration names, performed. `pub(crate)` for the
+/// WEBSOCKET data plane, whose `AWS` (non-proxy) integration names such an action too: the
+/// CREDENTIAL that plane makes such a call under is the same session of the same role
+/// ([`service_action::credentials`]), so it is minted in one place rather than twice.
+pub(crate) mod service_action;
 /// Whether the SigV4 credential an `AWS_IAM` route's caller presented AUTHENTICATES, asked of
 /// the emulator's own authenticator under this plane's own signing name — the same question the
 /// WEBSOCKET plane's `$connect` route asks of ITS caller, which is why it is `pub(crate)`.

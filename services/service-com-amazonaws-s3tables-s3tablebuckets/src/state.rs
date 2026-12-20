@@ -92,6 +92,12 @@ pub use channels::*;
 mod channel_commit;
 pub use channel_commit::*;
 
+/// The objects standing in a table's warehouse storage: what a write under the
+/// table's `warehouseLocation` leaves there, and what a later read of that
+/// address is answered with.
+mod warehouse_objects;
+pub use warehouse_objects::*;
+
 /// The Amazon S3 Storage Lens for Tables configurations of this account: the
 /// record a put persists and the ARN this service mints for one.
 mod storage_lens;
@@ -1281,6 +1287,13 @@ pub struct Table {
     /// channel of a table nothing has written to is refused rather than answered
     /// with an empty one ([`channels`]).
     pub channel: Option<Channel>,
+    /// The objects standing in this table's warehouse storage, keyed by the key
+    /// each was written under — the files a client wrote under the location
+    /// `GetTable` reports as the table's `warehouseLocation`
+    /// ([`warehouse_objects`]). Empty on a table nothing has written a file for.
+    /// The table's own metadata document is NOT one of them: it is rendered from
+    /// [`Table::iceberg`] at the location the table is currently described by.
+    pub warehouse_objects: BTreeMap<String, WarehouseObject>,
     /// The table's OWN resource-based policy document, `None` until a put sets one
     /// on it: a table carries no policy until a caller attaches one, so a read of
     /// a table that has none is refused rather than answered with an empty

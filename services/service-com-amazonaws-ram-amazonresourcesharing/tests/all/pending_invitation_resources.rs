@@ -15,8 +15,9 @@
 //!   has;
 //! * `ListPendingInvitationResources` reports the resources the invitation's share
 //!   currently shares — every `RESOURCE` association of that share and nothing else —
-//!   with each resource's `type` and `resourceRegionScope` read off its own ARN, and
-//!   its `status` following the association that shares it;
+//!   with each resource's `type` reported as the catalog publishes it and its
+//!   `resourceRegionScope` read off its own ARN, and its `status` following the
+//!   association that shares it;
 //! * `resourceRegionScope` selects by that scope, and defaults to `ALL`;
 //! * both reads are `@paginated`: a page holds at most `maxResults` entries, and
 //!   following `nextToken` walks every entry exactly once;
@@ -27,11 +28,11 @@
 //!   message.
 
 use std::collections::BTreeSet;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use service_com_amazonaws_ram_amazonresourcesharing::state::{
-    ASSOCIATION_READY_AFTER_MILLIS, INVITATION_EXPIRES_AFTER_MILLIS, INVITATION_STATUS_REJECTED,
+    INVITATION_EXPIRES_AFTER_MILLIS, INVITATION_STATUS_REJECTED,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -474,28 +475,28 @@ async fn a_pending_invitation_reports_the_resources_of_its_share() {
         ResourcesCase {
             case: "one regional resource",
             resources: vec![REGIONAL_RESOURCE],
-            expected: vec![(REGIONAL_RESOURCE, "ec2:subnet", "REGIONAL")],
+            expected: vec![(REGIONAL_RESOURCE, "ec2:Subnet", "REGIONAL")],
         },
         ResourcesCase {
             case: "two regional resources",
             resources: vec![REGIONAL_RESOURCE, REGIONAL_RESOURCE_TWO],
             expected: vec![
-                (REGIONAL_RESOURCE, "ec2:subnet", "REGIONAL"),
-                (REGIONAL_RESOURCE_TWO, "ec2:subnet", "REGIONAL"),
+                (REGIONAL_RESOURCE, "ec2:Subnet", "REGIONAL"),
+                (REGIONAL_RESOURCE_TWO, "ec2:Subnet", "REGIONAL"),
             ],
         },
         ResourcesCase {
             case: "one global resource, whose ARN names no Region",
             resources: vec![GLOBAL_RESOURCE],
-            expected: vec![(GLOBAL_RESOURCE, "ec2:ipam-pool", "GLOBAL")],
+            expected: vec![(GLOBAL_RESOURCE, "ec2:IpamPool", "GLOBAL")],
         },
         ResourcesCase {
             case: "global and regional resources together",
             resources: vec![GLOBAL_RESOURCE_TWO, REGIONAL_RESOURCE, GLOBAL_RESOURCE],
             expected: vec![
-                (GLOBAL_RESOURCE_TWO, "ec2:ipam-resource-discovery", "GLOBAL"),
-                (REGIONAL_RESOURCE, "ec2:subnet", "REGIONAL"),
-                (GLOBAL_RESOURCE, "ec2:ipam-pool", "GLOBAL"),
+                (GLOBAL_RESOURCE_TWO, "ec2:IpamResourceDiscovery", "GLOBAL"),
+                (REGIONAL_RESOURCE, "ec2:Subnet", "REGIONAL"),
+                (GLOBAL_RESOURCE, "ec2:IpamPool", "GLOBAL"),
             ],
         },
     ];
@@ -632,19 +633,24 @@ async fn a_resources_status_follows_the_association_that_shares_it() {
     );
 
     // Reaching `ASSOCIATED` is a move the clock owes the association; once it falls
-    // due the resource is available. Nothing in the service sleeps for it — the test
-    // does, because the span is what makes the transient status observable at all.
-    std::thread::sleep(Duration::from_millis(
-        u64::try_from(ASSOCIATION_READY_AFTER_MILLIS).unwrap_or_default() + 100,
-    ));
+    // due the resource is available. Nothing in the service sleeps for it, and neither
+    // does the test wait a fixed span: it looks again until the status holds or a
+    // generous deadline passes.
     let case = "a resource whose association has settled";
-    let body = list_ok(
-        &router,
-        case,
-        &json!({"resourceShareInvitationArn": invitation_arn}),
-    )
-    .await;
-    let resource = resources_of(case, &body).first().cloned().unwrap_or_default();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let resource = loop {
+        let body = list_ok(
+            &router,
+            case,
+            &json!({"resourceShareInvitationArn": invitation_arn}),
+        )
+        .await;
+        let resource = resources_of(case, &body).first().cloned().unwrap_or_default();
+        if member(&resource, "status") == Some("AVAILABLE") || Instant::now() >= deadline {
+            break resource;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
     assert_eq!(
         member(&resource, "status"),
         Some("AVAILABLE"),

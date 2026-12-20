@@ -11,7 +11,17 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-elasticache-amazonelasticachev9.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.elasticache#ModifyUserMessage")]
+// `skip_validation = ["Engine", "AccessString", "AppendAccessString"]`: the three members this
+// change READS instead of holding to a modelled form, for the reason
+// `crate::ops::types::create_user_types` records. `AppendAccessString` is the member AWS is
+// recorded ACCEPTING outside the pattern: "adds additional user permissions to the access
+// string", so an append naming no rule at all adds none and the user keeps the list it has —
+// the handler applies the append and judges the list it leaves behind, which is where the rule
+// grammar belongs.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.elasticache#ModifyUserMessage",
+    skip_validation = ["Engine", "AccessString", "AppendAccessString"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct ModifyUserInput {
     pub user_id: String,

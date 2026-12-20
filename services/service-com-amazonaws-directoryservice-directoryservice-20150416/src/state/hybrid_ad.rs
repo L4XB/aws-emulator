@@ -90,9 +90,9 @@ pub fn secret_entries_defect() -> String {
 const INVALID_SECRET_ARNS_PREFIX: &str = "Invalid Secret ARN(s): ";
 const SECRET_ARN_SEPARATOR: &str = ", ";
 
-/// The `InvalidParameterException` message for `SecretArn` values that do not resolve, for
-/// this account, to a secret value a create can be authorised by: the account holds no such
-/// secret, the secret it holds was marked for deletion, or it carries no current version.
+/// The `InvalidParameterException` message for `SecretArn` values the owner of secrets holds
+/// NO value under at all: the account holds no such secret, the identifier cannot be read as
+/// a secret reference, or the secret carries no version under the staging label asked for.
 ///
 /// The refused values are read off the REQUEST and named after the fixed prefix, so a caller
 /// and its tooling can see WHICH reference was not valid; nothing of the secret's own state is
@@ -107,20 +107,37 @@ pub fn invalid_secret_arns<'a>(secret_arns: impl IntoIterator<Item = &'a str>) -
     format!("{INVALID_SECRET_ARNS_PREFIX}{named}.")
 }
 
+/// The `ClientException` message for a secret the owner of secrets HOLDS and whose current
+/// value it would not hand over, because the state that secret is in withholds it.
+///
+/// Entirely fixed text, stating the access the service did not get rather than the state the
+/// secret is in: nothing of the request, of the secret's own lifecycle or of its value is
+/// quoted into it, so a caller who may not read the secret learns nothing about it from the
+/// refusal. [`super::refusal`] appends the request id, once.
+pub const SECRET_INACCESSIBLE: &str = "Customer does not have IAM permission(s) to access \
+                                       required Amazon Secrets Manager resources.";
+
 /// Why a secret cannot authorise a hybrid directory's create: the modelled CLASS the refusal
 /// belongs to, carrying the sentence that class states.
 ///
-/// The two causes are NOT the same parameter fault. A `SecretArn` that does not resolve to a
-/// secret value at all is a value of that member which is not valid, so it is refused as the
-/// invalid parameter it is and named in the message ([`invalid_secret_arns`]). A value that
-/// WAS retrieved and does not carry the two documented entries is a well-formed reference to a
+/// The three causes are NOT the same fault, and what separates them is what the owner of
+/// secrets ESTABLISHED. A `SecretArn` the owner holds no value under at all does not resolve
+/// to a secret value, so it is a value of that member which is not valid, refused as the
+/// invalid parameter it is and named in the message ([`invalid_secret_arns`]). A secret the
+/// owner HOLDS and whose current value it withholds — the state it is in forbids the
+/// retrieval — resolves perfectly well and is refused as the access the service did not get
+/// ([`SECRET_INACCESSIBLE`]), never as a reference that is not valid. A value that WAS
+/// retrieved and does not carry the two documented entries is a well-formed reference to a
 /// secret whose content the operation cannot act on, which is the client fault
 /// [`secret_entries_defect`] states the rule of.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SecretDefect {
-    /// The reference does not resolve to a usable secret: refused as
+    /// The reference resolves to no secret value at all: refused as
     /// `InvalidParameterException`.
     UnresolvableArn(String),
+    /// The secret is held and its current value is withheld in the state it is in: refused as
+    /// `ClientException`.
+    Inaccessible(String),
     /// The resolved value does not carry both documented entries: refused as
     /// `ClientException`.
     Entries(String),
@@ -132,7 +149,9 @@ impl SecretDefect {
     #[must_use]
     pub fn stated(&self) -> &str {
         match self {
-            Self::UnresolvableArn(message) | Self::Entries(message) => message,
+            Self::UnresolvableArn(message)
+            | Self::Inaccessible(message)
+            | Self::Entries(message) => message,
         }
     }
 }
@@ -196,13 +215,17 @@ impl Directory {
 /// it can.
 ///
 /// THE RULE, in one place: the create is authorised by the credentials the secret's
-/// AWSCURRENT version holds, so a secret the owner of secrets answers a definite negative
-/// about — one the account does not hold, one marked for deletion, one with no AWSCURRENT
-/// version — is a `SecretArn` value that is not valid and is refused as such, naming the
-/// reference it was given ([`SecretDefect::UnresolvableArn`], [`invalid_secret_arns`]); and a
-/// secret whose current value WAS retrieved and does not carry the two documented entries is
-/// refused as the client fault the documented rule states
-/// ([`SecretDefect::Entries`], [`secret_entries_defect`]).
+/// AWSCURRENT version holds, so what the owner of secrets ESTABLISHED about the retrieval
+/// decides the class. A reference the owner holds no value under — the account holds no such
+/// secret, the identifier names none, the secret carries no version under that staging label
+/// — resolves to nothing and is the `SecretArn` value that is not valid, refused naming the
+/// reference it was given ([`SecretDefect::UnresolvableArn`], [`invalid_secret_arns`]). A
+/// secret the account HOLDS whose current value the owner withholds in the state the secret
+/// is in — a deletion that has been scheduled, a value that could not be decrypted — resolves
+/// and is refused as the access this service did not get
+/// ([`SecretDefect::Inaccessible`], [`SECRET_INACCESSIBLE`]). A current value that WAS
+/// retrieved and does not carry the two documented entries is refused as the client fault the
+/// documented rule states ([`SecretDefect::Entries`], [`secret_entries_defect`]).
 ///
 /// `request_region` is the Region the call was signed for, used only where `secret_arn`
 /// names none: a secret is resolved in the Region that holds it, which its own ARN names.
@@ -232,28 +255,62 @@ pub async fn secret_defect(
         // create keeps of a secret is whether it carried both documented keys.
         Ok(retrieved) => (!carries_both_entries(retrieved.secret_string()))
             .then(|| SecretDefect::Entries(secret_entries_defect())),
-        Err(error) => names_no_usable_secret(region, &error)
-            .then(|| SecretDefect::UnresolvableArn(invalid_secret_arns([secret_arn]))),
+        Err(error) => match secret_negative(region, &error) {
+            Some(SecretNegative::NoValueHeld) => {
+                Some(SecretDefect::UnresolvableArn(invalid_secret_arns([
+                    secret_arn,
+                ])))
+            }
+            Some(SecretNegative::ValueWithheld) => {
+                Some(SecretDefect::Inaccessible(SECRET_INACCESSIBLE.to_string()))
+            }
+            None => None,
+        },
     }
 }
 
 /// The Secrets Manager ARN vendor field, which is what says a value names a secret at all.
 const SECRETS_MANAGER_VENDOR: &str = "secretsmanager";
 
-/// The error codes the owner of secrets answers that say the account has NO usable value for
-/// the secret it was asked about, rather than something about Secrets Manager or about the
-/// call: the resource it cannot resolve (also the answer for a secret with no version under
-/// the staging label asked for), the state it cannot serve the value in (a secret marked for
-/// deletion), and an identifier it cannot read as a secret at all.
+/// What a definite negative from the owner of secrets ESTABLISHED about the secret a create
+/// names: the two readings that separate a reference which resolves to nothing from a secret
+/// that is there and whose value is kept from this service.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SecretNegative {
+    /// The owner holds NO value under the reference asked about: no such secret, an
+    /// identifier that names none, or no version under the staging label asked for.
+    NoValueHeld,
+    /// The owner HOLDS the secret and would not hand its current value over in the state that
+    /// secret is in.
+    ValueWithheld,
+}
+
+/// The error codes the owner of secrets answers a retrieval with that say something about the
+/// SECRET rather than about Secrets Manager or about the call, and which of the two readings
+/// each one is.
 ///
-/// Deliberately short, and the same reading the other services of this tree make of a secret
-/// reference: a throttle, a server fault and an authorization refusal describe the caller or
-/// the owner rather than the secret, so none of them refuses a create.
-const SECRET_ABSENT_ERROR_CODES: &[&str] = &[
-    "ResourceNotFoundException",
-    "InvalidRequestException",
-    "InvalidParameterException",
+/// The resource it cannot resolve and an identifier it cannot read as a secret say the owner
+/// holds no value under the reference. The state it cannot serve the value in (a secret whose
+/// deletion has been scheduled) and a value it could not decrypt say the secret is there and
+/// its value was kept from this service, which is a different refusal class.
+///
+/// Deliberately short: a throttle, a server fault and an authorization refusal describe the
+/// caller or the owner rather than the secret, so none of them refuses a create.
+const SECRET_NEGATIVE_ERROR_CODES: &[(&str, SecretNegative)] = &[
+    ("ResourceNotFoundException", SecretNegative::NoValueHeld),
+    ("InvalidParameterException", SecretNegative::NoValueHeld),
+    ("InvalidRequestException", SecretNegative::ValueWithheld),
+    ("DecryptionFailure", SecretNegative::ValueWithheld),
 ];
+
+/// What the owner's refusal code establishes, or `None` for a code that establishes nothing
+/// about the secret.
+fn negative_of_code(code: &str) -> Option<SecretNegative> {
+    SECRET_NEGATIVE_ERROR_CODES
+        .iter()
+        .find(|(known, _)| known.eq_ignore_ascii_case(code))
+        .map(|(_, negative)| *negative)
+}
 
 /// Whether `document` carries BOTH documented entries as string values.
 ///
@@ -279,33 +336,28 @@ fn carries_both_entries(document: Option<&str>) -> bool {
         })
 }
 
-/// Whether `error` is a definite negative ABOUT THE SECRET — the owner would not hand the
-/// value over, so the reference resolves to nothing this create can be authorised by — and
-/// `false` when the answer says something about Secrets Manager or about the call instead (a
-/// fault, a throttle, a hop that was never made), which establishes nothing.
+/// What `error` is a definite negative ABOUT THE SECRET of, or `None` when the answer says
+/// something about Secrets Manager or about the call instead (a fault, a throttle, a hop that
+/// was never made), which establishes nothing.
 ///
 /// A definite negative is a CLIENT refusal whose code is one of
-/// [`SECRET_ABSENT_ERROR_CODES`]: a 5xx is about the owner rather than about the secret
-/// whatever code travels with it, and an answer no owner of secrets produced at all — the
-/// shape a hop takes when nothing routed to that service beside this one — says nothing about
-/// a secret either.
-fn names_no_usable_secret(
+/// [`SECRET_NEGATIVE_ERROR_CODES`], read as that table reads it: a 5xx is about the owner
+/// rather than about the secret whatever code travels with it, and an answer no owner of
+/// secrets produced at all — the shape a hop takes when nothing routed to that service beside
+/// this one — says nothing about a secret either.
+fn secret_negative(
     region: &str,
     error: &::aws_sdk_secretsmanager::error::SdkError<
         ::aws_sdk_secretsmanager::operation::get_secret_value::GetSecretValueError,
     >,
-) -> bool {
+) -> Option<SecretNegative> {
     let client_refusal = error
         .raw_response()
         .is_some_and(|response| response.status().is_client_error());
     let code =
         ::aws_sdk_secretsmanager::error::ProvideErrorMetadata::code(error).unwrap_or_default();
-    if client_refusal
-        && SECRET_ABSENT_ERROR_CODES
-            .iter()
-            .any(|known| known.eq_ignore_ascii_case(code))
-    {
-        return true;
+    if let Some(negative) = client_refusal.then(|| negative_of_code(code)).flatten() {
+        return Some(negative);
     }
     // At `debug`, for the reason this crate's other cross-service hops log there: a hop that
     // established nothing is not a fault of this service, but it IS why a create was
@@ -316,7 +368,7 @@ fn names_no_usable_secret(
         error = %::aws_smithy_types::error::display::DisplayErrorContext(error),
         "Secrets Manager established nothing about the credentials secret a hybrid create named"
     );
-    false
+    None
 }
 
 /// An AWS SDK client for Secrets Manager over the in-process callback into this same
@@ -481,8 +533,8 @@ mod tests {
         }
     }
 
-    /// RULE: the two causes carry the two different classes a caller reads them by, and each
-    /// states its own sentence.
+    /// RULE: the causes carry the different classes a caller reads them by, and each states
+    /// its own sentence.
     #[test]
     fn each_secret_defect_states_the_sentence_of_its_class() {
         let unresolvable = SecretDefect::UnresolvableArn(invalid_secret_arns([
@@ -501,5 +553,110 @@ mod tests {
              {:?}",
             entries.stated()
         );
+        let withheld = SecretDefect::Inaccessible(SECRET_INACCESSIBLE.to_string());
+        assert_eq!(
+            withheld.stated(),
+            SECRET_INACCESSIBLE,
+            "case \"a secret whose current value is withheld\": expected the access the service \
+             did not get, got {:?}",
+            withheld.stated()
+        );
+        assert!(
+            !withheld.stated().starts_with(INVALID_SECRET_ARNS_PREFIX),
+            "case \"a secret whose current value is withheld\": expected a sentence of its own \
+             rather than the unresolvable-reference one, got {:?}",
+            withheld.stated()
+        );
+    }
+
+    /// RULE: what the owner of secrets ESTABLISHED decides the class, so the two readings of a
+    /// definite negative are kept apart — a refusal saying the owner holds no value under the
+    /// reference leaves that reference resolving to nothing, one saying the secret is there
+    /// and its current value is withheld does not, and an answer about Secrets Manager itself
+    /// or about the call establishes nothing at all.
+    #[test]
+    fn the_owners_refusal_code_decides_what_the_hop_established() {
+        // The codes a retrieval of a secret's value can be refused with are the error shapes
+        // that operation declares —
+        // `smithy_query(query="operation",operation="GetSecretValue")` on the Secrets Manager
+        // model answers DecryptionFailure, InternalServiceError (the one server fault),
+        // InvalidParameterException, InvalidRequestException and ResourceNotFoundException —
+        // beside codes that describe the caller or the owner rather than the secret.
+        let rows: [(&str, &str, Option<SecretNegative>); 9] = [
+            // "Secrets Manager can't find the resource that you asked for."
+            (
+                "a resource the owner cannot find",
+                "ResourceNotFoundException",
+                Some(SecretNegative::NoValueHeld),
+            ),
+            // "The parameter name or value is invalid."
+            (
+                "an identifier the owner cannot read as a secret",
+                "InvalidParameterException",
+                Some(SecretNegative::NoValueHeld),
+            ),
+            // "A parameter value is not valid for the current state of the resource", whose
+            // first documented cause is a secret scheduled for deletion.
+            (
+                "a state the owner cannot serve the value in",
+                "InvalidRequestException",
+                Some(SecretNegative::ValueWithheld),
+            ),
+            // "Secrets Manager can't decrypt the protected secret text using the provided KMS
+            // key."
+            (
+                "a value the owner could not decrypt",
+                "DecryptionFailure",
+                Some(SecretNegative::ValueWithheld),
+            ),
+            (
+                "the same state refusal as the wire spells it",
+                "invalidrequestexception",
+                Some(SecretNegative::ValueWithheld),
+            ),
+            ("the owner's own fault", "InternalServiceError", None),
+            ("a throttle", "ThrottlingException", None),
+            (
+                "an authorization refusal about the caller",
+                "AccessDeniedException",
+                None,
+            ),
+            ("no code at all", "", None),
+        ];
+        for (case, code, established) in rows {
+            let read = negative_of_code(code);
+            assert_eq!(
+                read, established,
+                "case {case:?}: expected {established:?} of {code:?}, got {read:?}"
+            );
+        }
+    }
+
+    /// RULE: a secret whose current value the owner withholds is refused in FIXED text — it
+    /// quotes neither the reference the request carried nor anything of the secret's own
+    /// lifecycle or value, whichever secret was named.
+    #[test]
+    fn the_withheld_secret_refusal_quotes_nothing_of_the_request_or_the_secret() {
+        let withheld = SECRET_INACCESSIBLE.to_string();
+        assert_eq!(
+            withheld,
+            "Customer does not have IAM permission(s) to access required Amazon Secrets \
+             Manager resources.",
+            "case \"the withheld-value sentence\": expected the access the service did not get, \
+             got {withheld:?}"
+        );
+        for named in [
+            "arn:aws:secretsmanager:us-west-2:000000000000:secret:hybrid-AbCdEf",
+            "arn:aws:secretsmanager:eu-central-1:123456789012:secret:ad/svc_acct-9zYxWv",
+            "DeletedDate",
+            SECRET_USER_NAME_KEY,
+            SECRET_PASSWORD_KEY,
+        ] {
+            assert!(
+                !withheld.contains(named),
+                "case {named:?}: expected nothing of the request or of the secret in the \
+                 sentence, got {withheld:?}"
+            );
+        }
     }
 }

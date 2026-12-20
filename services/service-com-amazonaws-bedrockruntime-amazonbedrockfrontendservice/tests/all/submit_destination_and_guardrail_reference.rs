@@ -261,7 +261,17 @@ struct ReferenceRow {
     case: &'static str,
     identifier: String,
     version: &'static str,
-    message: &'static str,
+    message: String,
+}
+
+/// The per-member envelope a `guardrailVersion` outside the vocabulary this
+/// service publishes for it earns.
+fn version_constraint_envelope(value: &str) -> String {
+    format!(
+        "1 validation error detected: Value '{value}' at 'guardrailVersion' failed to satisfy \
+         constraint: Member must satisfy regular expression pattern: {}",
+        state::guardrail_reference::PUBLISHED_VERSION_PATTERN
+    )
 }
 
 /// The reference rows.
@@ -283,25 +293,39 @@ fn reference_rows() -> Vec<ReferenceRow> {
             case: "a guardrail's name rather than its id",
             identifier: "mysupportticketguardrail2026".to_string(),
             version: DRAFT_VERSION,
-            message: state::GUARDRAIL_REFERENCE_FORMAT_MESSAGE,
+            message: state::GUARDRAIL_REFERENCE_FORMAT_MESSAGE.to_string(),
         },
         ReferenceRow {
             case: "an id one character short of the minted width",
             identifier: one_short.to_string(),
             version: DRAFT_VERSION,
-            message: state::GUARDRAIL_REFERENCE_FORMAT_MESSAGE,
+            message: state::GUARDRAIL_REFERENCE_FORMAT_MESSAGE.to_string(),
         },
         ReferenceRow {
             case: "an id one character past the minted width",
             identifier: format!("{GUARDRAIL_ID}9"),
             version: "1",
-            message: state::GUARDRAIL_REFERENCE_FORMAT_MESSAGE,
+            message: state::GUARDRAIL_REFERENCE_FORMAT_MESSAGE.to_string(),
         },
         ReferenceRow {
             case: "an ARN of this service carrying a name rather than an id",
             identifier: guardrail_arn("mysupportticketguardrail2026"),
             version: DRAFT_VERSION,
-            message: state::GUARDRAIL_REFERENCE_FORMAT_MESSAGE,
+            message: state::GUARDRAIL_REFERENCE_FORMAT_MESSAGE.to_string(),
+        },
+        ReferenceRow {
+            // The published guardrail's own ARN, rewritten to name ANOTHER Region:
+            // it satisfies the member's pattern and addresses no guardrail of the
+            // endpoint the request reached, so it is refused on the reference and
+            // never reported as a revision that is not there.
+            case: "the published guardrail's ARN, naming another Region",
+            identifier: engine::emulator_arn(
+                "bedrock",
+                "eu-west-1",
+                &format!("guardrail/{GUARDRAIL_ID}"),
+            ),
+            version: DRAFT_VERSION,
+            message: state::GUARDRAIL_REFERENCE_FORMAT_MESSAGE.to_string(),
         },
         ReferenceRow {
             case: "an ARN of another of this service's resources",
@@ -311,43 +335,53 @@ fn reference_rows() -> Vec<ReferenceRow> {
                 "async-invoke/abcdef123456",
             ),
             version: DRAFT_VERSION,
-            message: state::GUARDRAIL_REFERENCE_FORMAT_MESSAGE,
+            message: state::GUARDRAIL_REFERENCE_FORMAT_MESSAGE.to_string(),
         },
         ReferenceRow {
             case: "a name and a version that is neither a number nor the draft",
             identifier: "mysupportticketguardrail2026".to_string(),
             version: "not-a-version",
-            message: state::GUARDRAIL_REFERENCE_FORMAT_MESSAGE,
+            message: state::GUARDRAIL_REFERENCE_FORMAT_MESSAGE.to_string(),
         },
         ReferenceRow {
             case: "a name and a version numbered from zero",
             identifier: "mysupportticketguardrail2026".to_string(),
             version: "0",
-            message: state::GUARDRAIL_REFERENCE_FORMAT_MESSAGE,
+            message: state::GUARDRAIL_REFERENCE_FORMAT_MESSAGE.to_string(),
         },
         ReferenceRow {
             case: "the published id and a version that is neither a number nor the draft",
             identifier: GUARDRAIL_ID.to_string(),
             version: "not-a-version",
-            message: state::INVALID_REQUEST_MESSAGE,
+            message: state::INVALID_REQUEST_MESSAGE.to_string(),
         },
         ReferenceRow {
+            // A version NUMBER outside the published vocabulary is a member outside
+            // its own constraint, which is the per-member envelope.
             case: "the published id and a version numbered from zero",
             identifier: GUARDRAIL_ID.to_string(),
             version: "0",
-            message: state::INVALID_REQUEST_MESSAGE,
+            message: version_constraint_envelope("0"),
+        },
+        ReferenceRow {
+            // A number past the digits the vocabulary admits still CARRIES an
+            // admissible version, so it names a revision this guardrail never cut.
+            case: "the published id and a version past the published digits",
+            identifier: GUARDRAIL_ID.to_string(),
+            version: "100000000",
+            message: state::guardrail_registry::GUARDRAIL_NOT_FOUND.to_string(),
         },
         ReferenceRow {
             case: "a readable id this account holds no guardrail under",
             identifier: "zzzz9999yyyy".to_string(),
             version: DRAFT_VERSION,
-            message: state::guardrail_registry::GUARDRAIL_NOT_FOUND,
+            message: state::guardrail_registry::GUARDRAIL_NOT_FOUND.to_string(),
         },
         ReferenceRow {
             case: "the published guardrail's ARN, a version never cut",
             identifier: guardrail_arn(GUARDRAIL_ID),
             version: "9",
-            message: state::guardrail_registry::GUARDRAIL_NOT_FOUND,
+            message: state::guardrail_registry::GUARDRAIL_NOT_FOUND.to_string(),
         },
     ]
 }
@@ -462,6 +496,13 @@ async fn the_guardrail_reference_rule_holds_on_the_inference_surface() {
         (
             "an ARN of this service carrying a name rather than the published id",
             guardrail_arn("mysupportticketguardrail2026"),
+            false,
+        ),
+        (
+            // The published guardrail's own ARN naming ANOTHER Region addresses no
+            // guardrail of the endpoint the request reached.
+            "the published guardrail's ARN, naming another Region",
+            engine::emulator_arn("bedrock", "eu-west-1", &format!("guardrail/{GUARDRAIL_ID}")),
             false,
         ),
         (

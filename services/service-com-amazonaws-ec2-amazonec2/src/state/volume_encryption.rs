@@ -20,6 +20,14 @@
 //! key's STATE refuses, which is the whole point of pointing a volume at a customer managed
 //! key.
 //!
+//! A data key is drawn FOR ONE VOLUME, so the ask names that volume in its encryption
+//! context ([`VOLUME_ENCRYPTION_CONTEXT_KEY`]): the context is the additional authenticated
+//! data the data key is bound to, which is what ties one volume's key material to that
+//! volume, what a key policy or grant conditioned on the volume is decided against, and what
+//! the account's record of the call reports for it — so a key owner can tell which volume
+//! each of their key's data keys was drawn for. The volume is named by the id the service
+//! minted for it, so the ask is made for a volume that really exists.
+//!
 //! An emulator assembled WITHOUT a KMS can judge nothing: the transport's own refusal says
 //! nothing about the key, and withdrawing every encrypted volume where no KMS is mounted
 //! would make encrypted volumes unusable without one. Such a call therefore leaves the key
@@ -38,6 +46,29 @@ const TRANSPORT_REFUSALS: [&str; 2] = ["UnknownService", "AmbiguousService"];
 /// (`DataKeySpec`'s `AES_256`).
 const VOLUME_DATA_KEY_SPEC: ::aws_sdk_kms::types::DataKeySpec =
     ::aws_sdk_kms::types::DataKeySpec::Aes256;
+
+/// The encryption-context entry the VOLUME a data key is drawn for is named under.
+///
+/// Amazon EBS names the volume under the reserved `aws:ebs:` prefix AWS publishes for the
+/// contexts its own services use, the same shape every AWS service that encrypts a resource
+/// at rest names that resource under (`aws:s3:arn` for an object, this crate's sibling
+/// registry already names its objects under one).
+pub const VOLUME_ENCRYPTION_CONTEXT_KEY: &str = "aws:ebs:id";
+
+/// The encryption context a data key for the volume `volume_id` is drawn under: the one
+/// entry naming that volume (see the module docs).
+///
+/// The ONE reading of that context, so the ask made of the key and anything decided or
+/// reported about it cannot name the volume two ways.
+#[must_use]
+pub fn volume_data_key_encryption_context(
+    volume_id: &str,
+) -> ::std::collections::HashMap<String, String> {
+    ::std::collections::HashMap::from([(
+        VOLUME_ENCRYPTION_CONTEXT_KEY.to_string(),
+        volume_id.to_string(),
+    )])
+}
 
 /// What the service that owns the key SAID when it refused to produce a volume's data key.
 ///
@@ -79,15 +110,23 @@ impl ::std::fmt::Display for VolumeKeyRefusal {
 /// Why the key `kms_key_id` names cannot encrypt a volume, as KMS stated it, or `None` when
 /// it will serve — and also when nothing was said about it, for the reason this module's
 /// docs give.
+///
+/// `volume_id` is the volume the data key is drawn FOR, named in the ask's encryption
+/// context ([`volume_data_key_encryption_context`]). `None` only where no volume of the
+/// account is the subject of the ask yet — a launch that resolves the keys its volumes will
+/// name before it has minted any of them — since a context entry can only name a volume that
+/// exists.
 pub async fn volume_key_refusal(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     region: &str,
     kms_key_id: &str,
+    volume_id: Option<&str>,
 ) -> Option<VolumeKeyRefusal> {
     match kms_client(ctx, region)
         .generate_data_key_without_plaintext()
         .key_id(kms_key_id)
         .key_spec(VOLUME_DATA_KEY_SPEC)
+        .set_encryption_context(volume_id.map(volume_data_key_encryption_context))
         .send()
         .await
     {

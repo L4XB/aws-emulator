@@ -11,7 +11,16 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-elasticache-amazonelasticachev9.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.elasticache#ModifyUserGroupMessage")]
+// `skip_validation = ["Engine"]`: this change RESOLVES the engine it is given against the
+// engines access control EXISTS for instead of holding it to `EngineType`'s `@pattern`
+// (`^[a-zA-Z]*$`). AWS does not report that form at all here: an engine outside the RBAC
+// surface is refused for lacking the capability, whatever characters name it
+// (`crate::state::normalize_access_control_engine`), and the boundary walk would pre-empt that
+// modelled refusal with the generic validation code no operation of this service declares.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.elasticache#ModifyUserGroupMessage",
+    skip_validation = ["Engine"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct ModifyUserGroupInput {
     pub user_group_id: String,

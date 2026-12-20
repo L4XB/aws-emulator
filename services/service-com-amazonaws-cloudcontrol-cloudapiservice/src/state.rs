@@ -28,6 +28,7 @@
 //! resources of the types no provider stands behind, which is the only place such a
 //! resource can live.
 
+mod list_handler_input;
 pub mod native;
 pub mod owning_api;
 mod primary_identifiers;
@@ -35,12 +36,18 @@ mod registry_schema;
 mod reported_instants;
 mod request_listing;
 
+pub use list_handler_input::{
+    list_handler_input_failure, list_handler_required_properties,
+    missing_list_handler_input_message,
+};
 pub use primary_identifiers::{
     addressed_identifier, compound_identifier_properties, handler_rendered_identifier,
     identifier_properties, model_identifier, primary_identifier_property,
     COMPOUND_IDENTIFIER_DELIMITER,
 };
-pub use registry_schema::model_validation_failure;
+pub use registry_schema::{
+    model_validation_failure, property_left_to_the_service, required_key_clause,
+};
 pub use reported_instants::reported_instant;
 pub use request_listing::{
     decode_request_page_token, request_page_token, RequestFilter, RequestPosition,
@@ -1342,6 +1349,19 @@ pub enum DerivedIdentifier {
         /// The identifier itself.
         identifier: String,
     },
+    /// The desired state names SOME of the properties a compound identifier is made of, and
+    /// the type's schema leaves the rest for the service to name — so the service generated a
+    /// name for each of those, the way CloudFormation names an unnamed resource.
+    Generated {
+        /// The property the identifier is recorded under: the first of the combination.
+        property: String,
+        /// The identifier itself, the combination of carried and generated values.
+        identifier: String,
+        /// The properties the service named, each with the name it generated for it — written
+        /// into the resource model, so a read reports the resource under the name it answers
+        /// to.
+        named: Vec<(String, String)>,
+    },
     /// `property` is the type's primary identifier but holds something that cannot be
     /// one: not a scalar, empty, or longer than [`MAX_IDENTIFIER_CHARACTERS`].
     Unusable {
@@ -1373,7 +1393,7 @@ pub fn derive_identifier(properties: &Value, type_name: &str) -> DerivedIdentifi
     // all of them together, so the identifier is read from those properties rather than from
     // the one a name convention would pick ([`primary_identifiers`]).
     if let Some(pointers) = compound_identifier_properties(type_name) {
-        return primary_identifiers::derive_compound_identifier(properties, pointers);
+        return primary_identifiers::derive_compound_identifier(properties, type_name, pointers);
     }
     for candidate in identifier_property_candidates(type_name) {
         let Some((property, value)) = property_named(properties, &candidate) else {

@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetFile
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetFile`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: serves a file from a branch of a repository the Git provider account the
+//! request names is connected to, out of [`crate::state::git_connections`].
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetFile::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! A pure read: it takes the store's guard, copies the file's bytes and releases it, so a
+//! read leaves the next caller seeing exactly what it saw. The reported `Sha` is git's own
+//! object name for those bytes ([`crate::state::git_blob_object_id`]), so it changes when,
+//! and only when, the file's contents change.
+//!
+//! A provider and owner pair this account has no connection to is the modelled
+//! `GitConnectionDisconnectedException` (HTTP 409) — the state an account that has
+//! authorized no Git provider is in — and never a report that the operation is not
+//! implemented.
 //!
 //! ## Shape of an operation
 //!
@@ -166,18 +169,84 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetFile` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetFileErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetFile"))
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(internal_failure());
+        };
+
+        // A READ: nothing below writes, so the file one caller reads is the file the next
+        // caller reads.
+        let store = state.lock();
+        let Some(connection) = store.git_connection(&input.provider, &input.owner) else {
+            return Err(disconnected(
+                crate::state::git_connection_disconnected_message(&input.provider),
+            ));
+        };
+        // The repository is addressed by its full path ("The full path of the repository in
+        // the Git provider, for example my-org/my-app"); `RepositoryName` is "the last
+        // segment of RepositoryPath", so it names no repository the path does not already
+        // name and is not read here.
+        let Some(repository) = connection.repository(&input.repository_path) else {
+            return Err(refused(crate::state::repository_not_found_message(
+                &input.provider,
+                &input.owner,
+                &input.repository_path,
+            )));
+        };
+        let Some(branch) = repository.branch(&input.branch) else {
+            return Err(refused(crate::state::branch_not_found_message(
+                &input.repository_path,
+                &input.branch,
+            )));
+        };
+        let Some(contents) = branch.file(&input.file_path) else {
+            return Err(refused(crate::state::file_not_found_message(
+                &input.repository_path,
+                &input.branch,
+                &input.file_path,
+            )));
+        };
+        // "Files can be up to 1 MiB": a larger file is refused rather than cut short,
+        // because cut-short bytes would read as the file's contents.
+        if contents.len() > crate::state::MAX_FILE_BYTES {
+            return Err(refused(crate::state::file_too_large_message(
+                &input.file_path,
+                contents.len(),
+            )));
+        }
+
+        Ok(GetFileOutput {
+            // "The path of the file that was returned" — the file read, as the request
+            // addressed it.
+            file_path: input.file_path.clone(),
+            sha: crate::state::git_blob_object_id(contents),
+            // The size of the bytes reported, which `MAX_FILE_BYTES` above keeps well
+            // inside what a `Long` carries.
+            size: i64::try_from(contents.len()).unwrap_or(i64::MAX),
+            content: contents.to_vec(),
+        })
     }
+}
+
+/// The 409 for a provider account this account holds no Git connection to.
+fn disconnected(message: String) -> GetFileError {
+    GetFileErrorModeled::GitConnectionDisconnectedException(GitConnectionDisconnectedException {
+        message,
+    })
+    .into()
+}
+
+/// The 400 for a request the connected account cannot serve: a repository, a branch or a
+/// file it does not have, or a file past the size this operation reads.
+fn refused(message: String) -> GetFileError {
+    GetFileErrorModeled::ValidationException(ValidationException { message }).into()
+}
+
+/// The 500 for a service mounted on an engine that holds no state for it.
+fn internal_failure() -> GetFileError {
+    GetFileErrorModeled::InternalServerException(InternalServerException {
+        message: crate::state::state_unavailable_message(),
+        retry_after_seconds: None,
+    })
+    .into()
 }

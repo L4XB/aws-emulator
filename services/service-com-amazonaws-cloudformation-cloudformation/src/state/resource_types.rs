@@ -742,6 +742,7 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     "AWS::Cognito::IdentityPoolRoleAttachment", // SetIdentityPoolRoles
     "AWS::Cognito::LogDeliveryConfiguration", // SetLogDeliveryConfiguration
     "AWS::Cognito::ManagedLoginBranding", // CreateManagedLoginBranding
+    "AWS::Cognito::Terms",          // CreateTerms
     "AWS::Cognito::UserPool",       // CreateUserPool
     "AWS::Cognito::UserPoolClient", // CreateUserPoolClient
     "AWS::Cognito::UserPoolDomain", // CreateUserPoolDomain

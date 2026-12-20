@@ -295,7 +295,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // This record gets a socket of its own, opened with the store's guard released, and the
         // record is written once it has landed.
         let opened = crate::service::domain_name_socket::open_for_domain_name(
-            &*self.engine,
+            &self.engine,
             ctx.callback().clone(),
             ctx.identity().clone(),
             &input.domain_name,

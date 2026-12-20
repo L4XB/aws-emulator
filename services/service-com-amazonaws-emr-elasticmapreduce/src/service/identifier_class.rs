@@ -26,7 +26,7 @@
 //! division, and stays where it is: the resource refusal the surface that owns an id of that
 //! form answers, from the handler that resolved it.
 //!
-//! ## The half of the class this module applies
+//! ## The two halves of the class this module applies
 //!
 //! LENGTH. Every identifier shape of this model is bounded by `@length` alone
 //! (`smithy_query(query="shape", shape="ClusterId,InstanceGroupId,InstanceFleetId,SessionId,
@@ -38,12 +38,24 @@
 //! and the editor id a notebook-execution listing filters by, and each is Amazon EMR's own
 //! member-named sentence rather than the validator's
 //! counted envelope — so the class admits a value only BELOW the bound, and the bound is per
-//! member, read off the member's own target.
+//! member, read off the member's own target or off the width the surface that mints such an
+//! id is recorded admitting ([`IdentifierMember::longest`]).
 //!
-//! The CHARACTER half of the class is each surface's own and is applied where it is read:
-//! the cluster surface ([`crate::state::is_cluster_id_shaped`]) and the session surface
-//! ([`crate::state::is_session_id_shaped`]) refuse a value carrying characters no minted id
-//! is drawn from, in this same envelope and with this same sentence.
+//! CHARACTERS. An id Amazon EMR mints carries letters, digits and the punctuation a prefixed
+//! token joins them with ([`crate::state::is_minted_id_shaped`]), so a value carrying
+//! anything else — a control character, a character outside the Basic Multilingual Plane, a
+//! tab the member's own `@pattern` admits — names no resource the service could ever hold
+//! either. That half is applied HERE for a member whose SURFACE reads no shape of its own
+//! ([`IdentifierMember::judges_characters`]): the notebook-execution read and the
+//! persistent-application-UI reads are recorded refusing such a value with this same
+//! member-named sentence, ahead of the generic validator's own envelope for the member's
+//! `@pattern`. A member whose surface reads the whole shape of its ids ITSELF keeps that
+//! reading and the sentence it states — the cluster surface
+//! ([`crate::state::is_cluster_id_shaped`]), the session surface
+//! ([`crate::state::is_session_id_shaped`]), the editor surface
+//! ([`crate::state::is_editor_id_shaped`]) and the legacy job-flow surface each word a value
+//! of their own id their own way, and the instance-group surface answers for the group it
+//! resolves none of — so no value is judged twice or worded two ways.
 //!
 //! ## Why a seam in front of the walk
 //!
@@ -61,15 +73,62 @@
 
 use ::aws_smithy_runtime_api::http::Request as RtRequest;
 
-/// One input member that names a resource by its id: the member as the wire spells it, and
-/// the bound the model declares on the member's target.
+/// One input member that names a resource by its id: the member as the wire spells it, the
+/// widest value the class of ids it carries admits, whether that class's CHARACTER half is
+/// applied here, and how a refusal quotes one.
 struct IdentifierMember {
     /// The input member, as this service's one protocol (awsJson1_1) spells it in the body.
     member: &'static str,
-    /// The longest value the modelled `@length` on the member's target admits. An id is
-    /// SHORTER than this: a value that reaches it is no identifier (see this module's docs).
-    bound: usize,
+    /// The LONGEST value this member's ids are drawn from. An id is no wider than this: a
+    /// value past it is no identifier (see this module's docs).
+    longest: usize,
+    /// Whether a value carrying characters no minted id is drawn from is refused HERE: true
+    /// for a member whose surface reads no shape of its own, false for one whose surface
+    /// reads the whole shape of its ids itself and words that refusal where it resolves them
+    /// (see this module's docs).
+    judges_characters: bool,
+    /// How the sentence that refuses a value of this member QUOTES it.
+    quoted: fn(&str) -> String,
 }
+
+/// The widest value every identifier member but one admits: one character below the
+/// `@length` maximum its target declares (`len 0..256`), the bound the recorded refusals are
+/// of.
+const BELOW_THE_MODELLED_BOUND: usize = 255;
+
+/// The widest value the persistent-application-UI surface admits for the id it resolves.
+///
+/// RECORDED, and narrower than the member's modelled `@length`: that surface reads such an id
+/// as the cluster-prefixed id it derives from ([`as_the_id_it_derives_from`]) and so holds it
+/// to the width that form has — a read carrying an id of 130 characters reaches the lookup
+/// and is answered for the user interface, while 131 and every wider value is refused as an
+/// id that is not valid.
+const LONGEST_PERSISTENT_APP_UI_ID: usize = 130;
+
+/// A value quoted exactly as the request sent it, which is how every identifier member but
+/// one is quoted back.
+fn as_sent(value: &str) -> String {
+    value.to_string()
+}
+
+/// A persistent-application-UI id quoted as the cluster-prefixed id it derives from: the
+/// minted prefix of that surface replaced by [`crate::state::CLUSTER_ID_PREFIX`], the rest of
+/// the value exactly as the request sent it.
+///
+/// RECORDED behavior: a read refused for an id of the form that surface mints quotes it back
+/// under the cluster prefix (an id sent as `p-…` is quoted as `j-…`), because the surface
+/// judges the id as the cluster id it names. A value carrying no such prefix derives no other
+/// id and is quoted as sent.
+fn as_the_id_it_derives_from(value: &str) -> String {
+    match value.strip_prefix(PERSISTENT_APP_UI_ID_PREFIX) {
+        Some(body) => format!("{}{body}", crate::state::CLUSTER_ID_PREFIX),
+        None => as_sent(value),
+    }
+}
+
+/// The prefix the persistent-application-UI surface mints its ids with
+/// ([`crate::state::ComAmazonawsEmrElasticmapreduceState::mint_persistent_app_ui_id`]).
+const PERSISTENT_APP_UI_ID_PREFIX: &str = "p-";
 
 /// Every input member of this service that names a resource by its id, and whose surface
 /// words no shape reading of its own.
@@ -92,35 +151,51 @@ struct IdentifierMember {
 const IDENTIFIER_MEMBERS: &[IdentifierMember] = &[
     IdentifierMember {
         member: "ClusterId",
-        bound: 256,
+        longest: BELOW_THE_MODELLED_BOUND,
+        judges_characters: false,
+        quoted: as_sent,
     },
     IdentifierMember {
         member: "JobFlowId",
-        bound: 256,
+        longest: BELOW_THE_MODELLED_BOUND,
+        judges_characters: false,
+        quoted: as_sent,
     },
     IdentifierMember {
         member: "InstanceGroupId",
-        bound: 256,
+        longest: BELOW_THE_MODELLED_BOUND,
+        judges_characters: false,
+        quoted: as_sent,
     },
     IdentifierMember {
         member: "InstanceFleetId",
-        bound: 256,
+        longest: BELOW_THE_MODELLED_BOUND,
+        judges_characters: false,
+        quoted: as_sent,
     },
     IdentifierMember {
         member: "SessionId",
-        bound: 256,
+        longest: BELOW_THE_MODELLED_BOUND,
+        judges_characters: false,
+        quoted: as_sent,
     },
     IdentifierMember {
         member: "StudioId",
-        bound: 256,
+        longest: BELOW_THE_MODELLED_BOUND,
+        judges_characters: false,
+        quoted: as_sent,
     },
     IdentifierMember {
         member: "NotebookExecutionId",
-        bound: 256,
+        longest: BELOW_THE_MODELLED_BOUND,
+        judges_characters: true,
+        quoted: as_sent,
     },
     IdentifierMember {
         member: "PersistentAppUIId",
-        bound: 256,
+        longest: LONGEST_PERSISTENT_APP_UI_ID,
+        judges_characters: true,
+        quoted: as_the_id_it_derives_from,
     },
 ];
 
@@ -159,18 +234,14 @@ fn as_a_member_path(member: &str) -> String {
 pub fn refusal_of_an_unusable_identifier(key: &str, req: &RtRequest) -> Option<String> {
     let body = req.body().bytes()?;
     let object = ::serde_json::from_slice::<::serde_json::Value>(body).ok()?;
-    unusable_identifier(key, &object).map(|(member, value)| {
-        crate::state::malformed_identifier_message(&as_a_member_path(member), &value)
-    })
+    unusable_identifier(key, &object)
 }
 
-/// The first identifier member of the request body `object` that the operation `key` resolves
-/// and whose value is outside the class that member's ids are drawn from, beside the value as
-/// the request spelled it.
-fn unusable_identifier(
-    key: &str,
-    object: &::serde_json::Value,
-) -> Option<(&'static str, String)> {
+/// The sentence refusing the first identifier member of the request body `object` that the
+/// operation `key` resolves and whose value is outside the class that member's ids are drawn
+/// from — its characters as well as its width — naming the member as a validator member path
+/// spells it and quoting the value as that member's refusals quote one.
+fn unusable_identifier(key: &str, object: &::serde_json::Value) -> Option<String> {
     IDENTIFIER_MEMBERS
         .iter()
         .filter(|identifier| {
@@ -180,8 +251,14 @@ fn unusable_identifier(
         })
         .find_map(|identifier| {
             let value = object.get(identifier.member)?.as_str()?;
-            (value.chars().count() >= identifier.bound)
-                .then(|| (identifier.member, value.to_string()))
+            let outside_the_class = value.chars().count() > identifier.longest
+                || (identifier.judges_characters && !crate::state::is_minted_id_shaped(value));
+            outside_the_class.then(|| {
+                crate::state::malformed_identifier_message(
+                    &as_a_member_path(identifier.member),
+                    &(identifier.quoted)(value),
+                )
+            })
         })
 }
 
@@ -193,31 +270,37 @@ mod tests {
     /// through the whole reading rather than through its parts.
     fn refusal(operation: &str, member: &str, value: &str) -> Option<String> {
         let object = ::serde_json::json!({ member: value });
-        unusable_identifier(operation, &object).map(|(member, value)| {
-            crate::state::malformed_identifier_message(&as_a_member_path(member), &value)
-        })
+        unusable_identifier(operation, &object)
     }
 
     /// RULE: a value of an identifier member the operation RESOLVES is refused exactly when
-    /// it reaches the bound that member's target declares, and the sentence names the member
-    /// as a validator path spells it and quotes the value as sent; a member the operation
-    /// only scopes by is not judged at all.
+    /// it is outside the class that member's ids are drawn from — wider than the widest id
+    /// that surface mints, or, where that surface reads no shape of its own, carrying a
+    /// character no minted id is drawn from — and the sentence names the member as a
+    /// validator path spells it and quotes the value as that member's refusals quote one; a
+    /// member the operation only scopes by is not judged at all.
     ///
-    /// The rows span the published bound, one below it, one past it, far past it, a
-    /// multi-byte value counted in characters rather than bytes, the members the recorded
+    /// The rows span the published bound, one below it, one past it, far past it, the
+    /// narrower width the persistent-application-UI surface admits with one value each side
+    /// of it, characters outside the class (a control character, a tab the member's own
+    /// `@pattern` admits, a character outside the Basic Multilingual Plane) on a member this
+    /// reading judges them for and on one whose own surface does, the members the recorded
     /// refusals were NOT about (an instance group, an instance fleet, a session, a Studio, a
     /// notebook execution, a legacy job flow), a member whose own surface reads the whole
     /// shape of its id instead, the scoping member of both tag operations at the bound and
     /// past it, a member that carries no identifier at all and a value no string member can
     /// be read from.
     #[test]
-    fn an_identifier_is_refused_exactly_when_it_reaches_its_members_bound() {
+    fn an_identifier_outside_its_members_class_is_refused_naming_that_member() {
         let at_bound = "Q".repeat(256);
         let below_bound = "Q".repeat(255);
         let past_bound = "Q".repeat(257);
         let far_past = "Q".repeat(4_096);
-        // 200 three-byte characters: 200 CHARACTERS, 600 bytes, so a bound counted in bytes
-        // would refuse it and one counted in characters admits it.
+        // The widest persistent-application-UI id that surface serves, and one character
+        // more, each carrying the prefix that surface mints.
+        let widest_ui_id = format!("p-{}", "Q".repeat(LONGEST_PERSISTENT_APP_UI_ID - 2));
+        let past_the_ui_width = format!("p-{}", "Q".repeat(LONGEST_PERSISTENT_APP_UI_ID - 1));
+        // 200 three-byte characters: no minted id is drawn from them, whatever the width.
         let wide = "\u{4e2d}".repeat(200);
         // (case, the operation, the member, the value sent, the sentence the refusal states)
         let rows: Vec<(&str, &str, &str, String, Option<String>)> = vec![
@@ -250,11 +333,34 @@ mod tests {
                 Some(format!("clusterId '{far_past}' is not valid.")),
             ),
             (
-                "a cluster id of multi-byte characters the bound admits",
+                "a cluster id of characters no minted id is drawn from, which the cluster \
+                 surface reads itself",
                 "DescribeCluster",
                 "ClusterId",
                 wide.clone(),
                 None,
+            ),
+            (
+                "a cluster id carrying a control character, read by that surface too",
+                "DescribeCluster",
+                "ClusterId",
+                "j-ABCDEF\u{7}GHIJ".to_string(),
+                None,
+            ),
+            (
+                "a notebook execution id carrying a tab its pattern admits",
+                "DescribeNotebookExecution",
+                "NotebookExecutionId",
+                "ex-ABCDEF\tGHIJ".to_string(),
+                Some("notebookExecutionId 'ex-ABCDEF\tGHIJ' is not valid.".to_string()),
+            ),
+            (
+                "a notebook execution id carrying a character outside the Basic Multilingual \
+                 Plane",
+                "DescribeNotebookExecution",
+                "NotebookExecutionId",
+                "ex-ABCDEF\u{ffff}GHIJ".to_string(),
+                Some("notebookExecutionId 'ex-ABCDEF\u{ffff}GHIJ' is not valid.".to_string()),
             ),
             (
                 "a scoping cluster id at the bound on a tag add",
@@ -278,7 +384,32 @@ mod tests {
                 None,
             ),
             (
-                "a persistent application UI id at the bound",
+                "a persistent application UI id at the widest the surface serves",
+                "DescribePersistentAppUI",
+                "PersistentAppUIId",
+                widest_ui_id.clone(),
+                None,
+            ),
+            (
+                "a persistent application UI id one character wider, quoted as the id it \
+                 derives from",
+                "DescribePersistentAppUI",
+                "PersistentAppUIId",
+                past_the_ui_width.clone(),
+                Some(format!(
+                    "persistentAppUIId 'j-{}' is not valid.",
+                    "Q".repeat(LONGEST_PERSISTENT_APP_UI_ID - 1)
+                )),
+            ),
+            (
+                "a persistent application UI id carrying a character outside the class",
+                "GetPersistentAppUIPresignedURL",
+                "PersistentAppUIId",
+                "p-5NHW8Q\u{2}Z3TRMB".to_string(),
+                Some("persistentAppUIId 'j-5NHW8Q\u{2}Z3TRMB' is not valid.".to_string()),
+            ),
+            (
+                "a persistent application UI id of no minted prefix, quoted as sent",
                 "DescribePersistentAppUI",
                 "PersistentAppUIId",
                 at_bound.clone(),
@@ -384,3 +515,4 @@ mod tests {
         }
     }
 }
+

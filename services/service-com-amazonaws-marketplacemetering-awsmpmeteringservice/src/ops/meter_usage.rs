@@ -359,16 +359,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(refusal) = product.entitlement_refusal(caller, &input.product_code) {
             return Err(MeterUsageErrorModeled::CustomerNotEntitledException(refusal).into());
         }
-        if !product.dimensions.contains(&input.usage_dimension) {
-            return Err(MeterUsageErrorModeled::InvalidUsageDimensionException(
-                InvalidUsageDimensionException {
-                    message: Some(format!(
-                        "The usage dimension {} does not match one of the UsageDimensions associated with product {}",
-                        input.usage_dimension, input.product_code
-                    )),
-                },
-            )
-            .into());
+        // Whether the product was published with the dimension this call reports, and the
+        // sentence a dimension it was not published with is refused with, are the service's
+        // one decision ([`crate::state::Product::dimension_refusal`]).
+        if let Some(refusal) =
+            product.dimension_refusal(&input.usage_dimension, &input.product_code)
+        {
+            return Err(MeterUsageErrorModeled::InvalidUsageDimensionException(refusal).into());
         }
 
         // The reported instant must lie inside the window the model states for this

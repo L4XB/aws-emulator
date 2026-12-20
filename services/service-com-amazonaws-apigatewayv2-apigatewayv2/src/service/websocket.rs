@@ -123,6 +123,10 @@ pub mod access_logs;
 // api's `ApiKeySelectionExpression` selects out of the handshake, and the records of the
 // service that owns api keys and usage plans, which say whether that value admits the call.
 pub mod api_key;
+// The AWS SERVICE ACTION an `AWS` integration's `IntegrationUri` names, performed against the
+// service that owns it under the role the integration names — the other backend such an
+// integration fronts beside the Lambda function-invoking action.
+pub mod aws_service;
 // How a connection of the api's own socket ENDS: the answer it is given before it does, and
 // the orderly close that follows — so a client reads the answer and then an end of stream
 // rather than a transport error.
@@ -611,14 +615,18 @@ fn claims<Eng: Send + Sync + 'static>(engine: &Eng, handshake: &Handshake<'_>) -
 /// one, or on a runtime that cannot drive it while this thread waits — is answered from the
 /// api's records alone, which refuse exactly the configurations that can produce no reply for
 /// the connection request and let every other one through ([`dispatch::Admission`]).
-pub fn serve<Eng: Send + Sync + 'static>(engine: &Eng, req: &RtRequest) -> RtResponse {
-    let offered = match offered_handshake(engine, req, None) {
+pub fn serve<Eng: Send + Sync + 'static>(
+    engine: &::std::sync::Arc<Eng>,
+    identity: &::smithy_server_runtime::ServiceIdentity,
+    req: &RtRequest,
+) -> RtResponse {
+    let offered = match offered_handshake(&**engine, req, None) {
         Ok(offered) => offered,
         Err(answered) => return *answered,
     };
     // The API KEY the connection request's route requires, decided with this service's own
     // store lock released; see [`api_key_refusal`].
-    if let Some(refused) = api_key_refusal(engine, &offered) {
+    if let Some(refused) = api_key_refusal(&**engine, &offered) {
         return refused;
     }
     let socket = apis_socket_location(&offered, req);
@@ -626,11 +634,17 @@ pub fn serve<Eng: Send + Sync + 'static>(engine: &Eng, req: &RtRequest) -> RtRes
     // because the decision below is performed on the offer itself.
     let connection_id = offered.connection.connection_id.clone();
     let request_id = offered.request_id.clone();
-    let refusal = match seam_transport(engine, &offered) {
+    let refusal = match seam_transport(&**engine, &offered) {
         Some((callback, handle, permit)) => {
-            let api_keys = api_key::ApiKeyRecords::of(engine);
+            let api_keys = api_key::ApiKeyRecords::of(&**engine);
+            // What a call this connection request's integration makes UNDER THE ROLE its record
+            // names is signed with: the SAME session of the same role either door of this plane
+            // mints ([`transport::WebSocketPlane`]), so a `$connect` route reaching another
+            // service's action is performed as the same principal here as on the api's own
+            // socket.
+            let role = aws_service::IntegrationRole::of(engine, identity.clone());
             let decided = super::invoke::awaited(&handle, async move {
-                refused_by_the_decision(&callback, &api_keys, offered).await
+                refused_by_the_decision(&callback, &role, &api_keys, offered).await
             });
             drop(permit);
             match decided {
@@ -924,21 +938,27 @@ fn apis_socket_location(offered: &OfferedHandshake, req: &RtRequest) -> ApisSock
 /// the socket behind it, which this seam cannot give (see the module docs), so it is answered
 /// the address of the socket that can ([`switch_to_the_apis_socket`]).
 pub async fn serve_with_transport<Eng: Send + Sync + 'static>(
-    engine: &Eng,
+    engine: &::std::sync::Arc<Eng>,
     req: &RtRequest,
     ctx: &::smithy_server_runtime::OperationContext<'_>,
 ) -> RtResponse {
-    let offered = match offered_handshake(engine, req, Some(ctx)) {
+    let offered = match offered_handshake(&**engine, req, Some(ctx)) {
         Ok(offered) => offered,
         Err(answered) => return *answered,
     };
-    if let Some(refused) = api_key_refusal(engine, &offered) {
+    if let Some(refused) = api_key_refusal(&**engine, &offered) {
         return refused;
     }
     let socket = apis_socket_location(&offered, req);
-    refused_by_the_decision(ctx.callback(), &api_key::ApiKeyRecords::of(engine), offered)
-        .await
-        .unwrap_or_else(|| switch_to_the_apis_socket(&socket))
+    let role = aws_service::IntegrationRole::of(engine, ctx.identity().clone());
+    refused_by_the_decision(
+        ctx.callback(),
+        &role,
+        &api_key::ApiKeyRecords::of(&**engine),
+        offered,
+    )
+    .await
+    .unwrap_or_else(|| switch_to_the_apis_socket(&socket))
 }
 
 /// Everything a handshake's answer needs from the REQUEST and from this service's STORE, read
@@ -1113,6 +1133,7 @@ fn offered_handshake<Eng: Send + Sync + 'static>(
 /// which is the point of sharing this.
 async fn refused_by_the_decision(
     callback: &::smithy_server_runtime::EmbeddedEmulator,
+    role: &aws_service::IntegrationRole,
     api_keys: &api_key::ApiKeyRecords,
     offered: OfferedHandshake,
 ) -> Option<RtResponse> {
@@ -1159,6 +1180,7 @@ async fn refused_by_the_decision(
     let connect = offered.connect?;
     match integration::perform(
         callback,
+        role,
         &connection,
         &connect,
         &event::Call::Connect,

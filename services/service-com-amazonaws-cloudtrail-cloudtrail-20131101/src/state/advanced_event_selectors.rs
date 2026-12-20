@@ -20,10 +20,13 @@
 //!   which it selects no category at all;
 //! * that category is ONE value ([`too_many_values_message`]);
 //! * every other field it selects on is a field that category admits
-//!   ([`field_not_allowed_message`]), and a field the model admits only `Equals` for
-//!   ([`super::EQUALS_ONLY_SELECTOR_FIELDS`]) carries no other operator;
-//! * a `resources.type` condition names a resource type data events are logged for
-//!   ([`RESOURCES_TYPE_NOT_VALID_MESSAGE`]).
+//!   ([`field_not_allowed_message`]), and a field whose OPERATOR set is closed
+//!   ([`permitted_operators`]) carries no operator outside it
+//!   ([`only_operators_message`]);
+//! * a field whose VALUE set is closed ([`permitted_values`]) — a `resources.type`
+//!   naming a resource type data events are logged for, an `errorCode` naming an error
+//!   code network activity events report — states no value outside it
+//!   ([`field_value_not_valid_message`]).
 //!
 //! On top of them a set is bounded: "You can add advanced event selectors, and
 //! conditions for your advanced event selectors, up to a maximum of 500 values for all
@@ -103,6 +106,10 @@ const DATA_TRAIL_FIELDS: &[&str] = &[
     "resources.ARN",
 ];
 
+/// The field a network-activity selector names the ERROR CODE of the events it selects,
+/// one of the fields whose documented value set is closed ([`permitted_values`]).
+pub const ERROR_CODE_FIELD: &str = "errorCode";
+
 /// The fields a NETWORK-ACTIVITY selector may name, from the same page: for CloudTrail
 /// network activity events the supported fields are `eventCategory`, `eventSource`,
 /// `eventName`, `errorCode` and `vpcEndpointId`.
@@ -110,9 +117,23 @@ const NETWORK_ACTIVITY_FIELDS: &[&str] = &[
     EVENT_CATEGORY_SELECTOR_FIELD,
     "eventSource",
     "eventName",
-    "errorCode",
+    ERROR_CODE_FIELD,
     "vpcEndpointId",
 ];
+
+/// The error codes an `errorCode` condition may name, from the `AdvancedFieldSelector`
+/// page of the CloudTrail API Reference the model's own doc for
+/// `AdvancedFieldSelector$Field` refers to: the field "is only used to filter CloudTrail
+/// network activity events", and the one error code those events report is the access
+/// denial a VPC endpoint policy answers a call with.
+///
+/// It is the WHOLE documented set and not a selection of it: a value outside the set
+/// matches no event CloudTrail ever publishes and is refused
+/// ([`field_value_not_valid_message`]).
+pub const NETWORK_ACTIVITY_ERROR_CODES: &[&str] = &["VpceAccessDenied"];
+
+/// The `Equals` operator, the one every field with a closed operator set admits.
+pub const EQUALS_OPERATOR: &str = "Equals";
 
 /// The fields an EVENT DATA STORE may name on top of the ones a trail may, from the same
 /// page: "the following additional fields are available for event data stores" —
@@ -134,7 +155,7 @@ const EVENT_DATA_STORE_FIELDS: &[&str] = &[
 /// type, basic ones only those three.
 ///
 /// It is the WHOLE documented set and not a selection of it: a value outside the set
-/// selects nothing and is refused ([`RESOURCES_TYPE_NOT_VALID_MESSAGE`]), so a documented
+/// selects nothing and is refused ([`field_value_not_valid_message`]), so a documented
 /// type missing here refuses a trail a client may really configure. One service can
 /// publish data events for SEVERAL of its resource types — Step Functions does so for a
 /// state machine and for an activity — so a service already named here says nothing about
@@ -275,12 +296,27 @@ pub fn too_many_values_message(field: &str, limit: usize) -> String {
     )
 }
 
-/// How CloudTrail words a `resources.type` value outside the set of resource types data
-/// events are logged for.
+/// How CloudTrail words a condition value outside the closed set its field admits — a
+/// `resources.type` outside the resource types data events are logged for, an `errorCode`
+/// outside the error codes network activity events report.
 ///
-/// Entirely fixed text for this error class — it names the field whose value set was
-/// broken and nothing of the request.
-pub const RESOURCES_TYPE_NOT_VALID_MESSAGE: &str = "The resources.type field value is not valid.";
+/// Fixed text for this error class with one slot: the FIELD whose value set was broken,
+/// which is the field's name in the API and not the value the request carried.
+pub fn field_value_not_valid_message(field: &str) -> String {
+    format!("The {field} field value is not valid.")
+}
+
+/// How CloudTrail words a condition stated under an operator its field does not admit.
+///
+/// Fixed text with two slots: the `Field` the request named and the operators that field
+/// does admit, in a bracketed, comma-separated list — both the field's name and the
+/// operator names of the API rather than values the request carried.
+pub fn only_operators_message(field: &str, operators: &[&str]) -> String {
+    format!(
+        "Only the following operators are valid with the {field} field: [{}].",
+        operators.join(", ")
+    )
+}
 
 /// How CloudTrail words a selector set past the documented condition-value bound: the
 /// fixed two-sentence refusal for that class, naming the bound and nothing of the request.
@@ -297,6 +333,33 @@ pub fn too_many_condition_values_message() -> String {
         "There are too many filters applied. The maximum allowed number of filters is \
          {ADVANCED_SELECTOR_VALUES_PER_TRAIL_LIMIT}."
     )
+}
+
+/// The operators `field` admits, or `None` for a field every operator is valid with.
+///
+/// Two kinds of field have a closed operator set: the ones the model's own doc for
+/// `AdvancedFieldSelector$Equals` names ("This is the only valid operator that you can use
+/// with the `readOnly`, `eventCategory`, and `resources.type` fields"), and `errorCode`,
+/// which the `AdvancedFieldSelector` page of the CloudTrail API Reference that doc refers
+/// to admits the same single operator for. A condition stated under any other operator on
+/// one of them is a condition the service cannot evaluate.
+pub fn permitted_operators(field: &str) -> Option<&'static [&'static str]> {
+    (EQUALS_ONLY_SELECTOR_FIELDS.contains(&field) || field == ERROR_CODE_FIELD)
+        .then_some(&[EQUALS_OPERATOR])
+}
+
+/// The values `field` admits, or `None` for a field whose values are the caller's to
+/// choose.
+///
+/// A field selecting on a CLOSED set published by CloudTrail — the resource types data
+/// events are logged for, the error codes network activity events report — selects nothing
+/// at all when it names a value outside that set, however well-formed the value looks.
+pub fn permitted_values(field: &str) -> Option<&'static [&'static str]> {
+    match field {
+        RESOURCES_TYPE_FIELD => Some(ADVANCED_DATA_RESOURCE_TYPES),
+        ERROR_CODE_FIELD => Some(NETWORK_ACTIVITY_ERROR_CODES),
+        _ => None,
+    }
 }
 
 /// Every condition value a field selector states, across all six operators.
@@ -407,25 +470,28 @@ pub fn validate(
             {
                 return Err(field_not_allowed_message(&category, field));
             }
-            // The model names the fields `Equals` is "the only valid operator" for, so a
-            // condition stated under any other operator on one of them is a condition
-            // the service cannot evaluate.
-            if EQUALS_ONLY_SELECTOR_FIELDS.contains(&field)
-                && condition_values(field_selector)
+            // A field whose operator set is closed carries its conditions under those
+            // operators and no others.
+            if let Some(operators) = permitted_operators(field) {
+                // Every operator this field admits is `Equals`, so anything it states
+                // beyond its `Equals` values is stated under an operator it does not.
+                if condition_values(field_selector)
                     != field_selector.equals.as_ref().map_or(0, Vec::len)
-            {
-                return Err(format!("The only valid operator for the {field} field is Equals"));
+                {
+                    return Err(only_operators_message(field, operators));
+                }
             }
-            // A resource type data events are not logged for selects nothing, however
-            // well-formed it looks.
-            if field == RESOURCES_TYPE_FIELD
-                && field_selector
+            // A value outside the closed set its field selects on selects nothing,
+            // however well-formed it looks.
+            if let Some(values) = permitted_values(field) {
+                if field_selector
                     .equals
                     .iter()
                     .flatten()
-                    .any(|value| !ADVANCED_DATA_RESOURCE_TYPES.contains(&value.as_str()))
-            {
-                return Err(RESOURCES_TYPE_NOT_VALID_MESSAGE.to_string());
+                    .any(|value| !values.contains(&value.as_str()))
+                {
+                    return Err(field_value_not_valid_message(field));
+                }
             }
         }
     }

@@ -342,6 +342,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     }
                     (Some(identifier), property, properties)
                 }
+                crate::state::DerivedIdentifier::Generated {
+                    property,
+                    identifier,
+                    named,
+                } => {
+                    // Part of the type's primary identifier is a name the desired state left
+                    // to the service, so each generated name is recorded in the resource
+                    // model the reads report for the same reason: every segment of the
+                    // identifier a caller is handed is findable as a property of the resource
+                    // it names, whether the caller supplied it or this service did.
+                    let mut properties = properties;
+                    if let Some(model) = properties.as_object_mut() {
+                        for (generated_property, name) in named {
+                            model.insert(generated_property, ::serde_json::Value::String(name));
+                        }
+                    }
+                    (Some(identifier), property, properties)
+                }
                 crate::state::DerivedIdentifier::Unusable { property } => {
                     return Err(invalid_request(format!(
                         "{property} must be a non-empty scalar of at most {} characters to \

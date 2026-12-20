@@ -201,23 +201,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // "The map that holds all of the contextual information for your resolver
-        // invocation": a context that is not a map carries no member a reference could walk
-        // into, so it is refused before anything is rendered.
-        let context = match ::serde_json::from_str::<::serde_json::Value>(&input.context) {
-            Ok(context) if context.is_object() => context,
-            _ => return Err(invalid_member(CONTEXT_MEMBER)),
+        // invocation": the document is read the one way this service reads a mock context
+        // ([`crate::state::stated_context`]) — framed by whitespace of any kind, and with
+        // whatever follows the value it states ignored, both of which `Context`'s
+        // `^[\s\S]*$` admits.
+        let context = match crate::state::stated_context(&input.context) {
+            crate::state::StatedContext::Stated(stated) if stated.is_object() => stated,
+            // A document that states NO value states no resolver context at all, so the root
+            // `ctx` is itself the property of the mock that failed validation — a SERVED
+            // answer about the mock the caller wrote, like every other failed property.
+            crate::state::StatedContext::Nothing => {
+                return Ok(failed_mock_context(
+                    mock_context::root_failed_validation_message(),
+                ))
+            }
+            // A value that is no map carries no member a reference could walk into, and one
+            // that is not JSON at all is no document: the REQUEST is what is malformed.
+            crate::state::StatedContext::Stated(_) | crate::state::StatedContext::Unreadable(_) => {
+                return Err(invalid_member(CONTEXT_MEMBER))
+            }
         };
 
         // A map that IS one but is not shaped like a resolver context is a SERVED answer about
         // the mock the caller wrote — the properties of it AppSync could not take — and
         // nothing is evaluated over it ([`crate::state::mock_context`]).
         if let Some(failed) = mock_context::failed_validation(&context) {
-            return Ok(EvaluateMappingTemplateOutput {
-                error: Some(ErrorDetail {
-                    message: Some(mock_context::failed_validation_message(&failed)),
-                }),
-                ..Default::default()
-            });
+            return Ok(failed_mock_context(mock_context::failed_validation_message(
+                &failed,
+            )));
         }
 
         let context = with_stash(context);
@@ -226,6 +237,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let carried = stash(&context);
 
         answer(rendered(input.template, context).await, carried)
+    }
+}
+
+/// The response a mock context AppSync could not take is reported as: nothing is evaluated,
+/// and the `error` member carries the report of what failed validation — a SERVED answer,
+/// because the call was answered and what the caller got wrong is the context it mocked up.
+fn failed_mock_context(message: String) -> EvaluateMappingTemplateOutput {
+    EvaluateMappingTemplateOutput {
+        error: Some(ErrorDetail {
+            message: Some(message),
+        }),
+        ..Default::default()
     }
 }
 

@@ -85,32 +85,36 @@ async fn an_empty_build_id_list_is_refused_in_codebuilds_own_words() {
     }
 }
 
-/// RULE: an input resource list longer than the model allows is refused with 400
-/// `InvalidInputException` worded `The maximum length of input resource list is <max>
-/// but input list with size <size> is found.` — the limit is the `@length` maximum the
-/// model puts on that list and the size is the one the request carried, so the sentence
-/// is about any over-long list of identifiers rather than about one member.
+/// RULE: an input list of identifiers longer than the model allows is refused with 400
+/// `InvalidInputException` worded `The maximum length of input <kind> list is <max> but
+/// input <kind> list with size <size> is found.` — the limit is the `@length` maximum the
+/// model puts on that list and the size is the one the request carried, while the KIND is
+/// the one the operation's own validator names: the identifier the list holds on the
+/// request that DELETES builds, and the resource-generic noun (which the clause stating
+/// what arrived leaves out altogether) on the reads.
 ///
 /// The rows span the two list members the model bounds at 100 (`BuildIds` and
 /// `ProjectNames`, `smithy_query(query="shape",shape="BuildIds,ProjectNames")`), the
-/// operations that take them, the published bound itself and sizes past it. The list of BATCH
-/// BUILD ids is NOT among them: recorded behaviour refuses that one with the shared
-/// constraint envelope, which the test below pins.
+/// operations that take them — including the two that carry the SAME member over the same
+/// list shape and word it differently — the published bound itself and sizes past it. The
+/// list of BATCH BUILD ids is NOT among them: recorded behaviour refuses that one with the
+/// shared constraint envelope, which the test below pins.
 #[tokio::test]
-async fn an_over_long_input_resource_list_states_the_limit_and_the_size_received() {
+async fn an_over_long_input_list_states_the_limit_the_size_and_the_kind_of_list() {
     let router = emulator();
 
     /// The `@length` maximum the model puts on `BuildIds` and `ProjectNames`.
     const LIST_MAXIMUM: usize = 100;
 
-    // (operation, the member that carries the list, whether its entries are build ids)
-    let lists: [(&str, &str, bool); 3] = [
-        ("BatchGetBuilds", "ids", true),
-        ("BatchDeleteBuilds", "ids", true),
-        ("BatchGetProjects", "names", false),
+    // (operation, the member that carries the list, whether its entries are build ids, the
+    // kind of list the sentence names — empty where it names none)
+    let lists: [(&str, &str, bool, &str); 3] = [
+        ("BatchGetBuilds", "ids", true, "resource"),
+        ("BatchDeleteBuilds", "ids", true, "build ID"),
+        ("BatchGetProjects", "names", false, "resource"),
     ];
 
-    for (operation, member, holds_build_ids) in lists {
+    for (operation, member, holds_build_ids, kind) in lists {
         let entry = |nth: usize| {
             if holds_build_ids {
                 absent_build_id("over", nth)
@@ -127,6 +131,13 @@ async fn an_over_long_input_resource_list_states_the_limit_and_the_size_received
              accepted, got {status} with {answer}"
         );
 
+        // The clause stating what ARRIVED names the kind only where CodeBuild words that
+        // list by the identifier it holds; the resource-generic sentence says "input list".
+        let arrived = if kind == "resource" {
+            "input list".to_string()
+        } else {
+            format!("input {kind} list")
+        };
         // One past the bound, and well past it.
         for size in [LIST_MAXIMUM + 1, LIST_MAXIMUM + 50] {
             let over: Vec<String> = (0..size).map(entry).collect();
@@ -135,8 +146,8 @@ async fn an_over_long_input_resource_list_states_the_limit_and_the_size_received
             assert_eq!(
                 stated,
                 format!(
-                    "The maximum length of input resource list is {LIST_MAXIMUM} but \
-                     input list with size {size} is found."
+                    "The maximum length of input {kind} list is {LIST_MAXIMUM} but \
+                     {arrived} with size {size} is found."
                 ),
                 "case {case:?}: expected CodeBuild's over-long-list sentence, got {stated:?}"
             );

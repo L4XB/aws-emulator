@@ -51,13 +51,17 @@
 //! `sigv4Name` (`smithy_query(query="service_info")`) — so one statement scoped to this
 //! service's actions covers every operation of it and nothing outside it.
 //!
-//! The resource is the workgroup the REQUEST names ([`work_group_arn`]), spelled as the
-//! request spelled it, in the Region the call was signed for. Taking it from the request
-//! rather than from a stored record is what keeps the decision independent of whether that
-//! workgroup exists — which is also what keeps a refused call from telling an unauthorized
-//! caller whether it does. An operation whose workgroup member is optional addresses the
-//! account's default workgroup ([`crate::state::DEFAULT_WORK_GROUP`]) when the request names
-//! none, because that is the workgroup the call would act in.
+//! The resource is the one the call ACTS ON, in the Region the call was signed for: the
+//! workgroup the REQUEST names ([`work_group_arn`]), spelled as the request spelled it, for
+//! the operations that act on a workgroup, and the system table ([`system_table_arn`]) for
+//! the operations that act on Athena's system tables — the account's configuration for the
+//! calls that name one, and every table of the catalog for the call that reports their
+//! statuses ([`authorize_each`]). Taking it from the request rather than from a stored record
+//! is what keeps the decision independent of whether that resource exists — which is also what
+//! keeps a refused call from telling an unauthorized caller whether it does. An operation
+//! whose workgroup member is optional addresses the account's default workgroup
+//! ([`crate::state::DEFAULT_WORK_GROUP`]) when the request names none, because that is the
+//! workgroup the call would act in.
 //!
 //! Athena publishes no resource-based policy of its own — the model declares no policy
 //! operation and no policy member — so the decision here is the identity-based one alone.
@@ -91,11 +95,11 @@ use crate::scaffolded::AccessDenied;
 /// `arnNamespace`, which is also its `sigv4Name` (`smithy_query(query="service_info")`).
 pub const ACTION_PREFIX: &str = "athena";
 
-// The resource type an Athena workgroup is addressed by in an ARN, stated once beside the
-// other Athena resource types a caller-supplied ARN can name (see `super::resource_tags`),
-// so the spelling a decision is taken on and the spelling a tag write is resolved by cannot
-// drift apart.
-use super::resource_tags::WORK_GROUP_RESOURCE_TYPE;
+// The resource types an Athena workgroup and an Athena system table are addressed by in an
+// ARN, stated once beside the other Athena resource types a caller-supplied ARN can name
+// (see `super::resource_tags`), so the spelling a decision is taken on and the spelling a tag
+// write is resolved by cannot drift apart.
+use super::resource_tags::{SYSTEM_TABLE_RESOURCE_TYPE, WORK_GROUP_RESOURCE_TYPE};
 
 /// The Region an ARN this gate builds carries when the request carries no SigV4 credential
 /// scope to read one from: the Region an AWS SDK falls back to when none is configured.
@@ -127,10 +131,41 @@ pub fn work_group_arn(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     work_group: &str,
 ) -> String {
+    resource_arn(ctx, WORK_GROUP_RESOURCE_TYPE, work_group)
+}
+
+/// The ARN of the system table `table` names, in the Region the call was signed for.
+///
+/// `table` is the name the resource is addressed by: the configuration a request names under
+/// its `TableName` member (`SystemTableName`, whose one value is
+/// [`super::SYSTEM_TABLE_NAME_ALL`]) for the operations that act on the account's
+/// configuration, and the table's own name (`SystemTableType`, the catalog
+/// [`super::SYSTEM_TABLES`] holds) for a call that acts on the tables themselves. Those are
+/// DIFFERENT resources, so a grant scoped to one of them does not cover the other.
+#[must_use]
+pub fn system_table_arn(
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    table: &str,
+) -> String {
+    resource_arn(ctx, SYSTEM_TABLE_RESOURCE_TYPE, table)
+}
+
+/// The ARN of this service's resource of type `resource_type` named `name`, in the Region the
+/// call was signed for.
+///
+/// The ONE place an Athena resource ARN a decision is taken on is spelled: the resource field
+/// is `<type>/<name>`, as this service's resource-type table publishes it, and the ARN is
+/// built through [`::engine::emulator_arn`], so the account segment is the one canonical
+/// account id every generated emulator presents.
+fn resource_arn(
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    resource_type: &str,
+    name: &str,
+) -> String {
     ::engine::emulator_arn(
         ACTION_PREFIX,
         &region_from_request(ctx.parts()),
-        &format!("{WORK_GROUP_RESOURCE_TYPE}/{work_group}"),
+        &format!("{resource_type}/{name}"),
     )
 }
 
@@ -153,9 +188,32 @@ pub fn authorize<Eng: Send + Sync + 'static>(
     operation: &str,
     resource: &str,
 ) -> Result<(), AccessDenied> {
+    let resource = resource.to_string();
+    authorize_each(engine, ctx, operation, ::std::slice::from_ref(&resource))
+}
+
+/// The same decision for an operation that acts on SEVERAL resources at once: `Ok(())` only
+/// where IAM permits the action on EVERY one of `resources`, and the refusal as soon as one
+/// of them is not covered.
+///
+/// An operation whose request names no resource member still addresses the resources it acts
+/// on — `ListSystemTableStatuses` reports the status of every system table of the catalog —
+/// so a caller whose policies cover none of them, or only some, is refused rather than served
+/// a narrowed answer: the listing is one answer about all of them. The caller is resolved once
+/// for the whole list, and the refusal is the same wording a single-resource decision states
+/// ([`not_authorized`]), naming the action alone.
+pub fn authorize_each<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    operation: &str,
+    resources: &[String],
+) -> Result<(), AccessDenied> {
     let action = format!("{ACTION_PREFIX}:{operation}");
     let caller = caller(engine, ctx);
-    match refused(&caller, &action, resource) {
+    match resources
+        .iter()
+        .find_map(|resource| refused(&caller, &action, resource))
+    {
         None => Ok(()),
         Some(_) => Err(not_authorized(&action)),
     }
@@ -561,6 +619,74 @@ mod tests {
                 ),
                 "case {work_group:?}: expected this workgroup's ARN, got {arn:?}"
             );
+        }
+    }
+
+    /// RULE: a system table's resource portion is `system-table/<name>`, and the name is the
+    /// one the call acts on — so a grant scoped to the account's CONFIGURATION
+    /// (`system-table/ALL`, the one value of `SystemTableName`) does not cover a decision taken
+    /// on one of the TABLES (`system-table/<SystemTableType>`, the catalog
+    /// `crate::state::SYSTEM_TABLES` holds), while one scoped to every system table covers
+    /// both.
+    #[test]
+    fn a_system_tables_resource_portion_names_the_table_acted_on() {
+        let names: Vec<&str> = ::std::iter::once(crate::state::SYSTEM_TABLE_NAME_ALL)
+            .chain(crate::state::SYSTEM_TABLES.iter().copied())
+            .collect();
+        for name in names {
+            let arn = ::engine::emulator_arn(
+                ACTION_PREFIX,
+                DEFAULT_REGION,
+                &format!("{SYSTEM_TABLE_RESOURCE_TYPE}/{name}"),
+            );
+            assert_eq!(
+                arn,
+                format!(
+                    "arn:aws:athena:{DEFAULT_REGION}:{}:system-table/{name}",
+                    ::engine::emulator_account_id()
+                ),
+                "case {name:?}: expected this system table's ARN, got {arn:?}"
+            );
+        }
+
+        let action = format!("{ACTION_PREFIX}:ListSystemTableStatuses");
+        let every = ::engine::emulator_arn(
+            ACTION_PREFIX,
+            DEFAULT_REGION,
+            &format!("{SYSTEM_TABLE_RESOURCE_TYPE}/*"),
+        );
+        let configuration = ::engine::emulator_arn(
+            ACTION_PREFIX,
+            DEFAULT_REGION,
+            &format!(
+                "{SYSTEM_TABLE_RESOURCE_TYPE}/{}",
+                crate::state::SYSTEM_TABLE_NAME_ALL
+            ),
+        );
+        // (case, the resource the allow is scoped to, whether it covers a table of the catalog)
+        let rows: &[(&str, &str, bool)] = &[
+            ("every system table", every.as_str(), true),
+            ("the account's configuration alone", configuration.as_str(), false),
+        ];
+        for (case, scoped_to, covers) in rows {
+            let document = format!(
+                r#"{{"Statement":[{{"Effect":"Allow","Action":"{action}","Resource":"{scoped_to}"}}]}}"#
+            );
+            for table in crate::state::SYSTEM_TABLES {
+                let arn = ::engine::emulator_arn(
+                    ACTION_PREFIX,
+                    DEFAULT_REGION,
+                    &format!("{SYSTEM_TABLE_RESOURCE_TYPE}/{table}"),
+                );
+                let reached = decision(&document, &action, &arn);
+                let allowed = reached == Decision::Allowed;
+                assert_eq!(
+                    allowed, *covers,
+                    "case {case:?} on {table:?}: an allow scoped to {scoped_to} must {}cover \
+                     the listing, got {reached:?}",
+                    if *covers { "" } else { "not " }
+                );
+            }
         }
     }
 

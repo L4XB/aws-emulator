@@ -11,7 +11,14 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-elasticache-amazonelasticachev9.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.elasticache#CreateUserGroupMessage")]
+// `skip_validation = ["Engine"]`: the engine a group is created for is RESOLVED against the
+// engines access control exists for, for the reason
+// `crate::ops::types::modify_user_group_types` records; the member stays `@required`, which
+// `skip_validation` does not touch.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.elasticache#CreateUserGroupMessage",
+    skip_validation = ["Engine"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct CreateUserGroupInput {
     pub user_group_id: String,

@@ -6,7 +6,8 @@
 //! service publishes, newest release first in NUMERIC version order, narrowed by the
 //! `Prefix` and `Application` halves of `Filters`, and cut into pages of at most
 //! `MaxResults` (default 100) joined by a `NextToken` that is only a resume point for
-//! the filters it was minted with.
+//! the filters it was minted with — and that is refused with the reason telling an ALTERED
+//! token from one replayed under other filters.
 //!
 //! `DescribeReleaseLabel`, which reports ONE release of the same catalog, has its own
 //! suite in `release_label_catalog.rs`; the application filter is cross-checked against
@@ -576,30 +577,86 @@ async fn a_next_token_resumes_only_the_listing_and_filters_it_was_minted_for() {
     // "The ListReleaseLabels request fails if the identity … and all filtering
     // parameters are different from the original request, or if the NextToken is
     // expired or tampered with." (`ListReleaseLabelsInput$NextToken` doc.) One row per
-    // way a token can fail to be a resume point for the request carrying it.
+    // way a token can fail to be a resume point for the request carrying it, with the REASON
+    // that tells the two faults apart: a token whose bytes were altered does not open at all,
+    // while an intact token used with other filters opens and names another walk.
+    const DECRYPTION: &str =
+        "Pagination token exception in operation 'ListReleaseLabels': decryption error";
+    const FILTERS_CHANGED: &str = "Pagination token exception in operation 'ListReleaseLabels': \
+                                   filter parameters changed in the request";
     let tampered = ::aws_smithy_types::base64::encode("emr/v1/releaseLabels/0:|0:/emr-99.9.9");
-    let rows: Vec<(&str, Value)> = vec![
+    // The issued token with its middle character changed, which is a token this listing did
+    // mint and no longer the bytes it minted.
+    let mut altered: Vec<char> = token.chars().collect();
+    let middle = altered.len() / 2;
+    altered[middle] = if altered[middle] == 'A' { 'B' } else { 'A' };
+    let altered: String = altered.into_iter().collect();
+    let rows: Vec<(&str, Value, &str)> = vec![
         (
             "another prefix",
             json!({ "Filters": { "Prefix": "emr-5" }, "NextToken": &token }),
+            FILTERS_CHANGED,
         ),
-        ("no filters", json!({ "NextToken": &token })),
+        (
+            "no filters",
+            json!({ "NextToken": &token }),
+            FILTERS_CHANGED,
+        ),
         (
             "an application filter",
             json!({ "Filters": { "Application": "spark" }, "NextToken": &token }),
+            FILTERS_CHANGED,
         ),
         (
             "a longer prefix",
             json!({ "Filters": { "Prefix": "emr-6." }, "NextToken": &token }),
+            FILTERS_CHANGED,
         ),
-        ("not a token at all", json!({ "NextToken": "emr-6.15.0" })),
-        ("not even base64", json!({ "NextToken": "!!not-base64!!" })),
-        ("a tampered cursor", json!({ "NextToken": tampered })),
+        (
+            "not a token at all",
+            json!({ "NextToken": "emr-6.15.0" }),
+            DECRYPTION,
+        ),
+        (
+            "not even base64",
+            json!({ "NextToken": "!!not-base64!!" }),
+            DECRYPTION,
+        ),
+        (
+            "a tampered cursor",
+            json!({ "NextToken": tampered }),
+            DECRYPTION,
+        ),
+        (
+            "the issued token with its middle character changed",
+            json!({ "Filters": { "Prefix": "emr-6" }, "NextToken": &altered }),
+            DECRYPTION,
+        ),
     ];
-    for (case, request) in rows {
+    for (case, request, expected) in rows {
         let (status, payload) = emr.call("ListReleaseLabels", request).await;
-        assert_refused(case, status, &payload, "InvalidRequestException");
+        assert_refused(case, status, &payload, "ValidationException");
+        let said = crate::input_refusals::error_message(&payload);
+        assert_eq!(
+            said, expected,
+            "case {case:?}: expected {expected:?}, got {said:?} in {payload}"
+        );
     }
+
+    // The unaltered token with its OWN filters still pages, so none of the above is a
+    // blanket refusal.
+    let (still_pages, _) = page(
+        &emr,
+        "the issued token with its own filters",
+        json!({ "Filters": { "Prefix": "emr-6" }, "MaxResults": 1, "NextToken": &token }),
+    )
+    .await;
+    assert_eq!(
+        still_pages,
+        vec![six_x[1].clone()],
+        "case \"the issued token with its own filters\": expected the next match, got \
+         {still_pages:?}"
+    );
 
     // A token for the unfiltered listing resumes the unfiltered listing.
     let (_, unfiltered_token) = page(&emr, "MaxResults=1", json!({ "MaxResults": 1 })).await;

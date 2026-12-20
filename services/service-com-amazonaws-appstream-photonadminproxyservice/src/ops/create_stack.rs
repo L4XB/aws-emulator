@@ -16,12 +16,19 @@
 //! `EndpointType` twice, is refused on the request's own shape
 //! ([`crate::state::access_endpoints`]) and stores nothing.
 //!
-//! `AccessEndpoints` is the one member that REFERENCES a resource of another service — an
-//! interface VPC endpoint of the account — so each entry's `VpceId` is resolved against
-//! the service that owns it before anything is written
+//! `AccessEndpoints` is one of the members that REFERENCE a resource of another
+//! service — an interface VPC endpoint of the account — so each entry's `VpceId` is
+//! resolved against the service that owns it before anything is written
 //! ([`crate::state::access_endpoints_refusal`]): a create naming an endpoint the account
 //! does not have, or one that is not an endpoint to AppStream's streaming service, is
 //! refused `InvalidParameterValueException` (HTTP 400) and stores no stack.
+//!
+//! `AgentAccessConfig.S3BucketArn` is another: the Amazon S3 bucket a configuration that
+//! uploads screenshots or Replay Session artifacts stores them in. Whether the account
+//! holds that bucket and whether its policy grants this service `s3:ListBucket` on it are
+//! Amazon S3's answers, asked there before anything is written
+//! ([`crate::state::agent_artifact_bucket_refusal`]), and a create naming a bucket this
+//! service cannot reach is refused the same way and stores no stack.
 //!
 //! `AgentAccessConfig.KmsKeyArn` references another service's resource too — the customer
 //! managed key the stack's Replay Session artifacts are encrypted under — so it is resolved
@@ -265,6 +272,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ctx,
             &region,
             input.access_endpoints.as_deref().unwrap_or_default(),
+        )
+        .await
+        {
+            return Err(refusal.into());
+        }
+
+        // The Amazon S3 bucket this create's agent access configuration would store
+        // screenshots and Replay Session artifacts in is Amazon S3's resource, and so is the
+        // policy that decides whether this service may reach it, so it is resolved THERE —
+        // before this service's store is taken, so no guard is held across the hop, and
+        // before any record is written, so a create this refuses leaves nothing readable
+        // ([`crate::state::agent_artifact_bucket_refusal`]).
+        if let Some(refusal) = crate::state::agent_artifact_bucket_refusal(
+            ctx,
+            &region,
+            input.agent_access_config.as_ref(),
         )
         .await
         {

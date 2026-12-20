@@ -19,11 +19,15 @@
 //! * one page carries at most `maxResults` entries and answers with a `nextToken` only while
 //!   the listing has more, and that token continues THAT listing — a token minted for another
 //!   query is refused;
-//! * a listed entry reports the same stored record a read of the recipe reports.
+//! * a listed entry reports the same stored record a read of the recipe reports;
+//! * the listing reports every recipe the store holds, one entry per stored version of a name,
+//!   and only those: a version a caller deleted is gone from it, and walking it one entry at a
+//!   time reports the same entries, in the same order, as the unpaged listing.
 //!
 //! The rows span what the rules generalise over: which member a filter names, how many values
-//! it carries, the case of a value, which owner the request asks for, and how a listing is
-//! walked a page at a time.
+//! it carries, the case of a value, which owner the request asks for, how many versions of one
+//! name the store holds, which of them has been deleted, and how a listing is walked a page at
+//! a time.
 
 use serde_json::{json, Map, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -421,4 +425,170 @@ async fn a_page_carries_at_most_the_requested_size_and_its_token_continues_that_
             "case {case:?}: got {message:?}"
         );
     }
+}
+
+/// The name every version below is created under.
+const VERSIONED_NAME: &str = "listing-versioned";
+
+/// The versions of [`VERSIONED_NAME`] the store below holds. Chosen so the ARN order the store
+/// is keyed by is unambiguous, and so the set spans a patch bump and a major bump.
+const VERSIONS: &[&str] = &["1.0.0", "1.0.1", "2.0.0"];
+
+/// A `CreateContainerRecipe` body for one version of `name`.
+fn versioned_recipe_body(name: &str, version: &str) -> Value {
+    json!({
+        "name": name,
+        "semanticVersion": version,
+        "containerType": "DOCKER",
+        "parentImage": "amazonlinux:latest",
+        "platformOverride": "Linux",
+        "clientToken": format!("{name}-{version}"),
+        "dockerfileTemplateData": INLINE_TEMPLATE,
+        "targetRepository": { "service": "ECR", "repositoryName": "team-a/my-repo" },
+    })
+}
+
+/// The ARN the `version` build of the recipe named `name` carries.
+fn versioned_arn(name: &str, version: &str) -> String {
+    format!("arn:aws:imagebuilder:{REGION}:{ACCOUNT}:container-recipe/{name}/{version}")
+}
+
+/// Walk the WHOLE listing `page_size` entries at a time, answering with every ARN it reports in
+/// the order the pages reported them. `at_most` bounds how many entries the listing can hold, so
+/// a listing that never stops handing out tokens fails the case instead of looping forever.
+async fn walk_in_pages(
+    router: &MultiServiceRouter,
+    case: &str,
+    page_size: u64,
+    at_most: usize,
+) -> Vec<String> {
+    let mut walked: Vec<String> = Vec::new();
+    let mut token: Option<String> = None;
+    for page in 0..=at_most {
+        let page_case = format!("{case}, page {page}");
+        let mut body = Map::new();
+        body.insert("maxResults".to_string(), json!(page_size));
+        if let Some(token) = &token {
+            body.insert("nextToken".to_string(), json!(token));
+        }
+        let (status, answer) = list_recipes(router, &Value::Object(body)).await;
+        let answer = assert_ok(&page_case, status, answer);
+        let listed = listed_arns(&page_case, &answer);
+        assert!(
+            listed.len() as u64 <= page_size,
+            "case {page_case:?}: expected at most {page_size} entries, got {listed:?}"
+        );
+        walked.extend(listed);
+        token = answer
+            .get("nextToken")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        if token.is_none() {
+            return walked;
+        }
+    }
+    panic!(
+        "case {case:?}: expected the listing to run out within {at_most} pages of {page_size}, \
+         got {walked:?} and still a token {token:?}"
+    );
+}
+
+#[tokio::test]
+async fn the_listing_reports_each_stored_version_once_and_drops_a_deleted_one() {
+    let router = emulator();
+    for version in VERSIONS {
+        let case = format!("create {VERSIONED_NAME} {version}");
+        let (status, answer) = call(
+            &router,
+            "PUT",
+            "/CreateContainerRecipe",
+            Some(&versioned_recipe_body(VERSIONED_NAME, version)),
+        )
+        .await;
+        let answer = assert_ok(&case, status, answer);
+        let created = text(&case, &answer, "containerRecipeArn");
+        let expected = versioned_arn(VERSIONED_NAME, version);
+        assert_eq!(
+            created, expected,
+            "case {case:?}: expected the create to report {expected:?}, got {created:?}"
+        );
+    }
+
+    // Every version of the name is its own stored recipe, so the listing reports each of them
+    // exactly once, in the ARN order the store is keyed by. Walking the listing one entry at a
+    // time reports the same entries in the same order as the unpaged listing.
+    let every: Vec<String> = VERSIONS
+        .iter()
+        .map(|version| versioned_arn(VERSIONED_NAME, version))
+        .collect();
+
+    // (case, how many entries a page may carry — `None` for an unpaged listing)
+    let sizes: &[(&str, Option<u64>)] = &[
+        ("the unpaged listing", None),
+        ("one entry a page", Some(1)),
+        ("two entries a page", Some(2)),
+        ("a page wider than the listing", Some(25)),
+    ];
+    for (case, page_size) in sizes {
+        let listed = match page_size {
+            None => {
+                let (status, answer) = list_recipes(&router, &json!({})).await;
+                let answer = assert_ok(case, status, answer);
+                listed_arns(case, &answer)
+            }
+            Some(size) => walk_in_pages(&router, case, *size, every.len()).await,
+        };
+        assert_eq!(
+            listed, every,
+            "case {case:?}: expected every stored version exactly once as {every:?}, got \
+             {listed:?}"
+        );
+    }
+
+    // Deleting one version removes THAT version from the listing and leaves the others where
+    // they were: the listing reports what the store holds, not what was ever created.
+    let dropped = versioned_arn(VERSIONED_NAME, VERSIONS[1]);
+    let (status, answer) = call(
+        &router,
+        "DELETE",
+        &format!("/DeleteContainerRecipe?containerRecipeArn={dropped}"),
+        None,
+    )
+    .await;
+    assert_ok("delete the middle version", status, answer);
+
+    let remaining: Vec<String> = every
+        .iter()
+        .filter(|arn| **arn != dropped)
+        .cloned()
+        .collect();
+    for (case, page_size) in sizes {
+        let case = format!("{case}, after the delete");
+        let listed = match page_size {
+            None => {
+                let (status, answer) = list_recipes(&router, &json!({})).await;
+                let answer = assert_ok(&case, status, answer);
+                listed_arns(&case, &answer)
+            }
+            Some(size) => walk_in_pages(&router, &case, *size, every.len()).await,
+        };
+        assert_eq!(
+            listed, remaining,
+            "case {case:?}: expected the deleted version to be gone, leaving {remaining:?}, got \
+             {listed:?}"
+        );
+    }
+
+    // The deleted version is gone from the resource too, not just from the listing.
+    let (status, read) = call(
+        &router,
+        "GET",
+        &format!("/GetContainerRecipe?containerRecipeArn={dropped}"),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status, 404,
+        "case \"reading the deleted version\": expected HTTP 404, got {status} with {read}"
+    );
 }

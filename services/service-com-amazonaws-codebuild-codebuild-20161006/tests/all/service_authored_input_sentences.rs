@@ -18,13 +18,15 @@
 //! * a continuation token a listing cannot resume at, the empty one included (`Invalid
 //!   continuation token specified.`);
 //! * a page size outside the range the model pins on `maxResults`, quoted back as the request
-//!   asked for it (`Invalid maxResults specified: <value>`).
+//!   asked for it (`Invalid maxResults specified: <value>`) on the reads that list the
+//!   resources SHARED with the account, while every other paginated read states the modelled
+//!   constraint report.
 //!
 //! Each table spans its class — every member and every operation the rule reaches, both ends
 //! of a bound and one past each, and both layers that can see the value — with the control
 //! rows that show what the rule does NOT reword: a sibling kind of identifier with a sentence
-//! of its own, a list whose sentence is not recorded, and the one read this service's refusals
-//! are recorded as coming from the front door for.
+//! of its own, a list whose sentence is not recorded, and the paginated reads whose page size
+//! the modelled constraint report states.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_codebuild_codebuild_20161006::state;
@@ -311,45 +313,113 @@ async fn a_token_that_opens_no_page_states_codebuilds_own_sentence() {
     }
 }
 
-/// RULE: a page size outside the range the model pins on `maxResults` is refused with
-/// CodeBuild's own page-size sentence, which names the member and quotes the size the request
-/// asked for — on every request whose page size CodeBuild's own validator judges, while the one
-/// read whose refusals are recorded as the front door's keeps the shared constraint envelope.
+/// RULE: a page size outside the range the model pins on `maxResults` is refused with 400
+/// `InvalidInputException` worded by the validator that judged it — CodeBuild's own page-size
+/// sentence, which names the member and quotes the size asked for, on the reads that list the
+/// resources SHARED with the account, and the modelled constraint report, which names the
+/// member, quotes the size and states the bound the model declares, on every other paginated
+/// read.
 ///
-/// The rows span the listings whose input models a page size, crossed with each way a value can
-/// leave `PageSize`'s range (`@range(min: 1, max: 100)`,
-/// `smithy_query(query="shape",shape="PageSize")`): one below the floor, zero, one past the
-/// ceiling and far past it. Both published bounds are asserted accepted, and the enveloped read
-/// is the control.
+/// The rows span EVERY operation of this service whose input models a page size
+/// (`smithy_query(query="shape",shape="PageSize")` for the range, and the inputs that declare
+/// it), crossed with each way a value can leave that range (`@range(min: 1, max: 100)`): one
+/// below the floor, zero, one past the ceiling and far past it. Both published bounds are
+/// asserted served on the reads that ask nothing else of the request, so the refusal is about
+/// leaving the range and not about asking for a page at all.
 #[tokio::test]
-async fn a_page_size_outside_the_modelled_range_quotes_what_was_asked_for() {
+async fn a_page_size_outside_the_modelled_range_is_worded_by_the_validator_that_judged_it() {
     let router = emulator();
 
-    // The listings whose input carries a page size and nothing else a request must supply, so
-    // each row is decided by the page size under test.
-    let listings = [
-        "ListSharedReportGroups",
-        "ListSharedProjects",
-        "ListReportGroups",
-        "ListFleets",
-        "ListSandboxes",
-        "ListBuildBatches",
+    // Values that address a report and a report group of this account: the constraint walk
+    // answers before any handler runs, so nothing need be held under either, but the member
+    // still has to carry a value of its kind.
+    let report_arn = state::report_arn(
+        REGION,
+        "coverage-group",
+        "3f3ec2b3-57b1-4a16-9a6a-4a4d2b9c9a11",
+    );
+    let group_arn = state::report_group_arn(REGION, "report-runs");
+
+    // (operation, the rest of the request, whether CodeBuild's own sentence words the refusal,
+    // whether the published bounds are served as the request stands — a read that is still
+    // scaffolded, or that addresses a resource this account does not hold, answers something
+    // else once the page size is one the service serves)
+    let reads: [(&str, Value, bool, bool); 13] = [
+        ("ListSharedProjects", json!({}), true, true),
+        ("ListSharedReportGroups", json!({}), true, true),
+        ("ListBuildBatches", json!({}), false, true),
+        ("ListBuildBatchesForProject", json!({}), false, false),
+        ("ListReports", json!({}), false, false),
+        ("ListReportGroups", json!({}), false, true),
+        (
+            "ListReportsForReportGroup",
+            json!({"reportGroupArn": group_arn}),
+            false,
+            false,
+        ),
+        (
+            "DescribeTestCases",
+            json!({"reportArn": report_arn.clone()}),
+            false,
+            false,
+        ),
+        (
+            "DescribeCodeCoverages",
+            json!({"reportArn": report_arn}),
+            false,
+            false,
+        ),
+        ("ListFleets", json!({}), false, true),
+        ("ListSandboxes", json!({}), false, true),
+        ("ListSandboxesForProject", json!({"projectName": "paged"}), false, false),
+        (
+            "ListCommandExecutionsForSandbox",
+            json!({"sandboxId": "paged-sandbox"}),
+            false,
+            false,
+        ),
     ];
     // Each way a value leaves `PageSize`'s published range, including one past each bound.
     let outside: [i64; 4] = [-1, 0, 101, 1_000];
-    for operation in listings {
+
+    for (operation, base, states_its_own, serves_the_bounds) in reads {
         for size in outside {
+            let mut body = base.clone();
+            if let Value::Object(members) = &mut body {
+                members.insert("maxResults".to_string(), json!(size));
+            }
             let case = format!("{operation} with maxResults {size}");
-            let stated = refusal(&router, &case, operation, json!({"maxResults": size})).await;
+            let stated = refusal(&router, &case, operation, body).await;
+            let expected = if states_its_own {
+                format!("Invalid maxResults specified: {size}")
+            } else {
+                // The clause states the bound the value actually left, each spelled by the
+                // model's own range.
+                let requirement = if size > 100 {
+                    "Member must have value less than or equal to 100"
+                } else {
+                    "Member must have value greater than or equal to 1"
+                };
+                format!(
+                    "1 validation error detected: Value '{size}' at 'maxResults' failed to \
+                     satisfy constraint: {requirement}"
+                )
+            };
             assert_eq!(
-                stated,
-                format!("Invalid maxResults specified: {size}"),
-                "case {case:?}: expected CodeBuild's page-size sentence, got {stated:?}"
+                stated, expected,
+                "case {case:?}: expected {expected:?}, got {stated:?}"
             );
+        }
+        if !serves_the_bounds {
+            continue;
         }
         // Each published bound is served, so the refusal is about leaving the range.
         for size in [1, 100] {
-            let (status, answer) = call(&router, operation, json!({"maxResults": size})).await;
+            let mut body = base.clone();
+            if let Value::Object(members) = &mut body {
+                members.insert("maxResults".to_string(), json!(size));
+            }
+            let (status, answer) = call(&router, operation, body).await;
             assert_eq!(
                 status, 200,
                 "{operation} with maxResults {size}: a published bound must be served, got \
@@ -357,27 +427,4 @@ async fn a_page_size_outside_the_modelled_range_quotes_what_was_asked_for() {
             );
         }
     }
-
-    // The read that reports the code coverage of ONE report is judged at the front door, which
-    // states the member, the value and the model's bound — the envelope, not the sentence.
-    let stated = refusal(
-        &router,
-        "DescribeCodeCoverages with maxResults 101",
-        "DescribeCodeCoverages",
-        json!({
-            "reportArn": state::report_arn(
-                REGION,
-                "coverage-group",
-                "3f3ec2b3-57b1-4a16-9a6a-4a4d2b9c9a11",
-            ),
-            "maxResults": 101,
-        }),
-    )
-    .await;
-    assert_eq!(
-        stated,
-        "1 validation error detected: Value '101' at 'maxResults' failed to satisfy \
-         constraint: Member must have value less than or equal to 100",
-        "the enveloped read keeps the shared constraint envelope, got {stated:?}"
-    );
 }

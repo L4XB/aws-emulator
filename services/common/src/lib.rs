@@ -684,6 +684,10 @@ pub mod front_door;
 /// `greengrass` — the 2017-06-07 and 2020-11-30 API versions of one product, which AWS
 /// serves from one endpoint and tells apart by the `restJson1` route a request addresses.
 pub mod greengrass;
+/// Git's OBJECT NAME function — the content address `SHA-1("blob <len>\0" + contents)` that
+/// names a file's bytes in a repository — for every service that reports the id of a file it
+/// holds.
+pub mod git_object_name;
 /// The OPERATING SYSTEM RELEASE METADATA of a machine's guest — the `os-release` file a Linux
 /// guest publishes about itself, read off the family its image name states — for the service
 /// that publishes that file into a guest and the one that reports its `NAME` and `VERSION_ID`

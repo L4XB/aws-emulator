@@ -10,10 +10,11 @@
 //! built-in deployment configurations once, and materialising the deployment
 //! transitions the clock already owes — the stop a sounding alarm asks for, the
 //! traffic increment a shift in flight owes its alias, and the status a
-//! deployment has reached — and queueing the trigger notifications those
-//! transitions owe the deployment group's Amazon SNS topics
-//! ([`trigger_notifications`]), which the caller then publishes with this store
-//! unlocked.
+//! deployment has reached — and queueing the announcements those transitions owe:
+//! the trigger notifications for the deployment group's Amazon SNS topics
+//! ([`trigger_notifications`]) and the state-change events for the account's
+//! EventBridge bus ([`deployment_state_change_events`]), which the caller then
+//! publishes with this store unlocked ([`publish_due_announcements`]).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
@@ -77,6 +78,10 @@ pub mod target_lifecycle;
 /// The Amazon SNS notifications a deployment group's stored
 /// `triggerConfigurations` publish: the one place a trigger is ACTED on.
 pub mod trigger_notifications;
+
+/// The EventBridge event each state a deployment reaches is published as: the one
+/// place this service announces a deployment onto the account's event bus.
+pub mod deployment_state_change_events;
 
 /// The service role a deployment group runs under, resolved against the
 /// account's own IAM records: the one place a `serviceRoleArn` is asked about.
@@ -1261,6 +1266,15 @@ pub const MAX_DEPLOYMENT_HISTORY: usize = 500;
 /// each deployment the history retains.
 pub const MAX_QUEUED_TRIGGER_NOTIFICATIONS: usize = 4 * MAX_DEPLOYMENT_HISTORY;
 
+/// How many deployment state changes may wait to be published at once; see
+/// [`ComAmazonawsCodedeployCodedeploy20141006State::queue_state_change_events`].
+///
+/// EMULATOR-CHOSEN, and only a safety bound, for the reason
+/// [`MAX_QUEUED_TRIGGER_NOTIFICATIONS`] is: the queue holds the state changes of
+/// one pass, and this bounds a store with no EventBridge mounted beside this
+/// service at the states of each deployment the history retains.
+pub const MAX_QUEUED_STATE_CHANGE_EVENTS: usize = 4 * MAX_DEPLOYMENT_HISTORY;
+
 /// How many names or ids one `BatchGet*` request may carry.
 ///
 /// The model states the figure on the refusal itself — every `BatchGet*`
@@ -1923,11 +1937,13 @@ pub struct Deployment {
     /// the Region its group's trigger notifications report it in
     /// ([`trigger_notifications`]).
     pub region: String,
-    /// The trigger events of this deployment that have already been queued for
-    /// publication, so one lifecycle event is published once however many passes
-    /// run over the record; see
-    /// [`ComAmazonawsCodedeployCodedeploy20141006State::queue_due_trigger_notifications`].
-    pub published_trigger_events: Vec<&'static str>,
+    /// The lifecycle events of this deployment that have already been queued for
+    /// announcement, so one lifecycle event is announced once however many passes
+    /// run over the record, on each channel it is announced on — its group's
+    /// Amazon SNS triggers ([`trigger_notifications`]) and the account's event bus
+    /// ([`deployment_state_change_events`]); see
+    /// [`ComAmazonawsCodedeployCodedeploy20141006State::queue_due_lifecycle_announcements`].
+    pub published_lifecycle_events: Vec<&'static str>,
     /// The Amazon ECS blue/green deployment this deployment IS, read ONCE out of
     /// its group and its revision when it was recorded; `None` for a deployment of
     /// any other compute platform, and for one whose group or revision describes
@@ -2272,6 +2288,10 @@ pub struct ComAmazonawsCodedeployCodedeploy20141006State {
     /// [`trigger_notifications`]. They are published with the store UNLOCKED, so
     /// they wait here between the pass that owed them and the publish.
     trigger_notifications: Vec<trigger_notifications::PendingNotification>,
+    /// The deployment state changes this store has queued and not yet published;
+    /// see [`deployment_state_change_events`]. They wait here for the same reason
+    /// the notifications above do: the publish happens with the store UNLOCKED.
+    state_change_events: Vec<deployment_state_change_events::PendingStateChange>,
     /// The deployments that may still owe a trigger notification, creation-ordered.
     /// Only these are walked per pass, so the cost of publishing what a deployment
     /// owes does not grow with the deployment history.
@@ -2922,21 +2942,24 @@ impl ComAmazonawsCodedeployCodedeploy20141006State {
         }
     }
 
-    /// Queue every trigger notification the deployments of this store have come
-    /// to owe: one per lifecycle event each of them has REACHED and not yet been
-    /// published for, against its deployment group's stored trigger list.
+    /// Queue every announcement the deployments of this store have come to owe:
+    /// one per lifecycle event each of them has REACHED and not yet been
+    /// announced for — to its deployment group's stored trigger list
+    /// ([`trigger_notifications`]) and, for the events that are states of the
+    /// deployment itself, onto the account's event bus
+    /// ([`deployment_state_change_events`]).
     ///
     /// Runs on every pass through the store, right after the transitions the
     /// clock owed have been materialised ([`Self::advance_clock`]), so an event
-    /// is owed its notification at the instant the deployment reaches it however
+    /// is owed its announcement at the instant the deployment reaches it however
     /// it got there — the clock settling it, a caller stopping it, or a failed
     /// validation function failing it. Each event is marked on the deployment as
     /// it is queued, so no pass can queue it twice and a deployment drops out of
     /// the walked set once it is terminal and every event it reached is queued.
     ///
-    /// Only QUEUED here: the publish itself reaches Amazon SNS's own handler, so
-    /// it happens with this store unlocked ([`trigger_notifications::deliver`]).
-    fn queue_due_trigger_notifications(&mut self) {
+    /// Only QUEUED here: a publish reaches another service's own handler, so it
+    /// happens with this store unlocked ([`publish_due_announcements`]).
+    fn queue_due_lifecycle_announcements(&mut self) {
         if self.notifying_deployments.is_empty() {
             return;
         }
@@ -2951,7 +2974,7 @@ impl ComAmazonawsCodedeployCodedeploy20141006State {
             };
             let reached = trigger_notifications::events_reached(deployment);
             for event in &reached {
-                if !deployment.published_trigger_events.contains(event) {
+                if !deployment.published_lifecycle_events.contains(event) {
                     due.push((id.clone(), event));
                 }
             }
@@ -2959,13 +2982,19 @@ impl ComAmazonawsCodedeployCodedeploy20141006State {
             // so once every event it reached is queued it is owed nothing more.
             !deployment_is_terminal(&deployment.status)
         });
-        // Phase two: the notifications those events owe, against the group each
-        // deployment went to as it stands at this instant.
+        // Phase two: the announcements those events owe — the notifications,
+        // against the group each deployment went to as it stands at this instant,
+        // and the state change each event that IS a state of the deployment is
+        // published as, which is read off the deployment's own record.
         let mut notifications = Vec::new();
+        let mut state_changes = Vec::new();
         for (id, event) in &due {
             let Some(deployment) = self.deployments.get(id) else {
                 continue;
             };
+            state_changes.extend(deployment_state_change_events::owed_for_event(
+                deployment, event,
+            ));
             let group = deployment
                 .deployment_group_name
                 .as_deref()
@@ -2988,10 +3017,11 @@ impl ComAmazonawsCodedeployCodedeploy20141006State {
         // them.
         for (id, event) in due {
             if let Some(deployment) = self.deployments.get_mut(&id) {
-                deployment.published_trigger_events.push(event);
+                deployment.published_lifecycle_events.push(event);
             }
         }
         self.queue_trigger_notifications(notifications);
+        self.queue_state_change_events(state_changes);
     }
 
     /// Queue `notifications` for publication, dropping what does not fit under
@@ -3021,6 +3051,42 @@ impl ComAmazonawsCodedeployCodedeploy20141006State {
         &mut self,
     ) -> Vec<trigger_notifications::PendingNotification> {
         ::std::mem::take(&mut self.trigger_notifications)
+    }
+
+    /// Queue `events` for publication onto the account's event bus, dropping what
+    /// does not fit under [`MAX_QUEUED_STATE_CHANGE_EVENTS`] for the reason
+    /// [`Self::queue_trigger_notifications`] drops what does not fit under its own
+    /// bound.
+    pub fn queue_state_change_events(
+        &mut self,
+        events: Vec<deployment_state_change_events::PendingStateChange>,
+    ) {
+        for event in events {
+            if self.state_change_events.len() >= MAX_QUEUED_STATE_CHANGE_EVENTS {
+                ::tracing::debug!(
+                    deployment = %event.deployment_id,
+                    "the queue of deployment state changes waiting to be published is full; this \
+                     state change is dropped"
+                );
+                return;
+            }
+            self.state_change_events.push(event);
+        }
+    }
+
+    /// Take every queued deployment state change, leaving the queue empty, so each
+    /// one is published exactly once.
+    pub fn take_state_change_events(
+        &mut self,
+    ) -> Vec<deployment_state_change_events::PendingStateChange> {
+        ::std::mem::take(&mut self.state_change_events)
+    }
+
+    /// How many deployment state changes are waiting to be published, which is
+    /// what a suite asserts nothing was left owed by.
+    #[must_use]
+    pub fn pending_state_change_event_count(&self) -> usize {
+        self.state_change_events.len()
     }
 
     /// Re-key the application stored under `current` as `new`, carrying every
@@ -4475,13 +4541,29 @@ pub fn with_state<Eng: Send + Sync + 'static, R>(
     guard.ensure_seeded(now);
     guard.advance_clock(now);
     let answered = body(&mut guard);
-    // The notifications this pass came to owe the deployment groups' triggers:
-    // what the clock materialised above, and what the operation itself did — a
-    // stop, a failed validation function — so one place sees every lifecycle
-    // event of the pass. Queued here and published by the caller with this store
-    // unlocked (`trigger_notifications::deliver`).
-    guard.queue_due_trigger_notifications();
+    // The announcements this pass came to owe: what the clock materialised above,
+    // and what the operation itself did — a stop, a failed validation function —
+    // so one place sees every lifecycle event of the pass. Queued here and
+    // published by the caller with this store unlocked
+    // ([`publish_due_announcements`]).
+    guard.queue_due_lifecycle_announcements();
     Some(answered)
+}
+
+/// Publish every announcement this store has queued, on each channel a deployment
+/// is announced on: its group's Amazon SNS triggers ([`trigger_notifications`])
+/// and the account's EventBridge bus ([`deployment_state_change_events`]).
+///
+/// Call it from an operation that may have queued one — any operation at all,
+/// since every pass through the store materialises what the clock owed — and from
+/// the deployment clock, with the store UNLOCKED: a publish reaches another
+/// service's own handler, which takes that service's lock.
+pub async fn publish_due_announcements<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    callback: &::smithy_server_runtime::EmbeddedEmulator,
+) {
+    trigger_notifications::deliver(engine, callback).await;
+    deployment_state_change_events::deliver(engine, callback).await;
 }
 
 #[cfg(test)]

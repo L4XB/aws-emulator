@@ -7,16 +7,17 @@
 //! request signed for the `iot` signing name — so what is asserted is what an AWS SDK client
 //! would see rather than an internal function's return value.
 //!
-//! The rule under test: whether a constraint clause quotes the value that broke the
-//! requirement is reference data about the MEMBER as well as about its expression — the id a
-//! plane of this service addresses one RUN by (a mitigation-action task's `taskId`, an audit
-//! task's `taskId`, a command execution's `executionId`) is stated WITH the id that missed
-//! the expression, while the members that name the DEFINITION a run is made from (a
-//! `commandId`, a `scheduledAuditName`) are stated with the expression alone — and
-//! `com.amazonaws.iot#MitigationActionsTaskId`, `com.amazonaws.iot#CommandExecutionId`,
-//! `com.amazonaws.iot#CommandId` and `com.amazonaws.iot#ScheduledAuditName` all declare the
-//! SAME expression (`smithy_query(query="shape",shape="MitigationActionsTaskId,CommandExecutionId,CommandId,ScheduledAuditName")`),
-//! so the expression alone cannot decide it.
+//! The rule under test: a string member refused outside its `@pattern` is stated WITH the
+//! text the request submitted, quoted ahead of the member path, whichever member carries the
+//! expression and whichever plane the operation belongs to — the id a plane of this service
+//! addresses one RUN by (a mitigation-action task's `taskId`, an audit task's `taskId`, a
+//! command execution's `executionId`) and the member that names the DEFINITION a run is made
+//! from (a `commandId`, a `scheduledAuditName`) alike. `com.amazonaws.iot#MitigationActionsTaskId`,
+//! `com.amazonaws.iot#CommandExecutionId`, `com.amazonaws.iot#CommandId` and
+//! `com.amazonaws.iot#ScheduledAuditName` all declare the SAME expression
+//! (`smithy_query(query="shape",shape="MitigationActionsTaskId,CommandExecutionId,CommandId,ScheduledAuditName")`),
+//! and `com.amazonaws.iot#AuditTaskId` declares another, so the rows cover one member name
+//! against two expressions and one expression against four member names.
 //!
 //! The rows differ along what the rule generalises over: which member carries the value,
 //! which operation carries that member and on which plane (so which error shape the refusal
@@ -299,7 +300,7 @@ fn definition_name_carriers() -> Vec<Carrier> {
             member: "commandId",
             expression: SHARED_ID_EXPRESSION,
             error_type: VALIDATION_EXCEPTION,
-            quotes_the_value: false,
+            quotes_the_value: true,
         },
         Carrier {
             operation: "DescribeScheduledAudit",
@@ -308,7 +309,7 @@ fn definition_name_carriers() -> Vec<Carrier> {
             member: "scheduledAuditName",
             expression: SHARED_ID_EXPRESSION,
             error_type: QUALIFIED_INVALID_REQUEST,
-            quotes_the_value: false,
+            quotes_the_value: true,
         },
     ]
 }
@@ -413,11 +414,11 @@ async fn a_run_ids_pattern_clause_quotes_the_rejected_id() {
     assert_pattern_clauses(run_id_carriers()).await;
 }
 
-/// RULE: a member that names the DEFINITION a run is made from keeps the valueless clause,
-/// even though its type declares the very expression the run ids above declare — so the value
-/// half is read off the member and not off the expression.
+/// RULE: a member that names the DEFINITION a run is made from states the rejected text the
+/// same way the run ids above do, on the commands plane's own error shape as on the classic
+/// surface's — so the value half belongs to the `@pattern` class and not to one member.
 #[tokio::test]
-async fn a_definition_names_pattern_clause_quotes_no_value() {
+async fn a_definition_names_pattern_clause_also_quotes_the_rejected_id() {
     assert_pattern_clauses(definition_name_carriers()).await;
 }
 

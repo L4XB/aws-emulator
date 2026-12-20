@@ -29,7 +29,9 @@
 //!
 //! In IAM's own order: an explicit `Deny` about the hand-over in an identity-based
 //! document refuses it whatever grants it; otherwise it needs an `Allow` about it in those
-//! documents; with neither it is refused, which is IAM's implicit deny.
+//! documents; with neither it is refused, which is IAM's implicit deny. A grant is then
+//! CAPPED by the session policies the mint of the calling credential passed, exactly as the
+//! other gates of this service cap one ([`super::authorization::CallerDocuments`]).
 //!
 //! The condition context carries [`PASSED_TO_SERVICE_KEY`], whose value is the service the
 //! role is being handed TO ([`super::SERVICE_PRINCIPAL`]) — "use this key to restrict
@@ -42,9 +44,9 @@
 //! account's own roles, and a principal carrying an attachment whose document this
 //! emulator cannot read, where refusing would deny access AWS permits.
 
-use ::service_common::iam_authorization::{self as iam, Decision};
+use ::service_common::iam_authorization as iam;
 
-use super::authorization::Caller;
+use super::authorization::{Caller, CallerDocuments};
 use super::*;
 
 /// The IAM action a caller performs by handing a role to a service: `iam:PassRole`, in
@@ -98,15 +100,15 @@ pub fn handed_roles_denial<'a>(
         PASSED_TO_SERVICE_KEY.to_string(),
         SERVICE_PRINCIPAL.to_string(),
     )];
-    let documents = iam::prepare_documents(&caller.documents);
+    let documents = caller.prepare();
     roles.find_map(|role_arn| role_denial(caller, &documents, &context, role_arn))
 }
 
-/// The refusal `documents` state against handing `role_arn` over, or `None` when they
-/// permit it — the module docs' rule, in IAM's own order, over documents already read.
+/// The refusal the documents in force state against handing `role_arn` over, or `None` when
+/// they permit it — the module docs' rule, in IAM's own order, over documents already read.
 fn role_denial(
     caller: &Caller,
-    documents: &[iam::PreparedDocument],
+    documents: &CallerDocuments,
     context: &[(String, String)],
     role_arn: &str,
 ) -> Option<String> {
@@ -116,21 +118,11 @@ fn role_denial(
     let request = iam::Request::new(PASS_ROLE_ACTION, role_arn, &caller.principals)
         .with_context(context)
         .with_published_keys(&PASS_ROLE_CONDITION_KEYS);
-    match iam::identity_decision_prepared(documents, &request) {
-        Decision::Denied => Some(not_authorized(
-            &caller.arn,
-            PASS_ROLE_ACTION,
-            role_arn,
-            iam::IDENTITY_POLICY_EXPLICIT_DENY,
-        )),
-        Decision::Allowed => None,
-        // The two callers this gate does not bound (see the module docs).
-        Decision::NotStated if caller.account_credential || caller.unreadable_attachment => None,
-        Decision::NotStated => Some(not_authorized(
-            &caller.arn,
-            PASS_ROLE_ACTION,
-            role_arn,
-            &iam::no_identity_policy_allows(PASS_ROLE_ACTION),
-        )),
-    }
+    let reason = documents.refusal_reason(&request, PASS_ROLE_ACTION)?;
+    Some(not_authorized(
+        &caller.arn,
+        PASS_ROLE_ACTION,
+        role_arn,
+        &reason,
+    ))
 }

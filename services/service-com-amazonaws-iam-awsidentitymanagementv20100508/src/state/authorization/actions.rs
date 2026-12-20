@@ -553,3 +553,9 @@ pub const GET_OUTBOUND_WEB_IDENTITY_FEDERATION_INFO: &str =
 /// `iam:DisableOutboundWebIdentityFederation`.
 pub const DISABLE_OUTBOUND_WEB_IDENTITY_FEDERATION: &str =
     "iam:DisableOutboundWebIdentityFederation";
+
+/// `iam:CreateWorkloadIdentityProvider`.
+pub const CREATE_WORKLOAD_IDENTITY_PROVIDER: &str = "iam:CreateWorkloadIdentityProvider";
+
+/// `iam:GetWorkloadIdentityProvider`.
+pub const GET_WORKLOAD_IDENTITY_PROVIDER: &str = "iam:GetWorkloadIdentityProvider";

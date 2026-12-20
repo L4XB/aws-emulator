@@ -932,6 +932,18 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
         CODEARTIFACT_REPOSITORY => &["Arn", "DomainOwner", "Name"],
         COGNITO_USER_POOL => &["Arn", "ProviderName", "ProviderURL"],
         COGNITO_USER_POOL_CLIENT => &["ClientId", "ClientSecret"],
+        // Each MANAGED LOGIN type publishes the one identifier Amazon Cognito minted for the
+        // resource, which these naming rules compute a stand-in for before it exists; the
+        // catalogue lives beside the arms that read it off that create's own answer. (None of
+        // the four CONFIGURATION types beside them publishes an attribute at all: what
+        // identifies one is the level its record is stored at, which the stack already records
+        // as the resource's own identity.)
+        crate::state::provisioner::cognito_user_pool_bindings::COGNITO_MANAGED_LOGIN_BRANDING => {
+            crate::state::provisioner::cognito_user_pool_bindings::MANAGED_LOGIN_BRANDING_ATTRIBUTES
+        }
+        crate::state::provisioner::cognito_user_pool_bindings::COGNITO_TERMS => {
+            crate::state::provisioner::cognito_user_pool_bindings::TERMS_ATTRIBUTES
+        }
         FIS_EXPERIMENT_TEMPLATE => &["Id"],
         CLOUDFRONT_DISTRIBUTION => &["DomainName", "Id"],
         CLOUDFRONT_ORIGIN_ACCESS_CONTROL => &["Id"],

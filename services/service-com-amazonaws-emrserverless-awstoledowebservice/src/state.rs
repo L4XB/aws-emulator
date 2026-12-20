@@ -724,17 +724,28 @@ pub fn application_not_updatable_message(application_id: &str, current_status: &
 /// refused rather than read as a resume point.
 const PAGE_TOKEN_PREFIX: &str = "v1_";
 
-/// The `(major, minor, patch)` release an `emr-<major>.<minor>.<patch>` label names, or
-/// `None` when the label carries no such version.
+/// The prefix every Amazon EMR release label carries, which is what makes a label name an
+/// Amazon EMR release at all.
+const RELEASE_LABEL_PREFIX: &str = "emr-";
+
+/// The `(major, minor, patch)` release an Amazon EMR release label names, or `None` when
+/// the label carries no such version.
 ///
-/// `ReleaseLabel` is a free string (pattern `^[A-Za-z0-9._/-]+$`), so a label this
-/// emulator cannot read a release out of is one it cannot order against any minimum.
+/// `ReleaseLabel` is a free string (pattern `^[A-Za-z0-9._/-]+$`) and the model enumerates
+/// no set of labels, so the release a label names is READ OUT of the label rather than
+/// looked up in a table of the labels this emulator happens to know: the version is the
+/// first `-`-separated segment that is a `<major>.<minor>.<patch>` triple, wherever the
+/// label writes it — on its own (`emr-7.1.0`), after the engine the label pins
+/// (`emr-spark-8.1.0`), or before a build suffix (`emr-6.6.0-20220101`). A label this
+/// emulator can read no release out of is one it cannot order against any minimum.
 pub fn release_version(release_label: &str) -> Option<(u32, u32, u32)> {
-    let rest = release_label.strip_prefix("emr-")?;
-    // A label may carry a suffix after the version (`emr-6.6.0-20220101`); the version
-    // is what precedes it.
-    let version = rest.split('-').next()?;
-    let mut parts = version.split('.');
+    let rest = release_label.strip_prefix(RELEASE_LABEL_PREFIX)?;
+    rest.split('-').find_map(dotted_version)
+}
+
+/// The `<major>.<minor>.<patch>` triple `segment` is, or `None` when it is anything else.
+fn dotted_version(segment: &str) -> Option<(u32, u32, u32)> {
+    let mut parts = segment.split('.');
     let major = parts.next()?.parse().ok()?;
     let minor = parts.next()?.parse().ok()?;
     let patch = parts.next()?.parse().ok()?;
@@ -882,13 +893,18 @@ pub struct JobRunRecord {
     /// or a cancel moved it to since. Bounded by
     /// [`job_run_logs::MAX_JOB_RUN_LOG_EVENTS`].
     pub log_events: Vec<job_run_logs::JobRunLogEvent>,
-    /// What the run's DRIVER itself wrote while it executed: the lines of the standard error
+    /// What the run's DRIVER itself wrote on its standard ERROR while it executed: the lines
     /// of the submitted application's own process ([`spark_job_run`]), which are what the
     /// published driver log carries beside the lifecycle
     /// ([`job_run_logs::driver_log_text`]). Empty for a run whose work nothing has executed
     /// yet, and for one whose driver wrote nothing. Bounded by
     /// [`job_run_logs::MAX_DRIVER_OUTPUT_LINES`].
-    pub driver_output: Vec<String>,
+    pub driver_stderr: Vec<String>,
+    /// The same, for what it wrote on its standard OUTPUT — the application's own printed
+    /// output, which is published as its own artifact
+    /// ([`job_run_logs::driver_stdout_text`]) because a client-mode driver leaves the two
+    /// console streams separately.
+    pub driver_stdout: Vec<String>,
     /// Whether the clock owes this run's artifacts a publication: set when the run
     /// reaches a state it never leaves, and cleared by the call that writes them, so one
     /// finished run publishes once however many calls arrive afterwards.
@@ -915,6 +931,21 @@ pub struct JobRunRecord {
 pub struct DashboardGrant {
     pub token: String,
     pub expires_at: SystemTime,
+}
+
+/// One console stream of a driver, held as the lines a record keeps of it: at most
+/// [`job_run_logs::MAX_DRIVER_OUTPUT_LINES`] lines of at most
+/// [`job_run_logs::MAX_DRIVER_OUTPUT_LINE_CHARS`] characters each.
+fn held_driver_lines(written: &[String]) -> Vec<String> {
+    written
+        .iter()
+        .take(job_run_logs::MAX_DRIVER_OUTPUT_LINES)
+        .map(|line| {
+            line.chars()
+                .take(job_run_logs::MAX_DRIVER_OUTPUT_LINE_CHARS)
+                .collect()
+        })
+        .collect()
 }
 
 impl JobRunRecord {
@@ -1044,23 +1075,17 @@ impl JobRunRecord {
         });
     }
 
-    /// Record what this run's DRIVER wrote while it executed, as the lines its log carries.
+    /// Record what this run's DRIVER wrote while it executed, as the lines its logs carry.
     ///
-    /// Held as the lines of the application's own standard error, each one cut to
-    /// [`job_run_logs::MAX_DRIVER_OUTPUT_LINE_CHARS`] and the whole kept to
+    /// Both console streams are held, each one as its own lines, because that is how a
+    /// client-mode driver leaves them and how they are published. Each line is cut to
+    /// [`job_run_logs::MAX_DRIVER_OUTPUT_LINE_CHARS`] and each stream kept to
     /// [`job_run_logs::MAX_DRIVER_OUTPUT_LINES`], so what one run's record holds is bounded
     /// however much its application wrote. Recorded once, by the execution that answered for
     /// the run ([`spark_job_run`]).
-    pub fn record_driver_output(&mut self, output: &[String]) {
-        self.driver_output = output
-            .iter()
-            .take(job_run_logs::MAX_DRIVER_OUTPUT_LINES)
-            .map(|line| {
-                line.chars()
-                    .take(job_run_logs::MAX_DRIVER_OUTPUT_LINE_CHARS)
-                    .collect()
-            })
-            .collect();
+    pub fn record_driver_console(&mut self, stdout: &[String], stderr: &[String]) {
+        self.driver_stdout = held_driver_lines(stdout);
+        self.driver_stderr = held_driver_lines(stderr);
     }
 
     /// The `JobRunSummary` projection `ListJobRuns` returns: the stored record's own
@@ -2912,7 +2937,8 @@ mod tests {
             log_destination: None,
             cloud_watch_destination: None,
             log_events: Vec::new(),
-            driver_output: Vec::new(),
+            driver_stderr: Vec::new(),
+            driver_stdout: Vec::new(),
             log_publication_due: false,
             workload_owed: false,
             workload_claimed: false,
@@ -3002,6 +3028,136 @@ mod tests {
             "case every run cancelled: expected no run to be awaiting completion or \
              cancellation, got {actual:?}"
         );
+    }
+
+    /// RULE: the release a label names is READ OUT of the label — the first `-`-separated
+    /// segment that is a `<major>.<minor>.<patch>` triple, wherever the label writes it —
+    /// rather than looked up in a table of labels, so every label naming a release at or
+    /// after the earliest one an engine is offered from is admitted.
+    ///
+    /// The rows differ along what the rule generalises over: WHERE the label writes the
+    /// version (on its own, after the engine it pins, before a build suffix), the version's
+    /// own magnitude (the earliest released, one step under it, a far later major), and
+    /// whether the label names an Amazon EMR release at all.
+    #[test]
+    fn the_release_a_label_names_is_read_out_of_the_label() {
+        /// One row: the label, and the release it names.
+        struct Row {
+            case: &'static str,
+            label: &'static str,
+            expected: Option<(u32, u32, u32)>,
+        }
+        let rows = [
+            Row {
+                case: "the version on its own",
+                label: "emr-7.1.0",
+                expected: Some((7, 1, 0)),
+            },
+            Row {
+                case: "the engine the label pins before the version",
+                label: "emr-spark-8.1.0",
+                expected: Some((8, 1, 0)),
+            },
+            Row {
+                case: "an engine of another name before it",
+                label: "emr-hive-9.0.12",
+                expected: Some((9, 0, 12)),
+            },
+            Row {
+                case: "a build suffix after the version",
+                label: "emr-6.6.0-20220101",
+                expected: Some((6, 6, 0)),
+            },
+            Row {
+                case: "the earliest release the service is offered from",
+                label: "emr-6.6.0",
+                expected: Some((6, 6, 0)),
+            },
+            Row {
+                case: "a release before it",
+                label: "emr-6.5.0",
+                expected: Some((6, 5, 0)),
+            },
+            Row {
+                case: "a label with no version in it",
+                label: "latest",
+                expected: None,
+            },
+            Row {
+                case: "a label with no release in it",
+                label: "emr-latest",
+                expected: None,
+            },
+            Row {
+                case: "a version that is not a three-part triple",
+                label: "emr-7.1",
+                expected: None,
+            },
+        ];
+        for row in rows {
+            let case = row.case;
+            let actual = release_version(row.label);
+            assert_eq!(
+                actual, row.expected,
+                "case {case:?}: expected {:?}, got {actual:?}",
+                row.expected
+            );
+        }
+    }
+
+    /// RULE: a create's `type`/`releaseLabel` pair is refused only where it is genuinely
+    /// unservable — a `type` naming no engine at all, or a release before the earliest one
+    /// that offers that engine — and never because the label is absent from a local table.
+    #[test]
+    fn a_label_naming_a_served_release_is_admitted_whatever_its_form() {
+        // (case, type, releaseLabel, the canonical engine stored or the member refused)
+        let rows: [(&str, &str, &str, Result<&str, UnsupportedEngine>); 8] = [
+            ("the engine's own casing", "Spark", "emr-7.1.0", Ok("Spark")),
+            ("another casing", "SPARK", "emr-7.1.0", Ok("Spark")),
+            (
+                "a label naming the engine and a far later release",
+                "SPARK",
+                "emr-spark-8.1.0",
+                Ok("Spark"),
+            ),
+            (
+                "the same form for the other engine",
+                "HIVE",
+                "emr-hive-8.1.0",
+                Ok("Hive"),
+            ),
+            (
+                "the earliest release the service is offered from",
+                "HIVE",
+                "emr-6.6.0",
+                Ok("Hive"),
+            ),
+            (
+                "one release before it",
+                "SPARK",
+                "emr-6.5.0",
+                Err(UnsupportedEngine::ReleaseLabel),
+            ),
+            (
+                "a label naming no Amazon EMR release",
+                "SPARK",
+                "latest",
+                Err(UnsupportedEngine::ReleaseLabel),
+            ),
+            (
+                "an engine nothing serves",
+                "NOT_A_REAL_ENGINE",
+                "emr-7.1.0",
+                Err(UnsupportedEngine::Type),
+            ),
+        ];
+        for (case, engine_type, release_label, expected) in rows {
+            let actual = resolve_engine_type(engine_type, release_label);
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+        }
     }
 
     /// RULE: a span the clock owes keeps its whole length through the conversion, so a

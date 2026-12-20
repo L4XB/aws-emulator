@@ -426,10 +426,11 @@ async fn a_task_id_on_its_maximum_draws_no_constraint_clause() {
     }
 }
 
-/// RULE: the members whose length clause states NO value still state none — the id of a task
-/// is one member class of this service, not the whole `@length` class.
+/// RULE: a length clause states the text that broke the bound, for a member bound to the URI
+/// path as for one bound to the query string — and the one member class whose recorded refusal
+/// names the bound alone keeps its valueless clause.
 #[tokio::test]
-async fn a_member_whose_length_clause_states_no_value_still_states_none() {
+async fn a_length_clause_states_the_text_except_at_the_member_stated_without_it() {
     // `UpdateCertificate$certificateId` is an @httpLabel of `length 64..64` and
     // `TransferCertificate$targetAwsAccount` an @httpQuery of `length 12..12`
     // (`smithy_query(query="operation",operation="UpdateCertificate")`,
@@ -448,6 +449,7 @@ async fn a_member_whose_length_clause_states_no_value_still_states_none() {
             "certificateId",
             64usize,
             admissible_characters(65),
+            true,
         ),
         (
             "TransferCertificate with a target account past its maximum",
@@ -459,10 +461,11 @@ async fn a_member_whose_length_clause_states_no_value_still_states_none() {
             "targetAwsAccount",
             12usize,
             "1234567890123".to_string(),
+            false,
         ),
     ];
 
-    for (case, method, path, member, maximum, rejected) in rows {
+    for (case, method, path, member, maximum, rejected, quotes_the_value) in rows {
         let emulator = Emulator::new();
         let reply = emulator.call(method, &path).await;
         assert_eq!(
@@ -470,8 +473,13 @@ async fn a_member_whose_length_clause_states_no_value_still_states_none() {
             "case {case:?}: expected status 400, got {} {:?}",
             reply.status, reply.body
         );
+        let stated = if quotes_the_value {
+            format!("Value '{rejected}' ")
+        } else {
+            "Value ".to_string()
+        };
         let expected = format!(
-            "1 validation error detected: Value at '{member}' failed to satisfy constraint: \
+            "1 validation error detected: {stated}at '{member}' failed to satisfy constraint: \
              Member must have length less than or equal to {maximum}"
         );
         assert_eq!(
@@ -480,9 +488,11 @@ async fn a_member_whose_length_clause_states_no_value_still_states_none() {
             "case {case:?}: expected message {expected:?}, got {:?}",
             reply.message()
         );
-        assert!(
-            !reply.message().contains(&rejected),
-            "case {case:?}: expected the clause to state no value, got {:?}",
+        assert_eq!(
+            reply.message().contains(&format!("Value '{rejected}'")),
+            quotes_the_value,
+            "case {case:?}: expected the clause to quote the rejected text: \
+             {quotes_the_value}, got {:?}",
             reply.message()
         );
     }

@@ -14,10 +14,14 @@
 //! an occurrence, that occurrence opens exactly one run, which the clock carries to a terminal
 //! `MaintenanceWindowExecutionStatus` and which reads back by the id it was executed under.
 //!
+//! Every occurrence a row here is about stands FURTHER ahead of the create than the lead-in this
+//! emulator compresses, or has already passed; the one occurrence inside that lead — a window
+//! created to run within minutes — is pinned by `all/maintenance_window_first_run_inside_the_lead.rs`.
+//!
 //! The rows span the class the rule generalises over: the FORM of the schedule (a one-time
-//! `at(...)` instant, a rate in minutes and in days and in months, a cron naming every fifth
-//! minute, a daily cron, a weekly cron, a body in this service's own cron dialect) and how far
-//! ahead of the create its first occurrence stands (a minute, an hour, a day, a month, a year).
+//! `at(...)` instant, a rate in minutes and in days and in months, a daily cron, a weekly cron, a
+//! body in this service's own cron dialect) and how far ahead of the create its first occurrence
+//! stands (minutes, an hour, half a day, days, a month, a year).
 //!
 //! The harness is the one in `all/maintenance_window_first_run_lead.rs`, which pins the other side
 //! of the same rule — which occurrence a window that HAS run will run at next. The ONE thing
@@ -34,8 +38,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::ec2_instance_managed_nodes::Emulator;
 use crate::maintenance_window_first_run_lead::{
-    fifth_minute_phase, fifth_minute_schedule, opened_runs, runs, upcoming, window_on, DEADLINE,
-    LOOKS, NON_TERMINAL, POLL_PAUSE,
+    opened_runs, runs, upcoming, window_on, DEADLINE, LOOKS, NON_TERMINAL, POLL_PAUSE,
 };
 use crate::maintenance_window_waits_for_the_work_it_started::{
     automation_task, given_runbook, is_terminal, reported_actions, run_until, ssm, status_of,
@@ -67,15 +70,32 @@ const ONE_DAY: Duration = Duration::from_secs(24 * 3_600);
 /// A one-time `at(...)` body naming the instant `ahead` from now, in the local-date-and-time
 /// form that expression states its instant in (`at(yyyy-mm-ddThh:mm:ss)`, read in the window's
 /// own zone, which is UTC when it states none).
-fn at_in(ahead: Duration) -> String {
+pub(crate) fn at_in(ahead: Duration) -> String {
     let at = ::chrono::Utc::now()
         + ::chrono::Duration::from_std(ahead).expect("the span is a chrono duration");
     format!("at({})", at.format("%Y-%m-%dT%H:%M:%S"))
 }
 
+/// A daily cron naming ONE hour of the day — the hour standing half a day from the clock, so the
+/// occurrence it names is always far ahead whenever the row runs.
+fn daily_cron() -> String {
+    let hour = (::chrono::Timelike::hour(&::chrono::Utc::now()) + 12) % 24;
+    format!("cron(0 {hour} ? * * *)")
+}
+
+/// A weekly cron naming ONE weekday — the day three days from today, so the occurrence it names
+/// is always days ahead whenever the row runs. The day-of-week field states the three-letter
+/// name the service's cron reference documents.
+fn weekly_cron() -> String {
+    const WEEKDAYS: [&str; 7] = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"];
+    let today = ::chrono::Datelike::weekday(&::chrono::Utc::now()).num_days_from_sunday() as usize;
+    let day = WEEKDAYS[(today + 3) % WEEKDAYS.len()];
+    format!("cron(0 2 ? * {day} *)")
+}
+
 /// Look at `window_id`'s runs again until one of them reports a terminal status, or until
 /// [`DEADLINE`] passes, and answer every run the window holds then.
-async fn settled_runs(router: &MultiServiceRouter, case: &str, window_id: &str) -> Vec<Value> {
+pub(crate) async fn settled_runs(router: &MultiServiceRouter, case: &str, window_id: &str) -> Vec<Value> {
     let deadline = Instant::now() + DEADLINE;
     loop {
         let listed = runs(router, case, window_id).await;
@@ -124,12 +144,7 @@ async fn register_target(router: &MultiServiceRouter, case: &str, window_id: &st
 #[tokio::test]
 async fn a_window_whose_occurrence_is_still_ahead_opens_no_run() {
     // (case, the schedule, how far the window's creation is moved back)
-    let rows: [(&str, String, Duration); 10] = [
-        (
-            "a one-time instant a minute ahead",
-            at_in(Duration::from_secs(60)),
-            Duration::ZERO,
-        ),
+    let rows: [(&str, String, Duration); 8] = [
         (
             "a one-time instant an hour ahead",
             at_in(Duration::from_secs(3_600)),
@@ -141,15 +156,15 @@ async fn a_window_whose_occurrence_is_still_ahead_opens_no_run() {
             Duration::ZERO,
         ),
         (
-            // One occurrence a day, so the first of them stands up to a whole day ahead of the
-            // create: the schedule the reported defect was filed about.
+            // One occurrence a day, half a day ahead of the create: the schedule the reported
+            // defect was filed about.
             "a daily cron at a fixed hour",
-            "cron(0 3 ? * * *)".to_string(),
+            daily_cron(),
             Duration::ZERO,
         ),
         (
             "a weekly cron on one weekday",
-            "cron(0 2 ? * SUN *)".to_string(),
+            weekly_cron(),
             Duration::ZERO,
         ),
         (
@@ -163,10 +178,10 @@ async fn a_window_whose_occurrence_is_still_ahead_opens_no_run() {
             Duration::ZERO,
         ),
         (
-            // The series is anchored at the creation, so a window created half a period ago has
-            // its first occurrence half a period ahead.
+            // The series is anchored at the creation, so a window created a fifth of a period ago
+            // has its first occurrence four fifths of a period ahead.
             "a rate in minutes whose first occurrence is still ahead",
-            "rate(4 minutes)".to_string(),
+            "rate(10 minutes)".to_string(),
             Duration::from_secs(120),
         ),
         (
@@ -174,16 +189,6 @@ async fn a_window_whose_occurrence_is_still_ahead_opens_no_run() {
             // years from now.
             "a dialect cron naming an instant years ahead",
             "cron(0 0 L 1 ? 2099)".to_string(),
-            Duration::ZERO,
-        ),
-        (
-            // Occurrences at every fifth minute of the hour, phased so that the minute the window
-            // is created in is not one of them: the next occurrence then stands at most five
-            // minutes ahead of the clock however the row is timed, while a window created INSIDE
-            // a minute its own schedule names runs at that occurrence rather than waiting
-            // (`maintenance_window_first_run_lead::fifth_minute_phase`).
-            "a cron naming every fifth minute, whose next occurrence is still ahead",
-            fifth_minute_schedule(fifth_minute_phase()),
             Duration::ZERO,
         ),
     ];

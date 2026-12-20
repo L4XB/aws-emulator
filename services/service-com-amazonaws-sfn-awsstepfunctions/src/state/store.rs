@@ -197,6 +197,71 @@ impl ComAmazonawsSfnAwsstepfunctionsState {
         self.pending_executions = still_pending;
 
         let mut still_running = Vec::with_capacity(self.pending_map_runs.len());
+        // An item whose own CHILD workflow execution has reached an outcome is counted from
+        // the instant that child ended, whichever call gave it that outcome: a worker's
+        // reply, a stop of the child, or a bound of the child's own. What a Map Run counts
+        // is what its items DID, and an item whose child has ended did what that child did —
+        // so the run is never left working on an item nothing can answer any more.
+        let ended: Vec<(String, String, SystemTime, bool)> = self
+            .pending_map_runs
+            .iter()
+            .filter_map(|arn| Some((arn, self.map_runs.get(arn)?)))
+            .flat_map(|(arn, map_run)| {
+                map_run
+                    .items
+                    .iter()
+                    .filter(|item| item.due_at.is_none())
+                    .filter_map(|item| {
+                        let child_arn = item.child_arn.as_deref()?;
+                        let child = self.executions.get(child_arn)?;
+                        Some((
+                            arn.clone(),
+                            child_arn.to_string(),
+                            child.stop_date?,
+                            child.status != EXECUTION_STATUS_SUCCEEDED,
+                        ))
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        for (arn, child_arn, stop_date, failed) in ended {
+            let Some(map_run) = self.map_runs.get_mut(&arn) else {
+                continue;
+            };
+            let before = map_run.retained_bytes;
+            map_run.resolve_item(&child_arn, stop_date, failed);
+            map_run.retained_bytes = map_run.measure();
+            let after = map_run.retained_bytes;
+            self.retained_bytes = self
+                .retained_bytes
+                .saturating_add(after)
+                .saturating_sub(before);
+        }
+        // The Map Runs whose failure budget the failures counted here BREACHED while they
+        // still had children in flight: the run is over, so what it was still working on is
+        // stopped below ([`Self::stop_what_a_failed_map_run_was_working`]) — outside this
+        // loop, which holds each record mutably.
+        let mut breached: Vec<String> = Vec::new();
+        // Which of them still has a child workflow execution that has not ended: one
+        // waiting for an answer from outside the run, and one whose own work the clock has
+        // not carried it through yet. Read before the loop, which holds each record
+        // mutably.
+        let working: Vec<String> = self
+            .pending_map_runs
+            .iter()
+            .filter(|arn| {
+                self.executions_by_map_run
+                    .get(*arn)
+                    .is_some_and(|children| {
+                        children.iter().any(|child| {
+                            self.executions
+                                .get(child)
+                                .is_some_and(|child| child.stop_date.is_none())
+                        })
+                    })
+            })
+            .cloned()
+            .collect();
         for arn in std::mem::take(&mut self.pending_map_runs) {
             let Some(map_run) = self.map_runs.get_mut(&arn) else {
                 continue;
@@ -210,7 +275,17 @@ impl ComAmazonawsSfnAwsstepfunctionsState {
             // A Map Run is still owed something while it holds an item the clock has
             // not reached, or the status its walk computed.
             if map_run.pending.is_some() || !map_run.items.is_empty() {
-                still_running.push(arn);
+                still_running.push(arn.clone());
+            }
+            // A run whose budget the failures counted so far have BREACHED is over, and so
+            // is one that has just reached its own FAILED status: either way it waits for
+            // nothing more ([`Self::stop_what_a_failed_map_run_was_working`]).
+            if map_run.status == MAP_RUN_STATUS_FAILED
+                || (!map_run.is_terminal()
+                    && map_run.budget_breached()
+                    && (map_run.awaits_a_child() || working.contains(&arn)))
+            {
+                breached.push(arn);
             }
             self.retained_bytes = self
                 .retained_bytes
@@ -218,6 +293,9 @@ impl ComAmazonawsSfnAwsstepfunctionsState {
                 .saturating_sub(before);
         }
         self.pending_map_runs = still_running;
+        for arn in breached {
+            self.stop_what_a_failed_map_run_was_working(&arn, now);
+        }
 
         // Every state machine whose removal the clock has made due, read off the records
         // THEMSELVES: the instant a deletion comes due lives on the record it is about
@@ -3599,9 +3677,83 @@ impl ComAmazonawsSfnAwsstepfunctionsState {
         }
     }
 
-    /// Stop every child workflow execution of the Map Run `map_run_arn` names that
-    /// has not reached a terminal status, at `now`.
+    /// Stop what the Map Run `arn` was still WORKING ON, for a run that has FAILED — one
+    /// whose own status says so, and one whose failure budget the failures counted so far
+    /// have already breached ([`MapRun::budget_breached`]).
     ///
+    /// "When a Map Run fails, Step Functions stops the child workflow executions it
+    /// started": the run is over at the failure that decided it, so the children it was
+    /// working on reach no outcome of their own — each is ABORTED here
+    /// ([`Self::abort_child_executions_of`]) — and the items they were running are counted
+    /// as the run's own aborted items, exactly as a stop of the execution around it counts
+    /// them ([`Self::abort_map_runs_of`]). The items it had not started are never started.    ///
+    /// Nothing of the run is therefore left in flight, which is what lets the entry into
+    /// its `Map` state that follows report the run's own failure and carry the execution
+    /// around it to its outcome ([`super::map_run_clock`]) instead of waiting for an
+    /// answer that is not coming. A run with nothing in flight is left exactly as it is.
+    fn stop_what_a_failed_map_run_was_working(&mut self, arn: &str, now: SystemTime) {
+        let Some(map_run) = self.map_runs.get(arn) else {
+            return;
+        };
+        // What the run is still WORKING on: an item whose child is waiting for an answer
+        // nothing has sent (no instant it is finished from) and one whose own work the
+        // clock has not carried it through yet.
+        let in_flight = |item: &&super::MapRunItem| item.due_at.is_none_or(|due_at| due_at > now);
+        let working = map_run.items.iter().filter(in_flight).count();
+        // And whether a child of it has not stopped at all, which is what the abort below
+        // ends.
+        let unfinished = self
+            .executions_by_map_run
+            .get(arn)
+            .is_some_and(|children| {
+                children.iter().any(|child| {
+                    self.executions
+                        .get(child)
+                        .is_some_and(|child| child.stop_date.is_none())
+                })
+            });
+        if working == 0 && !unfinished {
+            return;
+        }
+        self.drop_queued_child_starts_of(arn);
+        self.abort_child_executions_of(arn, now);
+        let Some(map_run) = self.map_runs.get_mut(arn) else {
+            return;
+        };
+        let before = map_run.retained_bytes;
+        // The items the run was working on were caught in flight by its own failure, so
+        // they are counted as the items it ABORTED — the status the children that ran them
+        // report too ([`Self::abort_child_executions_of`]) — and are then dropped, exactly
+        // as a stop of the execution around the run counts and drops them
+        // ([`Self::abort_map_runs_of`]): no item is both counted in flight and counted
+        // under an outcome of its own. An item the run had not started is left PENDING,
+        // because nothing of it was begun for the failure to catch.
+        let (items, iterations) = map_run
+            .items
+            .iter()
+            .filter(in_flight)
+            .fold((0i64, 0i64), |(items, iterations), item| {
+                (items.saturating_add(item.count), iterations.saturating_add(1))
+            });
+        map_run.aborted_items = map_run.aborted_items.saturating_add(items);
+        map_run.aborted_executions = map_run.aborted_executions.saturating_add(iterations);
+        map_run
+            .items
+            .retain(|item| !in_flight(&item));
+        map_run.retained_bytes = map_run.measure();
+        let after = map_run.retained_bytes;
+        self.retained_bytes = self
+            .retained_bytes
+            .saturating_add(after)
+            .saturating_sub(before);
+        if !map_run.items.is_empty() && !self.pending_map_runs.iter().any(|pending| pending == arn)
+        {
+            self.pending_map_runs.push(arn.to_string());
+        }
+    }
+
+    /// Stop every child workflow execution of the Map Run `map_run_arn` names that
+    /// has not reached a terminal status, at `now`.    ///
     /// A child runs INSIDE its Map Run, so the outcome the walk computed for one the
     /// clock had not reached is discarded along with its place in the settle queue,
     /// exactly as the Map Run's own status and the execution's around it are.

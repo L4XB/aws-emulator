@@ -873,9 +873,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         let deployment_group_id = outcome?;
-        // Published with the store unlocked: a publish reaches Amazon SNS's own
-        // handler, which takes that service's lock.
-        crate::state::trigger_notifications::deliver(&*self.engine, ctx.callback()).await;
+        // Published with the store unlocked: a publish reaches another service's
+        // own handler, which takes that service's lock.
+        crate::state::publish_due_announcements(&*self.engine, ctx.callback()).await;
 
         Ok(CreateDeploymentGroupOutput {
             deployment_group_id: Some(deployment_group_id),

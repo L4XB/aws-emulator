@@ -174,6 +174,22 @@ const DECLARED_HANDLERS: &[(&str, &[&str])] = &[
         "AWS::EC2::KeyPair",
         &[handler::CREATE, handler::READ, handler::DELETE, handler::LIST],
     ),
+    // The AWS Lake Formation grant of Data Catalog permissions to a principal: granted, read,
+    // enumerated and revoked. Every property of a grant is part of the grant itself — the owning
+    // service publishes `GrantPermissions` and `RevokePermissions` and nothing that changes one
+    // in place — so its provider declares NO update handler.
+    (
+        "AWS::LakeFormation::PrincipalPermissions",
+        &[handler::CREATE, handler::READ, handler::DELETE, handler::LIST],
+    ),
+    // The association of Lake Formation tags with a Data Catalog resource: added, read,
+    // enumerated and removed. An association IS the pair of a resource and the tags on it, so
+    // there is nothing an update could change in place and its provider declares no update
+    // handler either.
+    (
+        "AWS::LakeFormation::TagAssociation",
+        &[handler::CREATE, handler::READ, handler::DELETE, handler::LIST],
+    ),
     // The AWS Elemental MediaTailor channel assembly resources and the playback configuration.
     // Each of them is created, read, changed in place, enumerated and removed through the
     // owning service's own API — `CreateChannel`/`DescribeChannel`/`UpdateChannel`/
@@ -454,6 +470,11 @@ mod tests {
             ("AWS::AppRunner::VpcConnector", handler::LIST, true),
             ("AWS::Bedrock::Guardrail", handler::LIST, true),
             ("AWS::Bedrock::GuardrailVersion", handler::LIST, false),
+            ("AWS::LakeFormation::PrincipalPermissions", handler::UPDATE, false),
+            ("AWS::LakeFormation::PrincipalPermissions", handler::LIST, true),
+            ("AWS::LakeFormation::PrincipalPermissions", handler::CREATE, true),
+            ("AWS::LakeFormation::TagAssociation", handler::UPDATE, false),
+            ("AWS::LakeFormation::TagAssociation", handler::LIST, true),
             ("AWS::Scheduler::ScheduleGroup", handler::UPDATE, false),
             ("AWS::CloudFormation::WaitCondition", handler::READ, false),
             // Not recorded: every handler falls open.

@@ -10,9 +10,12 @@
 //! once and not stored" (`CreateHybridADRequest$SecretArn`) — and it is created from the
 //! named assessment, which has to exist and to have SUCCEEDED ("you must have a successful
 //! directory assessment using StartADAssessment to validate your environment compatibility
-//! before you use this operation"). A secret the owner of secrets will not hand the value
-//! over for is refused as the `SecretArn` value that is not valid
-//! (`InvalidParameterException`, naming the reference the request carried), one whose current
+//! before you use this operation"). A secret the owner of secrets holds NO value under is
+//! refused as the `SecretArn` value that is not valid (`InvalidParameterException`, naming
+//! the reference the request carried); a secret that IS held and whose current value that
+//! owner withholds, because its deletion has been scheduled, is refused with the modelled
+//! `ClientException` stating the access Directory Service did not get, naming neither the
+//! reference nor the secret's own state; one whose current
 //! value does not carry both entries with the modelled `ClientException` stating that
 //! documented rule rather than in the owner's wording; an
 //! `AssessmentId` naming no stored assessment with `EntityDoesNotExistException`; and a
@@ -69,13 +72,19 @@ fn entries_sentence() -> String {
     )
 }
 
-/// The sentence Directory Service refuses a `SecretArn` the service that OWNS secrets will
-/// not hand a value over for with: the fixed, plural-tolerant prefix followed by the
+/// The sentence Directory Service refuses a `SecretArn` the service that OWNS secrets holds
+/// no value under with: the fixed, plural-tolerant prefix followed by the
 /// reference(s) the request carried and a terminating full stop.
 fn unresolvable_arns_sentence<'a>(secret_arns: impl IntoIterator<Item = &'a str>) -> String {
     let named = secret_arns.into_iter().collect::<Vec<&str>>().join(", ");
     format!("Invalid Secret ARN(s): {named}.")
 }
+
+/// The sentence Directory Service refuses a secret the account HOLDS and whose current value
+/// the owner of secrets withholds with: entirely fixed text, stating the access the service
+/// did not get rather than the lifecycle state of a secret the caller may not read.
+const WITHHELD_SENTENCE: &str = "Customer does not have IAM permission(s) to access required \
+                                 Amazon Secrets Manager resources.";
 
 /// A secret document carrying both documented entries, so the create gets past the secret.
 fn good_document() -> String {
@@ -387,11 +396,12 @@ async fn only_the_awscurrent_version_of_the_secret_authorises_the_create() {
 
 #[tokio::test]
 async fn a_secret_whose_value_the_owner_withholds_is_refused_until_it_is_retrievable() {
-    // A definite negative from the service that OWNS secrets is stated in the sentence that
-    // service words it with: the account holds no such secret, or the secret it holds was
-    // marked for deletion and its value can no longer be retrieved. The rows differ along
-    // which negative it is, and the deletion row then RESTORES the secret, so what decides
-    // the create is the secret's live state and not a decision cached from the first call.
+    // A definite negative from the service that OWNS secrets is read for WHAT it established:
+    // the account holds no value under the reference, or it holds the secret and withholds
+    // its current value because the deletion of that secret has been scheduled. The rows
+    // differ along which negative it is, and the deletion row then RESTORES the secret, so
+    // what decides the create is the secret's live state and not a decision cached from the
+    // first call.
     let case = "a secret the account does not hold";
     let (router, _engine) = emulator();
     let absent_secret =
@@ -414,12 +424,7 @@ async fn a_secret_whose_value_the_owner_withholds_is_refused_until_it_is_retriev
     )
     .await;
     let answered = create_hybrid_ad(&router, &secret_arn, ABSENT_ASSESSMENT, None).await;
-    refused_for_the_secret(
-        &answered,
-        "InvalidParameterException",
-        &unresolvable_arns_sentence([secret_arn.as_str()]),
-        case,
-    );
+    refused_for_the_secret(&answered, "ClientException", WITHHELD_SENTENCE, case);
 
     secrets(
         &router,
@@ -436,7 +441,8 @@ async fn a_secret_whose_value_the_owner_withholds_is_refused_until_it_is_retriev
 enum Reference {
     /// A well-formed reference nothing was ever created under.
     NeverCreated,
-    /// The created secret, scheduled for deletion, so its value can no longer be retrieved.
+    /// The created secret, scheduled for deletion, so the owner of secrets withholds its
+    /// current value until a restore cancels that deletion.
     ScheduledForDeletion,
     /// The created secret's reference with another Region's label in it \u2014 "an ARN naming
     /// another Region's secret names nothing here".
@@ -457,35 +463,42 @@ fn with_arn_field(secret_arn: &str, index: usize, value: &str) -> String {
 }
 
 #[tokio::test]
-async fn an_unresolvable_secret_arn_is_refused_as_the_invalid_parameter_it_is() {
-    // RULE: a `SecretArn` this account holds no retrievable secret for is a value of that
-    // member which is not valid, so the create is refused with `InvalidParameterException`
-    // whose message is the fixed prefix followed by the reference(s) the REQUEST carried \u2014
-    // whatever it is that leaves the reference unresolvable. The rows differ along that:
-    // nothing was ever created under it, the secret it names can no longer be retrieved, it
-    // names another Region, or it names another account. The last row is the control: a
-    // retrievable secret carrying both documented entries gets past the secret, so what is
-    // refused above is the reference and not every call.
-    let rows: [(&str, Reference, bool); 5] = [
-        ("a reference nothing was created under", Reference::NeverCreated, false),
+async fn a_secret_reference_is_refused_in_the_class_the_owners_answer_decides() {
+    // RULE: what the owner of secrets ESTABLISHED decides the class. A `SecretArn` it holds
+    // no value under resolves to nothing, so it is a value of that member which is not valid
+    // (`InvalidParameterException`, whose message is the fixed prefix followed by the
+    // reference(s) the REQUEST carried); a secret it HOLDS and whose current value it
+    // withholds resolves perfectly well, so it is refused as the access Directory Service did
+    // not get (`ClientException`, in fixed text naming neither the reference nor the secret's
+    // state). The rows differ along what leaves the value unavailable: nothing was ever
+    // created under the reference, the secret it names is scheduled for deletion, it names
+    // another Region, or it names another account. The last row is the control: a retrievable
+    // secret carrying both documented entries gets past the secret, so what is refused above
+    // is the reference and not every call.
+    let rows: [(&str, Reference, &str); 5] = [
         (
-            "a secret whose value can no longer be retrieved",
+            "a reference nothing was created under",
+            Reference::NeverCreated,
+            "InvalidParameterException",
+        ),
+        (
+            "a secret whose value is withheld while its deletion is scheduled",
             Reference::ScheduledForDeletion,
-            false,
+            "ClientException",
         ),
         (
             "a reference naming another Region",
             Reference::AnotherRegion("eu-central-1"),
-            false,
+            "InvalidParameterException",
         ),
         (
             "a reference naming another account",
             Reference::AnotherAccount("123456789012"),
-            false,
+            "InvalidParameterException",
         ),
-        ("a retrievable secret", Reference::Retrievable, true),
+        ("a retrievable secret", Reference::Retrievable, ""),
     ];
-    for (index, (case, reference, admitted)) in rows.into_iter().enumerate() {
+    for (index, (case, reference, class)) in rows.into_iter().enumerate() {
         let (router, _engine) = emulator();
         let held =
             create_secret(&router, &format!("hybrid-arn-{index}"), &good_document(), case).await;
@@ -509,22 +522,27 @@ async fn an_unresolvable_secret_arn_is_refused_as_the_invalid_parameter_it_is() 
         };
 
         let answered = create_hybrid_ad(&router, &named, ABSENT_ASSESSMENT, None).await;
-        if admitted {
+        if class.is_empty() {
             reached_the_assessment_lookup(&answered, ABSENT_ASSESSMENT, case);
             continue;
         }
-        refused_for_the_secret(
-            &answered,
-            "InvalidParameterException",
-            &unresolvable_arns_sentence([named.as_str()]),
-            case,
-        );
-        // The reference the message names is the one the REQUEST carried, not the one the
-        // account holds: a row that rewrote a field must not read the held ARN back.
+        let unresolvable = class == "InvalidParameterException";
+        let sentence = if unresolvable {
+            unresolvable_arns_sentence([named.as_str()])
+        } else {
+            WITHHELD_SENTENCE.to_string()
+        };
+        refused_for_the_secret(&answered, class, &sentence, case);
+        // A reference that resolved to nothing is NAMED, so a caller can see which one was not
+        // valid, and a row that rewrote a field must not read the held ARN back; a secret that
+        // is there and whose value is withheld is named nowhere, so the refusal discloses
+        // nothing about a secret the caller may not read.
         let (_, _, message, _) = &answered;
-        assert!(
+        assert_eq!(
             message.contains(&named),
-            "case {case:?}: expected the refused reference in the sentence, got {message:?}"
+            unresolvable,
+            "case {case:?}: expected the refused reference in the sentence only where it \
+             resolved to nothing, got {message:?}"
         );
         // A refused create persists nothing.
         let described = ds(&router, "DescribeDirectories", json!({}), case).await;

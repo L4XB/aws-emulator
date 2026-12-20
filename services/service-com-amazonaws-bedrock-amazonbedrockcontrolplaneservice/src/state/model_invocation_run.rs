@@ -614,6 +614,9 @@ fn invoke_model_output(model: &runtime::ModelEntry, model_input: &Value) -> Resu
             body: &body,
             guardrail_identifier: None,
             guardrail_version: None,
+            // A batch record names no guardrail either, so the Region a guardrail
+            // reference would be read against decides nothing here.
+            region: "",
         },
         // A batch record names no guardrail, so no guardrail is looked up for it.
         |_| false,

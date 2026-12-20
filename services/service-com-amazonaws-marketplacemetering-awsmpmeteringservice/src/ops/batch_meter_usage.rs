@@ -423,35 +423,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     })
                 })?,
         };
-        // Only the two sets the decisions below read are taken out of the store, so the
+        // Only the set the decision below reads is taken out of the store, so the
         // immutable borrow ends before the ledger writes without copying the whole
-        // product record.
-        let (dimensions, entitled_customers) = {
+        // product record. What the identified product decides about each record's
+        // dimension is read inside that borrow, through the service's one decision
+        // ([`crate::state::Product::dimension_refusal`]).
+        let entitled_customers = {
             // The same lookup as above, through the same accessor: whichever member
             // identified the product, the catalog is what the code resolves against.
             let product = state
                 .published_product(&product_code)
                 .map_err(BatchMeterUsageErrorModeled::InvalidProductCodeException)?;
-            (
-                product.dimensions.clone(),
-                product.entitled_customers.clone(),
-            )
-        };
-
-        // What the identified product decides, record by record.
-        for record in &input.usage_records {
-            if !dimensions.contains(&record.dimension) {
-                return Err(BatchMeterUsageErrorModeled::InvalidUsageDimensionException(
-                    InvalidUsageDimensionException {
-                        message: Some(format!(
-                            "The usage dimension {} does not match one of the UsageDimensions associated with product {product_code}",
-                            record.dimension
-                        )),
-                    },
-                )
-                .into());
+            for record in &input.usage_records {
+                if let Some(refusal) = product.dimension_refusal(&record.dimension, &product_code) {
+                    return Err(BatchMeterUsageErrorModeled::InvalidUsageDimensionException(
+                        refusal,
+                    )
+                    .into());
+                }
             }
-        }
+            product.entitled_customers.clone()
+        };
 
         let mut results = Vec::with_capacity(input.usage_records.len());
         for record in input.usage_records {

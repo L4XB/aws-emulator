@@ -166,14 +166,10 @@ fn codebuild_sentence(violation: &Violation, input: Option<&'static Schema>) -> 
                 .or_else(|| service_judged_member_sentence(violation, &path, input))
         }
         // An input list of resource identifiers longer than the model lets a request
-        // carry.
+        // carry, stated with the KIND of list the operation's own validator names
+        // ([`over_long_list_message`]).
         ViolationKind::MaxLength(max) if states_resource_list_length(&path, input) => {
-            collection_size(violation).map(|size| {
-                format!(
-                    "The maximum length of input resource list is {max} but input list \
-                     with size {size} is found."
-                )
-            })
+            collection_size(violation).map(|size| over_long_list_message(&path, input, *max, size))
         }
         // More TAGS than the model lets a request carry: CodeBuild states its own sentence
         // for that one, naming neither the tags the request sent nor how many of them there
@@ -708,8 +704,9 @@ fn invalid_sort_key_message(member: &str, submitted: &str) -> String {
 /// CodeBuild's own validator judges.
 ///
 /// `None` for every other violation, which keeps the shared constraint envelope: a bound
-/// broken at another member, a request judged at the front door instead
-/// ([`ENVELOPED_PAGE_SIZES`]), and a refusal carrying no value to quote back.
+/// broken at another member, a refusal carrying no value to quote back, and — the common
+/// case — a page size on any paginated read but the few this service words itself
+/// ([`SERVICE_STATED_PAGE_SIZES`]).
 fn page_size_sentence(
     path: &str,
     violation: &Violation,
@@ -744,25 +741,36 @@ fn invalid_page_size_message(member: &str, submitted: &str) -> String {
 /// serve, whichever operation it was sent to.
 const PAGE_SIZE_PATH: &str = "maxResults";
 
-/// The requests whose refused PAGE SIZE is reported through the shared constraint envelope
-/// rather than with CodeBuild's own sentence, keyed as [`ENVELOPED_SORT_ORDERS`] is: the input
+/// The requests whose refused PAGE SIZE CodeBuild states in its OWN words rather than through
+/// the shared constraint envelope, keyed as [`EMPTY_IDENTIFIER_LIST_SENTENCES`] is: the input
 /// shape and the member that carries it.
 ///
-/// One entry, and it is the same input that keeps the envelope for its sort direction: the
-/// read that reports the code coverage of ONE report is the request of this service recorded
-/// behaviour shows judged at the front door, which refuses every member of it by naming the
-/// member, quoting the value and stating the model's bound — while the listings' own validator
-/// refuses a page size with the sentence above. Nothing of the model tells the two members
-/// apart, both being the same type under the same name, so this is keyed to the input.
-const ENVELOPED_PAGE_SIZES: [(&str, &str); 1] =
-    [("DescribeCodeCoveragesInput", PAGE_SIZE_PATH)];
+/// The reads that list the resources SHARED with this account are the ones. Recorded behaviour
+/// answers a page size outside the modelled range with the sentence above on those, and with
+/// the shared constraint envelope — naming the member, quoting the size the request asked for
+/// and stating the model's own bound — on every other paginated read of this service, which is
+/// what the model itself declares the bound as. Nothing of the model tells the members apart,
+/// every one of them being `PageSize` under one name, so this is keyed to the input;
+/// `every_page_size_this_service_words_itself_is_a_shared_resource_listing` pins the entries
+/// against the model, which gives the shared-resource listings a sort criterion of their own
+/// (`SharedResourceSortByType`) that no other read of this service declares.
+///
+/// Of the two, the report-group listing is the one whose page-size wording is recorded; the
+/// projects listing rests on that shared sort criterion — the model makes the two one kind of
+/// read — rather than on a recording of its own, so a recording that words it otherwise is
+/// answered by dropping its entry here.
+const SERVICE_STATED_PAGE_SIZES: [(&str, &str); 2] = [
+    ("ListSharedProjectsInput", PAGE_SIZE_PATH),
+    ("ListSharedReportGroupsInput", PAGE_SIZE_PATH),
+];
 
 /// Whether a refused page size of the input being served is one CodeBuild states its own
-/// sentence for, which is every request but the ones refused with the envelope instead
-/// ([`ENVELOPED_PAGE_SIZES`]).
+/// sentence for, which is the reads [`SERVICE_STATED_PAGE_SIZES`] names and no other — every
+/// other paginated read, and a refusal raised outside any served operation, keeps the shared
+/// constraint envelope.
 fn states_page_size(input: Option<&'static Schema>) -> bool {
     let shape = input.map(|input| input.shape_id().shape_name());
-    !ENVELOPED_PAGE_SIZES
+    SERVICE_STATED_PAGE_SIZES
         .iter()
         .any(|(input_shape, member)| Some(*input_shape) == shape && *member == PAGE_SIZE_PATH)
 }
@@ -877,12 +885,13 @@ const TOO_MANY_TAGS_MESSAGE: &str = "Too many tags provided.";
 /// is keyed to the input.
 const ENVELOPED_IDENTIFIER_LISTS: [(&str, &str); 1] = [("BatchGetBuildBatchesInput", "ids")];
 
-/// Whether an over-long list at `path` of the input being served is one CodeBuild states its
-/// own "input resource list" sentence for.
+/// Whether an over-long list at `path` of the input being served is one CodeBuild states a
+/// list-size sentence of its own for.
 ///
 /// The two halves of the rule: the member carries a list of resource identifiers at all
 /// ([`IDENTIFIER_LIST_PATHS`]), and that list is not one of the few refused with the shared
-/// envelope instead ([`ENVELOPED_IDENTIFIER_LISTS`]).
+/// envelope instead ([`ENVELOPED_IDENTIFIER_LISTS`]). Which of the sentences is stated —
+/// the resource-generic one or a list's own — is [`over_long_list_message`]'s question.
 fn states_resource_list_length(path: &str, input: Option<&'static Schema>) -> bool {
     if !IDENTIFIER_LIST_PATHS.contains(&path) {
         return false;
@@ -891,6 +900,55 @@ fn states_resource_list_length(path: &str, input: Option<&'static Schema>) -> bo
     !ENVELOPED_IDENTIFIER_LISTS
         .iter()
         .any(|(input_shape, member)| Some(*input_shape) == shape && *member == path)
+}
+
+/// What CodeBuild states as the reason a request carried a longer list of resource identifiers
+/// than the model lets it carry: the maximum the model puts on that list and the number of
+/// entries the request sent, with the list named the way the operation's own validator names
+/// it — by the KIND of identifier it holds on the few lists CodeBuild spells that way
+/// ([`NAMED_OVER_LONG_LISTS`]), and resource-generically everywhere else.
+fn over_long_list_message(
+    path: &str,
+    input: Option<&'static Schema>,
+    max: i64,
+    size: usize,
+) -> String {
+    let shape = input.map(|input| input.shape_id().shape_name());
+    let named = NAMED_OVER_LONG_LISTS
+        .iter()
+        .find(|(input_shape, member, _)| Some(*input_shape) == shape && *member == path)
+        .map(|(_, _, kind)| *kind);
+    over_long_list_sentence(named, max, size)
+}
+
+/// The over-long lists CodeBuild names by the KIND of identifier they hold rather than
+/// resource-generically, keyed as [`EMPTY_IDENTIFIER_LIST_SENTENCES`] is: the input shape, the
+/// member that carries the list, and the noun naming that kind.
+///
+/// One entry: the list of build ids a request to DELETE builds names. Recorded behaviour words
+/// that one with the identifier the list holds in both of its clauses, while the sibling read
+/// of builds and the read of projects — the same member name, and in the build read the same
+/// list shape — are recorded with the resource-generic sentence, so the kind named is the
+/// operation's and the two can only be told apart by the input.
+const NAMED_OVER_LONG_LISTS: [(&str, &str, &str); 1] =
+    [("BatchDeleteBuildsInput", BUILD_ID_LIST_MEMBER, "build ID")];
+
+/// What CodeBuild states for a list past its maximum, carried by the modelled
+/// `InvalidInputException`: the ONE place both spellings of that sentence are written.
+///
+/// `kind` is the noun naming what the list holds, for a list CodeBuild names that way
+/// ([`NAMED_OVER_LONG_LISTS`]): the sentence then calls it an "input <kind> list" in both of
+/// its clauses. `None` is the resource-generic spelling, which calls it an "input resource
+/// list" once and plain "input list" in the clause stating what arrived. The trailing period
+/// is part of the fixed text either way, while `max` is the `@length` maximum the MODEL puts on
+/// the list and `size` the number of entries the request sent, so nothing of the sentence is
+/// pinned to one request. Recorded behaviour — the model states no message for the error.
+fn over_long_list_sentence(kind: Option<&str>, max: i64, size: usize) -> String {
+    let (declared, arrived) = match kind {
+        Some(kind) => (format!("input {kind} list"), format!("input {kind} list")),
+        None => ("input resource list".to_string(), "input list".to_string()),
+    };
+    format!("The maximum length of {declared} is {max} but {arrived} with size {size} is found.")
 }
 
 /// `true` when `violation` is a value outside the model's `SortOrderType` value set.
@@ -2098,9 +2156,10 @@ mod tests {
     }
 
     /// RULE: a page size outside the range the model pins on it is refused with CodeBuild's own
-    /// sentence, which names the member and quotes the size the request asked for — while the
-    /// one read whose refusals are recorded as the front door's keeps the shared envelope, and a
-    /// bound broken at another member keeps the wording of the rule it broke.
+    /// sentence, which names the member and quotes the size the request asked for, on the reads
+    /// whose page size its own validator judges — while every other paginated read reports the
+    /// modelled bound through the shared envelope, and a bound broken at another member keeps
+    /// the wording of the rule it broke.
     ///
     /// The rows differ along what the rule generalises over: which bound was left and by how
     /// much, which operation's input the violation was found against (including none at all),
@@ -2109,9 +2168,9 @@ mod tests {
     fn a_page_size_is_refused_either_in_codebuilds_words_or_in_the_envelope() {
         // (case, the violation as the walk found it, the input it was found against, the
         // sentence expected)
-        let rows: [(&str, Violation, Option<&'static Schema>, Option<&str>); 5] = [
+        let rows: [(&str, Violation, Option<&'static Schema>, Option<&str>); 7] = [
             (
-                "past the ceiling on a listing",
+                "past the ceiling on a shared-resource listing",
                 length_violation(
                     PAGE_SIZE_PATH,
                     ViolationKind::MaxValue("100".to_string()),
@@ -2121,14 +2180,44 @@ mod tests {
                 Some("Invalid maxResults specified: 101"),
             ),
             (
-                "below the floor on another listing",
+                "below the floor on the other shared-resource listing",
                 length_violation(
                     PAGE_SIZE_PATH,
                     ViolationKind::MinValue("1".to_string()),
                     Some("0"),
                 ),
-                Some(crate::ops::types::LIST_REPORT_GROUPS_INPUT_SCHEMA),
+                Some(crate::ops::types::LIST_SHARED_PROJECTS_INPUT_SCHEMA),
                 Some("Invalid maxResults specified: 0"),
+            ),
+            (
+                "far past the ceiling on a shared-resource listing",
+                length_violation(
+                    PAGE_SIZE_PATH,
+                    ViolationKind::MaxValue("100".to_string()),
+                    Some("1000"),
+                ),
+                Some(crate::ops::types::LIST_SHARED_PROJECTS_INPUT_SCHEMA),
+                Some("Invalid maxResults specified: 1000"),
+            ),
+            (
+                "past the ceiling on a report-group listing",
+                length_violation(
+                    PAGE_SIZE_PATH,
+                    ViolationKind::MaxValue("100".to_string()),
+                    Some("101"),
+                ),
+                Some(crate::ops::types::LIST_REPORT_GROUPS_INPUT_SCHEMA),
+                None,
+            ),
+            (
+                "the read that reports one report's code coverage",
+                length_violation(
+                    PAGE_SIZE_PATH,
+                    ViolationKind::MaxValue("100".to_string()),
+                    Some("101"),
+                ),
+                Some(crate::ops::types::DESCRIBE_CODE_COVERAGES_INPUT_SCHEMA),
+                None,
             ),
             (
                 "far past the ceiling outside any served operation",
@@ -2138,16 +2227,6 @@ mod tests {
                     Some("1000"),
                 ),
                 None,
-                Some("Invalid maxResults specified: 1000"),
-            ),
-            (
-                "the read judged at the front door",
-                length_violation(
-                    PAGE_SIZE_PATH,
-                    ViolationKind::MaxValue("100".to_string()),
-                    Some("101"),
-                ),
-                Some(crate::ops::types::DESCRIBE_CODE_COVERAGES_INPUT_SCHEMA),
                 None,
             ),
             (
@@ -2168,6 +2247,180 @@ mod tests {
                 stated.as_deref(),
                 expected,
                 "case {case:?}: expected {expected:?}, got {stated:?}"
+            );
+        }
+    }
+
+    /// RULE applied to the whole model: the reads whose refused page size this service words
+    /// itself are exactly the ones that list the resources SHARED with the account — the
+    /// inputs the model gives the shared-resource sort criterion to — and each of them really
+    /// declares a page size, so neither an entry claiming the sentence for a read the model
+    /// does not make a shared-resource listing nor a shared-resource listing left out of the
+    /// table can pass.
+    #[test]
+    fn every_page_size_this_service_words_itself_is_a_shared_resource_listing() {
+        /// The sort criterion the model declares for the listings of SHARED resources, and
+        /// for nothing else (`smithy_query(query="operation",
+        /// operation="ListSharedProjects,ListSharedReportGroups")`).
+        const SHARED_RESOURCE_SORT_BY: &str = "SharedResourceSortByType";
+
+        let shapes = model_shapes();
+        let mut shared: BTreeSet<String> = BTreeSet::new();
+        for (shape_id, shape) in &shapes {
+            if shape["type"] != "structure" {
+                continue;
+            }
+            let sorts_shared_resources = shape["members"]["sortBy"]["target"]
+                .as_str()
+                .is_some_and(|target| simple_name(target) == SHARED_RESOURCE_SORT_BY);
+            if sorts_shared_resources {
+                shared.insert(simple_name(shape_id).to_string());
+            }
+        }
+        let stated: BTreeSet<String> = SERVICE_STATED_PAGE_SIZES
+            .iter()
+            .map(|(input_shape, _)| (*input_shape).to_string())
+            .collect();
+        assert_eq!(
+            stated, shared,
+            "the inputs whose page size this service words itself must be exactly the \
+             shared-resource listings; stated {stated:?}, the model says {shared:?}"
+        );
+        for (input_shape, member) in SERVICE_STATED_PAGE_SIZES {
+            assert_eq!(
+                member, PAGE_SIZE_PATH,
+                "case {input_shape}: a page-size entry keys the page-size member"
+            );
+            let declares = super::super::INPUT_SCHEMAS
+                .iter()
+                .filter(|input| input.shape_id().shape_name() == input_shape)
+                .any(|input| {
+                    input
+                        .members()
+                        .iter()
+                        .any(|declared| declared.member_name() == Some(member))
+                });
+            assert!(
+                declares,
+                "case {input_shape}: this service validates no such input declaring {member:?}"
+            );
+        }
+    }
+
+    /// RULE: an input list longer than the model lets a request carry is refused with the
+    /// maximum the model declares and the size the request sent, stated with the kind of list
+    /// the operation's own validator names — the identifier the list holds where CodeBuild
+    /// names it, and resource-generically everywhere else.
+    ///
+    /// The rows differ along what the rule generalises over: the operation the list arrived
+    /// on (including two carrying the same member name over the same list shape), the member
+    /// carrying it, the maximum the model declares and the number of entries sent.
+    #[test]
+    fn an_over_long_list_is_stated_with_the_kind_its_operation_names() {
+        // (case, the member the walk reported, the input it was found against, how many
+        // entries the request sent, the sentence expected)
+        let rows: [(&str, &str, &'static Schema, usize, String); 5] = [
+            (
+                "the build ids a delete names",
+                BUILD_ID_LIST_MEMBER,
+                crate::ops::types::BATCH_DELETE_BUILDS_INPUT_SCHEMA,
+                101,
+                "The maximum length of input build ID list is 100 but input build ID list \
+                 with size 101 is found."
+                    .to_string(),
+            ),
+            (
+                "far past the maximum on the same delete",
+                BUILD_ID_LIST_MEMBER,
+                crate::ops::types::BATCH_DELETE_BUILDS_INPUT_SCHEMA,
+                150,
+                "The maximum length of input build ID list is 100 but input build ID list \
+                 with size 150 is found."
+                    .to_string(),
+            ),
+            (
+                "the same list on the READ of builds",
+                BUILD_ID_LIST_MEMBER,
+                crate::ops::types::BATCH_GET_BUILDS_INPUT_SCHEMA,
+                101,
+                "The maximum length of input resource list is 100 but input list with size \
+                 101 is found."
+                    .to_string(),
+            ),
+            (
+                "the project names a read of projects carries",
+                "names",
+                crate::ops::types::BATCH_GET_PROJECTS_INPUT_SCHEMA,
+                102,
+                "The maximum length of input resource list is 100 but input list with size \
+                 102 is found."
+                    .to_string(),
+            ),
+            (
+                "the report ARNs a read of reports carries",
+                REPORT_ARN_LIST_MEMBER,
+                crate::ops::types::BATCH_GET_REPORTS_INPUT_SCHEMA,
+                101,
+                "The maximum length of input resource list is 100 but input list with size \
+                 101 is found."
+                    .to_string(),
+            ),
+        ];
+
+        for (case, member, input, size, expected) in rows {
+            let violation = length_violation(
+                member,
+                ViolationKind::MaxLength(100),
+                Some(&format!("{size}{ITEMS_SUFFIX}")),
+            );
+            let stated = codebuild_sentence(&violation, Some(input));
+            assert_eq!(
+                stated.as_deref(),
+                Some(expected.as_str()),
+                "case {case:?}: expected {expected:?}, got {stated:?}"
+            );
+        }
+    }
+
+    /// RULE applied to the whole model: every list whose over-long sentence names the kind of
+    /// identifier it holds is a list the MODEL declares on the input the entry keys it to and
+    /// BOUNDS above — so an entry cannot claim a sentence for a member no input of this
+    /// service carries, or for a list a request cannot send too many entries on.
+    #[test]
+    fn every_over_long_list_sentence_is_keyed_to_a_list_the_model_bounds() {
+        let shapes = model_shapes();
+        for (input_shape, member, kind) in NAMED_OVER_LONG_LISTS {
+            assert!(
+                !kind.is_empty(),
+                "case {input_shape}${member}: the entry must name the kind of list"
+            );
+            assert!(
+                IDENTIFIER_LIST_PATHS.contains(&member),
+                "case {input_shape}${member}: the member must carry a list of identifiers"
+            );
+            let mut found: Option<&serde_json::Value> = None;
+            for (shape_id, shape) in &shapes {
+                if shape["type"] == "structure" && simple_name(shape_id) == input_shape {
+                    found = Some(shape);
+                }
+            }
+            let input = found
+                .unwrap_or_else(|| panic!("case {input_shape}: the model declares no such shape"));
+            let list = input["members"][member]["target"]
+                .as_str()
+                .and_then(|target| shapes.get(target))
+                .unwrap_or_else(|| {
+                    panic!("case {input_shape}${member}: the model declares no such member")
+                });
+            assert_eq!(
+                list["type"], "list",
+                "case {input_shape}${member}: expected a list, got {:?}",
+                list["type"]
+            );
+            assert!(
+                list["traits"]["smithy.api#length"]["max"].is_number(),
+                "case {input_shape}${member}: expected a list the model bounds above, got {:?}",
+                list["traits"]
             );
         }
     }

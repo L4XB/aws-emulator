@@ -32,7 +32,17 @@ pub struct CreateServerlessCacheInput {
     pub integrations: Option<Vec<IntegrationRequest>>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.elasticache#IntegrationRequest")]
+// `skip_validation = ["IntegrationType"]`: the handler READS the integration the request names
+// — the type names a PRODUCT, which ElastiCache takes without regard to case and stores under
+// the spelling the enum declares (`crate::state::normalize_integration_type`) — instead of
+// holding it to `IntegrationType`'s enum. A type naming no integration this API offers is then
+// refused by the handler as the unsupported integration it is, and one the API does offer goes
+// on to the capability rule the pair the cache would run has to satisfy; the boundary walk
+// would pre-empt both with the generic validation code no operation of this service declares.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.elasticache#IntegrationRequest",
+    skip_validation = ["IntegrationType"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct IntegrationRequest {
     pub integration_type: Option<String>,

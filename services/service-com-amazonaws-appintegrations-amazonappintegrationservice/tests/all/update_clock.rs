@@ -417,42 +417,135 @@ async fn a_data_integration_update_moves_the_record_clock_only_when_a_member_cha
     }
 }
 
-#[tokio::test]
-async fn an_event_integration_update_moves_the_record_clock_only_when_its_description_changed() {
-    // `Description` is the only updatable member (model:
-    // `smithy_query(query="operation", operation="UpdateEventIntegration")`), so the rows
-    // differ in whether it is absent, repeats the stored value, or carries another one —
-    // including the empty string, which IS a value (`len 0..1000`).
-    let rows: &[(&str, Value, bool)] = &[
-        ("no updatable member at all", json!({}), false),
+/// The `Description` `GetEventIntegration` reports for `name` — the stored value, read
+/// off the wire.
+async fn reported_description(emulator: &Emulator, name: &str) -> Option<String> {
+    let reply = emulator
+        .send("GET", &format!("/eventIntegrations/{name}"), REGION, None)
+        .await;
+    assert_eq!(
+        reply.status, 200,
+        "GetEventIntegration must succeed, got {} / {}",
+        reply.status, reply.body
+    );
+    reply.string("Description")
+}
+
+/// Every row of the event integration table: a label, the description the integration is
+/// created with (`None` creates it without one), the description the PATCH carries
+/// (`None` omits the member) and whether that request changes the resource.
+///
+/// `Description` is the only updatable member (model: `smithy_query(query="operation",
+/// operation="UpdateEventIntegration")`), so the rows differ along everything the rule
+/// generalises over for one string member: its presence before and after, and whether the
+/// value sent equals the one stored — down to case, trailing space and non-ASCII text —
+/// at both published bounds of `Description` (len 0..1000, pattern `.*`), the empty
+/// string being a value like any other.
+fn event_integration_rows() -> Vec<(&'static str, Option<String>, Option<String>, bool)> {
+    let longest = "d".repeat(1000);
+    vec![
+        (
+            "no updatable member at all",
+            Some("an event feed".to_string()),
+            None,
+            false,
+        ),
         (
             "the stored description re-sent",
-            json!({ "Description": "an event feed" }),
+            Some("an event feed".to_string()),
+            Some("an event feed".to_string()),
+            false,
+        ),
+        (
+            "the longest legal description re-sent",
+            Some(longest.clone()),
+            Some(longest.clone()),
+            false,
+        ),
+        (
+            "the stored empty description re-sent",
+            Some(String::new()),
+            Some(String::new()),
+            false,
+        ),
+        (
+            "a non-ASCII description re-sent",
+            Some("Ereignisübersicht — イベント".to_string()),
+            Some("Ereignisübersicht — イベント".to_string()),
+            false,
+        ),
+        (
+            "no description stored and none sent",
+            None,
+            None,
             false,
         ),
         (
             "a different description",
-            json!({ "Description": "another event feed" }),
+            Some("an event feed".to_string()),
+            Some("another event feed".to_string()),
             true,
         ),
-        ("an emptied description", json!({ "Description": "" }), true),
-    ];
+        (
+            "a description differing only in case",
+            Some("an event feed".to_string()),
+            Some("An Event Feed".to_string()),
+            true,
+        ),
+        (
+            "a description differing only by a trailing space",
+            Some("an event feed".to_string()),
+            Some("an event feed ".to_string()),
+            true,
+        ),
+        (
+            "a non-ASCII description replaced",
+            Some("Ereignisübersicht".to_string()),
+            Some("Ereignisübersicht!".to_string()),
+            true,
+        ),
+        (
+            "an emptied description",
+            Some("an event feed".to_string()),
+            Some(String::new()),
+            true,
+        ),
+        (
+            "the longest legal description replacing a short one",
+            Some("short".to_string()),
+            Some(longest),
+            true,
+        ),
+        (
+            "a description given to an integration created without one",
+            None,
+            Some("now described".to_string()),
+            true,
+        ),
+        (
+            "the empty string given to an integration created without a description",
+            None,
+            Some(String::new()),
+            true,
+        ),
+    ]
+}
 
-    for (case, body, expected_to_move) in rows {
+#[tokio::test]
+async fn an_event_integration_update_moves_the_record_clock_only_when_its_description_changed() {
+    for (case, stored, sent, expected_to_move) in event_integration_rows() {
         let emulator = Emulator::new();
         let name = "event-feed";
+        let mut create_body = json!({
+            "Name": name,
+            "EventBridgeBus": "default",
+            "EventFilter": { "Source": "aws.partner/demo" },
+        });
+        if let Some(description) = &stored {
+            create_body["Description"] = json!(description);
+        }
         let created_reply = emulator
-            .send(
-                "POST",
-                "/eventIntegrations",
-                REGION,
-                Some(json!({
-                    "Name": name,
-                    "Description": "an event feed",
-                    "EventBridgeBus": "default",
-                    "EventFilter": { "Source": "aws.partner/demo" },
-                })),
-            )
+            .send("POST", "/eventIntegrations", REGION, Some(create_body))
             .await;
         assert_eq!(
             created_reply.status, 200,
@@ -460,13 +553,26 @@ async fn an_event_integration_update_moves_the_record_clock_only_when_its_descri
             created_reply.status, created_reply.body
         );
         let (created, baseline) = event_integration_clock(&emulator, name);
+        assert_eq!(
+            created, baseline,
+            "case {case:?}: a freshly created event integration must carry one instant for \
+             both of its times, got {created:?} and {baseline:?}"
+        );
+
+        let patch = match &sent {
+            Some(description) => json!({ "Description": description }),
+            None => json!({}),
+        };
+        // Whatever the update carries, the description a read reports afterwards is the
+        // one the request sent, or the stored one when it sent none.
+        let expected_description = sent.clone().or_else(|| stored.clone());
 
         let reply = emulator
             .send(
                 "PATCH",
                 &format!("/eventIntegrations/{name}"),
                 REGION,
-                Some(body.clone()),
+                Some(patch.clone()),
             )
             .await;
         assert_eq!(
@@ -476,7 +582,7 @@ async fn an_event_integration_update_moves_the_record_clock_only_when_its_descri
         );
 
         let (created_after, after) = event_integration_clock(&emulator, name);
-        if *expected_to_move {
+        if expected_to_move {
             assert!(
                 after > baseline,
                 "case {case:?}: expected last_modified_time past {baseline:?}, got {after:?}"
@@ -492,6 +598,45 @@ async fn an_event_integration_update_moves_the_record_clock_only_when_its_descri
             created_after, created,
             "case {case:?}: no update may move created_time from {created:?}, got \
              {created_after:?}"
+        );
+        let reported = reported_description(&emulator, name).await;
+        assert_eq!(
+            reported, expected_description,
+            "case {case:?}: expected the reported Description {expected_description:?}, got \
+             {reported:?}"
+        );
+
+        // The same request once more is now a no-op whatever it was the first time, so the
+        // clock stays where the first one left it and the description is still the same.
+        let reply = emulator
+            .send(
+                "PATCH",
+                &format!("/eventIntegrations/{name}"),
+                REGION,
+                Some(patch),
+            )
+            .await;
+        assert_eq!(
+            reply.status, 200,
+            "case {case:?}: the repeated update is accepted, got {} / {}",
+            reply.status, reply.body
+        );
+        let (created_after_repeat, after_repeat) = event_integration_clock(&emulator, name);
+        assert_eq!(
+            after_repeat, after,
+            "case {case:?}: repeating the update that already landed must leave \
+             last_modified_time at {after:?}, got {after_repeat:?}"
+        );
+        assert_eq!(
+            created_after_repeat, created,
+            "case {case:?}: no update may move created_time from {created:?}, got \
+             {created_after_repeat:?}"
+        );
+        let reported = reported_description(&emulator, name).await;
+        assert_eq!(
+            reported, expected_description,
+            "case {case:?}: expected the repeated update to leave the reported Description \
+             at {expected_description:?}, got {reported:?}"
         );
     }
 }

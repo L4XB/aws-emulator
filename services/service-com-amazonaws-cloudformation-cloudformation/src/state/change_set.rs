@@ -494,3 +494,118 @@ impl StoredChangeSet {
             .find_map(|(attribute, agrees)| (!agrees).then_some(attribute))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A stored record in the `(ChangeSetStatus, ExecutionStatus)` pair a row is about.
+    ///
+    /// Everything else is what a plan with nothing of its own to state carries; none of it is
+    /// read by the decision under test, which is why the rows below can span the two status
+    /// enums rather than one flow through them.
+    fn a_change_set(status: &str, execution: &str) -> StoredChangeSet {
+        StoredChangeSet {
+            change_set_id: "the-plan".to_string(),
+            change_set_name: "the-plan".to_string(),
+            stack_id: "the-stack".to_string(),
+            stack_name: "the-stack".to_string(),
+            change_set_type: change_set_type::UPDATE.to_string(),
+            description: None,
+            template_body: String::new(),
+            processed_template: template::Processed::Same,
+            parameters: Vec::new(),
+            capabilities: Vec::new(),
+            tags: Vec::new(),
+            notification_arns: Vec::new(),
+            role_arn: None,
+            rollback_configuration: None,
+            deployment_config: None,
+            deployment_mode: None,
+            resource_types: Vec::new(),
+            on_stack_failure: None,
+            include_nested_stacks: false,
+            import_existing_resources: false,
+            client_token: None,
+            creation_time: SystemTime::UNIX_EPOCH,
+            status: status.to_string(),
+            status_reason: None,
+            execution_status: execution.to_string(),
+            stack_drift_status: DRIFT_STATUS_NOT_CHECKED.to_string(),
+            pending: None,
+            pending_macros: None,
+            changes: Vec::new(),
+            hooks: Vec::new(),
+            parent_change_set_id: None,
+            root_change_set_id: None,
+            discarded: false,
+        }
+    }
+
+    /// Every pair of the statuses a change-set record of this service carries: the four
+    /// `ChangeSetStatus` values a creation here settles into, of the model's eight
+    /// (`smithy_query(query="shape",shape="ChangeSetStatus")` =
+    /// `[CREATE_PENDING, CREATE_IN_PROGRESS, CREATE_COMPLETE, DELETE_PENDING,
+    /// DELETE_IN_PROGRESS, DELETE_COMPLETE, DELETE_FAILED, FAILED]`, of which the `DELETE_`
+    /// ones report a delete under way and nothing here puts a record into them, since a delete
+    /// takes the record out of the store in the call that asked for it, [`change_set_status`]),
+    /// against ALL SIX of the model's `ExecutionStatus`
+    /// (`smithy_query(query="shape",shape="ExecutionStatus")` =
+    /// `[UNAVAILABLE, AVAILABLE, EXECUTE_IN_PROGRESS, EXECUTE_COMPLETE, EXECUTE_FAILED,
+    /// OBSOLETE]`) — with whether a `DeleteChangeSet` may discard the record in it, stated per
+    /// row rather than computed, so a guard that widened or narrowed shows here.
+    const EVERY_STATUS_PAIR: [(&str, &str, bool); 24] = [
+        // A creation CloudFormation has not concluded is a plan it is still computing: an
+        // operation of its own is in flight on the record, whatever execution status the
+        // record carries beside it.
+        (change_set_status::CREATE_PENDING, execution_status::UNAVAILABLE, false),
+        (change_set_status::CREATE_PENDING, execution_status::AVAILABLE, false),
+        (change_set_status::CREATE_PENDING, execution_status::EXECUTE_IN_PROGRESS, false),
+        (change_set_status::CREATE_PENDING, execution_status::EXECUTE_COMPLETE, false),
+        (change_set_status::CREATE_PENDING, execution_status::EXECUTE_FAILED, false),
+        (change_set_status::CREATE_PENDING, execution_status::OBSOLETE, false),
+        (change_set_status::CREATE_IN_PROGRESS, execution_status::UNAVAILABLE, false),
+        (change_set_status::CREATE_IN_PROGRESS, execution_status::AVAILABLE, false),
+        (change_set_status::CREATE_IN_PROGRESS, execution_status::EXECUTE_IN_PROGRESS, false),
+        (change_set_status::CREATE_IN_PROGRESS, execution_status::EXECUTE_COMPLETE, false),
+        (change_set_status::CREATE_IN_PROGRESS, execution_status::EXECUTE_FAILED, false),
+        (change_set_status::CREATE_IN_PROGRESS, execution_status::OBSOLETE, false),
+        // A creation that has CONCLUDED leaves the record discardable in every execution
+        // status that has settled — the plan nothing acted on, the one another execution
+        // superseded, the one whose execution did not carry its change through and the one
+        // whose execution WAS carried out — and only the execution being applied to the stack
+        // right now is an operation of CloudFormation's own.
+        (change_set_status::CREATE_COMPLETE, execution_status::UNAVAILABLE, true),
+        (change_set_status::CREATE_COMPLETE, execution_status::AVAILABLE, true),
+        (change_set_status::CREATE_COMPLETE, execution_status::EXECUTE_IN_PROGRESS, false),
+        (change_set_status::CREATE_COMPLETE, execution_status::EXECUTE_COMPLETE, true),
+        (change_set_status::CREATE_COMPLETE, execution_status::EXECUTE_FAILED, true),
+        (change_set_status::CREATE_COMPLETE, execution_status::OBSOLETE, true),
+        // ...and so does a creation that concluded in a FAILURE, which left a record with no
+        // plan in it at all.
+        (change_set_status::FAILED, execution_status::UNAVAILABLE, true),
+        (change_set_status::FAILED, execution_status::AVAILABLE, true),
+        (change_set_status::FAILED, execution_status::EXECUTE_IN_PROGRESS, false),
+        (change_set_status::FAILED, execution_status::EXECUTE_COMPLETE, true),
+        (change_set_status::FAILED, execution_status::EXECUTE_FAILED, true),
+        (change_set_status::FAILED, execution_status::OBSOLETE, true),
+    ];
+
+    /// RULE: `DeleteChangeSet` discards a change-set record in every status pair it has
+    /// SETTLED in — a terminal `ExecutionStatus` is one of them, whichever terminal status it
+    /// is — and refuses only a record CloudFormation has an operation of its own in flight on:
+    /// a creation whose plan it is still computing, and an execution it is applying to the
+    /// stack right now.
+    #[test]
+    fn a_record_is_discardable_unless_an_operation_is_in_flight_on_it() {
+        for (status, execution, discardable) in EVERY_STATUS_PAIR {
+            let change_set = a_change_set(status, execution);
+            let actual = change_set.record_is_discardable();
+            assert_eq!(
+                actual, discardable,
+                "case {status}/{execution}: expected record_is_discardable() to be \
+                 {discardable}, got {actual}"
+            );
+        }
+    }
+}

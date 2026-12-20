@@ -17,16 +17,17 @@
 //!   wrapping and is quoted as the model declares it, anchors included. Dropping the pair
 //!   from such a text would state a requirement of neither branch, so a caller compiling the
 //!   quoted expression would admit values this service refuses;
-//! * which half of the clause states a value is reference data about that same shape: the
-//!   expressions this service publishes WITH the value that missed them state it,
-//!   single-quoted, and every other expression is named alone.
+//! * which half of the clause states a value is the `@pattern` class's own: the clause states
+//!   the text the request submitted, single-quoted, and only the few members whose recorded
+//!   refusals name the expression alone are stated without it.
 //!
 //! The table spans what those rules generalise over rather than one recorded request: two
 //! expression forms (one whose branches anchor themselves, three the model merely wraps),
 //! both halves of the value decision, two operations carrying the SAME `@pattern`-constrained
 //! shape (`CreateScheduledAudit` and `UpdateScheduledAudit`, whose `dayOfMonth` both target
-//! `com.amazonaws.iot#DayOfMonth`), two members of ONE operation that take opposite halves of
-//! the value decision, a member bound to the body and members bound to the URI, and several
+//! `com.amazonaws.iot#DayOfMonth`), two members of ONE operation, one of the few members
+//! stated without the rejected value beside three that state it,
+//! a member bound to the body and members bound to the URI, and several
 //! rejected values per member — a step past each published bound of the day-of-month
 //! expression, a wrongly cased alternative, a leading zero and a trailing space. The round
 //! trip at the end is the other side of the same decision: each form that expression ADMITS
@@ -286,8 +287,8 @@ fn pattern_refusals() -> Vec<PatternRefusal> {
     }
 
     // The OTHER `@pattern`-constrained member of the same operation: its expression is one
-    // the model merely wraps, so the clause names it without the anchors — and this service
-    // publishes it without the name that missed it.
+    // the model merely wraps, so the clause names it without the anchors — and the name that
+    // missed it is quoted beside it, as it is for every member outside an expression.
     for rejected in ["bad name", "bad.name"] {
         rows.push(PatternRefusal {
             case: format!("CreateScheduledAudit named {rejected:?}"),
@@ -300,13 +301,12 @@ fn pattern_refusals() -> Vec<PatternRefusal> {
             member: "scheduledAuditName",
             rejected: rejected.to_string(),
             expression: SCHEDULED_AUDIT_NAME_EXPRESSION,
-            quotes_the_value: false,
+            quotes_the_value: true,
         });
     }
 
-    // A THING-REGISTRY name: another expression the model merely wraps, and one this service
-    // publishes WITH the name that missed it — the other half of the value decision for the
-    // same rendering of the expression.
+    // A THING-REGISTRY name: another expression the model merely wraps, stated WITH the name
+    // that missed it on a second plane.
     for rejected in ["probe name", "probe.name"] {
         rows.push(PatternRefusal {
             case: format!("CreateThing named {rejected:?}"),
@@ -341,7 +341,7 @@ fn pattern_refusals() -> Vec<PatternRefusal> {
 /// RULE: a `@pattern` clause quotes the expression this service publishes for the member's
 /// shape — the model's text less the whole-value anchors, or the model's text as declared
 /// where what those anchors enclose anchors its own branches — and states the value that
-/// missed it exactly for the expressions this service publishes with that value.
+/// missed it, except at the few members whose recorded refusals name the expression alone.
 #[tokio::test]
 async fn a_pattern_clause_quotes_the_published_expression_and_its_published_value_half() {
     for case in pattern_refusals() {

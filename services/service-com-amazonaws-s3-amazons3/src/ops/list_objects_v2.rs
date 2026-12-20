@@ -304,6 +304,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ) {
             return Err(refusal);
         }
+        // A table bucket's warehouse storage does not serve LISTINGS of what stands in it:
+        // the files under a table's warehouse location are reached by the addresses the
+        // control plane publishes, and the storage refuses the method whoever asks —
+        // `MethodNotAllowed` (405) with that code's own fixed sentence. Judged against the
+        // one question such an address asks ([`crate::state::table_bucket_files`]), and
+        // before this service's own store is reached: a name shaped like that storage which
+        // names no table of the S3 Tables store is storage that is not there at all, and is
+        // answered about its absence by the listing below.
+        if crate::state::table_bucket_files::addresses_table_storage(&*self.engine, &input.bucket)
+        {
+            return Err(crate::scaffolded::Scaffolded::unmodeled(
+                crate::state::METHOD_NOT_ALLOWED_CODE,
+                crate::state::METHOD_NOT_ALLOWED_STATUS,
+                crate::state::METHOD_NOT_ALLOWED_MESSAGE,
+            ));
+        }
         // `OptionalObjectAttributes` asks for restore state, which is an archive tier this
         // store does not model at all, so it keeps the scaffold's 501: there is no stored
         // fact for it to report. `fetch-owner` (below) and `encoding-type` (below) both ask

@@ -1663,6 +1663,20 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
             "UserPoolId",
             "ValidationData",
         ],
+        // The two Amazon Cognito MANAGED LOGIN types keep the app client the resource is
+        // assigned to and the pool that holds it: `ClientId` is a member of
+        // `CreateManagedLoginBranding` and of `CreateTerms` and of neither update — no call of
+        // that service re-assigns a style or a set of terms documents to another app client —
+        // so a declaration restating it asks for a different resource. The pool is the first
+        // part of each identity, which [`composite_identity_properties`] already covers, and a
+        // `TermsName` is a member of `UpdateTerms`, so renaming the documents is applied to the
+        // ones that exist. (The four CONFIGURATION types beside them take their create-only
+        // properties from that same reading of their identities: every part of one is a part of
+        // the record's address, and nothing else about any of them is fixed.)
+        crate::state::provisioner::cognito_user_pool_bindings::COGNITO_MANAGED_LOGIN_BRANDING
+        | crate::state::provisioner::cognito_user_pool_bindings::COGNITO_TERMS => {
+            &["ClientId", "UserPoolId"]
+        }
         // A rotation schedule IS the rotation configured on the secret its `SecretId` names:
         // `RotateSecret` takes that secret's id and there is no call that moves a rotation to
         // another secret, so a declaration naming another secret asks for a different

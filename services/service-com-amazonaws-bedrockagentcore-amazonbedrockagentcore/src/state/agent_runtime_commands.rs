@@ -16,7 +16,7 @@
 //! is reported the way a shell reports that.
 //!
 //! What the command can reach is the RUNTIME SESSION it runs in and nothing else: the
-//! session's own working tree ([`super::RuntimeSessionRecord::command_files`]), handed to the
+//! session's own filesystem ([`super::RuntimeSessionRecord::session_files`]), handed to the
 //! shell before the line runs and taken back out of it afterwards — so a file one command
 //! wrote is a file the next command of the same session reads, and no command can see
 //! another session's — and the environment variables the deployed runtime version configures
@@ -33,8 +33,9 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use ::service_common::posix_shell_session::{
-    stream_text, Bounds, OutputLimits, SessionConfig, ShellSession, Statuses,
+    stream_text, Bounds, OutputLimits, SessionConfig, ShellSession, Statuses, NULL_DEVICE,
 };
+use ::service_common::posix_shell_volume::{ShellVolume, VolumeLimits};
 
 /// `CommandExecutionStatus`'s value for a command that reached its own end (source:
 /// `smithy_query(query="shape", shape="CommandExecutionStatus")`, values COMPLETED |
@@ -65,17 +66,17 @@ const MAX_OUTPUT_LINES: usize = 2_048;
 /// See [`MAX_OUTPUT_LINES`].
 const MAX_OUTPUT_LINE_BYTES: usize = 8 * 1024;
 
-/// How many files the working tree of ONE runtime session holds at once, how many bytes one
-/// of them may hold, and how many bytes the whole tree may hold.
+/// How many files the filesystem of ONE runtime session holds at once, how many bytes one of
+/// them may hold, and how many bytes the whole of it may hold.
 ///
-/// EMULATOR ceilings like the two above: the tree is what a caller's commands write, and it
-/// is held in this process's memory between the commands of one session, so what it may grow
-/// to is decided here.
-const MAX_COMMAND_FILES: usize = 256;
+/// EMULATOR ceilings like the two above: the filesystem is what a session's commands and its
+/// agent invocations write, and it is held in this process's memory between the calls of one
+/// session, so what it may grow to is decided here.
+pub(crate) const MAX_COMMAND_FILES: usize = 256;
 /// See [`MAX_COMMAND_FILES`].
-const MAX_COMMAND_FILE_BYTES: usize = 256 * 1024;
+pub(crate) const MAX_COMMAND_FILE_BYTES: usize = 256 * 1024;
 /// See [`MAX_COMMAND_FILES`].
-const MAX_COMMAND_TREE_BYTES: usize = 4 * 1024 * 1024;
+pub(crate) const MAX_COMMAND_TREE_BYTES: usize = 4 * 1024 * 1024;
 
 /// How many bytes of MEMORY one command of a runtime session may hold at once.
 ///
@@ -126,27 +127,55 @@ pub fn allowed_command_time(timeout_seconds: Option<i32>) -> Duration {
     Duration::from_secs(u64::try_from(seconds).unwrap_or(0))
 }
 
-/// Perform `command` in the runtime session whose working tree is `files`, with `environment`
+/// The directory a command of an agent runtime starts in, which the paths it names without
+/// one are resolved against.
+///
+/// The runtime serves one session out of one container, so a command of it runs over that
+/// container's filesystem with a working directory of its own — and the one directory both
+/// kinds of call of a session can WRITE is the writable one the runtime gives the deployed
+/// code ([`super::SESSION_STORAGE_ROOT`]), which is therefore where a command's relative path
+/// lands and where a file one call leaves for another one lives.
+pub const COMMAND_WORKING_DIRECTORY: &str = super::SESSION_STORAGE_ROOT;
+
+/// Perform `command` in the runtime session whose filesystem is `files`, with `environment`
 /// as the environment the runtime gives it, allowing it `allowed` of the time its own waits
 /// state it took.
 ///
-/// `files` is left holding the tree as the command left it, so the next command of the same
+/// `files` is left holding the filesystem as the command left it, so the next call of the same
 /// session reads what this one wrote and a removal is gone from it. A file whose bytes are not
-/// text is not in the tree at all: a shell reads and writes text, so the tree is text.
+/// text is not in it at all: a shell reads and writes text, so the filesystem is text.
+///
+/// The session runs over the FILESYSTEM of its runtime's container rather than over a bare set
+/// of paths: it has directories of its own and a working directory to resolve a relative path
+/// against, so a command changing directory, asking which one it is in, or writing under a
+/// directory it made is performed exactly as it is in the container — and the device every
+/// POSIX environment discards a stream to is there to be written to.
 pub fn run_runtime_command(
     command: &str,
     environment: &BTreeMap<String, String>,
     files: &mut BTreeMap<String, String>,
     allowed: Duration,
 ) -> RuntimeCommandRun {
-    let mut session = ShellSession::new(
+    let mut tree = ShellVolume::new(VolumeLimits {
+        // What the session's filesystem may hold, which is what the records of a session hold
+        // between its calls.
+        files: MAX_COMMAND_FILES,
+        bytes: MAX_COMMAND_TREE_BYTES,
+        ..VolumeLimits::default()
+    });
+    tree.add_discarding_device(NULL_DEVICE);
+    tree.make_directories(COMMAND_WORKING_DIRECTORY);
+    for (path, text) in files.iter() {
+        tree.put_file(path, text);
+    }
+    let mut session = ShellSession::in_volume(
         environment.clone(),
         SessionConfig {
             statuses: Statuses::default(),
             bounds: Bounds {
-                // The tree IS the session's working tree, so what it may hold is what that
-                // tree may hold; the total time a command may STATE is the longest an
-                // invocation may allow one, so the allowance below is what ends it.
+                // What the filesystem may hold is the volume's own; the total time a command
+                // may STATE is the longest an invocation may allow one, so the allowance below
+                // is what ends it.
                 files: MAX_COMMAND_FILES,
                 file_bytes: MAX_COMMAND_FILE_BYTES,
                 tree_bytes: MAX_COMMAND_TREE_BYTES,
@@ -159,21 +188,20 @@ pub fn run_runtime_command(
             }),
             memory: Some(MAX_COMMAND_MEMORY_BYTES),
         },
+        tree,
     )
-    // The environment this command runs in HAS storage of its own — the session's working
-    // tree — so the file utilities are commands the shell performs over that tree.
-    .with_file_utilities()
+    .in_directory(COMMAND_WORKING_DIRECTORY)
+    // The answer reports the two streams as members of its own — `contentDelta` carries
+    // `stdout` and `stderr` apart — so a diagnostic is kept on the stream it was written to
+    // rather than also put on the one console a container's log file is.
+    .reporting_both_streams()
     .allowing_time(allowed);
-
-    for (path, text) in files.iter() {
-        session.put_file(path, text);
-    }
 
     let status = session.run(command);
     let exit_code = session.exit_status().unwrap_or(status);
     let timed_out = session.ended_for_time();
 
-    // The tree as the command left it, back into the session's working tree.
+    // The filesystem as the command left it, back into the session's own.
     *files = session
         .tree_files()
         .into_iter()
@@ -240,10 +268,12 @@ mod tests {
             "case \"a redirection of the environment\": got {wrote:?}"
         );
         assert_eq!(
-            files.get("stage.txt").map(String::as_str),
+            files
+                .get(&format!("{COMMAND_WORKING_DIRECTORY}/stage.txt"))
+                .map(String::as_str),
             Some("probe\n"),
-            "case \"a redirection of the environment\": expected the file in the tree, got \
-             {files:?}"
+            "case \"a redirection of the environment\": expected the file in the session's \
+             filesystem, at the path the working directory resolves it to, got {files:?}"
         );
 
         let read = run_runtime_command(
@@ -274,6 +304,65 @@ mod tests {
             !unresolved.stderr.is_empty(),
             "case \"a command nothing resolved\": expected a diagnostic, got {unresolved:?}"
         );
+    }
+
+    /// RULE: a command runs over the runtime's own FILESYSTEM, with a working directory: the
+    /// shell writes which directory it is in, a change of directory is what a relative path is
+    /// then resolved against, a directory the command made is one it can write under, and the
+    /// device a POSIX environment discards a stream to stores nothing.
+    ///
+    /// The rows span the forms that reach the filesystem of the environment rather than a bare
+    /// set of paths.
+    #[test]
+    fn a_command_runs_over_the_runtimes_filesystem_with_a_working_directory() {
+        let environment = BTreeMap::new();
+        // (case, the command line, what it writes to standard output, the path its file is at)
+        let rows: [(&str, &str, &str, Option<&str>); 4] = [
+            (
+                "the directory a command starts in",
+                "pwd",
+                "/tmp\n",
+                None,
+            ),
+            (
+                "a relative path after a change of directory",
+                "mkdir -p /tmp/work && cd /tmp/work && printf '%s' held > note.txt",
+                "",
+                Some("/tmp/work/note.txt"),
+            ),
+            (
+                "a directory the command made, written under by absolute path",
+                "mkdir -p /tmp/work/deeper && printf '%s' held > /tmp/work/deeper/note.txt",
+                "",
+                Some("/tmp/work/deeper/note.txt"),
+            ),
+            (
+                "a stream sent to the null device",
+                "echo discarded > /dev/null",
+                "",
+                None,
+            ),
+        ];
+        for (case, line, stdout, held) in rows {
+            let mut files: BTreeMap<String, String> = BTreeMap::new();
+            let run = run_runtime_command(line, &environment, &mut files, allowed_command_time(None));
+            assert_eq!(
+                (run.exit_code, run.stdout.as_str(), run.stderr.as_str()),
+                (0, stdout, ""),
+                "case {case:?}: expected a success writing {stdout:?}, got {run:?}"
+            );
+            match held {
+                Some(path) => assert_eq!(
+                    files.get(path).map(String::as_str),
+                    Some("held"),
+                    "case {case:?}: expected the file at {path:?}, got {files:?}"
+                ),
+                None => assert!(
+                    files.is_empty(),
+                    "case {case:?}: expected nothing stored, got {files:?}"
+                ),
+            }
+        }
     }
 
     /// RULE: a command whose own waits state more time than the invocation allows it is ENDED

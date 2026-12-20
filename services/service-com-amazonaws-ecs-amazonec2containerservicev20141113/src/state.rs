@@ -4489,6 +4489,20 @@ pub struct TaskRecord {
     /// is one step of the launch, taken for whichever tasks the store holds when it starts,
     /// and a task placed after a pass collected its launches has not had it taken.
     pub secrets_retrieved: bool,
+    /// Whether this launch OWES that retrieval at all: `true` once the step that fetches the
+    /// task's images has found that its revision references values the agent retrieves
+    /// ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::record_image_pulls`]), and
+    /// `false` for a launch that references none.
+    ///
+    /// It is recorded THERE, by the pass that takes the step before it, rather than by the
+    /// pass that starts the retrieval: that later pass runs off this store's lock, so a pass
+    /// that materialises the clock in between would otherwise find nothing outstanding and
+    /// start a task whose values the agent has not retrieved — and a container created for
+    /// such a task resolves them itself, so a reference that resolves to nothing starts no
+    /// program, reports no exit code and leaves the task running with no verdict instead of
+    /// stopped as a task that never ran. Recorded on the task for the reason
+    /// [`Self::launch_roles_assumed`] is: what one pass found is what the next reads.
+    pub secrets_retrieval_owed: bool,
     /// Whether the retrieval that was started for this task has ANSWERED — `true` once its
     /// verdict has been recorded ([`settle_secret_retrievals`]), and for a launch that had
     /// nothing to retrieve at all.

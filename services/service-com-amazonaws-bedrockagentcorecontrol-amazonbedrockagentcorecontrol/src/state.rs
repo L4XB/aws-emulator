@@ -258,19 +258,61 @@ pub fn field_validation_failed(member: &str, why: &str) -> ValidationException {
 /// was listed, which is why it lives here rather than in one `ops/` file.
 pub const INVALID_PAGINATION_TOKEN_MESSAGE: &str = "Pagination token is invalid";
 
-/// The modelled validation error a credential-provider listing of the token vault
-/// answers for a pagination token it did not issue: HTTP 400 `ValidationException`
-/// carrying [`INVALID_PAGINATION_TOKEN_MESSAGE`], with the pagination member named
-/// in the `fieldList` the shape declares for exactly the member at fault.
-pub fn invalid_pagination_token(member: &str) -> ValidationException {
+/// How the control plane's own listings — every paginated operation of this
+/// service outside the token vault and the gateway plane — word a pagination
+/// token they did not issue. One fixed sentence per plane, the same whichever
+/// collection was listed, which is why it lives here rather than in one `ops/`
+/// file.
+pub const UNISSUED_PAGE_TOKEN_MESSAGE: &str =
+    "The pagination token is invalid or expired. Please start a new request \
+     without the token to get the first page of results.";
+
+/// How the gateway plane's listings — the gateways, their targets, their rules
+/// and their rate limits, whose cursors the model gives their own token shapes
+/// (`GatewayNextToken`, `TargetNextToken`, `GatewayRuleNextToken`,
+/// `GatewayRateLimitNextToken`) rather than the service-wide `NextToken` — word a
+/// pagination token they did not issue.
+pub const UNISSUED_GATEWAY_PAGE_TOKEN_MESSAGE: &str =
+    "The nextToken value that you provided is invalid or has expired. Get a new \
+     nextToken value and retry your request with it.";
+
+/// The request member every paginated listing of this service carries its cursor
+/// in, and the member a refused page token is reported against: `nextToken`
+/// (`smithy_query(query="operation", operation="ListBrowsers")` and every other
+/// `@paginated` operation's `inputToken`).
+const NEXT_TOKEN_MEMBER: &str = "nextToken";
+
+/// The modelled validation error a listing answers for a pagination token it did
+/// not issue: HTTP 400 `ValidationException` carrying that plane's fixed
+/// sentence, with the pagination member named in the `fieldList` the shape
+/// declares for exactly the member at fault.
+fn refused_page_token(message: &str) -> ValidationException {
     ValidationException {
-        message: INVALID_PAGINATION_TOKEN_MESSAGE.to_string(),
+        message: message.to_string(),
         reason: VALIDATION_REASON_FIELD_VALIDATION_FAILED.to_string(),
         field_list: Some(vec![ValidationExceptionField {
-            name: member.to_string(),
-            message: INVALID_PAGINATION_TOKEN_MESSAGE.to_string(),
+            name: NEXT_TOKEN_MEMBER.to_string(),
+            message: message.to_string(),
         }]),
     }
+}
+
+/// [`refused_page_token`] worded as the token vault's credential-provider
+/// listings word it ([`INVALID_PAGINATION_TOKEN_MESSAGE`]).
+pub fn invalid_pagination_token() -> ValidationException {
+    refused_page_token(INVALID_PAGINATION_TOKEN_MESSAGE)
+}
+
+/// [`refused_page_token`] worded as the control plane's own listings word it
+/// ([`UNISSUED_PAGE_TOKEN_MESSAGE`]).
+pub fn unissued_page_token() -> ValidationException {
+    refused_page_token(UNISSUED_PAGE_TOKEN_MESSAGE)
+}
+
+/// [`refused_page_token`] worded as the gateway plane's listings word it
+/// ([`UNISSUED_GATEWAY_PAGE_TOKEN_MESSAGE`]).
+pub fn unissued_gateway_page_token() -> ValidationException {
+    refused_page_token(UNISSUED_GATEWAY_PAGE_TOKEN_MESSAGE)
 }
 
 /// The modelled validation error for a request that did not DEFINE a member

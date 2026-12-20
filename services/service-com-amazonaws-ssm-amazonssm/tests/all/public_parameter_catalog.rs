@@ -88,6 +88,7 @@ pub(super) fn published_data_type(name: &str) -> &'static str {
     }
 }
 
+
 /// The EC2 API version an ec2Query body carries.
 const EC2_API_VERSION: &str = "2016-11-15";
 

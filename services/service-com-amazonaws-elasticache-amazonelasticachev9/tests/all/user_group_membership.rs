@@ -40,6 +40,10 @@ struct MembershipCase {
     engine: Option<&'static str>,
     /// The engine the group is listed for after the call.
     expected_engine: &'static str,
+    /// `UserGroup$Status` the call itself answers: `modifying` while the clock
+    /// still owes the group the change, and `active` for a call whose whole
+    /// change is applied AT the call.
+    answered_status: &'static str,
     /// The ids `PendingChanges` must report while the change is outstanding.
     pending_add: &'static [&'static str],
     pending_remove: &'static [&'static str],
@@ -57,6 +61,7 @@ const MEMBERSHIP_CASES: &[MembershipCase] = &[
         remove: &[],
         engine: None,
         expected_engine: START_ENGINE,
+        answered_status: state::STATUS_MODIFYING,
         pending_add: &["member-two"],
         pending_remove: &[],
         settled: &["default", "member-one", "member-two"],
@@ -68,6 +73,7 @@ const MEMBERSHIP_CASES: &[MembershipCase] = &[
         remove: &[],
         engine: None,
         expected_engine: START_ENGINE,
+        answered_status: state::STATUS_MODIFYING,
         pending_add: &["member-one", "member-two"],
         pending_remove: &[],
         settled: &["default", "member-one", "member-two"],
@@ -79,6 +85,7 @@ const MEMBERSHIP_CASES: &[MembershipCase] = &[
         remove: &["member-one"],
         engine: None,
         expected_engine: START_ENGINE,
+        answered_status: state::STATUS_MODIFYING,
         pending_add: &[],
         pending_remove: &["member-one"],
         settled: &["default", "member-two"],
@@ -90,6 +97,7 @@ const MEMBERSHIP_CASES: &[MembershipCase] = &[
         remove: &["member-one", "member-two"],
         engine: None,
         expected_engine: START_ENGINE,
+        answered_status: state::STATUS_MODIFYING,
         pending_add: &[],
         pending_remove: &["member-one", "member-two"],
         settled: &["default"],
@@ -101,6 +109,7 @@ const MEMBERSHIP_CASES: &[MembershipCase] = &[
         remove: &["member-one"],
         engine: None,
         expected_engine: START_ENGINE,
+        answered_status: state::STATUS_MODIFYING,
         pending_add: &["member-two", "member-three"],
         pending_remove: &["member-one"],
         settled: &["default", "member-two", "member-three"],
@@ -114,6 +123,7 @@ const MEMBERSHIP_CASES: &[MembershipCase] = &[
         remove: &[],
         engine: None,
         expected_engine: START_ENGINE,
+        answered_status: state::STATUS_MODIFYING,
         pending_add: &["member-one"],
         pending_remove: &[],
         settled: &["default", "member-one"],
@@ -127,6 +137,10 @@ const MEMBERSHIP_CASES: &[MembershipCase] = &[
         // of engines RBAC exists for.
         engine: Some("valkey"),
         expected_engine: "valkey",
+        // The engine has no pending-value member to be reported through, so a
+        // change that names only the engine is applied AT the call and leaves the
+        // group nothing to settle: it never leaves `active`.
+        answered_status: state::USER_STATUS_ACTIVE,
         pending_add: &[],
         pending_remove: &[],
         settled: &["default", "member-one"],
@@ -294,10 +308,10 @@ async fn a_membership_change_is_reported_pending_and_then_settled() {
         );
         assert_eq!(
             modified.text("Status"),
-            Some(state::STATUS_MODIFYING),
+            Some(row.answered_status),
             "case {}: the group must answer {}, got {}",
             row.case,
-            state::STATUS_MODIFYING,
+            row.answered_status,
             modified.body
         );
         assert_eq!(

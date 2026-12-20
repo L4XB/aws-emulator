@@ -204,9 +204,15 @@ fn sessions_state<Eng: Send + Sync + 'static>(
 /// `Ok(None)` when the call is to be signed with the credential the callback hands this
 /// handler — every case the module docs name — and `Err` for a role this emulator's IAM holds
 /// that API Gateway may not assume, where no call is made at all.
+///
+/// `store` is the emulator's own credential store, where a minted session has to be recorded
+/// for a request presenting it to verify: taken as the store itself rather than as a request's
+/// context, because the two halves of this service reach it from different places — an
+/// operation holds an `OperationContext` ([`::smithy_server_runtime::OperationContext::credential_store`]),
+/// while a WEBSOCKET api's socket holds only the in-process handle it was opened with.
 pub fn assumed_role_identity<Eng: Send + Sync + 'static>(
     engine: &Eng,
-    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    store: &CredentialStore,
     credentials_arn: Option<&str>,
 ) -> Result<Option<SigningIdentity>, Unassumable> {
     let Some(credentials_arn) = credentials_arn.map(str::trim).filter(|arn| !arn.is_empty()) else {
@@ -222,12 +228,7 @@ pub fn assumed_role_identity<Eng: Send + Sync + 'static>(
              call can be made under it"
         )));
     }
-    Ok(role_session(
-        engine,
-        ctx.credential_store(),
-        &role,
-        SystemTime::now(),
-    ))
+    Ok(role_session(engine, store, &role, SystemTime::now()))
 }
 
 /// Whether a stored trust document is a policy that does not let

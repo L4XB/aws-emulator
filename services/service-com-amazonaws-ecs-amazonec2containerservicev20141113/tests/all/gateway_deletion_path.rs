@@ -18,13 +18,15 @@
 //!    the enum documents, reporting the value the update asked for. With protection cleared the
 //!    same delete is carried out and reports the gateway it removed — its own ARN, its own name
 //!    and `DELETED`.
-//! 3. A delete of a gateway that is not there is refused by PROVENANCE: a gateway this account
-//!    held and deleted earns `GatewayNotFoundException` naming the identifier the request
-//!    addressed ("After you delete a gateway, subsequent requests for it return a
-//!    GatewayNotFoundException"), while a reference this account resolves no gateway of its own
-//!    for earns the one sentence this surface publishes for a gateway it will not act on, which
-//!    conflates "you may not" with "there is none" so a caller cannot probe for gateways it
-//!    cannot see — the one sentence a READ of either is refused with.
+//! 3. A delete of a gateway that is not there is refused by what the identifier left to RESOLVE:
+//!    a reference that identified ONE gateway resource and resolved nothing all the same — a
+//!    complete gateway ARN, or either form of a gateway this account held and deleted ("After
+//!    you delete a gateway, subsequent requests for it return a GatewayNotFoundException") —
+//!    earns `GatewayNotFoundException` naming the identifier the request addressed, while a NAME
+//!    this account merely holds no gateway under earns the one sentence this surface publishes
+//!    for a gateway it will not act on, which conflates "you may not" with "there is none" so a
+//!    caller cannot probe for gateways it cannot see — the one sentence a READ of either is
+//!    refused with.
 //!
 //! Every case goes through the shared wire harness in [`crate::ecs_wire`], the same front door
 //! a client uses, so nothing reaches into the state struct and a response that is not computed
@@ -58,10 +60,11 @@ const DELETED: &str = "DELETED";
 /// The error code a client action this service will not carry out earns.
 const CLIENT_EXCEPTION: &str = "ClientException";
 
-/// The error code a gateway of this account that was deleted earns.
+/// The error code a gateway reference that identified one gateway resource and resolved nothing
+/// earns — a gateway of this account that was deleted, or a complete gateway ARN.
 const GATEWAY_NOT_FOUND_CODE: &str = "GatewayNotFoundException";
 
-/// The error code a gateway reference this account resolves nothing for earns.
+/// The error code a NAME this account holds no gateway under earns.
 const ACCESS_DENIED_CODE: &str = "AccessDeniedException";
 
 /// The sentence a delete of a gateway whose deletion protection is still on is refused with.
@@ -101,8 +104,8 @@ async fn create_gateway(
 /// instead — so a case can assert either without panicking on the other.
 ///
 /// A read that resolves no gateway is refused the ONE sentence this surface publishes for a
-/// gateway it will not act on, whichever provenance the identifier has: it is the DELETE that
-/// tells a gateway this account deleted from one it never held.
+/// gateway it will not act on, whichever form the identifier is spelled in: it is the DELETE that
+/// tells a reference naming one gateway resource from a name this account holds none under.
 async fn described(router: &MultiServiceRouter, reference: &str, case: &str) -> Option<Value> {
     let (status, body) = answered(router, "DescribeGateway", json!({ "gateway": reference })).await;
     if status == 200 {
@@ -343,8 +346,8 @@ async fn clearing_deletion_protection_lets_the_same_delete_through() {
     }
 }
 
-/// One row of the refusal table: what the delete addresses, and the error code and sentence the
-/// identifier's provenance earns it.
+/// One row of the refusal table: what the delete addresses, and the error code and sentence what
+/// that identifier left to resolve earns it.
 struct ProvenanceRow {
     case: &'static str,
     /// The gateway name the row creates and deletes first, `None` when the row names a gateway
@@ -360,15 +363,15 @@ struct ProvenanceRow {
 }
 
 #[tokio::test]
-async fn a_delete_of_a_gateway_that_is_not_there_is_refused_by_provenance() {
+async fn a_delete_of_a_gateway_that_is_not_there_is_refused_by_what_it_left_to_resolve() {
     const UNHELD: &str = "nothing-holds-this";
     // The gateway every row holds beside the one it addresses, so a row that names a gateway
     // this account never held is still asking an account that HOLDS gateways.
     const BESIDE: &str = "left-alone";
-    // The rows differ along the PROVENANCE of the identifier (a gateway this account deleted, a
-    // name it never held) and along the form and shape of the identifier itself — so the
-    // variable part of the not-found sentence is shown to be the identifier the REQUEST carried
-    // rather than anything the store holds.
+    // The rows differ along what the identifier LEFT to resolve (a gateway this account deleted,
+    // a complete ARN of a gateway it never held, a name it never held) and along the form and
+    // shape of the identifier itself — so the variable part of the not-found sentence is shown to
+    // be the identifier the REQUEST carried rather than anything the store holds.
     let rows = [
         ProvenanceRow {
             case: "a gateway this account deleted, addressed by its name",
@@ -402,8 +405,10 @@ async fn a_delete_of_a_gateway_that_is_not_there_is_refused_by_provenance() {
             case: "an ARN of this account and Region whose name it never held",
             held: None,
             addressed: Box::new(|arn| arn.replacen(BESIDE, UNHELD, 1)),
-            code: ACCESS_DENIED_CODE,
-            message: Box::new(|_| REFERENCE_DENIED.to_string()),
+            code: GATEWAY_NOT_FOUND_CODE,
+            message: Box::new(|arn| {
+                format!("Gateway not found: {}", arn.replacen(BESIDE, UNHELD, 1))
+            }),
         },
         ProvenanceRow {
             case: "a name at the published length bound this account never held",

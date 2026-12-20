@@ -613,6 +613,10 @@ const IMMUTABLE_PUBLISHED_TYPES: &[&str] = &[
     "AWS::AppStream::AppBlock",
     "AWS::Bedrock::GuardrailVersion",
     "AWS::EC2::KeyPair",
+    // Every property of a Lake Formation grant is part of the grant itself — the owning service
+    // publishes `GrantPermissions` and `RevokePermissions` and nothing that changes one in place
+    // — so its provider declares no `update` handler.
+    "AWS::LakeFormation::PrincipalPermissions",
     "AWS::Scheduler::ScheduleGroup",
 ];
 

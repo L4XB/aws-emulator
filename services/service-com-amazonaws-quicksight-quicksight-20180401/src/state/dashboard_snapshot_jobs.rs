@@ -419,6 +419,14 @@ pub fn recorded_snapshot_configuration(
     }
 }
 
+/// What a read of a snapshot job the dashboard holds none of is refused with.
+///
+/// RECORDED behaviour: QuickSight states this one as a fixed sentence about the requested
+/// job, naming neither the id the request carried nor the job's ARN.
+pub fn snapshot_job_not_found_message() -> String {
+    "Requested dashboard snapshot job could not be found.".to_string()
+}
+
 /// What a start refuses with when the `SnapshotJobId` it names is still taken by a job of
 /// that dashboard.
 ///
@@ -430,17 +438,23 @@ pub fn snapshot_job_exists_message() -> String {
 
 /// What a start refuses with when a sheet selection names a sheet the dashboard's version
 /// does not present: the snapshot is of THAT dashboard's sheets, so a selection outside them
-/// selects nothing.
-pub fn snapshot_sheet_not_found_message(dashboard_id: &str, sheet_id: &str) -> String {
-    format!("Sheet {sheet_id} is not found in dashboard {dashboard_id}")
+/// names a sheet that is not there — a MISSING RESOURCE, not a malformed parameter.
+///
+/// RECORDED behaviour: QuickSight names only the sheet id the request carried; the dashboard
+/// the request addressed is not interpolated into the sentence.
+pub fn snapshot_sheet_not_found_message(sheet_id: &str) -> String {
+    format!("Sheet {sheet_id} was not found in dashboard")
 }
 
 /// What a start refuses with when the request names no anonymous user to generate the
 /// snapshot for. The model documents the configuration as describing "the users that the
 /// dashboard snapshot is generated for", and a snapshot generated for nobody has no user to
 /// resolve the dashboard's row-level security against.
+///
+/// RECORDED behaviour: QuickSight states this one as a fixed sentence, naming nothing the
+/// request or the store carries.
 pub fn snapshot_user_configuration_message() -> String {
-    "UserConfiguration must be provided with at least one anonymous user".to_string()
+    "No anonymous user objects were defined. At least one should even if it is empty".to_string()
 }
 
 /// What a start refuses with when the account already has as many jobs running as it may.

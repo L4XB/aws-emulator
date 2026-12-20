@@ -21,7 +21,9 @@
 //! rejected value: where that value is a COLLECTION, AWS quotes the collection the request
 //! submitted — a list as `[<element>, …]`, a map as `{<key>=<value>, …}` — while the
 //! framework's walk, which length-checks a collection member before it descends into the
-//! entries, has only a summary of its SIZE and so quotes a value no caller sent. The same
+//! entries, has only a summary of its SIZE and so quotes a value no caller sent; and where it
+//! is a long STRING, AWS quotes every character the request carried while that walk elides it
+//! past a ceiling of its own. The same
 //! list is what a clause about a constraint the collection's ELEMENTS broke quotes, which
 //! AWS states ONCE at the collection member over the element shape's whole constraint set
 //! ([`super::validation`] owns that statement).
@@ -42,7 +44,8 @@
 //! from this tree's shared collecting walk
 //! ([`::service_common::validation::refusing_violations_with_mapped_echoes`], which runs the
 //! protocol's own deserializer and the framework's own constraint walk and owns every bound
-//! on what one clause may quote), the restoring rule is
+//! on what one clause may quote), the restoring rules are
+//! [`::service_common::quoted_refusals::restored_keeping_withheld`] and
 //! [`::service_common::validation_message::quoting_the_submitted_collection`], the envelope
 //! and the clauses are [`super::validation`]'s — the same ones every other operation of this
 //! service is refused with — and the wire rendering is the framework's own refusal channel.
@@ -128,19 +131,30 @@ fn stated_refusal<Op: Operation>(
     if refusing.is_empty() {
         return None;
     }
-    // A clause about a COLLECTION member quotes the collection the request carried, where
-    // the framework's walk stored its own summary of that collection's size. Which member
-    // paths that happened at travels with the violations, so the statement below states
-    // those clauses WITH their value and every other length clause without one.
+    // A clause states the value the request carried. Two things the framework's walk stored
+    // in its place are restored from the echo that travels with each violation: its own
+    // ELISION of a long value, which AWS never emits, and — at a COLLECTION member, which the
+    // walk length-checks before it descends into the entries — its summary of that
+    // collection's SIZE. Which member paths the latter happened at travels with the
+    // violations, so the statement below states those clauses WITH their collection and
+    // every other length clause by its own class.
     let mut quoting_a_collection: HashSet<String> = HashSet::new();
     let violations: Vec<Violation> = refusing
         .into_iter()
         .map(|(violation, echo)| {
             let path = violation.path.clone();
-            let summarised = violation.value.clone();
+            // A value the framework's walk ELIDED is restored from the echo, and a value it
+            // WITHHELD stays withheld: both are the shared rule
+            // ([`::service_common::quoted_refusals::restored_keeping_withheld`]), called
+            // rather than restated, so this layer and the classic surface's own wrapper
+            // cannot word one value half two ways.
+            let whole = ::service_common::quoted_refusals::restored_keeping_withheld(
+                violation, &echo,
+            );
+            let summarised = whole.value.clone();
             let quoted =
                 ::service_common::validation_message::quoting_the_submitted_collection(
-                    violation, echo,
+                    whole, echo,
                 );
             if quoted.value != summarised {
                 quoting_a_collection.insert(path);
@@ -193,11 +207,69 @@ macro_rules! serve {
     };
 }
 
-/// The operations of this service whose refusal this layer states: those whose model
-/// declares [`VALIDATION_EXCEPTION`] for an invalid request, and those whose clause quotes a
-/// COLLECTION the request carried — each wrapped so that the refusal names the shape the
-/// operation models, and built from the SAME shared engine, so a wrapped operation reads and
-/// writes the one store.
+/// Serve `$operation` behind the SHARED wrapper that restores a value the framework's walk
+/// elided, under the wording [`super::validation`] already gives every classic-surface
+/// refusal: one `crate::ops::<module>::<Operation>` per line.
+macro_rules! serve_quoting_the_whole_value {
+    ($table:expr, $engine:expr, $($module:ident :: $operation:ident),+ $(,)?) => {
+        $(
+            $table.add_operation(
+                <crate::ops::$module::$operation<Eng> as Operation>::NAME,
+                ::std::boxed::Box::new(
+                    ::service_common::quoted_refusals::QuotedRefusals
+                        ::over_restoring_elided_values_keeping_withheld::<
+                            crate::ops::$module::$operation<Eng>,
+                        >(::std::boxed::Box::new(
+                            crate::ops::$module::$operation::new(
+                                ::std::sync::Arc::clone($engine),
+                            ),
+                        )),
+                ),
+            );
+        )+
+    };
+}
+
+/// The same wrapper under this service's OWN per-value ceiling [`MAX_QUOTED_VALUE`], for the
+/// operations binding a member the model admits above the shared one.
+macro_rules! serve_quoting_a_large_value {
+    ($table:expr, $engine:expr, $($module:ident :: $operation:ident),+ $(,)?) => {
+        $(
+            $table.add_operation(
+                <crate::ops::$module::$operation<Eng> as Operation>::NAME,
+                ::std::boxed::Box::new(
+                    ::service_common::quoted_refusals::QuotedRefusals
+                        ::over_restoring_elided_values_keeping_withheld_quoting_up_to::<
+                            MAX_QUOTED_VALUE,
+                            crate::ops::$module::$operation<Eng>,
+                        >(::std::boxed::Box::new(
+                            crate::ops::$module::$operation::new(
+                                ::std::sync::Arc::clone($engine),
+                            ),
+                        )),
+                ),
+            );
+        )+
+    };
+}
+
+/// The largest single value a clause of this service quotes, for the operations whose model
+/// declares a member above the shared ceiling: `com.amazonaws.iot#PolicyDocument`'s own
+/// declared maximum (`smithy_query(query="shape",shape="PolicyDocument")`), the largest
+/// `@length` maximum any string shape of this model carries.
+///
+/// A MODEL constant and not a figure the request shapes, which is the discipline
+/// [`::service_common::quoted_refusals::QuotedRefusals::over_restoring_elided_values_keeping_withheld_quoting_up_to`]
+/// states: one clause may quote one such value, and the shared per-message total is raised to
+/// the same constant, so what a refusal carries is bounded by the model rather than by what
+/// was sent.
+const MAX_QUOTED_VALUE: usize = 404_600;
+
+/// The operations of this service and how each is served: the first two lists through this
+/// layer, so the refusal names the shape the operation models and its clause can quote a
+/// COLLECTION; every other operation behind the shared wrapper that restores a value the
+/// framework's walk ELIDED. Each is built from the SAME shared engine, so a wrapped operation
+/// reads and writes the one store.
 ///
 /// The first list is the model's: these are the operations of the software-package catalog
 /// and the commands plane, the two planes whose errors include that shape
@@ -206,10 +278,21 @@ macro_rules! serve {
 /// this service's recorded refusals state at the collection member with the submitted list
 /// quoted (`smithy_query(query="shape",shape="PercentList")`: a list whose `Percent` element
 /// carries `@range min 0, max 100`) — a clause only a layer holding the request can fill. An
-/// operation of the classic surface is added to that list by naming it beside this one;
-/// every operation named in neither is served by the generated routing table and refused by
-/// [`super::validation`] under the classic surface's legacy shape, so no operation has to be
-/// named here to be refused correctly.
+/// operation of the classic surface is added to that list by naming it beside this one.
+///
+/// The remaining lists serve EVERY other operation the model binds, because the thing they
+/// restore is not a property of any operation: the framework's constraint walk stores a value
+/// longer than its own echo ceiling into the clause as a bounded prefix plus
+/// `... [<n> bytes]`, which AWS never emits — an AWS constraint clause quotes the value the
+/// request carried however long it was. Restoring it needs the REQUEST, which
+/// [`Service::override_refusal`](smithy_server_runtime::Service::override_refusal) is not
+/// handed, so it is done per operation; naming every operation rather than the ones whose
+/// members happen to be long is what keeps the rule from being read off a recording. The
+/// restoration is a no-op where the walk elided nothing, the wording is
+/// [`super::validation`]'s own, and the wrapper is ONE type whose per-operation cost is the
+/// read of that operation's input
+/// ([`::service_common::quoted_refusals::QuotedRefusals`], whose docs carry that derivation).
+/// The last list differs only in the per-value ceiling it states ([`MAX_QUOTED_VALUE`]).
 pub(super) fn stated_refusals<Eng: Send + Sync + 'static>(
     engine: &Arc<Eng>,
 ) -> OperationRoutingTable {
@@ -246,6 +329,277 @@ pub(super) fn stated_refusals<Eng: Send + Sync + 'static>(
         engine,
         super::INVALID_REQUEST_EXCEPTION,
         get_percentiles::GetPercentiles,
+    );
+    // EVERY other operation this service models, so the rule holds for the whole surface
+    // rather than for the operations some recording happens to exercise. The two lists above
+    // are the exceptions, and the four below state their own ceiling; together the three
+    // calls name all 272 operations the model binds
+    // (`smithy_query(query="list_operations")`), which is what makes this exhaustive by
+    // construction rather than by a criterion that can go stale.
+    serve_quoting_the_whole_value!(
+        table,
+        engine,
+        accept_certificate_transfer::AcceptCertificateTransfer,
+        add_thing_to_billing_group::AddThingToBillingGroup,
+        add_thing_to_thing_group::AddThingToThingGroup,
+        associate_targets_with_job::AssociateTargetsWithJob,
+        attach_policy::AttachPolicy,
+        attach_principal_policy::AttachPrincipalPolicy,
+        attach_security_profile::AttachSecurityProfile,
+        attach_thing_principal::AttachThingPrincipal,
+        cancel_audit_mitigation_actions_task::CancelAuditMitigationActionsTask,
+        cancel_audit_task::CancelAuditTask,
+        cancel_certificate_transfer::CancelCertificateTransfer,
+        cancel_detect_mitigation_actions_task::CancelDetectMitigationActionsTask,
+        cancel_job::CancelJob,
+        cancel_job_execution::CancelJobExecution,
+        clear_default_authorizer::ClearDefaultAuthorizer,
+        confirm_topic_rule_destination::ConfirmTopicRuleDestination,
+        create_audit_suppression::CreateAuditSuppression,
+        create_authorizer::CreateAuthorizer,
+        create_billing_group::CreateBillingGroup,
+        create_certificate_from_csr::CreateCertificateFromCsr,
+        create_certificate_provider::CreateCertificateProvider,
+        create_custom_metric::CreateCustomMetric,
+        create_dimension::CreateDimension,
+        create_domain_configuration::CreateDomainConfiguration,
+        create_dynamic_thing_group::CreateDynamicThingGroup,
+        create_fleet_metric::CreateFleetMetric,
+        create_keys_and_certificate::CreateKeysAndCertificate,
+        create_mitigation_action::CreateMitigationAction,
+        create_ota_update::CreateOTAUpdate,
+        create_provisioning_claim::CreateProvisioningClaim,
+        create_provisioning_template::CreateProvisioningTemplate,
+        create_provisioning_template_version::CreateProvisioningTemplateVersion,
+        create_role_alias::CreateRoleAlias,
+        create_scheduled_audit::CreateScheduledAudit,
+        create_security_profile::CreateSecurityProfile,
+        create_stream::CreateStream,
+        create_thing::CreateThing,
+        create_thing_group::CreateThingGroup,
+        create_thing_type::CreateThingType,
+        create_topic_rule::CreateTopicRule,
+        create_topic_rule_destination::CreateTopicRuleDestination,
+        delete_account_audit_configuration::DeleteAccountAuditConfiguration,
+        delete_audit_suppression::DeleteAuditSuppression,
+        delete_authorizer::DeleteAuthorizer,
+        delete_billing_group::DeleteBillingGroup,
+        delete_ca_certificate::DeleteCACertificate,
+        delete_certificate::DeleteCertificate,
+        delete_certificate_provider::DeleteCertificateProvider,
+        delete_custom_metric::DeleteCustomMetric,
+        delete_dimension::DeleteDimension,
+        delete_domain_configuration::DeleteDomainConfiguration,
+        delete_dynamic_thing_group::DeleteDynamicThingGroup,
+        delete_fleet_metric::DeleteFleetMetric,
+        delete_job::DeleteJob,
+        delete_job_execution::DeleteJobExecution,
+        delete_job_template::DeleteJobTemplate,
+        delete_mitigation_action::DeleteMitigationAction,
+        delete_ota_update::DeleteOTAUpdate,
+        delete_policy::DeletePolicy,
+        delete_policy_version::DeletePolicyVersion,
+        delete_provisioning_template::DeleteProvisioningTemplate,
+        delete_provisioning_template_version::DeleteProvisioningTemplateVersion,
+        delete_registration_code::DeleteRegistrationCode,
+        delete_role_alias::DeleteRoleAlias,
+        delete_scheduled_audit::DeleteScheduledAudit,
+        delete_security_profile::DeleteSecurityProfile,
+        delete_stream::DeleteStream,
+        delete_thing::DeleteThing,
+        delete_thing_group::DeleteThingGroup,
+        delete_thing_type::DeleteThingType,
+        delete_topic_rule::DeleteTopicRule,
+        delete_topic_rule_destination::DeleteTopicRuleDestination,
+        delete_v2_logging_level::DeleteV2LoggingLevel,
+        deprecate_thing_type::DeprecateThingType,
+        describe_account_audit_configuration::DescribeAccountAuditConfiguration,
+        describe_audit_finding::DescribeAuditFinding,
+        describe_audit_mitigation_actions_task::DescribeAuditMitigationActionsTask,
+        describe_audit_suppression::DescribeAuditSuppression,
+        describe_audit_task::DescribeAuditTask,
+        describe_authorizer::DescribeAuthorizer,
+        describe_billing_group::DescribeBillingGroup,
+        describe_ca_certificate::DescribeCACertificate,
+        describe_certificate::DescribeCertificate,
+        describe_certificate_provider::DescribeCertificateProvider,
+        describe_custom_metric::DescribeCustomMetric,
+        describe_default_authorizer::DescribeDefaultAuthorizer,
+        describe_detect_mitigation_actions_task::DescribeDetectMitigationActionsTask,
+        describe_dimension::DescribeDimension,
+        describe_domain_configuration::DescribeDomainConfiguration,
+        describe_encryption_configuration::DescribeEncryptionConfiguration,
+        describe_endpoint::DescribeEndpoint,
+        describe_event_configurations::DescribeEventConfigurations,
+        describe_fleet_metric::DescribeFleetMetric,
+        describe_index::DescribeIndex,
+        describe_job::DescribeJob,
+        describe_job_execution::DescribeJobExecution,
+        describe_job_template::DescribeJobTemplate,
+        describe_managed_job_template::DescribeManagedJobTemplate,
+        describe_mitigation_action::DescribeMitigationAction,
+        describe_provisioning_template::DescribeProvisioningTemplate,
+        describe_provisioning_template_version::DescribeProvisioningTemplateVersion,
+        describe_role_alias::DescribeRoleAlias,
+        describe_scheduled_audit::DescribeScheduledAudit,
+        describe_security_profile::DescribeSecurityProfile,
+        describe_stream::DescribeStream,
+        describe_thing::DescribeThing,
+        describe_thing_group::DescribeThingGroup,
+        describe_thing_registration_task::DescribeThingRegistrationTask,
+        describe_thing_type::DescribeThingType,
+        detach_policy::DetachPolicy,
+        detach_principal_policy::DetachPrincipalPolicy,
+        detach_security_profile::DetachSecurityProfile,
+        detach_thing_principal::DetachThingPrincipal,
+        disable_topic_rule::DisableTopicRule,
+        enable_topic_rule::EnableTopicRule,
+        get_behavior_model_training_summaries::GetBehaviorModelTrainingSummaries,
+        get_buckets_aggregation::GetBucketsAggregation,
+        get_cardinality::GetCardinality,
+        get_effective_policies::GetEffectivePolicies,
+        get_indexing_configuration::GetIndexingConfiguration,
+        get_job_document::GetJobDocument,
+        get_logging_options::GetLoggingOptions,
+        get_ota_update::GetOTAUpdate,
+        get_package_configuration::GetPackageConfiguration,
+        get_policy::GetPolicy,
+        get_policy_version::GetPolicyVersion,
+        get_registration_code::GetRegistrationCode,
+        get_statistics::GetStatistics,
+        get_thing_connectivity_data::GetThingConnectivityData,
+        get_topic_rule::GetTopicRule,
+        get_topic_rule_destination::GetTopicRuleDestination,
+        get_v2_logging_options::GetV2LoggingOptions,
+        list_active_violations::ListActiveViolations,
+        list_attached_policies::ListAttachedPolicies,
+        list_audit_findings::ListAuditFindings,
+        list_audit_mitigation_actions_executions::ListAuditMitigationActionsExecutions,
+        list_audit_mitigation_actions_tasks::ListAuditMitigationActionsTasks,
+        list_audit_suppressions::ListAuditSuppressions,
+        list_audit_tasks::ListAuditTasks,
+        list_authorizers::ListAuthorizers,
+        list_billing_groups::ListBillingGroups,
+        list_ca_certificates::ListCACertificates,
+        list_certificate_providers::ListCertificateProviders,
+        list_certificates::ListCertificates,
+        list_certificates_by_ca::ListCertificatesByCA,
+        list_custom_metrics::ListCustomMetrics,
+        list_detect_mitigation_actions_executions::ListDetectMitigationActionsExecutions,
+        list_detect_mitigation_actions_tasks::ListDetectMitigationActionsTasks,
+        list_dimensions::ListDimensions,
+        list_domain_configurations::ListDomainConfigurations,
+        list_fleet_metrics::ListFleetMetrics,
+        list_indices::ListIndices,
+        list_job_executions_for_job::ListJobExecutionsForJob,
+        list_job_executions_for_thing::ListJobExecutionsForThing,
+        list_job_templates::ListJobTemplates,
+        list_jobs::ListJobs,
+        list_managed_job_templates::ListManagedJobTemplates,
+        list_metric_values::ListMetricValues,
+        list_mitigation_actions::ListMitigationActions,
+        list_ota_updates::ListOTAUpdates,
+        list_outgoing_certificates::ListOutgoingCertificates,
+        list_policies::ListPolicies,
+        list_policy_principals::ListPolicyPrincipals,
+        list_policy_versions::ListPolicyVersions,
+        list_principal_policies::ListPrincipalPolicies,
+        list_principal_things::ListPrincipalThings,
+        list_principal_things_v2::ListPrincipalThingsV2,
+        list_provisioning_template_versions::ListProvisioningTemplateVersions,
+        list_provisioning_templates::ListProvisioningTemplates,
+        list_related_resources_for_audit_finding::ListRelatedResourcesForAuditFinding,
+        list_role_aliases::ListRoleAliases,
+        list_scheduled_audits::ListScheduledAudits,
+        list_security_profiles::ListSecurityProfiles,
+        list_security_profiles_for_target::ListSecurityProfilesForTarget,
+        list_streams::ListStreams,
+        list_tags_for_resource::ListTagsForResource,
+        list_targets_for_policy::ListTargetsForPolicy,
+        list_targets_for_security_profile::ListTargetsForSecurityProfile,
+        list_thing_groups::ListThingGroups,
+        list_thing_groups_for_thing::ListThingGroupsForThing,
+        list_thing_principals::ListThingPrincipals,
+        list_thing_principals_v2::ListThingPrincipalsV2,
+        list_thing_registration_task_reports::ListThingRegistrationTaskReports,
+        list_thing_registration_tasks::ListThingRegistrationTasks,
+        list_thing_types::ListThingTypes,
+        list_things::ListThings,
+        list_things_in_billing_group::ListThingsInBillingGroup,
+        list_things_in_thing_group::ListThingsInThingGroup,
+        list_topic_rule_destinations::ListTopicRuleDestinations,
+        list_topic_rules::ListTopicRules,
+        list_v2_logging_levels::ListV2LoggingLevels,
+        list_violation_events::ListViolationEvents,
+        put_verification_state_on_violation::PutVerificationStateOnViolation,
+        register_ca_certificate::RegisterCACertificate,
+        register_certificate::RegisterCertificate,
+        register_certificate_without_ca::RegisterCertificateWithoutCA,
+        register_thing::RegisterThing,
+        reject_certificate_transfer::RejectCertificateTransfer,
+        remove_thing_from_billing_group::RemoveThingFromBillingGroup,
+        remove_thing_from_thing_group::RemoveThingFromThingGroup,
+        replace_topic_rule::ReplaceTopicRule,
+        search_index::SearchIndex,
+        set_default_authorizer::SetDefaultAuthorizer,
+        set_default_policy_version::SetDefaultPolicyVersion,
+        set_logging_options::SetLoggingOptions,
+        set_v2_logging_level::SetV2LoggingLevel,
+        set_v2_logging_options::SetV2LoggingOptions,
+        start_audit_mitigation_actions_task::StartAuditMitigationActionsTask,
+        start_detect_mitigation_actions_task::StartDetectMitigationActionsTask,
+        start_on_demand_audit_task::StartOnDemandAuditTask,
+        start_thing_registration_task::StartThingRegistrationTask,
+        stop_thing_registration_task::StopThingRegistrationTask,
+        tag_resource::TagResource,
+        test_authorization::TestAuthorization,
+        test_invoke_authorizer::TestInvokeAuthorizer,
+        transfer_certificate::TransferCertificate,
+        untag_resource::UntagResource,
+        update_account_audit_configuration::UpdateAccountAuditConfiguration,
+        update_audit_suppression::UpdateAuditSuppression,
+        update_authorizer::UpdateAuthorizer,
+        update_billing_group::UpdateBillingGroup,
+        update_ca_certificate::UpdateCACertificate,
+        update_certificate::UpdateCertificate,
+        update_certificate_provider::UpdateCertificateProvider,
+        update_custom_metric::UpdateCustomMetric,
+        update_dimension::UpdateDimension,
+        update_domain_configuration::UpdateDomainConfiguration,
+        update_dynamic_thing_group::UpdateDynamicThingGroup,
+        update_encryption_configuration::UpdateEncryptionConfiguration,
+        update_event_configurations::UpdateEventConfigurations,
+        update_fleet_metric::UpdateFleetMetric,
+        update_indexing_configuration::UpdateIndexingConfiguration,
+        update_job::UpdateJob,
+        update_mitigation_action::UpdateMitigationAction,
+        update_provisioning_template::UpdateProvisioningTemplate,
+        update_role_alias::UpdateRoleAlias,
+        update_scheduled_audit::UpdateScheduledAudit,
+        update_security_profile::UpdateSecurityProfile,
+        update_stream::UpdateStream,
+        update_thing::UpdateThing,
+        update_thing_group::UpdateThingGroup,
+        update_thing_groups_for_thing::UpdateThingGroupsForThing,
+        update_thing_type::UpdateThingType,
+        update_topic_rule_destination::UpdateTopicRuleDestination,
+        validate_security_profile_behaviors::ValidateSecurityProfileBehaviors,
+    );
+    // The operations binding a member the model admits ABOVE the shared per-value ceiling
+    // ([`::service_common::validation::MAX_RESTORED_ECHO`], 16 KiB): `CreatePolicy$policyDocument`
+    // and `CreatePolicyVersion$policyDocument` target `PolicyDocument`, `length 0..404600`,
+    // and `CreateJob$document` and `CreateJobTemplate$document` target `JobDocument`,
+    // `length 0..32768` (`smithy_query(query="shape",shape="PolicyDocument,JobDocument")`;
+    // those two are the only string shapes of this model declaring a maximum above that
+    // ceiling). They state [`MAX_QUOTED_VALUE`] instead, so a clause about such a member
+    // quotes the whole of what the request sent rather than the shared ceiling's prefix.
+    serve_quoting_a_large_value!(
+        table,
+        engine,
+        create_job::CreateJob,
+        create_job_template::CreateJobTemplate,
+        create_policy::CreatePolicy,
+        create_policy_version::CreatePolicyVersion,
     );
     table
 }

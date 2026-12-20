@@ -10,10 +10,12 @@
 //! anything it names is resolved, while a call carrying either of them is answered by the
 //! resources it names, in the order those resources belong to their owners: the `DirectoryId`
 //! is Directory Service's own record and is resolved first, and the administrator account's
-//! secret is Secrets Manager's, resolved after it — a reference the owner of secrets will not
-//! hand a value over for is the `SecretArn` value that is not valid
-//! (`InvalidParameterException`) and a value retrieved without the two documented credential
-//! entries is the client fault that documented rule states (`ClientException`). A refused
+//! secret is Secrets Manager's, resolved after it — a reference the owner of secrets holds no
+//! value under is the `SecretArn` value that is not valid
+//! (`InvalidParameterException`), a secret it HOLDS whose current value it withholds is the
+//! access Directory Service did not get and a value retrieved without the two documented
+//! credential entries is the client fault that documented rule states (both
+//! `ClientException`). A refused
 //! update records nothing; a served one records an activity `DescribeHybridADUpdate` reports.
 //!
 //! Why this suite lives beside the router rather than in the Directory Service crate: the
@@ -71,6 +73,12 @@ fn good_document() -> String {
 /// so what refuses a row naming it is the owner of secrets and never the pattern.
 const ABSENT_SECRET_ARN: &str =
     "arn:aws:secretsmanager:us-west-2:000000000000:secret:no-such-hybrid-secret-AbCdEf";
+
+/// The sentence Directory Service refuses a secret the account HOLDS and whose current value
+/// the owner of secrets withholds with: entirely fixed text, stating the access the service
+/// did not get rather than the lifecycle state of a secret the caller may not read.
+const WITHHELD_SENTENCE: &str = "Customer does not have IAM permission(s) to access required \
+                                 Amazon Secrets Manager resources.";
 
 /// Well-formed `DirectoryId` values the account holds no directory for: the form the modelled
 /// `^d-[0-9a-f]{10}$` admits, so what answers a row naming one is the lookup and never the
@@ -410,28 +418,32 @@ async fn a_request_naming_no_update_is_refused_before_the_directory_is_resolved(
 }
 
 /// One row of the secret table: what the named secret is — a current value of that document,
-/// or no secret the account holds at all — and the modelled class the update is answered with,
-/// empty for a served one.
+/// or no secret the account holds at all — whether its deletion is then scheduled, so the
+/// owner of secrets withholds the current value, and the modelled class the update is answered
+/// with, empty for a served one.
 struct SecretCase {
     case: &'static str,
     document: Option<String>,
+    scheduled_for_deletion: bool,
     class: &'static str,
 }
 
 /// RULE: the administrator-account recovery is authorised by the credentials the named
 /// secret's current value holds, so it is resolved against the service that OWNS secrets after
-/// the directory is resolved: a value carrying both documented entries lets the update through,
-/// a value that does not is the client fault the documented rule states, and a reference the
-/// account holds no secret for is the `SecretArn` value that is not valid. Neither refusal
-/// records an activity.
+/// the directory is resolved, and what that owner ESTABLISHED decides the class: a value
+/// carrying both documented entries lets the update through, a value that does not is the
+/// client fault the documented rule states, a reference the owner holds no value under is the
+/// `SecretArn` value that is not valid, and a secret it HOLDS whose current value it withholds
+/// is the access this service did not get. No refusal records an activity.
 #[tokio::test]
 async fn the_administrator_account_recovery_resolves_its_secret_against_the_owner_of_secrets() {
-    // The rows differ in whether the account holds the secret at all and in which of the
-    // documented entries its current value carries.
+    // The rows differ in whether the account holds the secret at all, in whether its deletion
+    // is scheduled, and in which of the documented entries its current value carries.
     let rows = [
         SecretCase {
             case: "both documented entries",
             document: Some(good_document()),
+            scheduled_for_deletion: false,
             class: "",
         },
         SecretCase {
@@ -439,22 +451,32 @@ async fn the_administrator_account_recovery_resolves_its_secret_against_the_owne
             document: Some(
                 json!({ "engine": "ad", USER_NAME_KEY: "u", PASSWORD_KEY: "p" }).to_string(),
             ),
+            scheduled_for_deletion: false,
             class: "",
         },
         SecretCase {
             case: "the entries named as a database secret names them",
             document: Some(json!({ "username": "u", "password": "p" }).to_string()),
+            scheduled_for_deletion: false,
             class: "ClientException",
         },
         SecretCase {
             case: "a secret the account does not hold",
             document: None,
+            scheduled_for_deletion: false,
             class: "InvalidParameterException",
+        },
+        SecretCase {
+            case: "a held secret whose deletion is scheduled",
+            document: Some(good_document()),
+            scheduled_for_deletion: true,
+            class: "ClientException",
         },
     ];
     for SecretCase {
         case,
         document,
+        scheduled_for_deletion,
         class,
     } in rows
     {
@@ -466,8 +488,20 @@ async fn the_administrator_account_recovery_resolves_its_secret_against_the_owne
             }
             None => ABSENT_SECRET_ARN.to_string(),
         };
+        if scheduled_for_deletion {
+            // "The maximum value is 30 days" and the minimum is 7
+            // (`DeleteSecretRequest$RecoveryWindowInDays`), so the secret stays held and
+            // marked for deletion for the whole run.
+            secrets(
+                &router,
+                "DeleteSecret",
+                json!({ "SecretId": secret_arn, "RecoveryWindowInDays": 30 }),
+                case,
+            )
+            .await;
+        }
 
-        let (status, code, _message, parsed) = update_hybrid_ad(
+        let (status, code, message, parsed) = update_hybrid_ad(
             &router,
             json!({
                 "DirectoryId": directory_id,
@@ -487,6 +521,15 @@ async fn the_administrator_account_recovery_resolves_its_secret_against_the_owne
                 (400, class),
                 "case {case:?}: expected the refusal class {class}, got {status} {code} with \
                  {parsed}"
+            );
+        }
+        if scheduled_for_deletion {
+            // The withheld value is stated as the access this service did not get, in fixed
+            // text: the reference the request carried is named nowhere, so the refusal
+            // discloses nothing of a secret the caller may not read.
+            assert_eq!(
+                message, WITHHELD_SENTENCE,
+                "case {case:?}: expected the withheld-secret sentence, got {message:?}"
             );
         }
 

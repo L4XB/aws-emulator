@@ -159,8 +159,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // The configuration this create would write is addressed as an IAM resource of this
+        // service by the name the request names it under (`system-table/<TableName>`), so the
+        // call is authorized against that ARN before anything is measured or written. See
+        // `crate::state::authorization`.
+        crate::state::authorization::authorize(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &crate::state::authorization::system_table_arn(ctx, &input.table_name),
+        )
+        .map_err(CreateSystemTableConfigurationError::AccessDenied)?;
+
         // Measure the request on its own terms FIRST, before any lock is taken: a request
         // that is going to be refused never walks the store, and no other Athena request
         // waits behind the work of measuring it.

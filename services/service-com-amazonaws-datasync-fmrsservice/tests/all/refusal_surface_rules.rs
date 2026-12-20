@@ -484,8 +484,8 @@ async fn no_operation_lets_an_enhanced_run_ask_for_point_in_time_verification() 
 ///
 /// The rows span what the rule generalises over: a task that exists and has runs, a task
 /// that exists with none, a task that was deleted, and ARNs the account never held across
-/// each part of the ARN the modelled pattern lets vary (partition, Region, account id and
-/// task id).
+/// each part of the ARN the modelled pattern lets vary and this endpoint still serves
+/// (partition, account id and task id).
 #[tokio::test]
 async fn listing_a_tasks_runs_filters_by_task_arn_rather_than_resolving_it() {
     let router = service();
@@ -558,8 +558,11 @@ async fn listing_a_tasks_runs_filters_by_task_arn_rather_than_resolving_it() {
             Vec::new(),
         ),
         (
-            "a task of another partition and Region",
-            never_minted_task("aws-cn", "cn-north-1", account, "abcdefabcdefabcde"),
+            // The partition token alone, with the Region this endpoint serves: an ARN naming
+            // another REGION is refused for that Region before any filter is applied (the
+            // `arn_region_scope` suite owns that rule), so it is no longer a filter row.
+            "a task of another partition",
+            never_minted_task("aws-cn", SIGNED_REGION, account, "abcdefabcdefabcde"),
             Vec::new(),
         ),
         (

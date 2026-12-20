@@ -586,9 +586,9 @@ async fn a_constraint_violation_carries_both_modeled_members() {
             expected_type: "MEMBER_MAX_VALUE",
             must_not_appear: "any-channel".to_string(),
         },
-        // The page size is the one member the model names a discriminator of its OWN for,
-        // so it is reported as the pagination failure it is rather than by the class of
-        // the bound it fell outside; `pagination_token_refusal` holds that rule's table.
+        // A query parameter's declared range is reported by the class it violated exactly
+        // like a body member's, the page-size member included;
+        // `pagination_token_refusal` holds that rule's table.
         ViolationCase {
             case: "ListOriginEndpoints, query parameter below the declared range",
             method: "GET",
@@ -596,7 +596,7 @@ async fn a_constraint_violation_carries_both_modeled_members() {
                 .to_string(),
             body: None,
             member_path: "maxResults",
-            expected_type: "INVALID_PAGINATION_MAX_RESULTS",
+            expected_type: "MEMBER_MIN_VALUE",
             must_not_appear: "any-channel".to_string(),
         },
         ViolationCase {
@@ -606,7 +606,7 @@ async fn a_constraint_violation_carries_both_modeled_members() {
                 .to_string(),
             body: None,
             member_path: "maxResults",
-            expected_type: "INVALID_PAGINATION_MAX_RESULTS",
+            expected_type: "MEMBER_MAX_VALUE",
             must_not_appear: "any-channel".to_string(),
         },
         ViolationCase {

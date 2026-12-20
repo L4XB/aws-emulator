@@ -24,6 +24,14 @@
 //! refused `InvalidParameterValueException` (HTTP 400) and leaves the stored endpoints
 //! exactly as they were.
 //!
+//! SETTING `AgentAccessConfig` writes the Amazon S3 reference `CreateStack` writes — the
+//! bucket the screenshots and Replay Session artifacts are stored in — so the merged
+//! configuration's bucket is resolved against Amazon S3 the same way
+//! ([`crate::state::agent_artifact_bucket_refusal`]): an update whose merged configuration
+//! uploads artifacts to a bucket the account does not hold, or one whose policy does not
+//! grant this service `s3:ListBucket`, is refused the same way and leaves the stored
+//! configuration exactly as it was.
+//!
 //! SETTING `AgentAccessConfig.KmsKeyArn` writes the same reference `CreateStack` writes —
 //! the customer managed key the stack's Replay Session artifacts are encrypted under — so it
 //! is resolved the same way, against the key service
@@ -296,11 +304,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The stack has to exist before the reference its endpoints name is resolved, so an
         // update of a name this account holds no stack under is still answered not-found —
-        // asked in its own critical section, because the hop below is made with no guard
-        // held (nothing may lock this store across a call into another service).
-        if !state.lock().stacks.contains_key(&input.name) {
-            return Err(not_found().into());
-        }
+        // asked in its own critical section, because the hops below are made with no guard
+        // held (nothing may lock this store across a call into another service). The stored
+        // agent access configuration is read out in that same section, because what the
+        // artifact bucket is resolved for is the configuration this update would LEAVE on the
+        // stack rather than the members it happens to carry.
+        let stored_agent_access_config = {
+            let state = state.lock();
+            let record = state.stacks.get(&input.name).ok_or_else(not_found)?;
+            record.agent_access_config.clone()
+        };
 
         // The interface VPC endpoints this update would attach are another service's
         // resources, so they are resolved THERE, before the stored record is touched: an
@@ -309,6 +322,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ctx,
             &region,
             input.access_endpoints.as_deref().unwrap_or_default(),
+        )
+        .await
+        {
+            return Err(refusal.into());
+        }
+
+        // And so is the Amazon S3 bucket the agent access configuration this update would
+        // leave on the stack stores its artifacts in — asked about the MERGED configuration
+        // ([`merge_agent_access_config`]), so an update that turns the upload on over the
+        // stored bucket and one that replaces the bucket under an upload already on are each
+        // resolved by what the stack would end up configured with. An update that carries no
+        // agent access configuration writes that reference not at all and so resolves
+        // nothing. A refused update leaves the stored configuration exactly as it was.
+        let merged_agent_access_config = match &input.agent_access_config {
+            Some(update) => Some(merge_agent_access_config(
+                stored_agent_access_config.as_ref(),
+                update,
+            )?),
+            None => None,
+        };
+        if let Some(refusal) = crate::state::agent_artifact_bucket_refusal(
+            ctx,
+            &region,
+            merged_agent_access_config.as_ref(),
         )
         .await
         {

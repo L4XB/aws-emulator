@@ -7,15 +7,17 @@
 //! request signed for the `iot` signing name — so what is asserted is what an AWS SDK
 //! client would see, not an internal function's return value.
 //!
-//! The rule under test: a clause about a member's `@length` names the member and the bound
-//! it broke and states NO value — `Value at '<member>' failed to satisfy constraint: Member
-//! must have length {less,greater} than or equal to <bound>` — so the text that was too
-//! long or too short is not reflected back to the caller. A bound and the value it rejected
-//! say the same thing twice, and the recorded refusal of a member that broke its bound AND
-//! its expression together states neither clause with a value. The classes that DO quote
-//! the submitted value are unchanged, which is what keeps this about the length class
-//! rather than about the envelope: an enumerated set is still stated beside the value it
-//! rejected, in the same message as a length clause when one request breaks both.
+//! The rule under test: a clause about a STRING member's `@length` names the member, the
+//! bound it broke and the text the request submitted — `Value '<value>' at '<member>' failed
+//! to satisfy constraint: Member must have length {less,greater} than or equal to <bound>` —
+//! because the member name and the bound both come from the model and the submitted text is
+//! the one part of the sentence a caller cannot reconstruct. The few members whose recorded
+//! refusals name the bound alone are the exception, and the `targetAwsAccount` rows below are
+//! one of them: that member's recorded refusal states neither its length clause nor its
+//! expression clause with a value. The classes that quote something OTHER than a string are
+//! unchanged, which is what keeps this about the length class rather than about the envelope:
+//! an enumerated set is still stated beside the value it rejected, in the same message as a
+//! length clause when one request breaks both.
 //!
 //! The envelope itself is the parent suite's: 400, `InvalidRequestException` qualified with
 //! the service's API doc namespace in `x-amzn-errortype`, `N validation error(s) detected: `
@@ -24,8 +26,8 @@
 //! The table spans what the rule generalises over rather than one request: both ends of a
 //! bound (a value past a maximum and one short of a minimum), a bound both ends of which
 //! are the same number and one whose ends differ, members bound to the URI path, to the
-//! query string and to the body, four operations, a length clause alone and beside a clause
-//! of another class, and the clause counts 1 and 2.
+//! query string and to the body, four operations, both halves of the value decision, a length
+//! clause alone and beside a clause of another class, and the clause counts 1 and 2.
 
 use std::sync::Arc;
 
@@ -134,28 +136,43 @@ impl Emulator {
     }
 }
 
-/// The clause a refusal states for a member past its `@length` maximum.
-fn past_the_maximum(member: &str, maximum: usize) -> String {
+/// The clause a refusal states for a member past its `@length` maximum, with the value half
+/// `quoted` holds — the text the request submitted, or none at the members whose recorded
+/// refusals name the bound alone.
+fn past_the_maximum(member: &str, quoted: Option<&str>, maximum: usize) -> String {
     format!(
-        "Value at '{member}' failed to satisfy constraint: Member must have length less \
-         than or equal to {maximum}"
+        "{}at '{member}' failed to satisfy constraint: Member must have length less \
+         than or equal to {maximum}",
+        value_half(quoted)
     )
 }
 
-/// The clause a refusal states for a member short of its `@length` minimum.
-fn short_of_the_minimum(member: &str, minimum: usize) -> String {
+/// The clause a refusal states for a member short of its `@length` minimum, with the same
+/// value half.
+fn short_of_the_minimum(member: &str, quoted: Option<&str>, minimum: usize) -> String {
     format!(
-        "Value at '{member}' failed to satisfy constraint: Member must have length greater \
-         than or equal to {minimum}"
+        "{}at '{member}' failed to satisfy constraint: Member must have length greater \
+         than or equal to {minimum}",
+        value_half(quoted)
     )
 }
 
 /// The clause a refusal states for a member outside its `@pattern`, whose expression is
 /// quoted without the whole-value anchors the model wraps it in.
-fn outside_the_pattern(member: &str, expression: &str) -> String {
+fn outside_the_pattern(member: &str, quoted: Option<&str>, expression: &str) -> String {
     format!(
-        "Value at '{member}' failed to satisfy constraint: Member must satisfy regular \
-         expression pattern: {expression}"
+        "{}at '{member}' failed to satisfy constraint: Member must satisfy regular \
+         expression pattern: {expression}",
+        value_half(quoted)
+    )
+}
+
+/// The value half of a clause: `Value '<value>' ` where the clause states the submitted text,
+/// and the bare `Value ` where it states none.
+fn value_half(quoted: Option<&str>) -> String {
+    quoted.map_or_else(
+        || "Value ".to_string(),
+        |value| format!("Value '{value}' "),
     )
 }
 
@@ -169,9 +186,10 @@ struct RefusedRequest {
     /// A body for the rows that carry one.
     body: Option<Value>,
     clauses: Vec<String>,
-    /// What the request sent for the member the length clause is about: no clause may quote
-    /// it.
+    /// What the request sent for the member the length clause is about.
     rejected: String,
+    /// Whether the clause quotes that text.
+    quotes_the_value: bool,
 }
 
 /// A string of `length` characters that every `@pattern` in this suite admits: word
@@ -188,33 +206,36 @@ fn refused_requests() -> Vec<RefusedRequest> {
     // `TransferCertificate$targetAwsAccount` — `@httpQuery`, `length 12..12, pattern
     // ^[0-9]+$` (`smithy_query(query="operation",operation="TransferCertificate")`): the
     // member whose bound has the same number at both ends, so a value of the wrong length
-    // breaks one end or the other. Non-numeric text breaks the expression as well, and
-    // neither clause quotes it.
+    // breaks one end or the other. Non-numeric text breaks the expression as well, and this
+    // is the member whose recorded refusal states NEITHER clause with a value.
     let target = "targetAwsAccount";
     let digits = "[0-9]+";
     for (case, value, clauses) in [
         (
             "a target account longer than the bound and not numeric",
             word_characters(31),
-            vec![past_the_maximum(target, 12), outside_the_pattern(target, digits)],
+            vec![
+                past_the_maximum(target, None, 12),
+                outside_the_pattern(target, None, digits),
+            ],
         ),
         (
             "a target account shorter than the bound and not numeric",
             word_characters(5),
             vec![
-                short_of_the_minimum(target, 12),
-                outside_the_pattern(target, digits),
+                short_of_the_minimum(target, None, 12),
+                outside_the_pattern(target, None, digits),
             ],
         ),
         (
             "a numeric target account one digit too long",
             "1234567890123".to_string(),
-            vec![past_the_maximum(target, 12)],
+            vec![past_the_maximum(target, None, 12)],
         ),
         (
             "a numeric target account one digit too short",
             "12345678901".to_string(),
-            vec![short_of_the_minimum(target, 12)],
+            vec![short_of_the_minimum(target, None, 12)],
         ),
     ] {
         rows.push(RefusedRequest {
@@ -226,11 +247,13 @@ fn refused_requests() -> Vec<RefusedRequest> {
             body: None,
             clauses,
             rejected: value,
+            quotes_the_value: false,
         });
     }
 
     // The same operation's `transferMessage` — a BODY member, `length 0..128`: a bound
-    // whose ends differ, broken at the only end a value can break.
+    // whose ends differ, broken at the only end a value can break, and stated with the text
+    // the request sent.
     let message = word_characters(129);
     rows.push(RefusedRequest {
         case: "TransferCertificate with a transfer message past its maximum".to_string(),
@@ -240,8 +263,9 @@ fn refused_requests() -> Vec<RefusedRequest> {
              ?targetAwsAccount={WELL_FORMED_ACCOUNT_ID}"
         ),
         body: Some(json!({ "transferMessage": message.clone() })),
-        clauses: vec![past_the_maximum("transferMessage", 128)],
+        clauses: vec![past_the_maximum("transferMessage", Some(&message), 128)],
         rejected: message,
+        quotes_the_value: true,
     });
 
     // A URI LABEL past its maximum, on two operations of two other resource families:
@@ -255,26 +279,29 @@ fn refused_requests() -> Vec<RefusedRequest> {
         method: "POST",
         path: format!("/policies/{name}"),
         body: Some(json!({ "policyDocument": "{}" })),
-        clauses: vec![past_the_maximum("policyName", 128)],
+        clauses: vec![past_the_maximum("policyName", Some(&name), 128)],
         rejected: name.clone(),
+        quotes_the_value: true,
     });
     rows.push(RefusedRequest {
         case: "CreateThing with a thing name past its maximum".to_string(),
         method: "POST",
         path: format!("/things/{name}"),
         body: Some(json!({})),
-        clauses: vec![past_the_maximum("thingName", 128)],
+        clauses: vec![past_the_maximum("thingName", Some(&name), 128)],
         rejected: name,
+        quotes_the_value: true,
     });
 
     rows
 }
 
-/// RULE: a clause about a `@length` bound names the member and the bound and states no
-/// value, at either end of the bound, for a member bound anywhere in the request, on every
-/// operation — and the envelope counts the clauses as it does for any other class.
+/// RULE: a clause about a `@length` bound names the member, the bound and the text that broke
+/// it, at either end of the bound, for a member bound anywhere in the request, on every
+/// operation — except at the members whose recorded refusals name the bound alone — and the
+/// envelope counts the clauses as it does for any other class.
 #[tokio::test]
-async fn a_length_clause_states_the_bound_and_not_the_text_that_broke_it() {
+async fn a_length_clause_states_the_bound_and_the_text_that_broke_it() {
     for case in refused_requests() {
         // A fresh emulator per row: a validation refusal is decided by the REQUEST, so it
         // must not depend on what another row left behind.
@@ -306,10 +333,12 @@ async fn a_length_clause_states_the_bound_and_not_the_text_that_broke_it() {
             case.case,
             reply.message()
         );
-        assert!(
-            !reply.message().contains(&case.rejected),
-            "case {:?}: expected the clause to state no value, got {:?}",
+        assert_eq!(
+            reply.message().contains(&format!("Value '{}'", case.rejected)),
+            case.quotes_the_value,
+            "case {:?}: expected the clause to quote the rejected text: {}, got {:?}",
             case.case,
+            case.quotes_the_value,
             reply.message()
         );
     }
@@ -339,7 +368,7 @@ async fn a_class_that_quotes_the_submitted_value_still_quotes_it() {
             "an unmodelled status beside an over-long certificate id",
             over_long_id.clone(),
             2,
-            Some(past_the_maximum("certificateId", 64)),
+            Some(past_the_maximum("certificateId", Some(&over_long_id), 64)),
         ),
     ];
 
@@ -379,11 +408,6 @@ async fn a_class_that_quotes_the_submitted_value_still_quotes_it() {
             assert!(
                 reply.message().contains(&length_clause),
                 "case {case:?}: expected the clause {length_clause:?}, got {:?}",
-                reply.message()
-            );
-            assert!(
-                !reply.message().contains(&format!("Value '{certificate_id}'")),
-                "case {case:?}: expected the length clause to state no value, got {:?}",
                 reply.message()
             );
         }

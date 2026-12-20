@@ -492,14 +492,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &input.bucket,
             &input.key,
         ) {
-            Some(Err(message)) => {
+            Some(crate::state::table_bucket_files::ReadTableFile::Refused(message)) => {
                 return Err(crate::scaffolded::Scaffolded::unmodeled(
                     crate::state::ACCESS_DENIED_CODE,
                     crate::state::ACCESS_DENIED_STATUS,
                     message,
                 ))
             }
-            Some(Ok(file)) => {
+            Some(crate::state::table_bucket_files::ReadTableFile::Served(file)) => {
                 return Ok(HeadObjectOutput {
                     content_length: Some(i64::try_from(file.body.len()).unwrap_or(i64::MAX)),
                     e_tag: Some(file.etag),
@@ -511,6 +511,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         .or(Some(file.content_type)),
                     ..HeadObjectOutput::default()
                 })
+            }
+            // The storage is THERE and holds nothing at this address: what is absent is the
+            // key, so this HEAD is answered about the key and not about the bucket — the
+            // same 404 an absent key of this service's own buckets answers, which is what an
+            // SDK waiter keys on.
+            Some(crate::state::table_bucket_files::ReadTableFile::Absent) => {
+                return Err(crate::scaffolded::Scaffolded::unmodeled(
+                    crate::state::NO_SUCH_KEY_CODE,
+                    404,
+                    crate::state::NO_SUCH_KEY_MESSAGE,
+                ))
             }
             None => {}
         }

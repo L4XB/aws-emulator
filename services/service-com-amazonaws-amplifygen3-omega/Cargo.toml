@@ -12,6 +12,8 @@ engine = { workspace = true }
 # this service issues and reads back, rather than a token codec of its own. `arn`:
 # the one statement of what a well-formed region label is, which `state::request_region`
 # holds a credential scope's region to before it mints an ARN in it.
+# `git_object_name`: git's own object name for a file's contents, which a read of a
+# connected repository reports as that file's `Sha`.
 service-common = { path = "../common" }
 # The store the log group an environment's access-log delivery writes to is created in:
 # the one CloudWatch Logs' own readers answer from, so the group an environment names

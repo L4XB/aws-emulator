@@ -459,11 +459,14 @@ async fn a_group_round_trips_through_its_read_and_is_gone_after_its_delete() {
     let group = create_group_ok(&router, case, "fleet", &[first.clone(), second.clone()]).await;
 
     // The ARN the create minted is the handle the read takes: a regional resource ARN
-    // of this service, carrying the Region the request was signed for.
-    let prefix = format!("arn:aws:license-manager:{REGION}:{ACCOUNT_ID}:license-asset-group:lag-");
+    // of this service, carrying the Region the request was signed for and the
+    // unprefixed hex id a license-asset resource is identified by.
+    let prefix = format!("arn:aws:license-manager:{REGION}:{ACCOUNT_ID}:license-asset-group:");
     assert!(
         group.strip_prefix(&prefix).is_some_and(|hex| hex.len() == 32
-            && hex.chars().all(|character| character.is_ascii_hexdigit())),
+            && hex
+                .chars()
+                .all(|character| character.is_ascii_digit() || ('a'..='f').contains(&character))),
         "case {case:?}: expected a regional license-asset-group ARN, got {group:?}"
     );
 
@@ -552,7 +555,7 @@ async fn a_group_naming_a_ruleset_that_does_not_exist_is_refused() {
     // A well-formed ruleset ARN of this service that no create ever minted: the id is
     // the 32 hex characters a minted one carries, so only the STORE can tell it apart.
     let unknown = format!(
-        "arn:aws:license-manager:{REGION}:{ACCOUNT_ID}:license-asset-ruleset:lar-{}",
+        "arn:aws:license-manager:{REGION}:{ACCOUNT_ID}:license-asset-ruleset:{}",
         "0".repeat(32)
     );
     let deleted = create_ruleset(&router, "referential integrity", "deleted").await;
@@ -630,4 +633,123 @@ async fn a_repeated_create_mints_one_group_and_one_association() {
         "case {case:?}: expected one delete of one group to free the ruleset, got {status} \
          {response}"
     );
+}
+
+/// How many characters the id of a license-asset resource carries. The model publishes
+/// no pattern for either identity — `CreateLicenseAssetGroup.LicenseAssetGroupArn` and
+/// `CreateLicenseAssetRulesetArn` are plain `String`s
+/// (`smithy_query(query="operation",operation="CreateLicenseAssetGroup,CreateLicenseAssetRuleset")`)
+/// — so this width, and the absence of a kind prefix before it, are recorded behavior.
+const ASSET_ID_HEX_LEN: usize = 32;
+
+/// Whether `id` is the form a license-asset id is minted in: exactly
+/// [`ASSET_ID_HEX_LEN`] LOWERCASE hex characters and nothing else — no kind prefix
+/// (`lag-`, `lar-`), no hyphen groups, no upper case.
+fn is_unprefixed_hex_id(id: &str) -> bool {
+    id.len() == ASSET_ID_HEX_LEN
+        && id
+            .chars()
+            .all(|character| character.is_ascii_digit() || ('a'..='f').contains(&character))
+}
+
+/// The id of a minted license-asset ARN: what follows
+/// `arn:aws:license-manager:<signed Region>:<account>:<resource word>:`.
+fn minted_id<'a>(case: &str, arn: &'a str, resource_word: &str) -> &'a str {
+    let prefix = format!("arn:aws:license-manager:{REGION}:{ACCOUNT_ID}:{resource_word}:");
+    arn.strip_prefix(&prefix).unwrap_or_else(|| {
+        panic!("case {case:?}: expected an ARN starting {prefix:?}, got {arn:?}")
+    })
+}
+
+/// The identity this service MINTS for a license-asset resource: its own resource word
+/// in the ARN's resource segment, then an id of exactly 32 lowercase hex characters
+/// with NO kind prefix before it, in the Region the request was signed for and under
+/// the canonical account.
+///
+/// Asserted as the FORM of the identity rather than as one minted value: the rows span
+/// both license-asset resources — the ruleset and the group, which the one rule governs
+/// — and several mints of each, so every id is a fresh one of that form, no two mints
+/// share an id, every minted ARN resolves back through the resource's own read, and the
+/// repeat of a create under the same `ClientToken` reports the identity already minted
+/// instead of a second one.
+#[tokio::test]
+async fn a_minted_license_asset_identity_is_an_unprefixed_hex_id_under_its_resource_word() {
+    let router = emulator();
+    let mut minted: Vec<String> = Vec::new();
+
+    for nth in ["first", "second", "third"] {
+        for (case, resource_word, arn) in [
+            (
+                format!("ruleset {nth}"),
+                "license-asset-ruleset",
+                create_ruleset(&router, nth, nth).await,
+            ),
+            (
+                format!("group {nth}"),
+                "license-asset-group",
+                create_group_ok(
+                    &router,
+                    nth,
+                    &format!("group-{nth}"),
+                    &[create_ruleset(&router, nth, &format!("for-group-{nth}")).await],
+                )
+                .await,
+            ),
+        ] {
+            let id = minted_id(&case, &arn, resource_word);
+            assert!(
+                is_unprefixed_hex_id(id),
+                "case {case:?}: expected an id of {ASSET_ID_HEX_LEN} lowercase hex characters \
+                 with no kind prefix, got {id:?} (in {arn:?})"
+            );
+            assert!(
+                !minted.contains(&arn),
+                "case {case:?}: expected a fresh identity, got {arn:?} a second time"
+            );
+            minted.push(arn.clone());
+
+            // The identity is a handle, not decoration: the resource's own read resolves
+            // it and reports the very same ARN back off the stored record.
+            let (status, response) = if resource_word == "license-asset-ruleset" {
+                get_ruleset(&router, &arn).await
+            } else {
+                get_group(&router, &arn).await
+            };
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected the minted ARN to resolve, got {status} {response}"
+            );
+            let read = if resource_word == "license-asset-ruleset" {
+                response["LicenseAssetRuleset"]["LicenseAssetRulesetArn"].as_str()
+            } else {
+                response["LicenseAssetGroup"]["LicenseAssetGroupArn"].as_str()
+            };
+            assert_eq!(
+                read,
+                Some(arn.as_str()),
+                "case {case:?}: expected the read to report the minted identity, got {response}"
+            );
+        }
+
+        // The identity is minted once per `ClientToken`: a repeat of either create
+        // reports the resource it already minted rather than a second identity.
+        let repeat_ruleset = create_ruleset(&router, nth, nth).await;
+        assert!(
+            minted.contains(&repeat_ruleset),
+            "case {nth:?}: expected the repeated ruleset create to report the identity it \
+             minted, got {repeat_ruleset:?}"
+        );
+        let repeat_group = create_group_ok(
+            &router,
+            nth,
+            &format!("group-{nth}"),
+            &[create_ruleset(&router, nth, &format!("for-group-{nth}")).await],
+        )
+        .await;
+        assert!(
+            minted.contains(&repeat_group),
+            "case {nth:?}: expected the repeated group create to report the identity it minted, \
+             got {repeat_group:?}"
+        );
+    }
 }

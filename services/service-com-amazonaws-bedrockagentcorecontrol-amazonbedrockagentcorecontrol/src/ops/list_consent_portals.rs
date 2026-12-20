@@ -160,16 +160,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let resume_after = match input.next_token.as_deref() {
             None => None,
             Some(token) => Some(crate::state::decode_page_token(token).ok_or_else(|| {
-                ListConsentPortalsErrorModeled::ValidationException(ValidationException {
-                    message: "nextToken is not a token this service issued".to_string(),
-                    reason: crate::state::VALIDATION_REASON_FIELD_VALIDATION_FAILED.to_string(),
-                    field_list: Some(vec![ValidationExceptionField {
-                        name: "nextToken".to_string(),
-                        message:
-                            "must be a nextToken returned by a previous ListConsentPortals call"
-                                .to_string(),
-                    }]),
-                })
+                ListConsentPortalsErrorModeled::ValidationException(
+                    crate::state::unissued_page_token(),
+                )
             })?),
         };
 

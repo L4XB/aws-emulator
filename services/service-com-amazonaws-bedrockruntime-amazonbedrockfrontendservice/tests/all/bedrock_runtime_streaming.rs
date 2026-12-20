@@ -2220,7 +2220,10 @@ fn nova_entry(engine: &engine::InMemoryEngine) -> state::ModelEntry {
 /// One frame of an event-stream body: its `:message-type`, the header naming what it
 /// carries (`:event-type` for an event, `:exception-type` for an in-band error), and
 /// its payload.
-fn decode_stream(case: &str, body: &[u8]) -> Vec<(String, String, Value)> {
+///
+/// `pub(crate)` so a suite asserting what a stream ENDS with reads the frames with
+/// this one decoder rather than a second copy of it.
+pub(crate) fn decode_stream(case: &str, body: &[u8]) -> Vec<(String, String, Value)> {
     let mut buffer = bytes::Bytes::copy_from_slice(body);
     let mut frames = Vec::new();
     while !buffer.is_empty() {
@@ -2253,7 +2256,9 @@ fn decode_stream(case: &str, body: &[u8]) -> Vec<(String, String, Value)> {
 
 /// The in-band exception a stream ended with, as (`:exception-type`, its message), or
 /// `None` for a stream that carried no error.
-fn stream_exception(frames: &[(String, String, Value)]) -> Option<(String, String)> {
+///
+/// `pub(crate)` for the same reason [`decode_stream`] is.
+pub(crate) fn stream_exception(frames: &[(String, String, Value)]) -> Option<(String, String)> {
     frames
         .iter()
         .find(|(message_type, _, _)| message_type == "exception")

@@ -247,10 +247,9 @@ async fn a_percents_list_within_the_element_bound_is_not_refused_that_way() {
     }
 }
 
-/// RULE: a clause about a `@length` or a `@pattern` states the text that was rejected for the
-/// members this service states it for — the id of a task, the id or name a template catalog
-/// is addressed by, the certificate id a resource identifier names — at either end of
-/// whatever bound the member's own type declares and in whatever binding the model gives it.
+/// RULE: a clause about a `@length` or a `@pattern` states the text that was rejected, at
+/// either end of whatever bound the member's own type declares and in whatever binding the
+/// model gives it.
 #[tokio::test]
 async fn a_clause_states_the_rejected_text_for_the_members_this_service_states_it_for() {
     // The rows span the two classes (a length bound at either end, an expression), three
@@ -337,30 +336,38 @@ async fn a_clause_states_the_rejected_text_for_the_members_this_service_states_i
     }
 }
 
-/// The other half of the same split: a member this service does NOT state the rejected text
-/// for keeps the clause that names the requirement alone, so the rows above are keyed to the
-/// member and not to the class.
+/// The other half of the same split: the few members this service does NOT state the rejected
+/// text for keep the clause that names the requirement alone, so the rows above are the rule
+/// and these are the exception.
 #[tokio::test]
 async fn a_member_stated_without_its_value_keeps_the_valueless_clause() {
-    let long_policy_name = "p".repeat(129);
-    let long_thing_name = "t".repeat(129);
+    // `TransferCertificate$targetAwsAccount` (@httpQuery, `length 12..12, pattern ^[0-9]+$`)
+    // and `SetDefaultPolicyVersion$policyVersionId` (@httpLabel, `pattern ^[0-9]+$`)
+    // (`smithy_query(query="operation",operation="TransferCertificate")`,
+    // `smithy_query(query="operation",operation="SetDefaultPolicyVersion")`): one past a
+    // length bound and one outside an expression, in two bindings.
+    let well_formed_certificate_id = "0".repeat(64);
+    let long_account_id = "1".repeat(13);
     let rows: Vec<(&str, &str, String, Option<Value>, String)> = vec![
         (
-            "a policy name past its length maximum",
-            "POST",
-            format!("/policies/{long_policy_name}"),
-            Some(json!({ "policyDocument": "{}" })),
-            "Value at 'policyName' failed to satisfy constraint: Member must have length less \
-             than or equal to 128"
+            "a transfer target account past its length maximum",
+            "PATCH",
+            format!(
+                "/transfer-certificate/{well_formed_certificate_id}\
+                 ?targetAwsAccount={long_account_id}"
+            ),
+            None,
+            "Value at 'targetAwsAccount' failed to satisfy constraint: Member must have \
+             length less than or equal to 12"
                 .to_string(),
         ),
         (
-            "a thing name past its length maximum",
-            "POST",
-            format!("/things/{long_thing_name}"),
-            Some(json!({})),
-            "Value at 'thingName' failed to satisfy constraint: Member must have length less \
-             than or equal to 128"
+            "a policy version id outside its expression",
+            "PATCH",
+            "/policies/probe-policy/version/v2".to_string(),
+            None,
+            "Value at 'policyVersionId' failed to satisfy constraint: Member must satisfy \
+             regular expression pattern: [0-9]+"
                 .to_string(),
         ),
     ];

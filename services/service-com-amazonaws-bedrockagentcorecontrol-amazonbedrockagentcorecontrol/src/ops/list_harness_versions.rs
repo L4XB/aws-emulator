@@ -163,6 +163,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = ::std::time::SystemTime::now();
         let store = state.lock();
 
+        // The token is opaque on the wire: it carries the version key the previous
+        // page ended on, and the next page starts strictly after it. The request's
+        // own members are judged before any resource it names is resolved, so a
+        // cursor this service never issued is the modelled 400 about the cursor and
+        // not a report that the harness is gone.
+        let resume_after = match input.next_token.as_deref() {
+            None => None,
+            Some(token) => Some(crate::state::decode_page_token(token).ok_or_else(|| {
+                ListHarnessVersionsErrorModeled::ValidationException(
+                    crate::state::unissued_page_token(),
+                )
+            })?),
+        };
+
         // A version is addressed only through its harness, so a listing for a
         // harness that does not exist is the modelled 404 — never an empty page,
         // which would say the harness is there and holds no version.
@@ -171,24 +185,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::harness_not_found(&input.harness_id),
             )
         })?;
-
-        // The token is opaque on the wire: it carries the version key the previous
-        // page ended on, and the next page starts strictly after it.
-        let resume_after = match input.next_token.as_deref() {
-            None => None,
-            Some(token) => Some(crate::state::decode_page_token(token).ok_or_else(|| {
-                ListHarnessVersionsErrorModeled::ValidationException(ValidationException {
-                    message: "nextToken is not a token this service issued".to_string(),
-                    reason: crate::state::VALIDATION_REASON_FIELD_VALIDATION_FAILED.to_string(),
-                    field_list: Some(vec![ValidationExceptionField {
-                        name: "nextToken".to_string(),
-                        message:
-                            "must be a nextToken returned by a previous ListHarnessVersions call"
-                                .to_string(),
-                    }]),
-                })
-            })?),
-        };
 
         // `maxResults` has the modeled range 1..100; absent, a page holds that same
         // documented maximum. The page walk is `crate::state`'s, so every listing of

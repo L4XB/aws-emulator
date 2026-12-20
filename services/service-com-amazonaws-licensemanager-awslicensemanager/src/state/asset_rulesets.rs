@@ -25,13 +25,15 @@ use crate::ops::types::{
 };
 
 use super::{
-    fresh_id, list_rejection, tag_list_rejection, text_rejection,
+    list_rejection, tag_list_rejection, text_rejection,
     ComAmazonawsLicensemanagerAwslicensemanagerState, ARN_SERVICE, MAX_COLLECTION_ENTRIES,
 };
 
 /// The resource portion a license-asset-ruleset ARN carries before its id, so a
 /// generated ARN reads
-/// `arn:aws:license-manager:<region>:<account>:license-asset-ruleset:lar-<32 hex>`.
+/// `arn:aws:license-manager:<region>:<account>:license-asset-ruleset:<32 hex>` — the
+/// ruleset's own resource word before the UNPREFIXED id a license-asset resource is
+/// identified by ([`super::ASSET_ID_HEX_LEN`]).
 pub const ASSET_RULESET_ARN_RESOURCE_PREFIX: &str = "license-asset-ruleset:";
 
 /// How `GetLicenseAssetRuleset` and `UpdateLicenseAssetRuleset` refuse a
@@ -44,14 +46,6 @@ pub const ASSET_RULESET_ARN_RESOURCE_PREFIX: &str = "license-asset-ruleset:";
 /// ([`super::invalid_asset_ruleset_arn_message`]), as its recorded refusal of a
 /// ruleset ARN it will not act on shows.
 pub const INVALID_ASSET_RULESET_ARN_MESSAGE: &str = "Invalid LicenseAssetRuleset Arn.";
-
-/// The prefix of a license-asset-ruleset id, spelled like every other id this service
-/// mints: a short kind prefix followed by 32 hex characters.
-pub const ASSET_RULESET_ID_PREFIX: &str = "lar-";
-
-/// Number of hex characters after [`ASSET_RULESET_ID_PREFIX`] in a ruleset id, the
-/// same width every id this service mints carries.
-pub const ASSET_RULESET_ID_HEX_LEN: usize = 32;
 
 /// How many license asset rulesets this emulator holds at once, matching the bound on
 /// the other resources this store keeps: every map in it is finite, so no sequence of
@@ -106,7 +100,7 @@ pub enum AssetRulesetRefusal {
 /// made it.
 #[derive(Debug, Clone)]
 pub struct StoredAssetRuleset {
-    /// The minted `lar-<32 hex>` id, the last segment of [`Self::arn`].
+    /// The minted 32-hex id, the last segment of [`Self::arn`].
     pub id: String,
     /// The ruleset's ARN: the key this record is stored under.
     pub arn: String,
@@ -252,19 +246,18 @@ fn canonicalize_matching_list(statements: Option<&mut Vec<MatchingRuleStatement>
 }
 
 /// Whether `arn` is spelled like a license-asset-ruleset ARN this service mints: one
-/// whose resource part is [`ASSET_RULESET_ARN_RESOURCE_PREFIX`] followed by an
-/// [`ASSET_RULESET_ID_PREFIX`] id of [`ASSET_RULESET_ID_HEX_LEN`] hex characters.
+/// whose resource part is [`ASSET_RULESET_ARN_RESOURCE_PREFIX`] followed by the
+/// unprefixed hex id a license-asset resource carries ([`super::is_asset_id`]).
 ///
 /// It says nothing about whether the store HOLDS one — that is
 /// [`ComAmazonawsLicensemanagerAwslicensemanagerState::asset_ruleset`]'s answer. What
 /// it is for: text this service hands a caller and reads back, where only a complete
 /// ARN can have come from here.
 pub fn is_asset_ruleset_arn(arn: &str) -> bool {
-    let resource = format!("{ASSET_RULESET_ARN_RESOURCE_PREFIX}{ASSET_RULESET_ID_PREFIX}");
     arn.starts_with("arn:")
-        && arn.split_once(&resource).is_some_and(|(_, id)| {
-            id.len() == ASSET_RULESET_ID_HEX_LEN && id.bytes().all(|byte| byte.is_ascii_hexdigit())
-        })
+        && arn
+            .split_once(ASSET_RULESET_ARN_RESOURCE_PREFIX)
+            .is_some_and(|(_, id)| super::is_asset_id(id))
 }
 
 /// The members a ruleset-writing request persists, borrowed for validation.
@@ -545,14 +538,11 @@ impl ComAmazonawsLicensemanagerAwslicensemanagerState {
         Some(ruleset)
     }
 
-    /// A `lar-<32 hex>` id no stored ruleset is using.
+    /// An unprefixed 32-hex id ([`super::is_asset_id`]) no stored ruleset is using.
     pub fn fresh_asset_ruleset_id(&mut self) -> String {
         let rulesets = &self.asset_rulesets;
-        fresh_id(
-            &mut self.id_counter,
-            ASSET_RULESET_ID_PREFIX,
-            rulesets.len(),
-            |candidate| rulesets.keys().any(|arn| arn.ends_with(candidate)),
-        )
+        super::fresh_asset_id(&mut self.id_counter, rulesets.len(), |candidate| {
+            rulesets.keys().any(|arn| arn.ends_with(candidate))
+        })
     }
 }

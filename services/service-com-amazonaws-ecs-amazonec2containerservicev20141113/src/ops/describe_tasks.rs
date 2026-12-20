@@ -213,6 +213,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // lock.
         let now = ::std::time::SystemTime::now();
         crate::state::advance_task_clock(&*self.engine, now);
+        // And the one launch step that pass cannot take, because it is a CALL to the service
+        // that holds each value rather than a read of its store: the values the containers of
+        // a launch take are retrieved before any of them is created, and the task's own start
+        // waits for that answer ([`crate::state::settle_secret_retrievals`]). It is owed from
+        // the instant the fetch of the task's images ended, whoever calls next — a client
+        // watching a task the SCHEDULER placed makes no writing call at all — so it is taken
+        // here, with NO guard of this store held, exactly as the pass above is.
+        crate::state::settle_secret_retrievals(ctx.callback(), &self.engine);
+
 
         let mut guard = state.lock();
         guard.advance_clock(now);

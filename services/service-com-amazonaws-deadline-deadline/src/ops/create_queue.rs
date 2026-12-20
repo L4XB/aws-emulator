@@ -4,6 +4,12 @@
 //! Creates a queue under a farm and persists it there under the `queueId` it mints, and
 //! opens the CloudWatch Logs log group that queue's sessions write their logs to.
 //!
+//! A queue requires its file system locations by NAME and allows the storage profiles whose
+//! locations those names address, so a create whose `allowedStorageProfileIds` names a profile
+//! of the farm that defines no location for one of the `requiredFileSystemLocationNames` is
+//! refused (the modelled 400) and no queue is made
+//! ([`crate::state::profile_lacking_required_location`]).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -206,6 +212,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     });
                 }
             }
+        }
+
+        // A queue requires its file system locations BY NAME, and those names address
+        // locations of the storage profiles it allows, so every profile the queue allows has
+        // to define every name it requires. A create names both lists at once, so each
+        // profile it allows answers for every name it requires, and a create that does not
+        // hold together makes no queue at all.
+        if let Some(profile_id) = crate::state::profile_lacking_required_location(
+            &store,
+            &input.farm_id,
+            input.allowed_storage_profile_ids.as_deref().unwrap_or(&[]),
+            input
+                .required_file_system_location_names
+                .as_deref()
+                .unwrap_or(&[]),
+        ) {
+            return Err(CreateQueueErrorModeled::ValidationException(
+                crate::state::storage_profile_lacking_required_location(
+                    "allowedStorageProfileIds",
+                    profile_id,
+                ),
+            )
+            .into());
         }
 
         // A farm holds at most this many queues: each one is a caller-driven insert that

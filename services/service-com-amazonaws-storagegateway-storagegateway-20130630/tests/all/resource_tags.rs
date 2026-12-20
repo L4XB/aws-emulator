@@ -1149,30 +1149,50 @@ async fn add_tags_to_resource_refuses_an_arn_that_names_no_stored_resource() {
 
     // A tag set past the published maximum of tags per resource: refused, and the resource
     // keeps exactly the tags it carried. The maximum comes from `AddTagsToResource`'s own
-    // documentation ("You can create a maximum of 50 tags for each resource").
+    // documentation ("You can create a maximum of 50 tags for each resource"), while the
+    // refusal states the resultant tag set and that ceiling, the sentence this service
+    // answers a tag-cap refusal with — the only part of it that varies is the ceiling, so
+    // no key, value or ARN the request carried appears in it.
     let past_the_maximum: Vec<Value> = (0..=MAX_TAGS_PER_RESOURCE)
         .map(|index| tag(&format!("over-{index:03}"), "v"))
         .collect();
-    let answer = add_tags(&router, &gateway, &past_the_maximum).await;
-    assert_eq!(
-        answer.status, 400,
-        "case a tag set past the maximum: expected HTTP 400 from AddTagsToResource, got {} \
-         with {:?}",
-        answer.status, answer.body
-    );
-    assert_eq!(
-        answer.storage_gateway_error_code(),
-        INVALID_PARAMETERS,
-        "case a tag set past the maximum: expected error.errorCode {INVALID_PARAMETERS:?}, \
-         got {:?}",
-        answer.body
-    );
-    assert_eq!(
-        answer.message(),
-        format!("You can create a maximum of {MAX_TAGS_PER_RESOURCE} tags for each resource."),
-        "case a tag set past the maximum: expected the maximum stated, got {:?}",
-        answer.message()
-    );
+    let mut repeating_a_key = past_the_maximum.clone();
+    repeating_a_key.push(tag("over-000", "again"));
+    for (case, over_cap) in [
+        ("a tag set past the maximum", past_the_maximum),
+        (
+            "a tag set past the maximum with one key repeated",
+            repeating_a_key,
+        ),
+    ] {
+        let answer = add_tags(&router, &gateway, &over_cap).await;
+        assert_eq!(
+            answer.status, 400,
+            "case {case}: expected HTTP 400 from AddTagsToResource, got {} with {:?}",
+            answer.status, answer.body
+        );
+        assert_eq!(
+            answer.error_code(),
+            INVALID_GATEWAY_REQUEST,
+            "case {case}: expected the modelled client error, got {:?}",
+            answer.body
+        );
+        assert_eq!(
+            answer.storage_gateway_error_code(),
+            INVALID_PARAMETERS,
+            "case {case}: expected error.errorCode {INVALID_PARAMETERS:?}, got {:?}",
+            answer.body
+        );
+        assert_eq!(
+            answer.message(),
+            format!(
+                "The resultant tag set must not have more than {MAX_TAGS_PER_RESOURCE} user \
+                 tags."
+            ),
+            "case {case}: expected the tag-cap refusal sentence, got {:?}",
+            answer.message()
+        );
+    }
 
     // Every refusal wrote nothing: each stored resource still carries both its tags.
     for (case, resource) in [
@@ -1187,5 +1207,117 @@ async fn add_tags_to_resource_refuses_an_arn_that_names_no_stored_resource() {
             "case {case}: a refused addition must leave the stored tags alone, got \
              {reported:?}"
         );
+    }
+}
+
+/// RULE: a tag write is refused exactly when the RESULTANT tag set — the keys the resource
+/// would carry once the request's pairs are merged into the ones it already carries — would
+/// pass this service's per-resource user-tag cap, so a write at the cap that only gives
+/// keys the resource already carries new values is stored; the refusal states the resultant
+/// set and the cap in one fixed sentence whose only variable part is the cap, carrying no
+/// value the request supplied.
+#[tokio::test]
+async fn add_tags_to_resource_refuses_only_a_resultant_tag_set_past_the_cap() {
+    let router = emulator();
+    let host = activate_gateway(&router, "cap-host-gw", &[tag("role", "host")]).await;
+    let refusal =
+        format!("The resultant tag set must not have more than {MAX_TAGS_PER_RESOURCE} user tags.");
+
+    // Every taggable resource kind this service stores: the cap is the resource's, not one
+    // operation's, so each kind is filled to it and pushed past it.
+    for (index, (case, kind)) in [
+        ("a gateway", Kind::Gateway),
+        ("a file share", Kind::FileShare),
+        ("a custom tape pool", Kind::TapePool),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let resource = create_resource(
+            &router,
+            kind,
+            &host,
+            &format!("cap-{index}"),
+            &[tag("sim2real", "cap")],
+        )
+        .await;
+
+        // Filled to exactly the cap: the last key the resource may carry is stored.
+        let fill: Vec<Value> = (1..MAX_TAGS_PER_RESOURCE)
+            .map(|key| tag(&format!("key-{key:03}"), "v"))
+            .collect();
+        let filled = add_tags(&router, &resource, &fill).await;
+        assert_eq!(
+            filled.status, 200,
+            "case {case}: filling to the cap must be stored, got {} with {:?}",
+            filled.status, filled.body
+        );
+        let (at_cap, _) = all_tags(&router, &resource, None).await;
+        assert_eq!(
+            at_cap.len(),
+            MAX_TAGS_PER_RESOURCE,
+            "case {case}: expected {MAX_TAGS_PER_RESOURCE} tags at the cap, got {at_cap:?}"
+        );
+
+        // At the cap, a write naming only keys the resource already carries adds no key, so
+        // the resultant set is still exactly the cap: it is stored.
+        let overwrite = add_tags(
+            &router,
+            &resource,
+            &[tag("sim2real", "again"), tag("key-001", "again")],
+        )
+        .await;
+        assert_eq!(
+            overwrite.status, 200,
+            "case {case}: overwriting keys it carries at the cap must be stored, got {} with \
+             {:?}",
+            overwrite.status, overwrite.body
+        );
+        let (overwritten, _) = all_tags(&router, &resource, None).await;
+        assert_eq!(
+            overwritten.len(),
+            MAX_TAGS_PER_RESOURCE,
+            "case {case}: an overwrite adds no key, expected {MAX_TAGS_PER_RESOURCE} tags, \
+             got {overwritten:?}"
+        );
+        assert_eq!(
+            overwritten.get("sim2real").map(String::as_str),
+            Some("again"),
+            "case {case}: expected the overwritten value, got {overwritten:?}"
+        );
+
+        // One key the resource does not carry: the resultant set would pass the cap, so the
+        // write is refused in the service's own words and stores nothing.
+        for (over_case, over_cap) in [
+            ("one key it does not carry", vec![tag("overflow", "x")]),
+            (
+                "one key it does not carry beside one it does",
+                vec![tag("key-001", "changed"), tag("overflow", "x")],
+            ),
+        ] {
+            let answer = add_tags(&router, &resource, &over_cap).await;
+            assert_eq!(
+                answer.status, 400,
+                "case {case}, {over_case}: expected HTTP 400, got {} with {:?}",
+                answer.status, answer.body
+            );
+            assert_eq!(
+                answer.error_code(),
+                INVALID_GATEWAY_REQUEST,
+                "case {case}, {over_case}: expected the modelled client error, got {:?}",
+                answer.body
+            );
+            assert_eq!(
+                answer.message(),
+                refusal,
+                "case {case}, {over_case}: expected the tag-cap refusal sentence, got {:?}",
+                answer.message()
+            );
+            let (unchanged, _) = all_tags(&router, &resource, None).await;
+            assert_eq!(
+                unchanged, overwritten,
+                "case {case}, {over_case}: a refused write stores nothing, got {unchanged:?}"
+            );
+        }
     }
 }

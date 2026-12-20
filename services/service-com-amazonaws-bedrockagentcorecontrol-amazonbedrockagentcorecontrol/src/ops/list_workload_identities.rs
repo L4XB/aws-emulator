@@ -162,10 +162,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             None => None,
             Some(token) => Some(crate::state::decode_page_token(token).ok_or_else(|| {
                 ListWorkloadIdentitiesErrorModeled::ValidationException(
-                    crate::state::field_validation_failed(
-                        NEXT_TOKEN_MEMBER,
-                        "must be a nextToken returned by a previous ListWorkloadIdentities call",
-                    ),
+                    crate::state::unissued_page_token(),
                 )
             })?),
         };
@@ -198,6 +195,3 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// default it carries (10), from `smithy_query operation=ListWorkloadIdentities`.
 const MAX_PAGE_SIZE: i32 = 20;
 const DEFAULT_PAGE_SIZE: i32 = 10;
-
-/// The request member a refused page token is reported against.
-const NEXT_TOKEN_MEMBER: &str = "nextToken";

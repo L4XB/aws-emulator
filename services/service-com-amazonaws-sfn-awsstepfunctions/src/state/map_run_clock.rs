@@ -123,11 +123,14 @@ async fn hold<Eng: Send + Sync + 'static>(
 }
 
 /// Whether the execution `execution_arn` is still one an entry into its `Map` state may
-/// carry on: there, not terminal, and with the Map Run it suspended at still running.
+/// carry on: there, not terminal, and with the Map Run it suspended at still one the entry
+/// has something to report about.
 ///
-/// A Map Run that has STOPPED is one the stop of its execution aborted, or one a
+/// A Map Run that was ABORTED is one the stop of its execution caught, or one a
 /// definition-level bound ended: its items are not worked on any more, and the execution
-/// around it reached its own outcome with it.
+/// around it reached its own outcome with it. A run that FAILED is the other way round —
+/// the run is over, and the `Map` state it belongs to has still to report that failure to
+/// the execution around it — so that one IS carried on.
 fn still_running<Eng: Send + Sync + 'static>(
     engine: &Arc<Eng>,
     execution_arn: &str,
@@ -143,10 +146,9 @@ fn still_running<Eng: Send + Sync + 'static>(
         .get(execution_arn)
         .is_some_and(|execution| !execution.is_terminal());
     running
-        && store
-            .map_runs
-            .get(map_run_arn)
-            .is_some_and(|map_run| !map_run.is_terminal())
+        && store.map_runs.get(map_run_arn).is_some_and(|map_run| {
+            !map_run.is_terminal() || map_run.status == super::MAP_RUN_STATUS_FAILED
+        })
 }
 
 /// Whether the Map Run `map_run_arn` is still working on an item: one of the child

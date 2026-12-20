@@ -11,7 +11,19 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-elasticache-amazonelasticachev9.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.elasticache#CreateUserMessage")]
+// `skip_validation = ["Engine", "AccessString"]`: both members are READ by the handler rather
+// than held to their modelled form. `Engine` is resolved against the engines access control
+// exists for (`crate::ops::types::modify_user_group_types` records the rule), and an
+// `AccessString` is PARSED as the engine's ACL rule grammar — `AccessString`'s whole modelled
+// constraint is `@pattern("\\S")`, which says only that some character is not whitespace, so a
+// list the grammar rejects is refused by the handler in the service's own words
+// (`crate::service::access_string_categories`) and one the pattern alone excludes is the same
+// fault, answered the same way instead of under the generic validation code no operation of
+// this service declares.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.elasticache#CreateUserMessage",
+    skip_validation = ["Engine", "AccessString"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct CreateUserInput {
     pub user_id: String,

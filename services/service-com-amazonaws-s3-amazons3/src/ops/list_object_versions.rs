@@ -234,6 +234,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A listing needs nothing from the request beyond its deserialized input and the
         // credential it presented.
 
+        // A table bucket's warehouse storage does not serve LISTINGS of what stands in it,
+        // whichever listing asks: the refusal is the one `ListObjectsV2` answers, taken
+        // against the same question about the address
+        // ([`crate::state::table_bucket_files`]) and before this service's own store is
+        // reached.
+        if crate::state::table_bucket_files::addresses_table_storage(&*self.engine, &input.bucket)
+        {
+            return Err(crate::scaffolded::Scaffolded::unmodeled(
+                crate::state::METHOD_NOT_ALLOWED_CODE,
+                crate::state::METHOD_NOT_ALLOWED_STATUS,
+                crate::state::METHOD_NOT_ALLOWED_MESSAGE,
+            ));
+        }
+
         // `OptionalObjectAttributes` adds restore state, which is not served here, and
         // answering a plain listing would be answering something the request did not ask
         // for, so it keeps the scaffold's 501. `encoding-type` IS served (below), exactly as

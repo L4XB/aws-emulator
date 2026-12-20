@@ -19,7 +19,9 @@
 use std::collections::HashMap;
 use std::time::SystemTime;
 
-use crate::ops::types::{EventTriggerCondition, EventTriggerLimits, IntentFilterDefinition};
+use crate::ops::types::{
+    EventTriggerCondition, EventTriggerLimits, EventTriggerSummaryItem, IntentFilterDefinition,
+};
 
 /// Emulator resource guard, NOT an AWS quota: the most event triggers this emulator stores
 /// for one domain. Set well above any realistic emulator workload, and checked before the
@@ -117,6 +119,23 @@ impl StoredEventTrigger {
             created_at: Some(super::to_date_time(self.created_at)),
             last_updated_at: Some(super::to_date_time(self.last_updated_at)),
             tags: self.reported_tags(),
+        }
+    }
+
+    /// This trigger as ONE item of a listing: every member `EventTriggerSummaryItem`
+    /// declares, each taken from the one projection [`Self::reported`] serves the create,
+    /// the read and the edit through, so a listing and a read cannot disagree about one
+    /// trigger. The summary carries no conditions, filters or limits because the model
+    /// binds none to it.
+    pub fn summary(&self) -> EventTriggerSummaryItem {
+        let reported = self.reported();
+        EventTriggerSummaryItem {
+            object_type_name: reported.object_type_name,
+            event_trigger_name: reported.event_trigger_name,
+            description: reported.description,
+            created_at: reported.created_at,
+            last_updated_at: reported.last_updated_at,
+            tags: reported.tags,
         }
     }
 }

@@ -508,9 +508,11 @@ impl Emulator {
 /// Whether `value` is one of the UUID-shaped ids this service mints: 8-4-4-4-12
 /// lowercase hex.
 ///
-/// Neither `ScopeId` nor `queryId` carries a pattern, but both are minted
-/// UUID-shaped (`state::scope_id`, `state::query_id`), so every suite that asserts
-/// a minted id asserts it through this one predicate.
+/// Neither `ScopeId` nor `queryId` carries a pattern, but a scope id and a
+/// TOP-CONTRIBUTORS query id are both minted UUID-shaped (`state::scope_id`,
+/// `state::query_id`), so every suite that asserts one of those asserts it through
+/// this one predicate. The performance-monitor plane's `queryId` is a handle rather
+/// than an identifier, asserted through [`is_query_handle`].
 pub fn is_uuid_shaped(value: &str) -> bool {
     let groups: Vec<&str> = value.split('-').collect();
     groups.len() == 5
@@ -523,6 +525,17 @@ pub fn is_uuid_shaped(value: &str) -> bool {
                         .chars()
                         .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
             })
+}
+
+/// Whether `value` is a `queryId` of the form the PERFORMANCE-MONITOR query
+/// interface hands out: an opaque encoded handle, written in the unpadded URL-safe
+/// base64 alphabet and several hundred characters long
+/// (`state::performance_query_handle`).
+pub fn is_query_handle(value: &str) -> bool {
+    (200..=2048).contains(&value.len())
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
 /// A `clientToken` matching `UuidString`'s pattern

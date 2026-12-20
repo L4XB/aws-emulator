@@ -190,7 +190,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let client_id = input
             .client_id
             .clone()
-            .unwrap_or_else(|| crate::state::UI_CUSTOMIZATION_ALL_CLIENTS.to_string());
+            .unwrap_or_else(|| crate::state::ALL_APP_CLIENTS.to_string());
         let now = ::std::time::SystemTime::now();
 
         // "The image that you want to set as your login in the classic hosted
@@ -220,7 +220,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // worded by
         // [`crate::state::ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::app_client_lookup_refusal`].
         let pool = guard.pool(&input.user_pool_id);
-        if client_id == crate::state::UI_CUSTOMIZATION_ALL_CLIENTS {
+        if client_id == crate::state::ALL_APP_CLIENTS {
             // The pool-level default is a level of the POOL itself rather than
             // an app client, so it is always there to configure and the pool is
             // the only resource this request names.

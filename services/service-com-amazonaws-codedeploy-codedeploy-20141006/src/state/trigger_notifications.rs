@@ -40,7 +40,7 @@
 //! Nothing here decides WHEN a deployment moves and nothing here reads the store:
 //! the events one pass of the store owes are selected from the deployment's own
 //! record and its group's stored trigger list
-//! ([`super::ComAmazonawsCodedeployCodedeploy20141006State::queue_due_trigger_notifications`]),
+//! ([`super::ComAmazonawsCodedeployCodedeploy20141006State::queue_due_lifecycle_announcements`]),
 //! queued on the store, and published by [`deliver`] with the store UNLOCKED — by
 //! the operation that produced them, and by the deployment clock
 //! ([`super::deployment_clock`]) for the transitions that fall due while nobody is

@@ -89,6 +89,24 @@ impl Emulator {
         Self::mounted(false, false, false, true)
     }
 
+    /// One emulator with EventBridge and Amazon SQS mounted beside CodeDeploy on
+    /// the SAME engine.
+    ///
+    /// The bus a deployment's state change is published onto belongs to
+    /// EventBridge and the queue a rule delivers it to to SQS, so a suite about
+    /// those events creates the rule and the queue through their own front doors
+    /// and reads the event where a client reads it: off the queue the rule
+    /// targets.
+    pub(crate) fn with_event_bus_and_sqs() -> Self {
+        let mut emulator = Self::mounted(false, false, false, true);
+        emulator.router.register_service(
+            service_com_amazonaws_eventbridge_awsevents::EmulatedService::new(Arc::clone(
+                &emulator.engine,
+            )),
+        );
+        emulator
+    }
+
     /// One emulator with Amazon ECS mounted beside CodeDeploy on the SAME engine,
     /// together with the two services an Amazon ECS deployment target is WIRED out
     /// of.
@@ -670,6 +688,45 @@ impl Emulator {
                 "authorization",
                 format!(
                     "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/{region}/sqs/\
+                     aws4_request, SignedHeaders=host, Signature=0000"
+                ),
+            )
+            .body(bytes::Bytes::from(body.to_string()))
+            .expect("the request is well formed");
+        let response = self.router.dispatch(request).await;
+        let status = response.status().as_u16();
+        let parsed = if response.body().is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(response.body()).unwrap_or(Value::Null)
+        };
+        (status, parsed)
+    }
+
+    /// One `awsJson1_1` request against the EVENTBRIDGE emulator through the same
+    /// front door, answering its HTTP status and parsed body.
+    ///
+    /// EventBridge's model declares `awsJson1_1` with an `AWSEvents.<Operation>`
+    /// target (`smithy_query(query="service_info")`), and the SigV4 credential
+    /// scope is what routes the request to the `events` signing name; the suite
+    /// verifies no signature. Only meaningful on an
+    /// [`Emulator::with_event_bus_and_sqs`].
+    pub(crate) async fn events_json(
+        &self,
+        region: &str,
+        operation: &str,
+        body: Value,
+    ) -> (u16, Value) {
+        let request = ::http::Request::builder()
+            .method("POST")
+            .uri("/")
+            .header("host", format!("events.{region}.amazonaws.com"))
+            .header("content-type", "application/x-amz-json-1.1")
+            .header("x-amz-target", format!("AWSEvents.{operation}"))
+            .header(
+                "authorization",
+                format!(
+                    "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/{region}/events/\
                      aws4_request, SignedHeaders=host, Signature=0000"
                 ),
             )

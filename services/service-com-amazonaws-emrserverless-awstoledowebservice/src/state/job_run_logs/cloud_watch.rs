@@ -13,9 +13,10 @@
 //!
 //! # What is delivered, and where
 //!
-//! The same driver log the Amazon S3 artifact carries ([`super::driver_log_text`]), as LOG
-//! EVENTS rather than as one gzip object: CloudWatch Logs holds a stream of events, one per
-//! line, which is what `GetLogEvents` and `FilterLogEvents` read back.
+//! The same driver logs the Amazon S3 artifacts carry ([`super::driver_log_text`],
+//! [`super::driver_stdout_text`]), as LOG EVENTS rather than as gzip objects: CloudWatch
+//! Logs holds a stream of events, one per line, which is what `GetLogEvents` and
+//! `FilterLogEvents` read back.
 //!
 //! * the GROUP is `logGroupName`, "The name of the log group in Amazon CloudWatch Logs where
 //!   you want to publish your logs", or [`DEFAULT_LOG_GROUP`] for a configuration that names
@@ -30,11 +31,12 @@
 //!   any log types, driver STDOUT and STDERR logs will be published to CloudWatch Logs by
 //!   default" ([`DEFAULT_DRIVER_LOG_TYPES`]).
 //!
-//! What this service HAS of a finished run is its driver's standard error — the run's own
-//! record, as [`super`] states — so that is what is delivered, to the stream its worker type
-//! and log type name. A configuration that asks only for a stream this service has no content
-//! for (the driver's standard output, an executor nothing ran) creates no stream and delivers
-//! nothing, rather than an empty one that claims a worker wrote nothing.
+//! What this service HAS of a finished run is what its driver wrote on each console stream —
+//! the run's own record, as [`super`] states — so that is what is delivered, each to the
+//! stream its worker type and log type name. A configuration that asks only for a stream
+//! this service has no content for (an executor nothing ran, a driver stream the application
+//! wrote nothing on) creates no stream and delivers nothing, rather than an empty one that
+//! claims a worker wrote nothing.
 //!
 //! The delivery itself is [`super::publish_due`]'s, through the one vended-logs write every
 //! emulated service delivering records on the account's behalf uses
@@ -58,7 +60,8 @@ use crate::state::JobRunRecord;
 /// creates it the way it creates any other vended-logs destination.
 pub const DEFAULT_LOG_GROUP: &str = "/aws/emr-serverless";
 
-/// The log type of a driver's standard error, which is the artifact a finished run has.
+/// The log type of a driver's standard error, which is one of the two artifacts a finished
+/// run has.
 ///
 /// Source: `CloudWatchLoggingConfiguration$logTypes`, whose "Array Members Valid Values" are
 /// `STDOUT`, `STDERR`, `HIVE_LOG`, `TEZ_AM` and `SYSTEM_LOGS`.
@@ -220,34 +223,45 @@ pub fn log_records(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// The CloudWatch Logs delivery a finished run owes, or `None` when the run has no such
-/// destination, the destination asks for no artifact this service has, or the run recorded no
-/// line to deliver.
+/// The CloudWatch Logs deliveries a finished run owes: one per console stream its
+/// destination asks for and this service has content for, and none at all when the run has
+/// no such destination.
+///
+/// A stream the application wrote nothing on is delivered nothing: CloudWatch Logs holds
+/// EVENTS, and there is no event for a line nobody wrote.
 #[must_use]
-pub fn delivery(record: &JobRunRecord) -> Option<PublishedStream> {
-    let destination = record.cloud_watch_destination.as_ref()?;
+pub fn deliveries(record: &JobRunRecord) -> Vec<PublishedStream> {
+    let Some(destination) = record.cloud_watch_destination.as_ref() else {
+        return Vec::new();
+    };
     let worker_type = driver_worker_type(&record.job_run_type);
-    // The artifact this service has of a finished run is its driver's standard error; a
-    // destination that does not ask for it is delivered nothing.
-    if !publishes(destination, worker_type, STDERR_LOG_TYPE) {
-        return None;
-    }
     let run = &record.job_run;
-    let records = log_records(&driver_log_text(record));
-    if records.is_empty() {
-        return None;
-    }
-    Some(PublishedStream {
-        log_group: destination.log_group.clone(),
-        log_stream: log_stream(
-            destination,
-            &run.application_id,
-            &run.job_run_id,
-            worker_type,
-            STDERR_LOG_TYPE,
-        ),
-        records,
-    })
+    // (the log type naming the stream, the text this service has of it)
+    let artifacts = [
+        (STDOUT_LOG_TYPE, driver_stdout_text(record)),
+        (STDERR_LOG_TYPE, driver_log_text(record)),
+    ];
+    artifacts
+        .into_iter()
+        .filter(|(log_type, _)| publishes(destination, worker_type, log_type))
+        .filter_map(|(log_type, text)| {
+            let records = log_records(&text);
+            if records.is_empty() {
+                return None;
+            }
+            Some(PublishedStream {
+                log_group: destination.log_group.clone(),
+                log_stream: log_stream(
+                    destination,
+                    &run.application_id,
+                    &run.job_run_id,
+                    worker_type,
+                    log_type,
+                ),
+                records,
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]

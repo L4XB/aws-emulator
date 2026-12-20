@@ -11,14 +11,25 @@
 //! branching on "the location is gone", "the task is gone" or "that parameter is not one I
 //! take" reads them.
 //!
-//! One refusal class is decided from the model's own constraints, before any handler runs,
-//! and is still the SERVICE's own rather than the validation layer's: a value that is not a
-//! well-formed ARN of one of this service's resources. It is answered as the modelled client
-//! error — carrying the parameter class in `errorCode` and the sentence naming the value
-//! that is not an ARN — serialized through the model's own schema in the envelope of the
-//! protocol the request is served in, the same path a handler-raised
+//! Two refusal classes are decided from the request itself, before any handler runs, and are
+//! still the SERVICE's own rather than the validation layer's: a value that is not a
+//! well-formed ARN of one of this service's resources, and an ARN of one of this service's
+//! resources that names a REGION other than the one the endpoint serving the request serves.
+//! Each is answered as the modelled client error — carrying the parameter class in
+//! `errorCode` and a sentence about the value — serialized through the model's own schema in
+//! the envelope of the protocol the request is served in, the same path a handler-raised
 //! `InvalidRequestException` takes, so a caller cannot tell which layer refused it. The raw
 //! expression the value had to match is not disclosed.
+//!
+//! # Why the Region is read before the model's bounds
+//!
+//! DataSync is a REGIONAL service: each endpoint holds the agents, locations and tasks of
+//! its own Region, so an ARN whose Region field names another Region addresses nothing this
+//! endpoint could ever resolve, whatever else is true of it. That makes it a fault in the
+//! REQUEST — reported before the member's declared bounds are weighed and before any lookup
+//! in this service's state, so an over-long ARN with a Region of another endpoint is refused
+//! for its Region rather than for its length, and one this account holds no resource under
+//! is not reported as a resource that is merely missing.
 //!
 //! Every OTHER refusal decided before a handler runs is the validation layer's, under the
 //! code that layer answers with, and keeps its envelope clause for clause — with four
@@ -63,7 +74,9 @@ use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse}
 use aws_smithy_schema::{Schema, ShapeType};
 use aws_smithy_schema_server::constraints::path;
 use aws_smithy_schema_server::ProtocolError;
-use service_common::validation::{refusing_violations_with_echoes, SubmittedEcho};
+use service_common::validation::{
+    refusing_violations_with_mapped_echoes_and_leaves, SubmittedEcho,
+};
 use service_common::validation_message::{
     envelope_over, in_hashed_enum_order, in_pattern_first_order, quoting_the_submitted_collection,
 };
@@ -96,24 +109,86 @@ const VALIDATION_EXCEPTION: &str = "ValidationException";
 /// constraint clause.
 const DATASYNC_ARN_NAMESPACE: &str = ":datasync:";
 
-/// How this service words a request `Op`'s own modelled constraints refuse, or `None` when
-/// the request breaks none of them — in which case the operation behind this layer is served.
+/// How this service words a request it refuses before `Op`'s handler runs, or `None` when the
+/// request earns no such refusal — in which case the operation behind this layer is served.
 ///
-/// The one class answered as the modelled client error comes first; everything else is the
-/// validation layer's envelope, restated only where this service words a sentence of its
-/// own, lists an enumerated value set in its own order or quotes a collection the request
-/// carried.
-pub fn stated_refusal<Op: Operation>(svc: &dyn Service, req: &RtRequest) -> Option<RtResponse> {
-    let refusing = refusing_violations_with_echoes::<Op>(svc.definition().protocol(), req);
-    if refusing.is_empty() {
-        return None;
-    }
+/// `endpoint_region` is the Region the endpoint that took the request serves, which the ARNs
+/// the request carries are read against.
+///
+/// The two classes answered as the modelled client error come first — a value that is not a
+/// well-formed ARN of one of this service's resources, then one that is but names another
+/// Region — and both are decided ahead of the member bounds the model declares, because
+/// neither depends on them. Everything else is the validation layer's envelope, restated only
+/// where this service words a sentence of its own, lists an enumerated value set in its own
+/// order or quotes a collection the request carried.
+pub fn stated_refusal<Op: Operation>(
+    svc: &dyn Service,
+    req: &RtRequest,
+    endpoint_region: &str,
+) -> Option<RtResponse> {
+    // ONE read of the request answers both halves: the violations its own modelled
+    // constraints found, and the values the request carried at each member — which the
+    // Region rule needs for a member the walk found nothing wrong with at all.
+    let (refusing, _collections, leaves) =
+        refusing_violations_with_mapped_echoes_and_leaves::<Op>(svc.definition().protocol(), req);
     if let Some(refusal) = malformed_resource_arn(&refusing) {
         if let Some(response) = modelled_refusal_response(svc, req, refusal) {
             return Some(response);
         }
     }
+    if let Some(refusal) = arn_outside_the_endpoint_region(&leaves, endpoint_region) {
+        if let Some(response) = modelled_refusal_response(svc, req, refusal) {
+            return Some(response);
+        }
+    }
+    if refusing.is_empty() {
+        return None;
+    }
     constraint_refusal::<Op>(svc, req, refusing)
+}
+
+/// The refusal an ARN addressing one of this service's resources in another Region earns, or
+/// `None` when every such ARN `leaves` carries names the Region `endpoint_region` serves.
+///
+/// WHICH values are read: the ones that PARSE as an ARN in this service's own namespace
+/// (`service_common::arn::parse_of`), wherever the request carried them — a member of its
+/// own, an element of a list of them, a member of a nested configuration structure — because
+/// what makes a value addressable by this API is the namespace it names and not which member
+/// held it. A value of another vendor's namespace, and one that is no ARN at all, name no
+/// resource of this service and are left to the clauses above.
+///
+/// An ARN whose Region field is EMPTY names no Region to compare, so it keeps the refusal
+/// its shape earns: every resource ARN of this service is regional, and the modelled patterns
+/// require that field.
+///
+/// The first such value decides the refusal: it is the same refusal whichever of a request's
+/// ARNs named another Region, so there is nothing to choose between two of them.
+fn arn_outside_the_endpoint_region(
+    leaves: &[(String, String)],
+    endpoint_region: &str,
+) -> Option<InvalidRequestException> {
+    leaves.iter().find_map(|(_at, value)| {
+        let named = ::service_common::arn::parse_of(value, crate::state::ARN_NAMESPACE)?.region;
+        (!named.is_empty() && named != endpoint_region).then(|| arn_region_refusal(named))
+    })
+}
+
+/// The refusal an ARN naming a Region this endpoint does not serve earns: the parameter
+/// class, and the sentence naming the Region the caller's own ARN carried.
+///
+/// The fixed text is the sentence around the single slot, which holds the ARN's Region field
+/// as the request spelled it; neither the Region this endpoint serves nor the ARN itself is
+/// part of it. This class carries the parameter code member alone, for the same reason the
+/// clause above does: an ARN's Region is read ahead of the layer that resolves a DataSync
+/// resource, and that layer is the one which sets the second code member as well.
+fn arn_region_refusal(named: &str) -> InvalidRequestException {
+    InvalidRequestException {
+        message: Some(format!(
+            "Invalid parameter: ARN region ({named}) must match service endpoint region."
+        )),
+        error_code: Some(crate::state::INVALID_PARAMETER_CODE.to_string()),
+        datasync_error_code: None,
+    }
 }
 
 /// The refusal this service states for one the framework raised with no request at hand —
@@ -327,7 +402,13 @@ where
             // rendered through taken and dropped — BEFORE the await below:
             // `&dyn ErasedServiceDefinition` is not `Sync`, so holding one across that
             // await would make this future non-`Send`.
-            if let Some(refused) = stated_refusal::<Op>(svc, req) {
+            // The Region this endpoint serves is the one the request was signed for, the
+            // same reading every handler that MINTS an ARN puts in it
+            // (`crate::state::request_region`), so an ARN this service handed out always
+            // names the Region of the endpoint that handed it out.
+            if let Some(refused) =
+                stated_refusal::<Op>(svc, req, &crate::state::request_region(ctx))
+            {
                 return refused;
             }
             self.operation.run(svc, req, ctx).await

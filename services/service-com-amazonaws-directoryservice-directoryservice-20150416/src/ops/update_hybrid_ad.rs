@@ -248,18 +248,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // one way this crate asks it. Asked before anything is minted, so an update refused
         // for its secret records no activity, and the value is read once and kept nowhere.
         // Which class the refusal belongs to follows from what the hop established, exactly
-        // as it does for a hybrid create: a reference that resolves to no usable secret is a
-        // `SecretArn` value that is not valid, and a value that was retrieved without the two
-        // documented entries is the client fault the documented rule states.
+        // as it does for a hybrid create: a reference the owner of secrets holds no value
+        // under is a `SecretArn` value that is not valid, while a secret that IS held and
+        // whose current value that owner withholds in the state it is in, and a value that was
+        // retrieved without the two documented entries, are the client faults they are.
         if let Some(update) = input.hybrid_administrator_account_update.as_ref() {
             let region = crate::state::region_from_request(ctx.parts());
             match crate::state::secret_defect(ctx, &update.secret_arn, &region).await {
                 Some(crate::state::SecretDefect::UnresolvableArn(message)) => {
                     return Err(invalid_parameter(message))
                 }
-                Some(crate::state::SecretDefect::Entries(message)) => {
-                    return Err(client_exception(message))
-                }
+                Some(
+                    crate::state::SecretDefect::Inaccessible(message)
+                    | crate::state::SecretDefect::Entries(message),
+                ) => return Err(client_exception(message)),
                 None => {}
             }
         }

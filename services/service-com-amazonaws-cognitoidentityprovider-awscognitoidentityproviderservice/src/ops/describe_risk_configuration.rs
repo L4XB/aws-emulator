@@ -189,7 +189,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // is what distinguishes "never configured" from "configured to defaults",
         // which is a stored configuration with no setting in it and the instant
         // the call that stored it ran.
-        let stored = match input.client_id.as_deref() {
+        //
+        // The `ClientId` the answer carries is the one the REQUEST addressed the
+        // level by, which is `ALL` for a request that named the pool-level record
+        // that way and absent for one that named no client at all — the level
+        // itself being the same record either way
+        // ([`crate::state::addressed_app_client`]).
+        let reported_client = input.client_id.as_deref();
+        let stored = match crate::state::addressed_app_client(reported_client) {
             Some(client_id) => {
                 let client = pool.clients.get(client_id).ok_or_else(|| {
                     client_not_found(guard.app_client_lookup_refusal(
@@ -199,11 +206,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     ))
                 })?;
                 client.risk_configuration.as_ref().map(|configuration| {
-                    configuration.to_risk_configuration_type(&input.user_pool_id, Some(client_id))
+                    configuration.to_risk_configuration_type(&input.user_pool_id, reported_client)
                 })
             }
             None => pool.risk_configuration.as_ref().map(|configuration| {
-                configuration.to_risk_configuration_type(&input.user_pool_id, None)
+                configuration.to_risk_configuration_type(&input.user_pool_id, reported_client)
             }),
         };
 

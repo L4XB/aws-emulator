@@ -13,6 +13,11 @@
 //! * each entry of `distributions` must configure at least one output for its target, must
 //!   name a target Region this service can distribute through and must name its output AMI
 //!   per build, and a target Region may appear at most once in the list;
+//! * each `ssmParameterConfigurations` output must name a parameter this distribution could
+//!   write: one the Parameter Store does not hold yet — which "the image distribution creates
+//!   … if it doesn't already exist" — or one it holds as a `String` under the data type the
+//!   output writes, resolved against the service that owns parameters before anything is
+//!   stored ([`crate::state::refused_ssm_parameter_outputs`]);
 //! * `clientToken` is an idempotency token: a retry carrying it answers with the ORIGINAL
 //!   response, and the same token carrying different creation parameters is
 //!   `IdempotentParameterMismatchException`;
@@ -262,6 +267,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
             }
             .into());
+        }
+
+        // A Parameter Store output names a parameter "in the target Region or account. The
+        // image distribution creates the Parameter if it doesn't already exist. Otherwise, it
+        // updates the parameter" — so a parameter that is ALREADY there has to be one this
+        // output could write, which is a question for the service that owns parameters
+        // ([`crate::state::refused_ssm_parameter_outputs`], the one reading a create and an
+        // update share). Asked BEFORE anything is written, so a refused create stores nothing,
+        // and after the entries have been read, so an entry this service cannot accept at all
+        // is refused without a cross-service hop.
+        if let Some(refused) =
+            crate::state::refused_ssm_parameter_outputs(ctx, &input.distributions).await
+        {
+            return Err(
+                CreateDistributionConfigurationErrorModeled::InvalidParameterValueException(
+                    InvalidParameterValueException {
+                        message: Some(refused.message()),
+                    },
+                )
+                .into(),
+            );
         }
 
         let fingerprint = crate::state::distribution_configuration_request_fingerprint(&input);

@@ -128,12 +128,12 @@ const FRAME_MESSAGE_MEMBER: &str = "message";
 /// this socket is verified under names — the service's, not the request's, so it is the same
 /// identity a named invoke's context carries.
 pub async fn open_for_api<Eng: Send + Sync + 'static>(
-    engine: &Eng,
+    engine: &Arc<Eng>,
     callback: EmbeddedEmulator,
     identity: ServiceIdentity,
     api_id: &str,
 ) -> Result<String, String> {
-    let shared = (engine as &dyn ::std::any::Any)
+    let shared = (&**engine as &dyn ::std::any::Any)
         .downcast_ref::<::engine::InMemoryEngine>()
         .ok_or_else(|| "this emulator's engine has no listener surface".to_string())?;
     let listeners = shared.listeners();
@@ -209,14 +209,14 @@ impl WebSocketPlane {
     /// emulator does not carry, which is what the caller answers rather than announcing an
     /// address that would serve nothing.
     pub(in crate::service) fn of<Eng: Send + Sync + 'static>(
-        engine: &Eng,
+        engine: &Arc<Eng>,
         callback: EmbeddedEmulator,
         identity: ServiceIdentity,
     ) -> Result<Self, String> {
-        let state = crate::state::service_state(engine).ok_or_else(|| {
+        let state = crate::state::service_state(&**engine).ok_or_else(|| {
             "this emulator's engine does not carry this service's store".to_string()
         })?;
-        let registry = connections::registry(engine).ok_or_else(|| {
+        let registry = connections::registry(&**engine).ok_or_else(|| {
             "this emulator's engine does not carry the WebSocket connection registry".to_string()
         })?;
         Ok(Self {
@@ -224,19 +224,23 @@ impl WebSocketPlane {
             registry,
             served_by: ServedBy {
                 callback,
-                identity,
+                identity: identity.clone(),
                 // The stores the principal a presented credential speaks for is resolved in,
                 // taken from the engine here because a connection arriving on a socket has
                 // no engine handle of its own.
-                principals: crate::service::authorization::PrincipalStores::of(engine),
+                principals: crate::service::authorization::PrincipalStores::of(&**engine),
                 // And the records that say which api key admits a connection request whose
                 // route requires one, taken from the engine for the same reason.
-                api_keys: super::api_key::ApiKeyRecords::of(engine),
+                api_keys: super::api_key::ApiKeyRecords::of(&**engine),
+                // And what a call a route's integration makes UNDER THE ROLE its record names
+                // is signed with, whose session is minted in that same shared engine
+                // ([`super::aws_service::IntegrationRole`]).
+                role: super::aws_service::IntegrationRole::of(engine, identity),
             },
             // The CloudWatch store an api's stages publish their own `AWS/ApiGateway` series
             // to. `None` on an engine carrying no CloudWatch: the data plane then serves every
             // call as it does otherwise and nothing is published.
-            metrics: metrics::cloudwatch_state(engine),
+            metrics: metrics::cloudwatch_state(&**engine),
         })
     }
 
@@ -326,6 +330,11 @@ struct ServedBy {
     /// this socket was opened, because a connection arriving on it reaches no engine of its
     /// own.
     api_keys: super::api_key::ApiKeyRecords,
+    /// What a call a route's integration makes UNDER THE ROLE its `CredentialsArn` names is
+    /// signed with ([`super::aws_service::IntegrationRole`]): the session is minted in the
+    /// SHARED engine's records and recorded in this emulator's credential store, neither of
+    /// which a connection arriving on a socket reaches a handle of.
+    role: super::aws_service::IntegrationRole,
 }
 
 impl ServedBy {
@@ -606,6 +615,7 @@ async fn serve_handshake(
         state.clone(),
         plane.registry.clone(),
         callback,
+        plane.served_by.role.clone(),
         accepted,
         socket,
     )
@@ -1343,7 +1353,15 @@ async fn admission(plane: &WebSocketPlane, call: &ConnectionRequest<'_>) -> Deci
     metrics.connect_dispatched(route);
     let began = Instant::now();
     let performed =
-        integration::perform(callback, &connection, &connect, &Call::Connect, request_id).await;
+        integration::perform(
+            callback,
+            &served_by.role,
+            &connection,
+            &connect,
+            &Call::Connect,
+            request_id,
+        )
+        .await;
     match performed {
         Ok(answered) if dispatch::is_success_status(answered.status_code.as_deref()) => {
             metrics.integration_latency(route, began.elapsed());
@@ -1703,6 +1721,7 @@ async fn carry_frames<S>(
     state: ::engine::ServiceState<ServiceStore>,
     registry: ::engine::ServiceState<connections::ComAmazonawsApigatewaymanagementapiApigatewaymanagementapiState>,
     callback: EmbeddedEmulator,
+    role: super::aws_service::IntegrationRole,
     accepted: Admitted,
     socket: ::tokio_tungstenite::WebSocketStream<S>,
 ) where
@@ -1876,7 +1895,7 @@ async fn carry_frames<S>(
                     break;
                 }
                 let served =
-                    served_frame(&state, &callback, &metrics, &connection, &body).await;
+                    served_frame(&state, &callback, &role, &metrics, &connection, &body).await;
                 if let Some(reply) = served.reply {
                     if !write_message(&mut outgoing, &reply).await {
                         break;
@@ -1923,6 +1942,7 @@ async fn carry_frames<S>(
     let logged = disconnected(
         &state,
         &callback,
+        &role,
         &metrics,
         &connection,
         Call::Disconnect {
@@ -1961,6 +1981,7 @@ async fn carry_frames<S>(
 async fn disconnected(
     state: &::engine::ServiceState<ServiceStore>,
     callback: &EmbeddedEmulator,
+    role: &super::aws_service::IntegrationRole,
     metrics: &StageMetrics,
     connection: &Connection,
     call: Call,
@@ -1997,7 +2018,7 @@ async fn disconnected(
     let route = per_route.as_deref();
     metrics.message(route);
     let began = Instant::now();
-    match integration::perform(callback, connection, &selected, &call, &request_id).await {
+    match integration::perform(callback, role, connection, &selected, &call, &request_id).await {
         Ok(answered) => {
             logged.status = dispatch::reply_status(answered.status_code.as_deref());
             metrics.integration_latency(route, began.elapsed());
@@ -2180,6 +2201,7 @@ const MESSAGE_TOO_BIG_REASON: &str = "Message too big";
 async fn served_frame(
     state: &::engine::ServiceState<ServiceStore>,
     callback: &EmbeddedEmulator,
+    role: &super::aws_service::IntegrationRole,
     metrics: &StageMetrics,
     connection: &Connection,
     body: &str,
@@ -2302,7 +2324,7 @@ async fn served_frame(
     }
     let began = Instant::now();
     let performed =
-        integration::perform(callback, connection, &selected, &call, &request_id).await;
+        integration::perform(callback, role, connection, &selected, &call, &request_id).await;
     match performed {
         Ok(answered) => {
             tracing::debug!(

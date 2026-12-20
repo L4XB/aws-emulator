@@ -655,10 +655,13 @@ fn prompt_piece_rows() -> Vec<PromptPieceRow> {
             ],
         },
         PromptPieceRow {
+            // Real PNG bytes: the block's `format` has to agree with what its bytes
+            // announce (`state::media_type`), and what this row is about is that a
+            // picture contributes no prompt TEXT.
             case: "an image, whose payload is not text",
             extra_content: serde_json::json!([{"image": {
                 "format": "png",
-                "source": {"bytes": "aGVsbG8gaW1hZ2UgYnl0ZXM="},
+                "source": {"bytes": base64(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a])},
             }}]),
             tool_config: serde_json::Value::Null,
             pieces: &[],
@@ -700,9 +703,30 @@ async fn an_inference_call_counts_every_piece_of_prompt_text_the_request_carries
         for block in row.extra_content.as_array().into_iter().flatten() {
             content.push(block.clone());
         }
-        let mut request = serde_json::json!({
-            "messages": [{"role": "user", "content": content}],
-        });
+        // A tool REQUEST and the result answering it cannot share one turn
+        // (`state::conversation_turns`), so a row carrying both is laid out as the
+        // round trip it is: the opening user turn, the assistant turn that requests
+        // the tool, and the user turn that answers it. Every piece of text is still
+        // in the conversation, which is what the count is about.
+        let requests: Vec<serde_json::Value> = content
+            .iter()
+            .filter(|block| block.get("toolUse").is_some())
+            .cloned()
+            .collect();
+        let results: Vec<serde_json::Value> = content
+            .iter()
+            .filter(|block| block.get("toolResult").is_some())
+            .cloned()
+            .collect();
+        content.retain(|block| block.get("toolUse").is_none() && block.get("toolResult").is_none());
+        let mut messages = vec![serde_json::json!({"role": "user", "content": content})];
+        if !requests.is_empty() {
+            messages.push(serde_json::json!({"role": "assistant", "content": requests}));
+        }
+        if !results.is_empty() {
+            messages.push(serde_json::json!({"role": "user", "content": results}));
+        }
+        let mut request = serde_json::json!({ "messages": messages });
         if !row.tool_config.is_null() {
             request["toolConfig"] = row.tool_config.clone();
         }

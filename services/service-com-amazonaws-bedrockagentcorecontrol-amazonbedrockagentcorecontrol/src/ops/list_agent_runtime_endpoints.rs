@@ -177,10 +177,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             None => None,
             Some(token) => Some(crate::state::decode_page_token(token).ok_or_else(|| {
                 ListAgentRuntimeEndpointsErrorModeled::ValidationException(
-                    crate::state::field_validation_failed(
-                        NEXT_TOKEN_MEMBER,
-                        "must be a nextToken returned by a previous ListAgentRuntimeEndpoints call",
-                    ),
+                    crate::state::unissued_page_token(),
                 )
             })?),
         };
@@ -224,8 +221,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// when the caller names none.
 const MAX_PAGE_SIZE: i32 = 100;
 
-/// The request member a refused page token is reported against.
-const NEXT_TOKEN_MEMBER: &str = "nextToken";
 
 /// One endpoint's `AgentRuntimeEndpoint` list entry.
 ///

@@ -203,6 +203,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        let region = crate::state::request_region(&ctx.parts().headers);
         // IAM decides before this service acts. Creating a CA addresses no CA of its own
         // yet, so the action is judged against the resource IAM writes for such a request
         // ([`crate::state::authorization::ANY_RESOURCE`]).
@@ -211,6 +212,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ctx,
             Self::NAME,
             crate::state::authorization::ANY_RESOURCE,
+        )?;
+        // The tags the request carries are a tag write onto the CA it is about to mint, so
+        // they take the tagging decision beside the one above; a caller holding only the
+        // create grant is refused here and no CA is left behind.
+        crate::state::authorization::authorize_tags_on_create(
+            &*self.engine,
+            ctx,
+            &region,
+            input.tags.as_ref().is_some_and(|tags| !tags.is_empty()),
         )?;
         // Modeled constraints (the enums, the tag key pattern, the member lengths) are
         // refused before this handler runs; what is left are the rules the SERVICE
@@ -223,7 +233,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.service_affiliation.as_ref(),
         )?;
 
-        let region = crate::state::request_region(&ctx.parts().headers);
         // The bucket an enabled CRL configuration names is resolved against object
         // storage BEFORE any CA is registered, so a CA is never created for a CRL
         // configuration it could not publish to. The lookup is an in-process call to

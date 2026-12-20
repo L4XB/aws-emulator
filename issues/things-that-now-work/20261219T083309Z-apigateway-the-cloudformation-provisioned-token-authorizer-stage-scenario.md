@@ -34,6 +34,35 @@ Expected (real AWS, after the CFN stack deploy and the redeploy):
   - GET <stage url>/echo, allowed token -> 200, body {"message": "authorized"}
 Actual: none of the five; the process is killed at the 60 s cap. The invoke helper only returns on 200/401/403, so none of those statuses was served.
 
+## Resolution
+
+Cause 1 of 1 — FIXED, and the check now passes on replay.
+
+The five answers the report lists were already served: measured on the emulator a customer STARTS,
+over TLS with that process's own signature verification on, the stack settles, the function reaches
+`Active`, and `TestInvokeMethod` answers `200` with the integration body with and without the
+identity-source header while the deployed stage answers `401 {"message":"Unauthorized"}`,
+`403 {"Message":"User is not authorized to access this resource with an explicit deny in an
+identity-based policy"}` and `200` with the integration body — the whole trajectory, process start
+included, in about 3 s. What never finished was the scenario's TEARDOWN: `DeleteStack` left the
+stack `DELETE_FAILED` ("The following resource(s) failed to delete: [<the authorizer>]") with the
+api, its role and its function still standing, so a client waiting for the deletion waits forever
+and the check's process is killed at its budget with nothing graded.
+
+The gate was `HELD_BY_ANOTHER_RESOURCE` in
+`services/service-com-amazonaws-cloudformation-cloudformation/src/state/provisioning.rs`, the error
+codes a teardown RE-ASKS: it held only Amazon EC2's `DependencyViolation`, so the same class worded
+as API Gateway's `ConflictException` ("Cannot delete authorizer '<name>', is referenced in method:
+GET//<path>", HTTP 409, reported as `HandlerErrorCode: ResourceConflict`) stopped the teardown
+instead. The method that held the authorizer sits on the api's `Resource`, which IS a stack resource
+and which the same pass deleted — so one re-ask carries the delete through. API Gateway's
+`ConflictException` and Identity and Access Management's `DeleteConflict` ("attempted to delete a
+resource that has attached subordinate entities") are both in that list now, and
+`services/service-com-amazonaws-cloudformation-cloudformation/tests/all/stack_delete_reasks_a_held_record.rs`
+pins the rule over an authorizer and a model held by a method attached outside the stack, plus the
+bound: a holder nothing takes away still fails the deletion, with the conflict reported on the
+resource it was about.
+
 ## Steps to Reproduce
 1. CreateStack (Capabilities=CAPABILITY_IAM) with: an IAM role trusting lambda.amazonaws.com with AWSLambdaBasicExecutionRole; a python3.12 Lambda returning an IAM policy with Effect=Allow when event['authorizationToken'] matches the expected token and Deny otherwise; AWS::ApiGateway::RestApi; AWS::ApiGateway::Resource PathPart=echo; AWS::ApiGateway::Authorizer Type=TOKEN IdentitySource=method.request.header.Authorization AuthorizerResultTtlInSeconds=0 pointing at that function; AWS::Lambda::Permission for apigateway.amazonaws.com; a placeholder root MOCK method; AWS::ApiGateway::Deployment and AWS::ApiGateway::Stage. Wait for CREATE_COMPLETE and read the RestApiId/ResourceId/AuthorizerId/StageName outputs.
 2. PutMethod restApiId=<api> resourceId=<echo> httpMethod=GET authorizationType=CUSTOM authorizerId=<authorizerId>.

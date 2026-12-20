@@ -209,7 +209,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         )
         .await;
 
-        let region = crate::state::request_region(ctx.parts());
         let now = std::time::SystemTime::now();
         let store = state.lock();
 
@@ -221,15 +220,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(
                 DescribeDashboardSnapshotJobResultErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
-                        message: Some(crate::state::arn_not_found_message(
-                            crate::state::DASHBOARD_SNAPSHOT_JOB,
-                            &crate::state::dashboard_snapshot_job_arn(
-                                &region,
-                                &input.aws_account_id,
-                                &input.dashboard_id,
-                                &input.snapshot_job_id,
-                            ),
-                        )),
+                        message: Some(crate::state::snapshot_job_not_found_message()),
                         // `ExceptionResourceType` declares no member for a snapshot job, so
                         // this refusal reports none rather than an unmodelled value.
                         resource_type: None,

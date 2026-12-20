@@ -18,9 +18,11 @@
 //!   value in none of those forms is a value of that parameter this service cannot accept,
 //!   refused the way it refuses every such value; and since "if you enter an AMI ID … you
 //!   must have access to the AMI. The AMI must also be in the Region where you're creating
-//!   the recipe", an AMI id is RESOLVED against Amazon EC2 before anything is stored
-//!   ([`crate::state::parent_image_resolved`]) and one EC2 reports no image for is reported
-//!   MISSING;
+//!   the recipe", the identifier is RESOLVED against the service that owns it before anything
+//!   is stored ([`crate::state::parent_image_resolved`]) — an AMI id against Amazon EC2, an
+//!   `ssm:`-prefixed parameter against the Parameter Store — and one no image is reported for
+//!   is reported MISSING, while a parameter holding something that is no image identifier is
+//!   a value of that parameter this service cannot accept;
 //! * every `componentArn` must name a stored component, resolved the way every other
 //!   component reference is, each component named only once "regardless of version", at
 //!   most the documented 20 per recipe, and the components of one recipe all target one
@@ -355,21 +357,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "If you enter an AMI ID or an SSM parameter that contains the AMI ID, you must
         // have access to the AMI. The AMI must also be in the Region where you're creating
-        // the recipe" — an AMI is Amazon EC2's resource, so the identifier is resolved
-        // against EC2 before anything is written, and an id it reports no image for is
-        // reported MISSING. A lookup nothing answered establishes nothing and refuses
-        // nothing (see [`crate::state::parent_image_resolved`]).
-        if crate::state::parent_image_resolved(ctx, &region, &input.parent_image).await
-            == crate::state::ParentImageLookup::Absent
-        {
-            return Err(CreateImageRecipeErrorModeled::ResourceNotFoundException(
-                ResourceNotFoundException {
-                    message: Some(crate::state::missing_parent_image_message(
-                        &input.parent_image,
-                    )),
-                },
-            )
-            .into());
+        // the recipe" — an AMI is Amazon EC2's resource and a parameter is Systems Manager's,
+        // so the identifier is resolved against the service that owns it before anything is
+        // written: an id EC2 reports no image for, and a parameter the Parameter Store holds
+        // nothing under, are reported MISSING, while a parameter that holds something which is
+        // no image identifier resolves to no base image and is refused as that parameter's
+        // value. A lookup nothing answered establishes nothing and refuses nothing (see
+        // [`crate::state::parent_image_resolved`]).
+        match crate::state::parent_image_resolved(ctx, &region, &input.parent_image).await {
+            crate::state::ParentImageLookup::Absent => {
+                return Err(CreateImageRecipeErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(crate::state::missing_parent_image_message(
+                            &input.parent_image,
+                        )),
+                    },
+                )
+                .into())
+            }
+            crate::state::ParentImageLookup::ParameterWithoutAnImage => {
+                return Err(
+                    CreateImageRecipeErrorModeled::InvalidParameterValueException(
+                        InvalidParameterValueException {
+                            message: Some(
+                                crate::state::ssm_parent_image_without_an_ami_message(),
+                            ),
+                        },
+                    )
+                    .into(),
+                )
+            }
+            crate::state::ParentImageLookup::Held
+            | crate::state::ParentImageLookup::Unestablished => {}
         }
 
         // "A recipe can contain a maximum of 20 build and test components in any

@@ -166,34 +166,35 @@ fn refused_requests() -> Vec<Refused> {
                 .to_string(),
         },
         // A URI LABEL outside its `@pattern` on the commands plane: `CommandId` is
-        // modelled `^[a-zA-Z0-9_-]+$`, and this service states a `@pattern` clause with
-        // the expression and no value.
+        // modelled `^[a-zA-Z0-9_-]+$`, and the clause states the id that missed it beside
+        // the expression.
         Refused {
             case: "CreateCommand under an id outside its pattern",
             method: "PUT",
             path: "/commands/probe.command".to_string(),
             body: Some(create_command_body(json!([{ "name": "signal", "type": "STRING" }]))),
             error_code: VALIDATION_EXCEPTION,
-            clause: "Value at 'commandId' failed to satisfy constraint: Member must satisfy \
-                     regular expression pattern: [a-zA-Z0-9_-]+"
+            clause: "Value 'probe.command' at 'commandId' failed to satisfy constraint: \
+                     Member must satisfy regular expression pattern: [a-zA-Z0-9_-]+"
                 .to_string(),
         },
         // A STRING member past its `@length` maximum on the commands plane:
         // `UpdateCommand$displayName` is `length 0..64`
-        // (`smithy_query(query="operation",operation="UpdateCommand")`). This service states
-        // a length clause broken by the caller's own text with NO value — the clause names
-        // the bound — so what the plane changes is the SHAPE the refusal names. The command
-        // does not exist, which is immaterial — the constraint is read before any handler
-        // runs.
+        // (`smithy_query(query="operation",operation="UpdateCommand")`), and the clause
+        // states the caller's own text beside the bound — so what the plane changes is the
+        // SHAPE the refusal names. The command does not exist, which is immaterial — the
+        // constraint is read before any handler runs.
         Refused {
             case: "UpdateCommand with a displayName past its maximum",
             method: "PATCH",
             path: "/commands/probe-command".to_string(),
             body: Some(json!({ "displayName": "d".repeat(65) })),
             error_code: VALIDATION_EXCEPTION,
-            clause: "Value at 'displayName' failed to satisfy constraint: Member must have \
-                     length less than or equal to 64"
-                .to_string(),
+            clause: format!(
+                "Value '{}' at 'displayName' failed to satisfy constraint: Member must have \
+                 length less than or equal to 64",
+                "d".repeat(65)
+            ),
         },
         // A URI LABEL outside its `@pattern` on the package catalog: `PackageName` is
         // modelled `^[a-zA-Z0-9-_.]+$`.
@@ -203,8 +204,8 @@ fn refused_requests() -> Vec<Refused> {
             path: "/packages/probe:package".to_string(),
             body: Some(json!({})),
             error_code: VALIDATION_EXCEPTION,
-            clause: "Value at 'packageName' failed to satisfy constraint: Member must satisfy \
-                     regular expression pattern: [a-zA-Z0-9-_.]+"
+            clause: "Value 'probe:package' at 'packageName' failed to satisfy constraint: \
+                     Member must satisfy regular expression pattern: [a-zA-Z0-9-_.]+"
                 .to_string(),
         },
         // The CLASSIC surface, for the same two classes: an absent `@required` member and

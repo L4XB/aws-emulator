@@ -149,7 +149,7 @@ pub(crate) fn emulator() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
 
 /// A SigV4 `Authorization` whose credential scope names `service`, which is what routes the
 /// request. The signature itself is never checked.
-fn authorization(service: &str) -> String {
+pub(crate) fn authorization(service: &str) -> String {
     format!(
         "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20260101/{REGION}/{service}/\
          aws4_request, SignedHeaders=host, Signature=0000"

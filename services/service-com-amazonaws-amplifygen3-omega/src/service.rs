@@ -45,6 +45,13 @@
 //! QUOTES its expression. Everything else about such a refusal — the envelope, the
 //! clause, the member path, every other requirement — stays the framework's, so a
 //! refusal cannot drift from it.
+//!
+//! `override_operation` is taken for ONE class of request: the one the generated routing
+//! table resolves no operation for although this model binds its method and path to one,
+//! because a `@required` query-bound member of that route is absent
+//! ([`required_query_route`]).
+
+pub mod required_query_route;
 
 use smithy_server_runtime::{
     http, ErasedOperation, Refusal, Refused, Service, Violation, ViolationKind,
@@ -152,8 +159,16 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // correctly; `None` (the default) lets the generated routing table resolve
         // it. `req` is the whole request, so a decision that depends on the body —
         // the `Action` form field on a query protocol, say — is reachable here.
-        let _ = req;
-        None
+        //
+        // ONE class is named here: a request the model's own routing key resolves nothing
+        // for, which nevertheless addressed the method and path of an operation of this
+        // service and was matched to no route only because a `@required` query-bound member
+        // of that route is absent. Handing it to the operation it addressed is what lets the
+        // centralized walk refuse it as the bad request it is — this service's
+        // `ValidationException` (400) naming the absent member — instead of the protocol's
+        // routing default claiming, with 501, that nobody has implemented the operation
+        // (see [`required_query_route`]).
+        required_query_route::addressed_route(&self.entry, req)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {

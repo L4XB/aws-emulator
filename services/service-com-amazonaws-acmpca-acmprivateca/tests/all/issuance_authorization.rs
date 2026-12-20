@@ -618,6 +618,218 @@ async fn every_operation_is_judged_against_its_own_action() {
     );
 }
 
+/// The resource the TAG half of a create's decision is taken against: every private CA of the
+/// account in the Region the CA would live in.
+///
+/// A create names no CA, and the one it is about to mint has no name yet, so the tag write it
+/// asks for is judged against the wildcard over this service's resource type — which is also
+/// what a policy scoped to the account's private CAs matches.
+fn any_ca_in_region() -> String {
+    format!(
+        "arn:aws:acm-pca:{REGION}:{}:certificate-authority/*",
+        ::engine::emulator_account_id()
+    )
+}
+
+/// A single tag, as a create's `Tags` carries it.
+fn one_tag() -> Value {
+    json!([{"Key": "owner", "Value": "platform"}])
+}
+
+/// Several tags, written in the KEY order `ListTags` reports them in: what the rule
+/// generalises over is whether a create asks for a tag write at all, not how many tags it
+/// carries.
+fn several_tags() -> Value {
+    json!([
+        {"Key": "cost-centre", "Value": "4711"},
+        {"Key": "owner", "Value": "platform"},
+        {"Key": "tier", "Value": "root"},
+    ])
+}
+
+/// What a row of the tag-on-create table expects.
+#[derive(Debug, Clone, Copy)]
+enum Expected {
+    /// The CA is created and carries exactly the tags the request asked for.
+    Created,
+    /// The call is refused on `action`, and no CA is left behind.
+    Refused {
+        action: &'static str,
+        refusal: Refusal,
+    },
+}
+
+/// THE RULE for the tags a CREATE carries: tagging a resource while creating it is a tag write
+/// of its own, so the call takes this service's tagging action BESIDE the action that creates —
+/// the tag decision on the resource the tags would be written to (every private CA of the
+/// Region, the CA's own name not existing yet), the create decision on the resource IAM writes
+/// for an action that addresses no CA. A caller holding only one of the two grants is refused
+/// in IAM's own wording and no CA is left behind; a request carrying no tags asks for no tag
+/// write and takes no tag decision.
+///
+/// The rows span what the rule generalises over: whether the request carries tags and how many
+/// (none, one, several), the document in force (the create grant alone, the tag grant alone,
+/// both, the whole service, both with an explicit deny of the tag action), and the resource the
+/// tag grant is scoped to (every resource, the account's private CAs of this Region).
+#[tokio::test]
+async fn a_create_that_carries_tags_takes_the_tag_action_beside_the_create() {
+    let (router, engine) = router_with_identity();
+    given_session(&engine);
+    let any_ca = any_ca_in_region();
+
+    // (case, the document in force, the tags the request carries, what it expects)
+    let rows: Vec<(&str, Value, Option<Value>, Expected)> = vec![
+        (
+            "no tags, with only the create grant",
+            allow(json!(CREATE_CA_ACTION)),
+            None,
+            Expected::Created,
+        ),
+        (
+            "one tag, with only the create grant",
+            allow(json!(CREATE_CA_ACTION)),
+            Some(one_tag()),
+            Expected::Refused {
+                action: TAG_CA_ACTION,
+                refusal: Refusal::DefaultDeny,
+            },
+        ),
+        (
+            "several tags, with only the create grant",
+            allow(json!(CREATE_CA_ACTION)),
+            Some(several_tags()),
+            Expected::Refused {
+                action: TAG_CA_ACTION,
+                refusal: Refusal::DefaultDeny,
+            },
+        ),
+        (
+            // The tag grant alone does not create: both decisions must be allowed, and the
+            // create's own is taken first.
+            "one tag, with only the tag grant",
+            allow(json!(TAG_CA_ACTION)),
+            Some(one_tag()),
+            Expected::Refused {
+                action: CREATE_CA_ACTION,
+                refusal: Refusal::DefaultDeny,
+            },
+        ),
+        (
+            "one tag, with both grants",
+            allow(json!([CREATE_CA_ACTION, TAG_CA_ACTION])),
+            Some(one_tag()),
+            Expected::Created,
+        ),
+        (
+            "several tags, with an allow of the whole service",
+            allow(json!("acm-pca:*")),
+            Some(several_tags()),
+            Expected::Created,
+        ),
+        (
+            // The tag decision is taken against the account's private CAs of this Region, so
+            // a grant scoped to exactly that resource admits it.
+            "one tag, with the tag grant scoped to this Region's private CAs",
+            json!({
+                "Version": "2012-10-17",
+                "Statement": [
+                    { "Effect": "Allow", "Action": CREATE_CA_ACTION, "Resource": "*" },
+                    { "Effect": "Allow", "Action": TAG_CA_ACTION, "Resource": any_ca },
+                ]
+            }),
+            Some(one_tag()),
+            Expected::Created,
+        ),
+        (
+            "one tag, with both grants and an explicit deny of the tag action",
+            json!({
+                "Version": "2012-10-17",
+                "Statement": [
+                    { "Effect": "Allow", "Action": "acm-pca:*", "Resource": "*" },
+                    { "Effect": "Deny", "Action": TAG_CA_ACTION, "Resource": "*" },
+                ]
+            }),
+            Some(one_tag()),
+            Expected::Refused {
+                action: TAG_CA_ACTION,
+                refusal: Refusal::ExplicitDeny,
+            },
+        ),
+        (
+            // ... while the same document serves a create that asks for no tag write.
+            "no tags, with both grants and an explicit deny of the tag action",
+            json!({
+                "Version": "2012-10-17",
+                "Statement": [
+                    { "Effect": "Allow", "Action": "acm-pca:*", "Resource": "*" },
+                    { "Effect": "Deny", "Action": TAG_CA_ACTION, "Resource": "*" },
+                ]
+            }),
+            None,
+            Expected::Created,
+        ),
+    ];
+
+    let mut created = 0usize;
+    for (index, (case, document, tags, expected)) in rows.iter().enumerate() {
+        given_role_policy(&engine, Some(document));
+        let mut body = root_ca_request(&format!("tag-on-create-root-{index}"));
+        if let Some(tags) = tags {
+            body["Tags"] = tags.clone();
+        }
+        let (status, answer) =
+            call_as(&router, SESSION_KEY_ID, "CreateCertificateAuthority", &body).await;
+        match expected {
+            Expected::Created => {
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: an allowed create must be served, got {status} {answer:?}"
+                );
+                created += 1;
+                let arn = string(&answer, "CertificateAuthorityArn", case);
+                let listed = ok_as_account(
+                    &router,
+                    case,
+                    "ListTags",
+                    &json!({"CertificateAuthorityArn": arn}),
+                )
+                .await;
+                let reported = listed.get("Tags").cloned().unwrap_or(Value::Null);
+                let wanted = tags.clone().unwrap_or_else(|| json!([]));
+                assert_eq!(
+                    reported, wanted,
+                    "case {case:?}: expected the CA to carry exactly the requested tags, got \
+                     {listed:?}"
+                );
+            }
+            Expected::Refused { action, refusal } => {
+                let resource = if *action == TAG_CA_ACTION {
+                    any_ca.as_str()
+                } else {
+                    "*"
+                };
+                assert_refused(case, status, &answer, action, resource, *refusal);
+                assert!(
+                    answer.get("CertificateAuthorityArn").is_none(),
+                    "case {case:?}: a refused create must mint no CA, got {answer:?}"
+                );
+            }
+        }
+        // A refused create performs nothing: the account holds exactly the CAs the ALLOWED
+        // rows created, and no more.
+        let listed = ok_as_account(&router, case, "ListCertificateAuthorities", &json!({})).await;
+        let held = listed["CertificateAuthorities"]
+            .as_array()
+            .map(Vec::len)
+            .unwrap_or_default();
+        assert_eq!(
+            held, created,
+            "case {case:?}: expected the account to hold {created} certificate \
+             authorities, got {held} ({listed:?})"
+        );
+    }
+}
+
 /// THE RULE for the resource half of the decision: the call is judged against the CA the
 /// request NAMES, so a statement scoped to one CA does not reach another.
 #[tokio::test]

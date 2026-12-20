@@ -1863,8 +1863,9 @@ pub fn resource_region_scope_matches(filter: Option<&str>, scope: &str) -> bool 
 
 /// A resource association as the modelled `Resource` wire shape.
 ///
-/// Everything a `Resource` reports about a shared resource is either read off its
-/// ARN (the type and the Region scope) or taken from the association that shares it:
+/// Everything a `Resource` reports about a shared resource is either derived from its
+/// ARN (the type, by [`published_resource_type_of_arn`], and the Region scope) or
+/// taken from the association that shares it:
 /// `creationTime` is "the date and time when the resource was associated with the
 /// resource share" and `status` is where that association has got to — a resource
 /// whose association is still being made is `PENDING`, one whose association has
@@ -1877,7 +1878,7 @@ pub fn resource_view(record: &AssociationRecord) -> Resource {
     };
     Resource {
         arn: Some(record.associated_entity.clone()),
-        r#type: resource_type_of_arn(&record.associated_entity),
+        r#type: published_resource_type_of_arn(&record.associated_entity),
         resource_share_arn: Some(record.resource_share_arn.clone()),
         // "This value is available only if the resource is part of a resource
         // group", and nothing in this service puts one in a group.
@@ -2393,6 +2394,57 @@ pub const NON_SHAREABLE_RESOURCE_TYPE_MESSAGE: &str =
 /// `CreatePermission$resourceType` "must match the display name of the resource (available
 /// in ListResourceTypes)".
 const SHAREABLE_UNPUBLISHED_RESOURCE_TYPES: &[&str] = &["billing:BillingView"];
+
+/// Whether `value`, however it is spelled, names a resource type this service shares.
+///
+/// The comparison is [`arn_resource_type_matches`], so the spelling a resource's own ARN
+/// carries (`ec2:prefix-list`) and the one RAM publishes (`ec2:PrefixList`) both name the
+/// type, which is what `Resource$type` being "case-insensitive" asks for.
+pub fn is_shareable_resource_type(value: &str) -> bool {
+    RESOURCE_TYPES
+        .iter()
+        .map(|entry| entry.resource_type)
+        .chain(SHAREABLE_UNPUBLISHED_RESOURCE_TYPES.iter().copied())
+        .any(|resource_type| arn_resource_type_matches(resource_type, value))
+}
+
+/// Why a `resourceType` a read filters on names no resource type this service shares, or
+/// `None` when it names one.
+///
+/// A read narrowed to a resource type can only be answered for a type this service shares
+/// at all ("For valid values, query the ListResourceTypes operation",
+/// `ListResources$resourceType`), so a value naming no such type is refused rather than
+/// answered with an empty page. Rendered as `InvalidResourceTypeException`, as distinct
+/// from [`resource_type_rejection`], which refuses a type no CUSTOMER managed permission
+/// can be created for with `InvalidParameterException`.
+pub fn shareable_resource_type_rejection(member: &str, value: &str) -> Option<String> {
+    (!is_shareable_resource_type(value)).then(|| {
+        format!(
+            "{member} '{}' is not a resource type that this service can share; \
+             ListResourceTypes reports the resource types it can",
+            truncate(value)
+        )
+    })
+}
+
+/// The resource type RAM reports for the resource `arn`: the display name the catalog
+/// publishes for its type, or the spelling read off the ARN when the catalog publishes no
+/// type that ARN names.
+///
+/// One resource type has one name across this service: the display name
+/// `ListResourceTypes` publishes is the one a managed permission's `resourceType` carries
+/// ("must match the display name of the resource", `CreatePermission$resourceType`), so it
+/// is the one a shared resource reports as well. `Resource$type` is "case-insensitive", so
+/// the resource's own ARN and the catalog spell the one type two ways
+/// ([`arn_resource_type_matches`]) and the published spelling is the one reported.
+pub fn published_resource_type_of_arn(arn: &str) -> Option<String> {
+    let read_off_arn = resource_type_of_arn(arn)?;
+    let published = RESOURCE_TYPES
+        .iter()
+        .map(|entry| entry.resource_type)
+        .find(|published| arn_resource_type_matches(published, &read_off_arn));
+    Some(published.map_or(read_off_arn, str::to_string))
+}
 
 /// Whether `arn` names a resource of a type this service can share.
 ///

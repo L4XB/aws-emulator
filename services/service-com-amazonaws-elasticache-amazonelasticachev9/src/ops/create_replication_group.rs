@@ -387,6 +387,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             None => None,
         };
 
+        // The in-transit encryption mode the request named, read the same way:
+        // the member names one of the two modes however it is written, and a
+        // value naming neither is the bad parameter value it is
+        // (`crate::state::normalize_transit_encryption_mode`). Read here, before
+        // anything of the account is resolved, because it is a fact of the
+        // request rather than of any resource it names.
+        let transit_encryption_mode = match input.transit_encryption_mode.as_deref() {
+            Some(mode) => match crate::state::normalize_transit_encryption_mode(mode) {
+                Ok(mode) => Some(mode),
+                Err(message) => return Err(invalid_value(message)),
+            },
+            None => None,
+        };
+
         // `PreferredMaintenanceWindow` is the same documented range here as on a
         // cache cluster, refused through the one helper
         // (`crate::state::maintenance_window_refusal`) before anything is
@@ -1440,7 +1454,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into_iter()
                 .collect(),
             transit_encryption_enabled,
-            transit_encryption_mode: input.transit_encryption_mode,
+            transit_encryption_mode,
             at_rest_encryption_enabled,
             kms_key_id,
             data_tiering,

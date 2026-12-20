@@ -429,7 +429,7 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for HttpApiDataPlane<Eng> {
             // here (`websocket::claims_request` reads only a WEBSOCKET api) and is served below
             // as the ordinary request to that api's routes it is.
             if websocket::claims_request(&*self.engine, req) {
-                return websocket::serve_with_transport(&*self.engine, req, ctx).await;
+                return websocket::serve_with_transport(&self.engine, req, ctx).await;
             }
             if invoke::claims_request(&*self.engine, req) {
                 return invoke::serve(&*self.engine, req, ctx).await;
@@ -764,7 +764,11 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // ([`invoke::sigv4_authentication`], asked over the transport this service
         // remembered). What differs is only which seam carries that transport.
         if websocket::claims_request(&*self.engine, req) {
-            return Some(websocket::serve(&*self.engine, req));
+            return Some(websocket::serve(
+                &self.engine,
+                self.definition().identity(),
+                req,
+            ));
         }
         if invoke::claims_request(&*self.engine, req) {
             return Some(invoke::serve_without_transport(

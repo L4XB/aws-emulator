@@ -134,11 +134,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // `TableName` is the one value `SystemTableName` takes, so it names no resource to
-        // resolve: what this delete removes is the account's one configuration.
-        let _ = &input.table_name;
+        // `TableName` names no resource to RESOLVE — it is the one value `SystemTableName`
+        // takes, and what this delete removes is the account's one configuration — but it is
+        // the name that configuration is addressed by as an IAM resource of this service
+        // (`system-table/<TableName>`), so the call is authorized against that ARN before the
+        // store is touched. See `crate::state::authorization`.
+        crate::state::authorization::authorize(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &crate::state::authorization::system_table_arn(ctx, &input.table_name),
+        )
+        .map_err(DeleteSystemTableConfigurationError::AccessDenied)?;
 
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(

@@ -45,7 +45,7 @@ use crate::harness::{
 const ACTION_PREFIX: &str = "athena";
 
 /// The access key id the IAM user signs with, and the user it belongs to.
-const USER_KEY_ID: &str = "AKIAEXAMPLEATHENAUSER";
+pub(crate) const USER_KEY_ID: &str = "AKIAEXAMPLEATHENAUSER";
 const USER_NAME: &str = "athena-analyst";
 
 /// The name of that user's inline policy.
@@ -82,7 +82,10 @@ fn user_arn() -> String {
 /// Record the IAM user [`USER_KEY_ID`] belongs to, as `iam:CreateUser` and
 /// `iam:CreateAccessKey` record one: the user, and the key record that maps the access key id
 /// to it. NO policy is attached.
-fn given_user_key(engine: &Arc<engine::InMemoryEngine>) {
+///
+/// Shared with the suite that drives the same gate over this service's OTHER IAM resources
+/// (`crate::system_table_authorization`), so one principal is recorded one way for both.
+pub(crate) fn given_user_key(engine: &Arc<engine::InMemoryEngine>) {
     let minted = ::aws_smithy_types::DateTime::from_secs(0);
     let store = iam::service_state(&**engine).expect("the IAM store");
     let mut store = store.lock();
@@ -112,7 +115,7 @@ fn given_user_key(engine: &Arc<engine::InMemoryEngine>) {
 /// Attach `document` to the user as its inline policy, replacing whatever it carried — what
 /// `iam:PutUserPolicy` does. `None` takes every policy off it, as `iam:DeleteUserPolicy`
 /// does.
-fn given_user_policy(engine: &Arc<engine::InMemoryEngine>, document: Option<&Value>) {
+pub(crate) fn given_user_policy(engine: &Arc<engine::InMemoryEngine>, document: Option<&Value>) {
     let store = iam::service_state(&**engine).expect("the IAM store");
     let mut store = store.lock();
     store.user_inline_policies.remove(&iam::name_key(USER_NAME));
@@ -131,7 +134,7 @@ fn given_user_policy(engine: &Arc<engine::InMemoryEngine>, document: Option<&Val
 }
 
 /// A policy allowing `actions` on `resource`.
-fn allow(actions: Value, resource: Value) -> Value {
+pub(crate) fn allow(actions: Value, resource: Value) -> Value {
     json!({
         "Version": "2012-10-17",
         "Statement": [{ "Effect": "Allow", "Action": actions, "Resource": resource }],
@@ -261,7 +264,7 @@ async fn given(document: Option<&Value>) -> (MultiServiceRouter, Arc<engine::InM
 ///
 /// Athena words such a refusal over the ACTION alone, between fixed text, naming neither the
 /// calling principal nor the resource the request addressed.
-fn assert_refused(case: &str, status: u16, body: &Value, action: &str) {
+pub(crate) fn assert_refused(case: &str, status: u16, body: &Value, action: &str) {
     assert_eq!(
         status, 400,
         "case {case:?}: expected HTTP 400, got {status} with {body:?}"

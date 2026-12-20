@@ -1282,13 +1282,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // "The daemon scheduling strategy deploys exactly one task on each active
-        // container instance", so a daemon's desired count is the capacity its cluster
-        // holds that a placement can be made on rather than a number the request carries
-        // — the same reading the scheduler's steady-state pass keeps it at
-        // ([`crate::state::ComAmazonawsEcsAmazonec2containerservicev20141113State::placeable_container_instances`]).
+        // Count only hosts selected by the service and its revision. Reconciliation
+        // uses the same predicate as hosts enter and leave the eligible set.
         let desired_count = if daemon {
-            i32::try_from(guard.placeable_container_instances(&cluster_name)).unwrap_or(i32::MAX)
+            let hosts = guard.daemon_service_hosts(
+                &cluster_name,
+                definition.as_ref(),
+                input.placement_constraints.as_deref().unwrap_or_default(),
+            );
+            i32::try_from(hosts.len()).unwrap_or(i32::MAX)
         } else {
             input.desired_count.unwrap_or_default()
         };

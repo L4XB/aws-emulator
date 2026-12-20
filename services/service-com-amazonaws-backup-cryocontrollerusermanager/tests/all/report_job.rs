@@ -62,7 +62,13 @@ const MAX_NAME_LENGTH: usize = 256;
 
 /// `POST /audit/report-plans`, as the model binds the plan create.
 async fn create_plan(router: &MultiServiceRouter, body: &Value) -> (u16, Value) {
-    call(router, "POST", "/audit/report-plans", Some(&body.to_string())).await
+    call(
+        router,
+        "POST",
+        "/audit/report-plans",
+        Some(&body.to_string()),
+    )
+    .await
 }
 
 /// `GET /audit/report-plans/{ReportPlanName}`, as the model binds the plan read.
@@ -73,7 +79,11 @@ async fn describe_plan(router: &MultiServiceRouter, name: &str) -> (u16, Value) 
 /// `POST /audit/report-jobs/{ReportPlanName}`, as the model binds the start; the
 /// `IdempotencyToken` is a body member, so an unqualified start sends an empty
 /// body.
-async fn start_job(router: &MultiServiceRouter, plan_name: &str, token: Option<&str>) -> (u16, Value) {
+async fn start_job(
+    router: &MultiServiceRouter,
+    plan_name: &str,
+    token: Option<&str>,
+) -> (u16, Value) {
     let body = match token {
         Some(token) => json!({"IdempotencyToken": token}),
         None => json!({}),
@@ -335,7 +345,35 @@ async fn a_report_job_publishes_its_report_on_the_services_clock() {
         },
     ];
 
-    let router = router();
+    use service_com_amazonaws_backup_cryocontrollerusermanager as backup;
+    let engine = std::sync::Arc::new(engine::InMemoryEngine::new());
+    let state = backup::state::service_state(&*engine).unwrap();
+    let mut router = MultiServiceRouter::new();
+    router.set_request_authentication(false);
+    router.register_service(backup::EmulatedService::new(engine.clone()));
+    router.register_service(service_com_amazonaws_s3_amazons3::EmulatedService::new(
+        engine,
+    ));
+    let callback = smithy_server_runtime::EmbeddedEmulator::from_router(router.clone());
+    let objects =
+        service_common::s3_client::s3_client(&callback, crate::vault_and_backup_job::REGION);
+    let mut provision = http::Request::builder()
+        .method("PUT")
+        .uri("https://s3.us-west-2.amazonaws.com/audit-reports")
+        .header("host", "s3.us-west-2.amazonaws.com")
+        .header("content-type", "application/xml")
+        .body(b"<CreateBucketConfiguration><LocationConstraint>us-west-2</LocationConstraint></CreateBucketConfiguration>".to_vec())
+        .unwrap();
+    service_common::in_process_sigv4::sign_callback_request(
+        &mut provision,
+        "s3",
+        crate::vault_and_backup_job::REGION,
+        &callback,
+    )
+    .await
+    .unwrap();
+    let response = router.dispatch(provision.map(bytes::Bytes::from)).await;
+    assert_eq!(response.status(), 200, "{:?}", response.body());
     let mut started: Vec<(PublishedRow, String)> = Vec::new();
     for row in rows {
         let PublishedRow {
@@ -420,7 +458,7 @@ async fn a_report_job_publishes_its_report_on_the_services_clock() {
                 "case {case:?}: expected the run to publish its report within \
                  {POLL_DEADLINE:?}, got {job:?}"
             );
-            std::thread::sleep(POLL_WAIT);
+            tokio::time::sleep(POLL_WAIT).await;
         };
 
         assert!(
@@ -429,6 +467,24 @@ async fn a_report_job_publishes_its_report_on_the_services_clock() {
              got {settled:?}"
         );
         let keys = published_keys(&settled);
+        for key in &keys {
+            let object = objects
+                .get_object()
+                .bucket("audit-reports")
+                .key(key)
+                .send()
+                .await
+                .unwrap();
+            let bytes = object.body.collect().await.unwrap().into_bytes();
+            if key.ends_with(".csv") {
+                assert!(bytes.starts_with(b"accountId,region,backupJobId,jobStatus,"));
+            } else {
+                assert_eq!(
+                    serde_json::from_slice::<Value>(&bytes).unwrap(),
+                    json!({"reportItems":[]})
+                );
+            }
+        }
         assert_eq!(
             keys.len(),
             formats.len(),
@@ -438,8 +494,9 @@ async fn a_report_job_publishes_its_report_on_the_services_clock() {
         for format in &formats {
             let extension = format.to_ascii_lowercase();
             assert!(
-                keys.iter().any(|key| key.ends_with(&format!(".{extension}"))
-                    && key.contains(&report_job_id)),
+                keys.iter()
+                    .any(|key| key.ends_with(&format!(".{extension}"))
+                        && key.contains(&report_job_id)),
                 "case {case:?}: expected a key of this run under .{extension}, got {keys:?}"
             );
         }
@@ -467,6 +524,35 @@ async fn a_report_job_publishes_its_report_on_the_services_clock() {
             at(&settled, "CompletionTime"),
             "case {case:?}: the plan must report the run that completed, got {read:?}"
         );
+    }
+
+    // Manual starts must not consume the next daily slot, and a second
+    // scheduler wake in that same slot must not produce another job.
+    let epoch = std::time::UNIX_EPOCH;
+    let next_day = (epoch.elapsed().unwrap().as_secs() / 86400 + 1) * 86400;
+    let due = epoch + std::time::Duration::from_secs(next_day);
+    let advance = |when| backup::state::advance_report_clock(&callback, &state, when);
+    assert!(advance(due - std::time::Duration::from_secs(1))
+        .await
+        .is_empty());
+    let runs = advance(due).await;
+    assert_eq!(runs.len(), 3);
+    assert!(advance(due).await.is_empty());
+    for id in runs {
+        let (_, output) = describe_job(&router, &id).await;
+        let job = read_job(&output);
+        assert_eq!(string_at(&job, "Status"), STATUS_COMPLETED);
+        let keys = published_keys(&job);
+        assert!(!keys.is_empty());
+        for key in keys {
+            objects
+                .get_object()
+                .bucket("audit-reports")
+                .key(key)
+                .send()
+                .await
+                .unwrap();
+        }
     }
 }
 
@@ -526,7 +612,10 @@ async fn a_repeated_idempotency_token_starts_no_second_report_job() {
         );
         let (status, read) = describe_job(&router, &other_id).await;
         assert_eq!(
-            (status, string_at(&read_job(&read), "ReportPlanArn").is_empty()),
+            (
+                status,
+                string_at(&read_job(&read), "ReportPlanArn").is_empty()
+            ),
             (200, false),
             "case {case:?}: the second run must be readable, got {status} {read:?}"
         );
@@ -563,13 +652,7 @@ async fn a_start_outside_the_stored_plans_or_the_name_rule_is_refused() {
 
     // A name the account holds no plan under: never created, differently cased,
     // and one whose plan has been deleted.
-    let (status, deleted) = call(
-        &router,
-        "DELETE",
-        "/audit/report-plans/job_present",
-        None,
-    )
-    .await;
+    let (status, deleted) = call(&router, "DELETE", "/audit/report-plans/job_present", None).await;
     assert_eq!(
         status, 200,
         "setup expected DeleteReportPlan 200, got {status} {deleted:?}"
@@ -596,7 +679,10 @@ async fn a_start_outside_the_stored_plans_or_the_name_rule_is_refused() {
     for (case, name) in [
         ("a name starting with a digit", "9job".to_string()),
         ("a name carrying a hyphen", "job-one".to_string()),
-        ("a name one past the length bound", plan_name_of_length(MAX_NAME_LENGTH + 1)),
+        (
+            "a name one past the length bound",
+            plan_name_of_length(MAX_NAME_LENGTH + 1),
+        ),
     ] {
         let (status, refused) = start_job(&router, &name, None).await;
         assert_eq!(
@@ -670,7 +756,11 @@ async fn a_report_job_id_outside_the_identifier_form_is_refused_as_invalid() {
         ("a single space", "%20", " "),
         ("several spaces", "%20%20%20", "   "),
         ("a tab", "%09", "\t"),
-        ("a word that is no identifier", "not_a_report_job", "not_a_report_job"),
+        (
+            "a word that is no identifier",
+            "not_a_report_job",
+            "not_a_report_job",
+        ),
         (
             "36 characters that are not the hyphenated form",
             "000000000000000000000000000000000000",
@@ -722,4 +812,42 @@ async fn a_report_job_id_outside_the_identifier_form_is_refused_as_invalid() {
         status, 200,
         "the started job must still be readable, got {status} {read:?}"
     );
+}
+
+#[tokio::test]
+async fn missing_destination_cannot_advertise_keys_or_a_successful_plan_run() {
+    let mut router = router();
+    router.register_service(service_com_amazonaws_s3_amazons3::EmulatedService::new(
+        std::sync::Arc::new(engine::InMemoryEngine::new()),
+    ));
+    let name = "missing_destination";
+    let plan = plan_body(
+        name,
+        "RESTORE_JOB_REPORT",
+        json!({
+            "S3BucketName":"missing-reports", "Formats":["CSV","JSON"]
+        }),
+    );
+    assert_eq!(create_plan(&router, &plan).await.0, 200);
+    let (status, first) = start_job(&router, name, Some("same-report")).await;
+    assert_eq!(status, 200);
+    let id = string_at(&first, "ReportJobId");
+    let deadline = std::time::Instant::now() + POLL_DEADLINE;
+    loop {
+        let (_, output) = describe_job(&router, &id).await;
+        let job = read_job(&output);
+        assert!(published_keys(&job).is_empty());
+        if string_at(&job, "Status") == "FAILED" {
+            assert!(job.get("CompletionTime").is_some());
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline);
+        tokio::time::sleep(POLL_WAIT).await;
+    }
+    let (_, plan) = describe_plan(&router, name).await;
+    assert!(read_plan(&plan)
+        .get("LastSuccessfulExecutionTime")
+        .is_none());
+    let (_, retry) = start_job(&router, name, Some("same-report")).await;
+    assert_eq!(string_at(&retry, "ReportJobId"), id);
 }

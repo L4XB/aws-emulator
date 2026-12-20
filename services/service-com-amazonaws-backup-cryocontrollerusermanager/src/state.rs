@@ -182,6 +182,9 @@ pub use report_plan::*;
 /// The report JOBS those plans are run by, the one read projection of one and
 /// the clock that moves a run to its published report. Re-exported for the
 /// reason given on `events`.
+mod report_delivery;
+pub use report_delivery::advance_report_clock;
+pub(crate) use report_delivery::{schedule as schedule_report, start_report_clock};
 mod report_job;
 pub use report_job::*;
 
@@ -3881,6 +3884,8 @@ pub struct ComAmazonawsBackupCryocontrollerusermanagerState {
     /// Report jobs by the `ReportJobId` this service mints for a run of a stored
     /// report plan. Bounded by [`MAX_REPORT_JOBS`].
     pub report_jobs: BTreeMap<String, ReportJobRecord>,
+    /// Daily Backup Audit Manager dispatcher for the local service.
+    pub(crate) report_timer: Option<::tokio::task::AbortHandle>,
     /// Restore jobs by `RestoreJobId`. Bounded by [`MAX_RESTORE_JOBS`].
     pub restore_jobs: BTreeMap<String, RestoreJobRecord>,
     /// Restore testing plans by `RestoreTestingPlanName` — the name a restore

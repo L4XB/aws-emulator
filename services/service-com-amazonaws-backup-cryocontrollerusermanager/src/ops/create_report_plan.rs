@@ -299,9 +299,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // instant is there to report.
             last_attempted_execution_time: None,
             last_successful_execution_time: None,
+            last_scheduled: None,
         };
         let output = report_plan_created(&record);
         store.report_plans.insert(record.name.clone(), record);
+        crate::state::start_report_clock(&mut store, &state, ctx.callback());
         Ok(output)
     }
 }

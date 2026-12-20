@@ -201,6 +201,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // report plan under: every later read of it is refused, the tags it
         // carried go with it, and a later create may take the name again.
         store.report_plans.remove(&input.report_plan_name);
+        if store.report_plans.is_empty() {
+            if let Some(timer) = store.report_timer.take() {
+                timer.abort();
+            }
+        }
         Ok(DeleteReportPlanOutput)
     }
 }

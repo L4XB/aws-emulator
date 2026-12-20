@@ -197,7 +197,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
         // `ReportPlanName` is `@required` and targets a patterned, length-bound
         // shape. A value outside that grammar is refused ahead of the framework's
         // boundary, with the sentence AWS states the grammar in
@@ -250,6 +249,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
             })?;
 
+        crate::state::schedule_report(&mut store, &state, ctx.callback(), &report_job_id);
         Ok(StartReportJobOutput {
             report_job_id: Some(report_job_id),
         })

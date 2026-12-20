@@ -173,6 +173,8 @@ pub struct ReportJobRecord {
     /// When the report was published; `None` until the job reaches
     /// [`REPORT_JOB_STATUS_COMPLETED`].
     pub completion_time: Option<SystemTime>,
+    /// A due delivery must succeed before consumers can see a completed job.
+    pub awaiting_delivery: bool,
     /// Where this run has got to: one of the statuses on
     /// [`REPORT_JOB_STATUS_CREATED`].
     pub status: String,
@@ -196,10 +198,8 @@ impl ReportJobRecord {
             creation_time: Some(super::modelled_timestamp(self.creation_time)),
             completion_time: self.completion_time.map(super::modelled_timestamp),
             status: Some(self.status.clone()),
-            // "A message explaining the status of the report job" (model doc for
-            // the member): AWS states one for a job that FAILED, and no stored
-            // job of this emulator does.
-            status_message: None,
+            status_message: (self.status == "FAILED")
+                .then(|| "Report delivery to the configured S3 destination failed".to_owned()),
             report_destination: Some(ReportDestination {
                 s3_bucket_name: Some(self.s3_bucket_name.clone()),
                 s3_keys: Some(self.published_keys()),
@@ -221,6 +221,10 @@ impl ReportJobRecord {
         if self.status != REPORT_JOB_STATUS_COMPLETED {
             return Vec::new();
         }
+        self.destination_keys()
+    }
+
+    pub(super) fn destination_keys(&self) -> Vec<String> {
         self.formats
             .iter()
             .map(|format| {
@@ -243,7 +247,10 @@ impl ReportJobRecord {
     /// Whether this run has not published its report yet, so the clock still
     /// owes it a transition.
     pub fn run_in_flight(&self) -> bool {
-        self.status != REPORT_JOB_STATUS_COMPLETED
+        matches!(
+            self.status.as_str(),
+            REPORT_JOB_STATUS_CREATED | REPORT_JOB_STATUS_RUNNING
+        )
     }
 }
 
@@ -306,12 +313,18 @@ impl ComAmazonawsBackupCryocontrollerusermanagerState {
         let channel = plan.report_delivery_channel.clone();
 
         let runs_at = now.checked_add(REPORT_JOB_RUNS_AFTER).unwrap_or(now);
-        let completes_at = runs_at.checked_add(REPORT_JOB_COMPILES_FOR).unwrap_or(runs_at);
+        let completes_at = runs_at
+            .checked_add(REPORT_JOB_COMPILES_FOR)
+            .unwrap_or(runs_at);
         let id = self.next_id(now);
         let record = ReportJobRecord {
             id: id.clone(),
             report_plan_name: plan_name.to_string(),
             report_plan_arn,
+            awaiting_delivery: matches!(
+                report_template.as_str(),
+                "BACKUP_JOB_REPORT" | "RESTORE_JOB_REPORT"
+            ),
             report_template,
             s3_bucket_name: channel.s3_bucket_name,
             s3_key_prefix: channel.s3_key_prefix,
@@ -359,23 +372,31 @@ impl ComAmazonawsBackupCryocontrollerusermanagerState {
     /// A completed run is also the plan's last SUCCESSFUL execution, so the
     /// completion is recorded on the plan the job ran for in the same step.
     pub fn settle_report_jobs(&mut self, now: SystemTime) {
-        let mut completed: Vec<(String, SystemTime)> = Vec::new();
+        let mut completed: Vec<(String, String, SystemTime)> = Vec::new();
         for job in self.report_jobs.values_mut() {
             if !job.run_in_flight() {
                 continue;
             }
-            if now >= job.completes_at {
+            if now >= job.completes_at && !job.awaiting_delivery {
                 job.status = REPORT_JOB_STATUS_COMPLETED.to_string();
                 job.completion_time = Some(job.completes_at);
-                completed.push((job.report_plan_name.clone(), job.completes_at));
+                completed.push((
+                    job.report_plan_name.clone(),
+                    job.report_plan_arn.clone(),
+                    job.completes_at,
+                ));
             } else if now >= job.runs_at && job.status == REPORT_JOB_STATUS_CREATED {
                 job.status = REPORT_JOB_STATUS_RUNNING.to_string();
             }
         }
-        for (plan_name, completed_at) in completed {
+        for (plan_name, plan_arn, completed_at) in completed {
             // The plan a completed run belongs to may have been deleted since;
             // the job keeps reporting the run either way.
-            if let Some(plan) = self.report_plans.get_mut(&plan_name) {
+            if let Some(plan) = self
+                .report_plans
+                .get_mut(&plan_name)
+                .filter(|p| p.arn == plan_arn)
+            {
                 if plan
                     .last_successful_execution_time
                     .is_none_or(|previous| previous < completed_at)

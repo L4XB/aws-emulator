@@ -52,6 +52,13 @@ pub(super) fn client(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
 ) -> ::aws_sdk_s3::Client {
+    embedded_client(ctx.callback(), region)
+}
+
+pub(super) fn embedded_client(
+    callback: &smithy_server_runtime::EmbeddedEmulator,
+    region: &str,
+) -> ::aws_sdk_s3::Client {
     // Which Region the bucket is looked up in decides nothing here — the emulator serves one
     // object store over the in-process callback — so a scope that carries no Region label
     // falls back to the default rather than putting caller text in the authority.
@@ -59,8 +66,8 @@ pub(super) fn client(
         ::service_common::arn::region_label(region).unwrap_or(crate::state::DEFAULT_REGION);
     let config = ::aws_sdk_s3::Config::builder()
         .behavior_version(::aws_sdk_s3::config::BehaviorVersion::latest())
-        .http_client(ctx.callback().http_client())
-        .credentials_provider(ctx.callback().aws_credentials_provider())
+        .http_client(callback.http_client())
+        .credentials_provider(callback.aws_credentials_provider())
         .region(::aws_sdk_s3::config::Region::new(region.to_string()))
         .endpoint_url(format!("https://s3.{region}.amazonaws.com"))
         // The emulator serves one endpoint for every service, so the bucket travels in the

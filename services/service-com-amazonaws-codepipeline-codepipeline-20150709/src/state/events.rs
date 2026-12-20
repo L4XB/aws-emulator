@@ -123,6 +123,8 @@ pub struct StateChange {
     pub at: i64,
     /// The rendered `detail` of the event.
     pub detail: ::serde_json::Value,
+    /// A resolved reviewer prompt for FULL notices only. Never part of the bus detail.
+    pub(super) approval_summary: Option<String>,
 }
 
 /// The states last PUBLISHED for one execution, against which the next diff is taken.
@@ -184,6 +186,7 @@ pub(super) fn record_state_changes(
                     matches!(state, STATE_STARTED | STATE_RESUMED),
                     StateChange {
                         detail_type: PIPELINE_EXECUTION_STATE_CHANGE,
+                        approval_summary: None,
                         pipeline_arn: pipeline.arn.clone(),
                         at,
                         detail: execution_detail(record, state),
@@ -226,6 +229,7 @@ pub(super) fn record_state_changes(
                             pending,
                             StateChange {
                                 detail_type: STAGE_EXECUTION_STATE_CHANGE,
+                                approval_summary: None,
                                 pipeline_arn: pipeline.arn.clone(),
                                 at,
                                 detail: stage_detail(record, &stage.name, state),
@@ -252,6 +256,11 @@ pub(super) fn record_state_changes(
                         pending,
                         StateChange {
                             detail_type: ACTION_EXECUTION_STATE_CHANGE,
+                            approval_summary: if state == STATE_STARTED {
+                                action.summary.clone()
+                            } else {
+                                None
+                            },
                             pipeline_arn: pipeline.arn.clone(),
                             at,
                             detail: action_detail(
@@ -516,6 +525,9 @@ pub(super) async fn publish(
     let client = events_client(callback, region);
     while !changes.is_empty() {
         publish_batch(&client, &changes).await;
+        for change in &changes {
+            super::approval_notifications::publish(callback, change).await;
+        }
         // What the transitions published above queued in turn — nothing does, today —
         // and whatever a concurrent call left behind: the loop ends on the empty queue,
         // which every batch brings closer because a batch is only ever removed from it.

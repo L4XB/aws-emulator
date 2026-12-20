@@ -61,6 +61,7 @@ mod clock;
 /// The EventBridge events this service publishes as an execution, its stages and their
 /// actions change state.
 pub mod events;
+mod approval_notifications;
 /// The action-type catalog: an action type's identity, the records this account holds
 /// for the custom ones, and the action types the service itself provides.
 mod action_types;

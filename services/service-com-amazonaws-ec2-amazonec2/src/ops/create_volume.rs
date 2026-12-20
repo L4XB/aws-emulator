@@ -476,6 +476,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )));
         }
 
+        // A fresh encrypted disk inherits the regional selection only if the caller omitted
+        // the key. Resolve the managed alias outside the EC2 lock. A standalone EC2 router
+        // without KMS still supports the pre-existing unnamed managed key.
+        let state = require_service_state(&*self.engine)?;
+        let regional = if input.snapshot_id.is_none() && input.kms_key_id.is_none() {
+            let store = state.lock();
+            Some((store.ebs_encryption_by_default(&region), store.ebs_key_override(&region)))
+        } else {
+            None
+        };
+        let mut managed = false;
+        let effective_key = match &regional {
+            Some((enabled, selection)) if *enabled || input.encrypted == Some(true) => {
+                match selection {
+                    Some(arn) => Some(arn.clone()),
+                    None if input.dry_run != Some(true) => {
+                        managed = true;
+                        crate::state::ebs_managed_key(ctx, &region).await
+                    }
+                    None => None,
+                }
+            }
+            _ => input.kms_key_id.clone(),
+        };
+
         // The caller-chosen bytes this create would retain for the process's lifetime:
         // the tags, the KMS key identifier and the client token the token map keeps,
         // counted by the ONE definition of that charge. A COUNT ceiling admits gigabytes
@@ -483,7 +508,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // so both are asked below.
         let payload_bytes = volume_payload_bytes(
             &tag_list(&tags),
-            input.kms_key_id.as_deref(),
+            effective_key.as_deref(),
             input.client_token.as_deref(),
         );
 
@@ -504,10 +529,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A `DryRun` probe asks nothing of KMS: it is answered below without creating
         // anything, and the data key a volume is wrapped with is requested for a volume that
         // is really being created.
-        let key_refusal = match input
-            .kms_key_id
+        let key_refusal = match effective_key
             .as_deref()
-            .filter(|key_id| !key_id.is_empty() && input.dry_run != Some(true))
+            .filter(|key_id| !managed && !key_id.is_empty() && input.dry_run != Some(true))
         {
             Some(key_id) => crate::state::volume_key_refusal(ctx, &region, key_id).await,
             None => None,
@@ -517,13 +541,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // KEY rather than the reference the request happened to use
         // ([`crate::state::volume_key_arn`]). Asked only where the key really refused: a key
         // that served decided nothing, so the outcome names the volume alone.
-        let refused_key_arn = match (key_refusal.as_ref(), input.kms_key_id.as_deref()) {
+        let refused_key_arn = match (key_refusal.as_ref(), effective_key.as_deref()) {
             (Some(_), Some(key_id)) => crate::state::volume_key_arn(ctx, &region, key_id).await,
             _ => None,
         };
 
-        let state = require_service_state(&*self.engine)?;
         let mut store = state.lock();
+        if let Some((enabled, selected)) = regional {
+            if enabled != store.ebs_encryption_by_default(&region)
+                || selected != store.ebs_key_override(&region)
+            {
+                return Err(Scaffolded::internal_error("Regional EBS defaults changed during volume creation"));
+            }
+        }
         let now = ::std::time::Instant::now();
 
         // "The snapshot from which to create the volume" (`CreateVolumeRequest$SnapshotId`):
@@ -653,7 +683,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .map(|(key, value)| (key.clone(), value.clone()))
                     .collect(),
             };
-            if RequestedVolume::of(&stored.view) != requested {
+            let mut original = RequestedVolume::of(&stored.view);
+            if stored.inherited_kms_key {
+                original.kms_key_id = None;
+            }
+            if original != requested {
                 return Err(crate::state::idempotent_parameter_mismatch());
             }
         }
@@ -708,7 +742,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 iops,
                 throughput,
                 encrypted: Some(encrypted),
-                kms_key_id: input.kms_key_id.clone(),
+                kms_key_id: effective_key.clone(),
                 // "The snapshot from which the volume was created, if applicable"
                 // (`Volume$SnapshotId`): the snapshot resolved above, which this volume
                 // really restores.
@@ -725,6 +759,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     "the volume this store had room for a moment ago could not be stored",
                 )
             })?;
+        if effective_key.is_some() && input.kms_key_id.is_none() {
+            if let Some(record) = store.volumes.get_mut(&volume_id) {
+                record.inherited_kms_key = true;
+            }
+        }
         // A volume whose encryption key refused its data key never reaches `available`: the
         // clock owes it the withdrawal instead, at the same instant, so the caller still sees
         // the `creating` volume it was answered with and then sees it gone.

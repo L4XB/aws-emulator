@@ -4363,6 +4363,8 @@ pub struct ComAmazonawsEc2Amazonec2State {
     /// disagree about one Region. PRIVATE, like the single-word setting above, so those
     /// accessors are the only way in.
     pub(super) ebs_encryption_by_default_regions: BTreeSet<String>,
+    /// Canonical customer key ARNs, scoped to this account and the request Region.
+    pub(super) ebs_key_overrides: BTreeMap<String, String>,
     /// Regions with account-level EC2 Serial Console access enabled. Opt-out removes a key.
     pub(super) serial_console_access_enabled: BTreeSet<String>,
     /// Whether Reachability Analyzer has a trust relationship with Organizations.

@@ -491,6 +491,7 @@ impl Default for ComAmazonawsEc2Amazonec2State {
             // No Region has EBS encryption by default turned on until something enables
             // it there, so a fresh account holds the empty set.
             ebs_encryption_by_default_regions: BTreeSet::new(),
+            ebs_key_overrides: BTreeMap::new(),
             // "By default, access to the EC2 serial console is disabled for your account"
             // (`GetSerialConsoleAccessStatus`), so a fresh account has it off until
             // `EnableSerialConsoleAccess` turns it on.

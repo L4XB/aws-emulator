@@ -180,9 +180,12 @@ pub const MAX_MODEL_DATA_OBJECTS: usize = MAX_ARTIFACT_ENTRIES;
 pub enum ModelDataForm {
     /// ONE object that is a gzip-compressed tar archive, which the deployment "will attempt to
     /// decompress and untar": the archive's entries are the files of the model directory. What
-    /// `ModelDataUrl` always names ("this path must point to a single gzip compressed tar
+    /// a single-model `ModelDataUrl` names ("this path must point to a single gzip compressed tar
     /// archive") and what a data source naming an object declares with `CompressionType` `Gzip`.
     CompressedArchive,
+    /// A MultiModel ModelDataUrl names a pool of independent archives. An invocation
+    /// must select one of them before any bytes are loaded.
+    MultiModelPrefix,
     /// ONE uncompressed object, which "represents an uncompressed ML model to deploy": the
     /// deployment splits "the key of the S3 object referenced by `S3Uri` by slash (/), and use[s]
     /// the last part as the filename of the file holding the content of the S3 object".
@@ -196,13 +199,10 @@ pub enum ModelDataForm {
 
 /// WHERE a container holds its model data, and in what form it holds it.
 ///
-/// A container names its model data either as `ContainerDefinition$ModelDataUrl` — "the S3 path
-/// where the model artifacts … are stored[;] this path must point to a single gzip compressed tar
-/// archive" — or as `ContainerDefinition$ModelDataSource`, "the location of ML model data to
-/// deploy", whose `S3DataSource` states both the path and how the data is prepared. Both are a
-/// location a deployment DOWNLOADS and lays out under the model directory the inference code
-/// reads, so both are read here and the form travels with the URI: the files the model directory
-/// holds are what a prediction is computed from, and which files those are depends on the form.
+/// A single model names an archive at `ModelDataUrl` or provides the path and preparation
+/// instructions through `ModelDataSource`. For a multi-model container, `ModelDataUrl`
+/// is the common S3 prefix and the request selects the archive relative to it. Keep
+/// the form with the URI so that each serving path knows which files to load.
 #[derive(Debug, Clone)]
 pub struct ModelDataLocation {
     /// The Amazon S3 path, as the container named it.
@@ -212,9 +212,7 @@ pub struct ModelDataLocation {
 }
 
 impl ModelDataLocation {
-    /// The model data `ModelDataUrl` names: one gzip-compressed tar archive, which is the only
-    /// form that member takes ("this path must point to a single gzip compressed tar archive
-    /// (.tar.gz suffix)").
+    /// One resolved, gzip-compressed model archive.
     #[must_use]
     pub fn archive(uri: String) -> Self {
         Self {
@@ -797,6 +795,12 @@ fn container_model_data(container: &ContainerDefinition) -> Option<ModelDataLoca
         .filter(|uri| !uri.is_empty())
         .cloned()
     {
+        if container.mode.as_deref() == Some("MultiModel") {
+            return Some(ModelDataLocation {
+                uri,
+                form: ModelDataForm::MultiModelPrefix,
+            });
+        }
         return Some(ModelDataLocation::archive(uri));
     }
     container
@@ -1137,6 +1141,13 @@ pub async fn load_served_artifact(
     // Each form names what has to be DOWNLOADED: one object for the two forms that name an
     // object, and the objects the listing answers for the one that names a prefix.
     let read = match model_data.form {
+        // The streaming and batch routes cannot select a TargetModel. Never treat a pool
+        // as a single object or combine the unrelated estimators under its prefix.
+        ModelDataForm::MultiModelPrefix => {
+            return Some(Err(ServingRefusal::NoModelArtifact {
+                model_name: variant.model_name.clone(),
+            }));
+        }
         ModelDataForm::Prefix => match prefix_model_data_entries(&client, &location).await {
             Ok(entries) => ReadModelData::Files(entries),
             Err(refusal) => return Some(Err(refusal)),

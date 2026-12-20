@@ -177,6 +177,39 @@ pub fn route<Eng: Send + Sync + 'static>(
     }
 }
 
+/// Resolve only the invocation's private copy of the selected variant. Requesting the
+/// same relative filename from different pools must never change either deployment.
+/// See https://docs.aws.amazon.com/sagemaker/latest/dg/invoke-multi-model-endpoint.html.
+pub(crate) fn select_model(
+    serving: Option<&mut sagemaker::state::ServingVariant>,
+    target: Option<&str>,
+) -> Result<(), &'static str> {
+    use sagemaker::state::{ModelDataForm, ModelDataLocation};
+
+    let location = serving
+        .and_then(|variant| variant.model_data.as_mut())
+        .filter(|data| data.form == ModelDataForm::MultiModelPrefix);
+    let Some(pool) = location else {
+        return if target.is_some() {
+            Err("TargetModel requires a MultiModel container with a ModelDataUrl")
+        } else {
+            Ok(())
+        };
+    };
+    let key = target.ok_or("Specify TargetModel for a MultiModel container")?;
+    if key.contains("://")
+        || key.contains('\\')
+        || key.split('/').any(|part| matches!(part, "" | "." | ".."))
+    {
+        return Err("TargetModel must be a relative model object name");
+    }
+
+    // S3 keys are strings. Do not interpret them as local paths or decode them as URLs.
+    let separator = if pool.uri.ends_with('/') { "" } else { "/" };
+    *pool = ModelDataLocation::archive(format!("{}{separator}{key}", pool.uri));
+    Ok(())
+}
+
 /// What the model behind `serving` answers for `payload`, and the capture record the
 /// deployment asks for.
 ///

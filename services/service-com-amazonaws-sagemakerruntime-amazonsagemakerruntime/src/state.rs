@@ -123,6 +123,8 @@ pub enum InvocationOutcome {
     EndpointNotInService,
     /// `TargetVariant` named a production variant the endpoint does not host.
     VariantNotFound,
+    /// The selected model and the requested TargetModel do not form a usable address.
+    InvalidModelTarget,
     /// `InferenceComponentName` named an inference component the endpoint does not host.
     InferenceComponentNotFound,
     /// `InferenceComponentName` named a component whose copies are not placed yet, so
@@ -171,6 +173,7 @@ impl InvocationOutcome {
             Self::EndpointNotFound => "EndpointNotFound",
             Self::EndpointNotInService => "EndpointNotInService",
             Self::VariantNotFound => "VariantNotFound",
+            Self::InvalidModelTarget => "InvalidModelTarget",
             Self::InferenceComponentNotFound => "InferenceComponentNotFound",
             Self::InferenceComponentNotReady => "InferenceComponentNotReady",
             Self::ExplanationsNotConfigured => "ExplanationsNotConfigured",

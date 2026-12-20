@@ -2443,6 +2443,7 @@ pub use capacity_reservation_resource_groups::*;
 /// pair is stored as, the lifecycle the clock owes it and the one reading of the request
 /// members an enable and a disable share — in a module of its own, re-exported so a handler
 /// reaches them as `crate::state::<item>` like every other primitive here.
+mod fast_snapshot_restore_events;
 pub mod fast_snapshot_restores;
 pub use fast_snapshot_restores::*;
 

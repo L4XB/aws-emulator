@@ -157,9 +157,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             page_from_cursor, require_service_state,
         };
 
-        // `ctx` carries request metadata only; this operation reads none of it. The store
-        // is reached through the engine held on `self`.
-        let _ = ctx;
+        let region = crate::state::request_region(ctx.parts());
 
         // Matching cost is filters x values x held values x stored pairs, and the model
         // bounds none of those, so the request-controlled factors are capped here before any
@@ -234,6 +232,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut budget = MatchBudget::new(MAX_FILTER_MATCH_STEPS);
         let mut selected: Vec<(String, DescribeFastSnapshotRestoreSuccessItem)> = Vec::new();
         for (key, record) in &store.fast_snapshot_restores {
+            if crate::state::region_of_zone_name(&record.availability_zone) != region {
+                continue;
+            }
             if budget.exhausted() {
                 break;
             }

@@ -194,6 +194,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // instant cannot report two of its own pairs at different phases.
         let observed = ::std::time::Instant::now();
         let owner_id = ::engine::emulator_account_id().to_string();
+        let mut changes = Vec::new();
         let mut successful = Vec::new();
         let mut unsuccessful = Vec::new();
         for snapshot_id in &requested.snapshot_ids {
@@ -201,8 +202,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // snapshot resource the EBS direct APIs and EC2 describe, so an id this store
             // holds nothing under is resolved against that side before it is reported
             // unresolvable.
-            if !store.snapshots.contains_key(snapshot_id)
-                && !crate::state::direct_api_snapshot_exists(&*self.engine, snapshot_id)
+            if match store.snapshots.get(snapshot_id) {
+                Some(snapshot) => snapshot.region != region,
+                None => !crate::state::direct_api_snapshot_exists(&*self.engine, snapshot_id),
+            }
             {
                 let (code, message) = unresolvable_snapshot_id_error(snapshot_id);
                 unsuccessful.push(EnableFastSnapshotRestoreErrorItem {
@@ -232,16 +235,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // Read the answer back OUT of the record the store now holds, so the caller
                 // sees what a later `DescribeFastSnapshotRestores` will see rather than the
                 // request object.
-                let item = store
-                    .enable_fast_snapshot_restore(snapshot_id, zone, &owner_id, now)
-                    .enable_item_at(observed, requested.zone_form);
-                successful.push(item);
+                let key = crate::state::fast_snapshot_restore_key(snapshot_id, &zone.zone_name);
+                let changed = store.fast_snapshot_restores.get(&key)
+                    .is_none_or(|record| record.disabling.is_some());
+                let record = store.enable_fast_snapshot_restore(snapshot_id, zone, &owner_id, now);
+                if changed {
+                    changes.push(record.clone());
+                }
+                successful.push(record.enable_item_at(observed, requested.zone_form));
             }
         }
 
         // Both sets are reported EMPTY rather than omitted when nothing landed in them: the
         // call did run, and an absent member would say instead that the service has nothing
         // to say about that channel.
+        drop(store);
+        for record in changes {
+            record.publish_restore_changes(&region, state.clone(), ctx.callback().clone());
+        }
         Ok(EnableFastSnapshotRestoresOutput {
             successful: Some(successful),
             unsuccessful: Some(unsuccessful),

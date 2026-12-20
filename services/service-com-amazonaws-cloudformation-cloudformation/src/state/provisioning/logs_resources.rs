@@ -6,7 +6,9 @@
 //! account-scoped resource policy that lets another service write into the account's groups,
 //! each created in Amazon CloudWatch Logs itself.
 //!
-//! This is the per-type half of provisioning for five resource types, the half
+//! A log group's transformer is managed through its own Logs APIs in [`transformer`].
+//!
+//! This is the per-type half of provisioning for six resource types, the half
 //! [`super::super::provisioner`] holds for every other type this emulator creates; it lives
 //! in its own module beside [`super::cognito_identity_pool`] for the reason that module
 //! records — the catalogue file is far past the length a change to this repository may
@@ -90,7 +92,10 @@ use super::{
 use crate::state::provisioner::tags_of;
 use crate::state::StoredResource;
 
+mod transformer;
+
 /// The resource types this module provisions.
+pub(crate) const LOGS_TRANSFORMER: &str = "AWS::Logs::Transformer";
 pub(crate) const LOGS_LOG_GROUP: &str = "AWS::Logs::LogGroup";
 pub(crate) const LOGS_LOG_STREAM: &str = "AWS::Logs::LogStream";
 pub(crate) const LOGS_METRIC_FILTER: &str = "AWS::Logs::MetricFilter";
@@ -118,7 +123,7 @@ const NOT_IMPLEMENTED: &str = "NotImplemented";
 /// The code a refusal carries for a declaration that states none of a required property.
 const MISSING_PROPERTY: &str = "InvalidRequest";
 
-/// Which of the three types one resource is.
+/// Which of the six types one resource is.
 ///
 /// Visible to the whole of this service's state module, because it travels with
 /// [`super::Owner`]: the algorithm resolves a type's owner once and passes it back here.
@@ -134,6 +139,8 @@ pub(in crate::state) enum Kind {
     SubscriptionFilter,
     /// `AWS::Logs::ResourcePolicy`.
     ResourcePolicy,
+    /// `AWS::Logs::Transformer`.
+    Transformer,
 }
 
 /// The kind `resource_type` names, or `None` for a type this module does not own.
@@ -144,6 +151,7 @@ pub(super) fn kind_of(resource_type: &str) -> Option<Kind> {
         LOGS_METRIC_FILTER => Some(Kind::MetricFilter),
         LOGS_SUBSCRIPTION_FILTER => Some(Kind::SubscriptionFilter),
         LOGS_RESOURCE_POLICY => Some(Kind::ResourcePolicy),
+        LOGS_TRANSFORMER => Some(Kind::Transformer),
         _ => None,
     }
 }
@@ -245,6 +253,7 @@ pub(super) async fn create(
         return Err(crate::state::provisioner::already_in_use(resource));
     }
     match kind {
+        Kind::Transformer => transformer::put(ctx, region, resource, &resource.properties).await,
         Kind::LogGroup => create_log_group(ctx, region, resource, propagated).await,
         // Neither a stream nor a metric filter is taggable: CloudWatch Logs tags a log
         // group (and a destination), so there is no call that could carry a tag to either,
@@ -272,7 +281,7 @@ pub(super) async fn create(
 /// `CreateLogStream`, which refuse a name already in use themselves.
 fn create_is_an_upsert(kind: Kind) -> bool {
     match kind {
-        Kind::MetricFilter | Kind::SubscriptionFilter | Kind::ResourcePolicy => true,
+        Kind::MetricFilter | Kind::SubscriptionFilter | Kind::ResourcePolicy | Kind::Transformer => true,
         Kind::LogGroup | Kind::LogStream => false,
     }
 }
@@ -758,6 +767,12 @@ pub(super) async fn update(
         // states another one describes a different policy and the deployment replaces the
         // resource itself; everything else the type states is the document, which
         // `PutResourcePolicy` replaces on the policy that exists.
+        Kind::Transformer => {
+            if transformer::group(declared)? != transformer::group(&resource.properties)? {
+                return Ok(None);
+            }
+            transformer::put(ctx, region, resource, declared).await.map(Some)
+        }
         Kind::ResourcePolicy => put_resource_policy(ctx, region, resource, declared)
             .await
             .map(Some),
@@ -833,7 +848,7 @@ async fn replace_in_another_group(
         // A log group is not inside a group: it is the parent, and a renamed group is a
         // different resource the deployment replaces for itself. An account-scoped resource
         // policy is in no group at all, and is replaced the same way.
-        Kind::LogGroup | Kind::ResourcePolicy => return Ok(Created::attributes(BTreeMap::new())),
+        Kind::LogGroup | Kind::ResourcePolicy | Kind::Transformer => return Ok(Created::attributes(BTreeMap::new())),
     };
     let _ = delete(ctx, region, kind, resource).await;
     Ok(created)
@@ -1011,6 +1026,10 @@ pub(super) async fn delete(
         ),
         // "Deletes a resource policy from this account": the policy a stack put is taken off
         // by the `policyName` it was put under, which is this resource's physical id.
+        Kind::Transformer => (
+            "DeleteTransformer",
+            serde_json::json!({"logGroupIdentifier": transformer::group(&resource.properties)?}),
+        ),
         Kind::ResourcePolicy => (
             "DeleteResourcePolicy",
             serde_json::json!({"policyName": resource.physical_resource_id.clone()}),
@@ -1040,6 +1059,7 @@ pub(super) async fn delete(
 fn refused_removal(kind: Kind, refusal: Refusal) -> Refusal {
     match kind {
         Kind::LogGroup => provider_refusal(kind, &refusal.code),
+        Kind::Transformer => refusal,
         Kind::LogStream | Kind::MetricFilter | Kind::SubscriptionFilter | Kind::ResourcePolicy => {
             refusal
         }
@@ -1114,6 +1134,7 @@ pub(super) async fn actual_configuration(
             }
             Ok(Some(Value::Object(configuration)))
         }
+        Kind::Transformer => transformer::actual(ctx, region, resource).await,
         Kind::LogStream => Ok(None),
         Kind::MetricFilter => {
             let request = serde_json::json!({
@@ -1344,6 +1365,7 @@ fn type_name(kind: Kind) -> &'static str {
         Kind::MetricFilter => LOGS_METRIC_FILTER,
         Kind::SubscriptionFilter => LOGS_SUBSCRIPTION_FILTER,
         Kind::ResourcePolicy => LOGS_RESOURCE_POLICY,
+        Kind::Transformer => LOGS_TRANSFORMER,
     }
 }
 
@@ -1388,7 +1410,7 @@ fn provider_exception(kind: Kind, refusal: Refusal) -> Refusal {
 /// Status Code: 400, Request ID: …)" (RequestToken: …, HandlerErrorCode: InvalidRequest)`).
 fn words_the_plugin_exception(kind: Kind) -> bool {
     match kind {
-        Kind::LogGroup => false,
+        Kind::LogGroup | Kind::Transformer => false,
         Kind::LogStream | Kind::MetricFilter | Kind::SubscriptionFilter | Kind::ResourcePolicy => {
             true
         }
@@ -1423,16 +1445,17 @@ async fn call_logs(
 mod tests {
     use super::*;
 
-    /// The five type names this module owns are exactly the ones it claims, and nothing
+    /// The six type names this module owns are exactly the ones it claims, and nothing
     /// else: a near miss of one is another type's, which this module must not answer for.
     #[test]
-    fn the_owned_types_are_the_five_logs_types() {
+    fn the_owned_types_are_the_six_logs_types() {
         let cases: &[(&str, Option<Kind>)] = &[
             (LOGS_LOG_GROUP, Some(Kind::LogGroup)),
             (LOGS_LOG_STREAM, Some(Kind::LogStream)),
             (LOGS_METRIC_FILTER, Some(Kind::MetricFilter)),
             (LOGS_SUBSCRIPTION_FILTER, Some(Kind::SubscriptionFilter)),
             (LOGS_RESOURCE_POLICY, Some(Kind::ResourcePolicy)),
+            (LOGS_TRANSFORMER, Some(Kind::Transformer)),
             ("AWS::Logs::LogGroupAlias", None),
             ("AWS::SQS::Queue", None),
             ("", None),
@@ -1458,6 +1481,7 @@ mod tests {
             (Kind::MetricFilter, LOGS_METRIC_FILTER),
             (Kind::SubscriptionFilter, LOGS_SUBSCRIPTION_FILTER),
             (Kind::ResourcePolicy, LOGS_RESOURCE_POLICY),
+            (Kind::Transformer, LOGS_TRANSFORMER),
         ];
         for (kind, expected) in cases {
             let named = type_name(*kind);

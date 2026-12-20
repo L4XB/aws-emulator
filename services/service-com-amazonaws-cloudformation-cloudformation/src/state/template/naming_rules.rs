@@ -1681,6 +1681,8 @@ pub(super) fn declared_name_property(resource_type: &str) -> Option<&'static str
         // one takes, so it is the physical id: a generated `<stack>-<logical id>-<unique id>`
         // would name no policy the declaration asked for.
         crate::state::provisioning::logs_resources::LOGS_RESOURCE_POLICY => Some("PolicyName"),
+        // Each group owns at most one transformer, addressed by the group itself.
+        crate::state::provisioning::logs_resources::LOGS_TRANSFORMER => Some("LogGroupIdentifier"),
         // AWS Systems Manager identifies an account-level SERVICE SETTING by its `SettingId` —
         // "you can't create a new `SettingId`, but you can overwrite the default value" — and
         // the type publishes that id as its `Id` property, where the type's last segment is

@@ -1172,6 +1172,7 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     "AWS::Logs::QueryDefinition",
     "AWS::Logs::ResourcePolicy",
     "AWS::Logs::SubscriptionFilter",
+    "AWS::Logs::Transformer",
     // Amazon MSK
     "AWS::MSK::BatchScramSecret",
     "AWS::MSK::Cluster",

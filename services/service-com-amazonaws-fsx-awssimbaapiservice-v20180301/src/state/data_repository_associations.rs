@@ -136,6 +136,7 @@ pub struct DataRepositoryAssociationRecord {
     /// Per-association metadata committed by completed explicit import tasks.
     pub(crate) imported: super::metadata_import::Listing,
     pub(crate) generation: u64,
+    pub(crate) local: super::file_exports::LocalFiles,
     pub association_id: String,
     /// The file system this association belongs to; the record is removed with it.
     pub file_system_id: String,

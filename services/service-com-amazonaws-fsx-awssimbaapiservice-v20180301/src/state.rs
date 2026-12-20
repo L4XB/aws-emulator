@@ -898,6 +898,7 @@ pub use data_repository_tasks::*;
 /// Resolving the Amazon S3 bucket an association's `DataRepositoryPath` names against the
 /// service that OWNS buckets, which is not this one. Re-exported, as above.
 pub(crate) mod metadata_import;
+pub mod file_exports;
 mod s3_data_repository;
 pub use s3_data_repository::*;
 

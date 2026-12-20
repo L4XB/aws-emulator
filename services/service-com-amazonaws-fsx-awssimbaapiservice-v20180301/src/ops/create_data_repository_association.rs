@@ -389,6 +389,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let record = DataRepositoryAssociationRecord {
             imported,
             generation: 0,
+            local: Default::default(),
             resource_arn: data_repository_association_arn(&region, &association_id),
             association_id: association_id.clone(),
             file_system_id: input.file_system_id.clone(),

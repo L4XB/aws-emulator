@@ -17,6 +17,8 @@
 //! prefix), the bucket name (length and the characters S3 admits), and whether the account
 //! holds the bucket at all.
 
+#[path = "data_repository_associations/exports.rs"]
+mod exports;
 #[path = "data_repository_associations/imports.rs"]
 mod imports;
 

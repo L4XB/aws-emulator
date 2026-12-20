@@ -46,6 +46,73 @@ use ::std::time::SystemTime;
 /// data plane serves from.
 use ::service_com_amazonaws_sagemaker_sagemaker as sagemaker;
 
+/// Resolve the caller's relative TargetModel against the selected deployment's MultiModel
+/// container. Only the request-local copy of the variant changes. The shared store must
+/// keep the original prefix when consecutive requests address different model archives.
+///
+/// See https://docs.aws.amazon.com/sagemaker/latest/dg/invoke-multi-model-endpoint.html
+pub(crate) fn resolve_target_model<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    serving: Option<&mut sagemaker::state::ServingVariant>,
+    target: Option<&str>,
+) -> Result<(), &'static str> {
+    const NOT_MULTI: &str = "TargetModel requires a MultiModel container.";
+    let Some(variant) = serving else {
+        return if target.is_some() {
+            Err(NOT_MULTI)
+        } else {
+            Ok(())
+        };
+    };
+    let Some(plane) = sagemaker::state::service_state(engine) else {
+        return if target.is_some() {
+            Err(NOT_MULTI)
+        } else {
+            Ok(())
+        };
+    };
+    let store = plane.lock();
+    let container = store.models.get(&variant.model_name).and_then(|model| {
+        model
+            .primary_container
+            .iter()
+            .chain(model.containers.iter().flatten())
+            .find(|c| c.mode.as_deref() == Some("MultiModel"))
+    });
+    let Some(container) = container else {
+        return if target.is_some() {
+            Err(NOT_MULTI)
+        } else {
+            Ok(())
+        };
+    };
+    let target = target.ok_or("A MultiModel container requires TargetModel.")?;
+    if target.starts_with('/')
+        || target.contains("://")
+        || target.trim().is_empty()
+        || target
+            .split('/')
+            .any(|part| matches!(part, "." | ".." | ""))
+    {
+        return Err("TargetModel must be a relative model path.");
+    }
+    let Some(prefix) = container
+        .model_data_url
+        .as_deref()
+        .filter(|s| s.starts_with("s3://"))
+    else {
+        return Err("The MultiModel container requires an S3 ModelDataUrl.");
+    };
+    let Some(data) = variant.model_data.as_mut().filter(|d| d.uri == prefix) else {
+        return Err("The selected variant does not serve this MultiModel container.");
+    };
+    if !data.uri.ends_with('/') {
+        data.uri.push('/');
+    }
+    data.uri.push_str(target);
+    Ok(())
+}
+
 /// What a request says about WHICH of the endpoint's deployed models serves it.
 #[derive(Debug, Clone, Copy)]
 pub struct Addressed<'r> {

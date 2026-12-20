@@ -113,7 +113,7 @@ use ::smithy_server_runtime::{
 };
 
 use crate::ops::types::{
-    ForwardAction, HeaderMatch, HeaderMatchType, HttpMatch, PathMatchType, RuleAction, RuleMatch,
+    HeaderMatch, HeaderMatchType, HttpMatch, PathMatchType, RuleAction, RuleMatch,
 };
 use crate::state::{
     service_state, ComAmazonawsVpclatticeMercurycontrolplaneState as LatticeState, LatticeService,
@@ -701,11 +701,11 @@ pub async fn serve<Eng: Send + Sync + 'static>(
         let Some(listener) = store.listeners.get(&resolved.listener_id) else {
             return rendered(&Served::status(NOT_SERVING_STATUS));
         };
-        let Some(action) = matched_action(store, listener, &request) else {
+        let Some(rule) = matched_rule(store, listener, &request) else {
             return rendered(&Served::status(NOT_SERVING_STATUS));
         };
         (
-            chosen(store, service, listener, &action, now),
+            dispatch(store, service, listener, rule, now),
             super::data_plane_authorization::InForce::of(store, service, &request.path),
         )
     };
@@ -715,7 +715,7 @@ pub async fn serve<Eng: Send + Sync + 'static>(
     if let Err(denial) = super::data_plane_authorization::decided(engine, ctx, admits, &in_force) {
         return rendered(&super::data_plane_authorization::refusal(&denial));
     }
-    let served = match chosen {
+    let served = match chosen.select() {
         Chosen::Fixed(status) => Served::status(status),
         Chosen::Lambda(target) => super::lambda_target::served(ctx, &target, &request).await,
         Chosen::Address { address, port } => address_target(engine, &address, port, &request),
@@ -733,11 +733,11 @@ pub async fn serve<Eng: Send + Sync + 'static>(
 /// [`crate::state::DEFAULT_RULE_PRIORITY`] and matches on nothing of its own, so it is reached
 /// last and answers a request no other rule matched. `None` only for a listener with no rule
 /// at all, which no create of this service leaves behind.
-fn matched_action(
-    store: &LatticeState,
+fn matched_rule<'a>(
+    store: &'a LatticeState,
     listener: &Listener,
     request: &DataPlaneRequest,
-) -> Option<RuleAction> {
+) -> Option<&'a crate::state::Rule> {
     let mut rules: Vec<&crate::state::Rule> = store
         .rules
         .values()
@@ -747,7 +747,6 @@ fn matched_action(
     rules
         .into_iter()
         .find(|rule| rule_matches(&rule.r#match, request))
-        .map(|rule| rule.action.clone())
 }
 
 /// Whether `request` satisfies `matched` — a rule's whole match.
@@ -828,26 +827,84 @@ fn prefixed(value: &str, expected: &str, sensitive: bool) -> bool {
     }
 }
 
-/// What the records decide `action` is answered by.
-fn chosen(
+/// A snapshot of one matched rule. The credit accumulator belongs to that
+/// rule's action, including its default action. Advance it only after admission.
+/// No network request or workload runs while either lock is held.
+struct Dispatch {
+    credits: std::sync::Arc<std::sync::Mutex<Vec<i64>>>,
+    choices: Vec<(i64, Chosen)>,
+}
+
+impl Dispatch {
+    /// Smooth weighted round robin. Each positive member earns its weight per
+    /// request. The winner spends the sum. Resolve ties in declaration order.
+    /// A target with no registrations still takes its share of failures.
+    fn select(mut self) -> Chosen {
+        if self.choices.len() <= 1 {
+            return self.choices.pop().map_or(Chosen::NoTarget, |(_, choice)| choice);
+        }
+        let mut credits = self.credits.lock().unwrap_or_else(|e| e.into_inner());
+        credits.resize(self.choices.len(), 0);
+        let mut best = 0;
+        let mut total = 0;
+        for (i, (weight, _)) in self.choices.iter().enumerate() {
+            credits[i] += weight;
+            total += weight;
+            if credits[i] > credits[best] {
+                best = i;
+            }
+        }
+        credits[best] -= total;
+        self.choices.swap_remove(best).1
+    }
+}
+
+fn dispatch(
     store: &LatticeState,
     service: &LatticeService,
     listener: &Listener,
-    action: &RuleAction,
+    rule: &crate::state::Rule,
+    now: SystemTime,
+) -> Dispatch {
+    let choices = match &rule.action {
+        RuleAction::fixedResponse(fixed) => vec![(
+            1,
+            Chosen::Fixed(u16::try_from(fixed.status_code).unwrap_or(NO_TARGET_STATUS)),
+        )],
+        RuleAction::Forward(forward) => forward
+            .target_groups
+            .iter()
+            .filter_map(|entry| {
+                let weight = i64::from(entry.weight.unwrap_or_default());
+                if weight <= 0 {
+                    return None;
+                }
+                let group = crate::state::id_from_identifier(
+                    &entry.target_group_identifier,
+                    crate::state::PREFIX_TARGET_GROUP,
+                )
+                .and_then(|id| store.target_groups.get(&id));
+                let target = group.map_or(Chosen::NoTarget, |group| {
+                    destination(store, service, listener, group, now)
+                });
+                Some((weight, target))
+            })
+            .collect(),
+    };
+    Dispatch {
+        credits: rule.forward_credits.clone(),
+        choices,
+    }
+}
+
+/// Snapshot a destination without invoking the workload.
+fn destination(
+    store: &LatticeState,
+    service: &LatticeService,
+    listener: &Listener,
+    group: &TargetGroup,
     now: SystemTime,
 ) -> Chosen {
-    let forward = match action {
-        // "The rule returns a custom HTTP response" (`RuleAction$fixedResponse`): the status
-        // the action carries IS the answer. `statusCode` is modelled `@range(100, 599)`, so a
-        // value no response status can take is refused before a create stores one.
-        RuleAction::fixedResponse(fixed) => {
-            return Chosen::Fixed(u16::try_from(fixed.status_code).unwrap_or(NO_TARGET_STATUS));
-        }
-        RuleAction::Forward(forward) => forward,
-    };
-    let Some(group) = forwarded_group(store, forward) else {
-        return Chosen::NoTarget;
-    };
     // A target group whose own creation the clock has not finished has no target serving
     // traffic yet, and one being deleted no longer takes any.
     if group.status(now) != ACTIVE_STATUS {
@@ -914,29 +971,6 @@ fn sole_service_network_arn(store: &LatticeState, service_id: &str) -> Option<St
         .next()
         .is_none()
         .then(|| only.service_network_arn.clone())
-}
-
-/// The target group a `forward` sends this request to: the one the weights distribute the
-/// requests to.
-///
-/// "The weight determines how requests are distributed to the target group"
-/// (`WeightedTargetGroup$weight`), so an entry weighted 0 — and one weighted nothing beside
-/// others, which the create leaves absent — receives none, and the entry with the greatest
-/// weight is the one requests go to. Deterministic on purpose: a read of these records must
-/// answer the same request the same way, so nothing here keeps a counter or draws at random.
-fn forwarded_group<'s>(store: &'s LatticeState, forward: &ForwardAction) -> Option<&'s TargetGroup> {
-    forward
-        .target_groups
-        .iter()
-        .filter(|weighted| weighted.weight.unwrap_or_default() > 0)
-        .max_by_key(|weighted| weighted.weight.unwrap_or_default())
-        .and_then(|weighted| {
-            crate::state::id_from_identifier(
-                &weighted.target_group_identifier,
-                crate::state::PREFIX_TARGET_GROUP,
-            )
-        })
-        .and_then(|id| store.target_groups.get(&id))
 }
 
 /// The port a registration that named none, under a target group that configures none,

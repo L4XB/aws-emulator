@@ -387,6 +387,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // Stored with the weight default the `weight` member documents filled in,
             // so every later read reports the same action.
             action: crate::state::normalized_rule_action(&input.action),
+            forward_credits: Default::default(),
             // A rule this operation mints is an additional rule, never the listener's
             // default one (that is `CreateListener`'s `defaultAction`).
             is_default: false,

@@ -751,6 +751,9 @@ pub struct Rule {
     /// The rule's action, stored as the modelled union after [`normalized_rule_action`]
     /// filled in the documented weight default.
     pub action: crate::ops::types::RuleAction,
+    /// Per-action smooth weighted round-robin credits. Pending requests keep
+    /// their old action snapshot if the listener is changed concurrently.
+    pub(crate) forward_credits: std::sync::Arc<std::sync::Mutex<Vec<i64>>>,
     /// `isDefault`: "Indicates whether this is the default rule." A listener's default
     /// rule is the one `CreateListener` carries as `defaultAction`; every rule
     /// `CreateRule` mints is an additional rule, so this is false for them.
@@ -1764,6 +1767,7 @@ impl ComAmazonawsVpclatticeMercurycontrolplaneState {
             // The default rule's action IS the listener's `defaultAction`, which the
             // listener record already holds normalised, so the two cannot disagree.
             action: listener.default_action.clone(),
+            forward_credits: Default::default(),
             is_default: true,
             tags: HashMap::new(),
             created_at: now,
@@ -1803,7 +1807,11 @@ impl ComAmazonawsVpclatticeMercurycontrolplaneState {
             changed = true;
         }
         if let Some(action) = action {
-            rule.action = normalized_rule_action(action);
+            let next = normalized_rule_action(action);
+            if rule.action != next {
+                rule.action = next;
+                rule.forward_credits = Default::default();
+            }
             changed = true;
         }
         if changed {

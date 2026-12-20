@@ -328,21 +328,42 @@ pub async fn write_stored_ami_object(
     ))
 }
 
+/// Per-setting limit for caller-supplied Region keys, as for regional EBS settings.
+pub const MAX_ACCOUNT_SETTING_REGIONS: usize = MAX_ENCRYPTION_BY_DEFAULT_REGIONS;
+
 impl ComAmazonawsEc2Amazonec2State {
-    /// The account's IMDS defaults as they stand.
-    ///
-    /// A pure read: the defaults have no clock-owed move — a modify's own response reports
-    /// the settings it just put in place — so nothing about them changes with time.
-    pub fn instance_metadata_defaults(&self) -> AccountInstanceMetadataDefaults {
-        self.instance_metadata_defaults.clone()
+    /// Missing Regions have no preferences. A read never creates an entry.
+    /// <https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/configuring-instance-metadata-options.html>
+    pub fn instance_metadata_defaults(&self, region: &str) -> AccountInstanceMetadataDefaults {
+        self.instance_metadata_defaults
+            .get(region)
+            .cloned()
+            .unwrap_or_default()
     }
 
-    /// Put the account's IMDS defaults at `defaults`.
-    ///
-    /// The one writer, so what a later `GetInstanceMetadataDefaults` reports is always what
-    /// a modify left here.
-    pub fn set_instance_metadata_defaults(&mut self, defaults: AccountInstanceMetadataDefaults) {
-        self.instance_metadata_defaults = defaults;
+    /// Clearing preferences cannot exceed the limit, including on an untouched Region.
+    pub fn would_exceed_metadata_regions(
+        &self,
+        region: &str,
+        defaults: &AccountInstanceMetadataDefaults,
+    ) -> bool {
+        self.instance_metadata_defaults.len() >= MAX_ACCOUNT_SETTING_REGIONS
+            && !self.instance_metadata_defaults.contains_key(region)
+            && defaults != &AccountInstanceMetadataDefaults::default()
+    }
+
+    /// Apply a validated regional update, releasing the slot on the last clear.
+    pub fn set_instance_metadata_defaults(
+        &mut self,
+        region: &str,
+        defaults: AccountInstanceMetadataDefaults,
+    ) {
+        if defaults == AccountInstanceMetadataDefaults::default() {
+            self.instance_metadata_defaults.remove(region);
+        } else {
+            self.instance_metadata_defaults
+                .insert(region.to_owned(), defaults);
+        }
     }
 }
 

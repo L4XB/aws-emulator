@@ -3178,6 +3178,14 @@ async fn republish(
             dispatch.bus
         ));
     }
+    // PutTargets can retain a cross-account bus ARN, but this engine only
+    // stores buses of the local account. Looking up just Region and name
+    // would route a remote target to its local namesake, including default.
+    if crate::state::target_account::names_another_account(&target.arn) {
+        return crate::state::InvocationOutcome::NotAttempted(
+            "the target event bus belongs to another account".to_string(),
+        );
+    }
     let envelope = match crate::state::parse_delivered_event(handover.rendered) {
         Some(::serde_json::Value::Object(fields)) => fields,
         _ => {

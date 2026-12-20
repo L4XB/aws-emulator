@@ -553,6 +553,16 @@ pub async fn ec2_query(
     action: &str,
     params: &[(String, String)],
 ) -> (u16, String) {
+    ec2_query_in(router, REGION, action, params).await
+}
+
+/// Send a request to a selected Region on the same in-process router.
+pub async fn ec2_query_in(
+    router: &MultiServiceRouter,
+    region: &str,
+    action: &str,
+    params: &[(String, String)],
+) -> (u16, String) {
     let mut body = format!("Action={action}&Version={EC2_API_VERSION}");
     for (key, value) in params {
         body.push('&');
@@ -562,12 +572,12 @@ pub async fn ec2_query(
     }
     let request = http::Request::builder()
         .method("POST")
-        .uri(format!("https://ec2.{REGION}.amazonaws.com/"))
+        .uri(format!("https://ec2.{region}.amazonaws.com/"))
         .header("content-type", "application/x-www-form-urlencoded")
         .header(
             "authorization",
             format!(
-                "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20240101/{REGION}/ec2/aws4_request, \
+                "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20240101/{region}/ec2/aws4_request, \
                  SignedHeaders=host, Signature=abc"
             ),
         )

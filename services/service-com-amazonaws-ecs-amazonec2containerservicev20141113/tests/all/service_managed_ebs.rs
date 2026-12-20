@@ -269,8 +269,11 @@ async fn service_checks_the_effective_volume_contract_before_writing() {
         CASE,
     )
     .await;
+    let deployments = list(&read["services"][0], "deployments", CASE);
+    assert_eq!(deployments.len(), 1);
+    assert_eq!(deployments[0]["status"], "PRIMARY");
     assert_eq!(
-        read["services"][0]["volumeConfigurations"],
+        deployments[0]["volumeConfigurations"],
         create["volumeConfigurations"]
     );
 }

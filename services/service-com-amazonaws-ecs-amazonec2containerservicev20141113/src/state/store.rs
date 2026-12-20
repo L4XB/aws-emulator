@@ -4048,12 +4048,19 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         // The interface an `awsvpc` task is allocated is allocated to EVERY task of it,
         // whoever places it, out of the network configuration the placement runs under —
         // for a service's task, the service's own.
-        let attachments = self.mint_task_attachments(
+        let mut attachments = self.mint_task_attachments(
             &definition.network_mode,
             placement.network_configuration.as_ref(),
             container_instance_arn.as_deref(),
             now,
         );
+        let volume_configurations =
+            service_task_volume_configurations(&service.volume_configurations);
+        attachments.extend(self.mint_managed_ebs_attachments(
+            &definition.volumes,
+            &volume_configurations,
+            now,
+        ));
         let schedule = placement_schedule(awaiting_capacity, &attachments, now);
         let mut containers = self.mint_containers(
             region,
@@ -4193,10 +4200,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             // Nothing is on the network before the networking it runs with is in place.
             connectivity: None,
             connectivity_at: None,
-            // A service's own volume configurations are the SERVICE's
-            // (`CreateService$volumeConfigurations`) rather than a task launch's, so a task
-            // its scheduler placed carries none of its own.
-            volume_configurations: Vec::new(),
+            volume_configurations,
             // The networking the placement runs under, which for a service's task is the
             // service's own — the placement the image fetch is decided against.
             awsvpc_configuration: placement

@@ -993,6 +993,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &requested_strategy
         };
         if let Some(definition) = definition.as_ref() {
+            let effective_volumes = crate::state::service_task_volume_configurations(
+                input.volume_configurations.as_deref().unwrap_or_default(),
+            );
+            if let Some(message) = crate::state::volume_configuration_violation(
+                &definition.volumes,
+                &effective_volumes,
+            ) {
+                return Err(CreateServiceErrorModeled::InvalidParameterException(
+                    InvalidParameterException {
+                        message: Some(message),
+                    },
+                )
+                .into());
+            }
             if let Err(message) = crate::state::validate_placement_launch_type(
                 definition,
                 input.launch_type.as_deref(),

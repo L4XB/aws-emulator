@@ -364,6 +364,8 @@ pub struct ComAmazonawsFsxAwssimbaapiserviceV20180301State {
     /// through [`ComAmazonawsFsxAwssimbaapiserviceV20180301State::insert_volume`], which
     /// enforces both.
     pub volumes: BTreeMap<String, VolumeRecord>,
+    /// Bounded replays for explicit child volume requests, separate from file system tokens.
+    pub volume_tokens: IdempotentCreates<CreatedByToken>,
     /// Source of minted `VolumeId`s.
     pub next_volume_id_counter: u64,
     /// Stored data repository associations, keyed by `AssociationId`. A `BTreeMap` for the

@@ -253,6 +253,63 @@ async fn a_resource_gateway_is_persisted_and_read_back_by_either_identifier_form
     );
 }
 
+/// Distinct publications coexist on one network. Withdrawing one must preserve
+/// the other endpoint. A DNS target has no synthetic IP publication.
+#[tokio::test]
+async fn generated_ip_names_belong_to_individual_associations() {
+    let lattice = Lattice::new();
+    let (gateway_id, _) = gateway_fixture(&lattice, "gw-discovery").await;
+    let network = lattice
+        .create_service_network(serde_json::json!({"name": "discovery-net"}))
+        .await;
+    let network_id = network.str_field("id");
+    let mut ids = Vec::new();
+    for (name, definition) in [
+        ("one", serde_json::json!({"ipResource":{"ipAddress":"10.0.0.31"}})),
+        ("two", serde_json::json!({"ipResource":{"ipAddress":"10.0.0.32"}})),
+        ("three", serde_json::json!({"dnsResource":{
+            "domainName":"db.example.internal", "ipAddressType":"IPV4"
+        }})),
+    ] {
+        let config = create_configuration(&lattice, serde_json::json!({
+            "name": name, "type":"SINGLE", "resourceGatewayIdentifier":gateway_id,
+            "resourceConfigurationDefinition":definition, "portRanges":["5432"]
+        })).await;
+        let created = create_resource_association(&lattice, serde_json::json!({
+            "resourceConfigurationIdentifier":config.str_field("id"),
+            "serviceNetworkIdentifier":network_id
+        })).await;
+        ids.push(created.str_field("id"));
+    }
+    let path = format!("/servicenetworkresourceassociations?serviceNetworkIdentifier={network_id}");
+    let deadline = std::time::Instant::now() + TRANSITION_DEADLINE;
+    let items = loop {
+        let page = lattice.call("GET", &path, None).await;
+        let rows = page.body["items"].as_array().expect("association listing");
+        assert_eq!(rows.len(), 3);
+        for row in rows {
+            if row["status"] != state::STATUS_ACTIVE {
+                assert!(row.get("dnsEntry").is_none());
+            }
+        }
+        if rows.iter().all(|row| row["status"] == state::STATUS_ACTIVE) {
+            break rows.clone();
+        }
+        assert!(std::time::Instant::now() < deadline);
+        tokio::time::sleep(POLL_INTERVAL).await;
+    };
+    for (row, id) in items.iter().zip(&ids).take(2) {
+        let name = row["dnsEntry"]["domainName"].as_str().expect("IP resource name");
+        assert!(name.starts_with(&format!("{id}.")));
+    }
+    assert!(items[2].get("dnsEntry").is_none());
+    assert_eq!(delete_resource_association(&lattice, &ids[0]).await.status, 200);
+    let remaining = lattice.call("GET", &path, None).await;
+    assert_eq!(remaining.body["items"].as_array().unwrap().len(), 2);
+    assert_eq!(remaining.body["items"][0]["dnsEntry"], items[1]["dnsEntry"]);
+    assert_eq!(remaining.body["items"][1]["id"], ids[2]);
+}
+
 /// Rule 1, for a resource configuration, over a table of the types and definitions the
 /// model admits: every member the create was given is what the read reports.
 #[tokio::test]
@@ -597,6 +654,17 @@ async fn a_resource_association_links_both_records_and_reaches_active_on_its_own
         tokio::time::sleep(POLL_INTERVAL).await;
     }
 
+    let active = get_resource_association(&lattice, &association_id).await;
+    let entry = &active.body["dnsEntry"];
+    let region = crate::vpclattice_service_slice::REGION;
+    let expected = format!("{association_id}.{configuration_id}.vpc-lattice-rsc.{region}.invalid");
+    assert_eq!(entry["domainName"], expected);
+    let zone = entry["hostedZoneId"].as_str().expect("a hosted zone id");
+    assert!(zone.starts_with('Z') && zone.len() == 20);
+    assert!(active.body.get("privateDnsEntry").is_none());
+    let by_arn = get_resource_association(&lattice, &as_label(&created.str_field("arn"))).await;
+    assert_eq!(by_arn.body["dnsEntry"], *entry);
+
     // Listed under either parent, and under neither when the filter names something else.
     for (case, filter) in [
         (
@@ -620,6 +688,7 @@ async fn a_resource_association_links_both_records_and_reaches_active_on_its_own
             "case {case:?}: expected 200, got {} / {}",
             listed.status, listed.body
         );
+        assert_eq!(listed.body["items"][0]["dnsEntry"], *entry);
         let ids: Vec<&str> = listed.body["items"]
             .as_array()
             .map(|items| {

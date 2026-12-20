@@ -135,6 +135,7 @@ fn invalid(
 
 /// The summary of one stored association, with the status the clock owes it at `now`.
 fn summary_of(
+    store: &crate::state::ComAmazonawsVpclatticeMercurycontrolplaneState,
     association: &crate::state::ServiceNetworkResourceAssociation,
     now: std::time::SystemTime,
 ) -> ServiceNetworkResourceAssociationSummary {
@@ -150,9 +151,7 @@ fn summary_of(
         service_network_id: Some(association.service_network_id.clone()),
         service_network_arn: Some(association.service_network_arn.clone()),
         service_network_name: Some(association.service_network_name.clone()),
-        // A DNS entry is announced for a domain the shared resource answers under, and
-        // nothing here announces one for a resource configuration.
-        dns_entry: None,
+        dns_entry: association.resource_dns(store, now),
         private_dns_entry: None,
         is_managed_association: Some(false),
         failure_code: None,
@@ -280,7 +279,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 break;
             }
             page_ends_at = association.sequence;
-            items.push(summary_of(association, now));
+            items.push(summary_of(&store, association, now));
         }
 
         Ok(ListServiceNetworkResourceAssociationsOutput {

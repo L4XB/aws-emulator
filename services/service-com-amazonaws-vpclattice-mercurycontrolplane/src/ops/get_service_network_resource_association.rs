@@ -237,11 +237,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             failure_reason: None,
             failure_code: None,
             last_updated_at: Some(crate::state::timestamp(association.last_updated_at)),
-            // A DNS entry is announced for a domain the shared resource answers under, and
-            // nothing here announces one for a resource configuration.
+            // A generated resource name does not assert a private hosted zone.
             private_dns_entry: None,
             private_dns_enabled: association.private_dns_enabled,
-            dns_entry: None,
+            dns_entry: association.resource_dns(&store, now),
             // An association a CALLER made is the caller's: `isManagedAssociation` reports
             // one Amazon Web Services made on the account's behalf.
             is_managed_association: Some(false),

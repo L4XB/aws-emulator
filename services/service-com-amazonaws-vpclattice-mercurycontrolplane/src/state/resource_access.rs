@@ -294,12 +294,43 @@ pub struct ServiceNetworkResourceAssociation {
     pub service_network_arn: String,
     pub service_network_name: String,
     pub private_dns_enabled: Option<bool>,
+    /// Stable zone of the generated resource name, independent of custom private DNS.
+    pub dns_hosted_zone_id: String,
     pub tags: HashMap<String, String>,
     /// Creation order, so a listing pages deterministically. See [`super::encode_cursor`].
     pub sequence: u64,
 }
 
 impl ServiceNetworkResourceAssociation {
+    /// Discovery metadata for a published SINGLE IP resource. A generated resource name
+    /// identifies the association and configuration, unlike a listener's HTTP address.
+    /// Keep the namespace explicitly non-resolving until TCP forwarding is implemented.
+    pub(crate) fn resource_dns(
+        &self,
+        store: &ComAmazonawsVpclatticeMercurycontrolplaneState,
+        now: SystemTime,
+    ) -> Option<crate::ops::types::DnsEntry> {
+        let config = store.resource_configurations.get(&self.resource_configuration_id)?;
+        if self.status(now) != STATUS_ACTIVE
+            || config.status(now) != STATUS_ACTIVE
+            || config.configuration_type != "SINGLE"
+        {
+            return None;
+        }
+        let ResourceConfigurationDefinition::ipResource(ip) = config.definition.as_ref()? else {
+            return None;
+        };
+        ip.ip_address.as_deref()?.parse::<std::net::IpAddr>().ok()?;
+        let region = self.arn.split(':').nth(3)?;
+        Some(crate::ops::types::DnsEntry {
+            domain_name: Some(format!(
+                "{}.{}.vpc-lattice-rsc.{region}.invalid",
+                self.id, config.id
+            )),
+            hosted_zone_id: Some(self.dns_hosted_zone_id.clone()),
+        })
+    }
+
     /// `ServiceNetworkResourceAssociationStatus` at `now`, on the same clock-owed rule as
     /// [`ResourceGateway::status`].
     pub fn status(&self, now: SystemTime) -> &'static str {

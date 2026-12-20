@@ -355,6 +355,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             service_network_arn: network.arn.clone(),
             service_network_name: network.name.clone(),
             private_dns_enabled: input.private_dns_enabled,
+            dns_hosted_zone_id: crate::state::mint_hosted_zone_id(),
             tags: input.tags.clone().unwrap_or_default(),
             sequence,
         };

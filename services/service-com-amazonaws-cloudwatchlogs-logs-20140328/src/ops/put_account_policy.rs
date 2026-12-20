@@ -398,6 +398,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::RetentionEffect::put(stated, now, held.and_then(|held| held.retention.as_ref()))
         });
         let record = crate::state::AccountPolicyRecord {
+            first_ingestion_seq: store.next_ingestion_seq,
             policy_name: input.policy_name,
             policy_document: input.policy_document,
             policy_type: input.policy_type,

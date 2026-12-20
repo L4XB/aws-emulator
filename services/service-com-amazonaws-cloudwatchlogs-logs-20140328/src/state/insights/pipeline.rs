@@ -384,11 +384,8 @@ fn apply(
         FIELDS => fields(rows, arguments, Projection::of(dialect), dialect, budget),
         "display" | "table" => fields(rows, arguments, Projection::Replaces, dialect, budget),
         "filter" | "where" => filter(rows, arguments, budget),
-        // `filterIndex` selects on a field the log group keeps an index over, comparing it
-        // with a value or with a list of values. An index is an access path to the records
-        // that satisfy such a comparison, not a different answer to it, so the records this
-        // stage keeps are the records the comparison selects — the same selection a `filter`
-        // over that expression makes.
+        // The scan already restricted the group and ingestion window to
+        // covered indexes. Evaluate the requested values on those records.
         FILTER_INDEX => filter(rows, arguments, budget),
         "parse" => parse_stage(rows, arguments, budget),
         "eval" => eval(rows, arguments, budget),

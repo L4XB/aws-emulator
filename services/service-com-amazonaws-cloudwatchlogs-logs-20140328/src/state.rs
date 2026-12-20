@@ -1217,6 +1217,8 @@ impl ResourcePolicyRecord {
 /// `DescribeAccountPolicies` unchanged.
 #[derive(Debug, Clone)]
 pub struct AccountPolicyRecord {
+    /// Ingestion boundary for field indexes, including puts in the same millisecond.
+    pub first_ingestion_seq: u64,
     /// `AccountPolicy$policyName` — "The name of the account policy."
     pub policy_name: String,
     /// `AccountPolicy$policyDocument` — "The policy document for this account policy."

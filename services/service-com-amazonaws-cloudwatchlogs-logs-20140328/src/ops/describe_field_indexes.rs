@@ -394,35 +394,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // group-level field index policies created with PutIndexPolicy override
                 // account-level field index policies"), otherwise the account-level
                 // `FIELD_INDEX_POLICY` that selects it.
-                let (log_group_identifier, document, effective_ms) = match group
-                    .index_policy
-                    .as_ref()
-                {
-                    Some(policy) => (
-                        Some(group.log_group_arn.clone()),
-                        policy.policy_document.clone(),
-                        policy.last_update_time_ms,
-                    ),
-                    None => match crate::state::applicable_account_policy(
-                        &store.account_policies,
-                        crate::state::POLICY_TYPE_FIELD_INDEX,
-                        group,
-                    ) {
-                        Some(policy) => (
-                            None,
-                            policy.policy_document.clone(),
-                            policy.last_updated_time_ms,
-                        ),
-                        None => continue,
-                    },
+                let Some((document, first)) = crate::state::effective_field_index(&store, group) else {
+                    continue;
                 };
+                let log_group_identifier = group.index_policy.as_ref().map(|_| group.log_group_arn.clone());
+                let cutoff = crate::state::index_cutoff_ms();
 
                 // The field indexes the document names, read the way the put that stored it
                 // read them. A stored document went through that check when it was put, so
                 // one that no longer parses names no field index rather than refusing the
                 // read.
                 let fields =
-                    crate::state::check_field_index_policy_document(&document).unwrap_or_default();
+                    crate::state::check_field_index_policy_document(document).unwrap_or_default();
                 if fields.is_empty() {
                     continue;
                 }
@@ -440,7 +423,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                             break;
                         }
                         walk_budget = walk_budget.saturating_sub(1);
-                        if event.ingestion_time < effective_ms {
+                        if event.ingestion_seq < first || event.ingestion_time < cutoff {
                             continue;
                         }
                         event_budget = event_budget.saturating_sub(1);

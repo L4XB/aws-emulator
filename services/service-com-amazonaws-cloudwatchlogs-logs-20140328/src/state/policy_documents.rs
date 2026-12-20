@@ -7,6 +7,25 @@
 
 use super::*;
 
+/// Effective custom index document and exact ingestion boundary. A group
+/// policy replaces the account policy even when the requested field is absent.
+pub(crate) fn effective_field_index<'a>(
+    store: &'a ComAmazonawsCloudwatchlogsLogs20140328State,
+    group: &'a LogGroupRecord,
+) -> Option<(&'a str, u64)> {
+    if let Some(policy) = &group.index_policy {
+        return Some((&policy.policy_document, policy.first_ingestion_seq));
+    }
+    let policy = applicable_account_policy(&store.account_policies, POLICY_TYPE_FIELD_INDEX, group)?;
+    Some((&policy.policy_document, policy.first_ingestion_seq))
+}
+
+/// Each indexed event remains available for 30 days from ingestion.
+pub(crate) fn index_cutoff_ms() -> i64 {
+    now_ms().saturating_sub(30 * 24 * 60 * 60 * 1_000)
+}
+
+
 /// Whether an ARN names an IAM role — what `OpenSearchResourceConfig$dataSourceRoleArn`
 /// must be ("Specify the ARN of an IAM role that CloudWatch Logs will use to create the
 /// integration"). An IAM ARN's resource part is `role/<path><name>`.
@@ -1202,6 +1221,8 @@ pub struct DataProtectionPolicyRecord {
 /// a stored policy document back unchanged.
 #[derive(Debug, Clone)]
 pub struct IndexPolicyRecord {
+    /// First sequence eligible for indexing since this policy was installed.
+    pub first_ingestion_seq: u64,
     /// `policyDocument`, byte-for-byte as the put carried it.
     pub policy_document: String,
     /// "The date and time that this index policy was most recently updated."

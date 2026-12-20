@@ -55,6 +55,7 @@ use super::{
 
 pub mod discovery;
 pub mod expression;
+mod field_indexes;
 pub mod pipeline;
 pub mod sql;
 
@@ -546,7 +547,11 @@ pub fn prepare(store: &State, query: &QueryRecord) -> Prepared {
         },
         Plan::Unrunnable(_) => Vec::new(),
     };
-    let mut scan = scan(store, &groups, query, &budget);
+    let indexes = match field_indexes::fields(&plan) {
+        Ok(fields) => fields,
+        Err(failure) => return unrunnable(failure.reason),
+    };
+    let mut scan = scan_indexed(store, &groups, query, &budget, &indexes);
 
     // A `lookup` stage joins the rows of one of this account's lookup tables onto each
     // record, so the tables it names are read here too — the join itself then needs nothing
@@ -564,7 +569,7 @@ pub fn prepare(store: &State, query: &QueryRecord) -> Prepared {
         // nothing but what this carries.
         if pipeline::compares_periods(stages) {
             scan.previous_records =
-                self::scan(store, &groups, &preceding_window(query), &budget).records;
+                scan_indexed(store, &groups, &preceding_window(query), &budget, &indexes).records;
         }
     }
 
@@ -712,6 +717,17 @@ impl Eq for Candidate<'_> {}
 /// charged to the run's `budget`, so the step budget and the wall-clock deadline bound this
 /// read as well as what is computed over what it read.
 pub fn scan(store: &State, groups: &[String], query: &QueryRecord, budget: &Budget) -> Scan {
+    scan_indexed(store, groups, query, budget, &[])
+}
+
+fn scan_indexed(
+    store: &State,
+    groups: &[String],
+    query: &QueryRecord,
+    budget: &Budget,
+    indexes: &[String],
+) -> Scan {
+    let cutoff = if indexes.is_empty() { i64::MIN } else { super::index_cutoff_ms() };
     let start_ms = query.start_time_secs.saturating_mul(MILLIS_PER_SECOND);
     let end_ms = query.end_time_secs.saturating_mul(MILLIS_PER_SECOND);
     let account = ::engine::emulator_account_id();
@@ -723,6 +739,9 @@ pub fn scan(store: &State, groups: &[String], query: &QueryRecord, budget: &Budg
     let mut groups_read = 0usize;
     for name in groups {
         let Some(group) = store.log_groups.get(name) else {
+            continue;
+        };
+        let Some(first) = field_indexes::first(store, group, indexes) else {
             continue;
         };
         groups_read = groups_read.saturating_add(1);
@@ -741,6 +760,9 @@ pub fn scan(store: &State, groups: &[String], query: &QueryRecord, budget: &Budg
                 // Looking at one candidate is work the run pays for.
                 if !budget.tick() {
                     break;
+                }
+                if event.ingestion_seq < first || event.ingestion_time < cutoff {
+                    continue;
                 }
                 selected.push(std::cmp::Reverse(Candidate {
                     timestamp: event.timestamp,

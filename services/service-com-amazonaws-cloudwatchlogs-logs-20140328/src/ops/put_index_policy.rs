@@ -227,6 +227,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::log_group_name_from_identifier(&input.log_group_identifier).to_string();
         // A log group the account does not hold is refused the way this surface words a
         // missing group ([`crate::state::INDEX_POLICY_LOG_GROUP_NOT_FOUND_MESSAGE`]).
+        let first_ingestion_seq = store.next_ingestion_seq;
         let Some(group) = store.log_groups.get_mut(&log_group_name) else {
             return Err(PutIndexPolicyErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
@@ -256,6 +257,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // document back unchanged.
         let now = crate::state::now_ms();
         group.index_policy = Some(crate::state::IndexPolicyRecord {
+            first_ingestion_seq,
             policy_document: input.policy_document.clone(),
             last_update_time_ms: now,
         });

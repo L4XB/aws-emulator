@@ -533,6 +533,82 @@ async fn unnest_emits_one_record_per_list_element() {
     );
 }
 
+/// Index coverage is decided at ingestion. A normal filter still reads old
+/// events, unindexed fields and groups whose local policy overrides the account.
+#[tokio::test]
+async fn filter_index_is_scoped_to_covered_groups_and_ingestion_order() {
+    let logs = Logs::new();
+    let groups = ["/orders/a", "/orders/b", "/orders-other/a"];
+    let timestamp = base_ms();
+    for group in groups {
+        logs.ok("CreateLogGroup", &json!({"logGroupName":group}))
+            .await;
+        logs.ok(
+            "CreateLogStream",
+            &json!({"logGroupName":group,"logStreamName":"work"}),
+        )
+        .await;
+    }
+    for phase in ["before", "after"] {
+        if phase == "after" {
+            logs.ok(
+                "PutAccountPolicy",
+                &json!({
+                    "policyName":"orders", "policyType":"FIELD_INDEX_POLICY", "scope":"ALL",
+                    "policyDocument":field_index_document(&["tenant"]),
+                    "selectionCriteria":"LogGroupNamePrefix=\"/orders/\""
+                }),
+            )
+            .await;
+            logs.ok("PutIndexPolicy", &json!({
+                "logGroupIdentifier":groups[1], "policyDocument":field_index_document(&["Tenant"])
+            })).await;
+        }
+        for group in groups {
+            let message = json!({"tenant":"north","Tenant":"south","phase":phase,"scope":group});
+            logs.ok(
+                "PutLogEvents",
+                &json!({
+                    "logGroupName":group, "logStreamName":"work",
+                    "logEvents":[{"timestamp":timestamp,"message":message.to_string()}]
+                }),
+            )
+            .await;
+        }
+    }
+    for (condition, expected) in [
+        (
+            "filter tenant = 'north'",
+            vec![
+                groups[2], groups[2], groups[0], groups[0], groups[1], groups[1],
+            ],
+        ),
+        ("filterIndex tenant = 'north'", vec![groups[0]]),
+        ("filterIndex Tenant in ['south','out']", vec![groups[1]]),
+        ("filterIndex phase = 'after'", vec![]),
+        (
+            "filterIndex tenant = 'north' | filterIndex Tenant = 'south'",
+            vec![],
+        ),
+        (
+            "filterIndex @logStream = 'work'",
+            vec![
+                groups[2], groups[2], groups[0], groups[0], groups[1], groups[1],
+            ],
+        ),
+    ] {
+        let request = json!({"logGroupNames":groups,"startTime":timestamp/1000-60,"endTime":now_ms()/1000+60,
+                             "queryString":format!("{condition} | fields scope, phase | sort scope asc")});
+        let answer = completed(&logs, condition, &request).await;
+        let found = rows(condition, &answer);
+        let names: Vec<_> = found.iter().map(|r| r["scope"].as_str()).collect();
+        assert_eq!(names, expected, "{condition}");
+        if expected.len() == 1 {
+            assert_eq!(found[0]["phase"], "after");
+        }
+    }
+}
+
 /// RULE: `filterIndex` keeps the records whose field carries the value, or one of the values,
 /// the command names.
 #[tokio::test]
@@ -547,9 +623,14 @@ async fn filter_index_keeps_the_records_carrying_a_listed_value() {
         json!({"tenant": "t-delta", "seq": "3", "v": "three"}).to_string(),
         json!({"tenant": "t-birch", "seq": "4", "v": "four"}).to_string(),
     ];
-    let window = seeded(&logs, GROUP, STREAM, &messages).await;
-    // The log group keeps an index over the field the cases select on, which is the access
-    // path such a selection is answered through.
+    // Only records ingested after installation are eligible for filterIndex.
+    logs.ok("CreateLogGroup", &json!({"logGroupName": GROUP}))
+        .await;
+    logs.ok(
+        "CreateLogStream",
+        &json!({"logGroupName": GROUP, "logStreamName": STREAM}),
+    )
+    .await;
     logs.ok(
         "PutIndexPolicy",
         &json!({
@@ -558,6 +639,21 @@ async fn filter_index_keeps_the_records_carrying_a_listed_value() {
         }),
     )
     .await;
+
+    let base = base_ms();
+    let stamped: Vec<_> = messages
+        .iter()
+        .enumerate()
+        .map(|(i, m)| (base + i as i64, m.as_str()))
+        .collect();
+    logs.ok(
+        "PutLogEvents",
+        &json!({
+            "logGroupName": GROUP, "logStreamName": STREAM, "logEvents": batch(&stamped)
+        }),
+    )
+    .await;
+    let window = (base / 1_000 - 60, now_ms() / 1_000 + 60);
 
     // (case, the selection, the values of `v` the rows must carry, in order)
     let cases: Vec<(&str, &str, Vec<&str>)> = vec![

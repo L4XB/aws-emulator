@@ -414,6 +414,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             task_arn: session.task_arn.clone(),
             environment,
             mounts: super::super::container_volumes::mount_requests(definition, stored, task),
+            root_read_only: stored.readonly_root_filesystem.unwrap_or(false),
             working_directory: super::super::container_runtime::container_working_directory(
                 stored,
                 container.image_declared_working_directory.as_deref(),
@@ -472,6 +473,7 @@ pub(in crate::state) struct ExecSessionParts {
     mounts: Vec<MountRequest>,
     /// `ContainerDefinition$workingDirectory`.
     working_directory: Option<String>,
+    root_read_only: bool,
     /// The container's OWN writable layer, so what the session writes is what the container
     /// holds and what another session of it reads.
     layer: ContainerLayer,
@@ -540,7 +542,8 @@ pub fn exec_session_shell<Eng: Send + Sync + 'static>(
         parts.layer.clone(),
         parts.working_directory.as_deref(),
         super::super::container_volumes::mounted_volumes(engine, &state, &parts.mounts),
-    );
+    )
+    .with_root_mode(parts.root_read_only);
     // Where the lines the session writes are collected: an exec session's output goes to the
     // CLIENT that typed the command rather than to the container's log driver, which delivers
     // what the container's own program writes.

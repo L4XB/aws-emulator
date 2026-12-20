@@ -463,6 +463,8 @@ pub struct ContainerFilesystem {
     /// as long as the container does and is shared by every session that runs in it
     /// ([`ContainerLayer`]).
     layer: ContainerLayer,
+    /// Applied after the emulator has populated the image layer. Mounts keep their own mode.
+    root_read_only: bool,
     /// The volumes mounted into it, LONGEST `containerPath` first, so the mount a path lands
     /// in is the deepest one holding it.
     mounts: Vec<ContainerMount>,
@@ -528,7 +530,7 @@ impl ContainerFilesystem {
                 filesystem: mount.filesystem.clone(),
             })
             .collect();
-        let published = published_proc_files(&proc_mounts)
+        let published = published_proc_files(&proc_mounts, false)
             .into_iter()
             .map(|(path, contents)| (path.to_string(), contents))
             .collect();
@@ -547,12 +549,25 @@ impl ContainerFilesystem {
             .to_string();
         Self {
             layer,
+            root_read_only: false,
             mounts,
             proc_mounts,
             published,
             working_directory,
             accounting: Arc::new(ContainerConsumption::new()),
         }
+    }
+
+    /// Apply the root mode after image setup, without changing any mounted volume.
+    pub fn with_root_mode(mut self, read_only: bool) -> Self {
+        if self.root_read_only != read_only {
+            self.root_read_only = read_only;
+            self.published = published_proc_files(&self.proc_mounts, read_only)
+                .into_iter()
+                .map(|(path, contents)| (path.to_string(), contents))
+                .collect();
+        }
+        self
     }
 
     /// This filesystem accounting the bytes it reads and writes into `accounting` — the
@@ -737,6 +752,7 @@ impl ContainerFilesystem {
                 let mut files = mount.files.files();
                 Ok(write(&mut files, &located.path))
             }
+            None if self.root_read_only => Err(FileRefusal::ReadOnly),
             None => {
                 let mut files = self.layer.files();
                 Ok(write(&mut files, &located.path))
@@ -946,7 +962,7 @@ impl ShellFiles for ContainerFilesystem {
         located
             .mount
             .and_then(|index| self.mounts.get(index))
-            .is_none_or(|mount| !mount.read_only)
+            .map_or(!self.root_read_only, |mount| !mount.read_only)
     }
 
     /// What this filesystem holds at `path`, as a long listing reports it — and `None` for a

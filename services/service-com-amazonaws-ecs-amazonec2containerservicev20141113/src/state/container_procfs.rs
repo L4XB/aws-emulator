@@ -204,10 +204,10 @@ impl AttachedDevice {
 /// The files the kernel publishes to a container whose mounts are `mounts`: the mount table
 /// and the partition list, each as the whole file a program reads.
 #[must_use]
-pub fn published_proc_files(mounts: &[ProcMount]) -> Vec<(&'static str, String)> {
+pub fn published_proc_files(mounts: &[ProcMount], root_read_only: bool) -> Vec<(&'static str, String)> {
     let devices = attached_devices(mounts);
     vec![
-        (PROC_MOUNTS_PATH, mount_table(mounts, &devices)),
+        (PROC_MOUNTS_PATH, mount_table(mounts, &devices, root_read_only)),
         (PROC_PARTITIONS_PATH, partition_table(&devices)),
     ]
 }
@@ -266,13 +266,21 @@ pub fn filesystem_blocks(device_blocks: u64) -> u64 {
 /// mounted before anything of the task definition is; the declared mounts follow in path
 /// order, so a mount nested inside another follows the one it is nested in, as the kernel
 /// mounted them.
-fn mount_table(mounts: &[ProcMount], devices: &[AttachedDevice]) -> String {
+fn mount_table(
+    mounts: &[ProcMount],
+    devices: &[AttachedDevice],
+    root_read_only: bool,
+) -> String {
     let mut rows = vec![
         mount_row(
             CONTAINER_ROOT_FILESYSTEM,
             CONTAINER_ROOT_MOUNT_POINT,
             CONTAINER_ROOT_FILESYSTEM,
-            READ_WRITE_OPTIONS,
+            if root_read_only {
+                READ_ONLY_OPTIONS
+            } else {
+                READ_WRITE_OPTIONS
+            },
         ),
         mount_row(
             PROC_FILESYSTEM,
@@ -383,7 +391,7 @@ mod tests {
             },
         ];
         let devices = attached_devices(&mounts);
-        let table = mount_table(&mounts, &devices);
+        let table = mount_table(&mounts, &devices, false);
         // (case, the row the table is expected to carry)
         let rows = [
             ("the container's own root", "overlay / overlay rw,relatime 0 0"),

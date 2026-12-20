@@ -549,6 +549,7 @@ pub struct HealthProbeLaunch {
     /// `ContainerDefinition$workingDirectory`, which the probe's relative paths are resolved
     /// against — the container's own, for the same reason.
     working_directory: Option<String>,
+    root_read_only: bool,
     /// What the container's process runs as, for that same reason: the probe runs INSIDE the
     /// container, so the user, the resource limits and the storage it reports are the
     /// container's own ([`super::container_process`]).
@@ -842,6 +843,9 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                     environment,
                     timeout: health.timeout,
                     mounts,
+                    root_read_only: stored
+                        .and_then(|stored| stored.readonly_root_filesystem)
+                        .unwrap_or(false),
                     working_directory: stored.and_then(|stored| {
                         super::container_runtime::container_working_directory(
                             stored,
@@ -1198,7 +1202,8 @@ pub fn settle_container_health<Eng: Send + Sync + 'static>(
             probe.layer.clone(),
             probe.working_directory.as_deref(),
             mounted_volumes(&**engine, &state, &probe.mounts),
-        );
+        )
+        .with_root_mode(probe.root_read_only);
         // The client the probe asks the server of its own task for a document with, for a task
         // reached at an address of its own ([`super::container_http_client`]) — and the task
         // metadata endpoint inside the container's own namespace, which a task this emulator

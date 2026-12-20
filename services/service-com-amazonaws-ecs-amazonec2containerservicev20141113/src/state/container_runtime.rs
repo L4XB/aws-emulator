@@ -310,6 +310,7 @@ pub struct ContainerLaunch {
     /// `ContainerDefinition$workingDirectory`, which the program's relative paths are
     /// resolved against.
     working_directory: Option<String>,
+    root_read_only: bool,
     /// The files its IMAGE provides, written into its own layer before its program runs: the
     /// documented files of an image of this emulator's own catalog
     /// ([`super::container_servers::image_shipped_files`]) — empty for an image this emulator
@@ -736,6 +737,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                     // revision declares: both are members of this store's own records, and
                     // the storage each names is resolved where the run is started.
                     mounts: mount_requests(&definition, stored, task),
+                    root_read_only: stored.readonly_root_filesystem.unwrap_or(false),
                     working_directory: container_working_directory(
                         stored,
                         container.image_declared_working_directory.as_deref(),
@@ -1311,7 +1313,9 @@ pub fn settle_container_runtime<Eng: Send + Sync + 'static>(
         // ([`super::container_consumption`]) — attached AFTER the image's own files are in
         // place, because what the image ships is not something the container's program read
         // or wrote.
-        let filesystem = filesystem.accounting_into(Arc::clone(&launch.consumption));
+        let filesystem = filesystem
+            .with_root_mode(launch.root_read_only)
+            .accounting_into(Arc::clone(&launch.consumption));
         let handle = runtime.spawn(async move {
             run_container(
                 run_state,

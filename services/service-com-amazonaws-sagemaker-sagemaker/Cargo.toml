@@ -23,6 +23,8 @@ bytes = { workspace = true }
 http = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
+# Model package approval events use the service-owned in-process client.
+aws-sdk-eventbridge = { version = "1", default-features = false }
 # Hex codec for the opaque NextToken (the page boundary, encoded) this service's
 # listings mint, and for rendering the hex id a lineage entity's ARN carries.
 hex = { workspace = true }
@@ -173,6 +175,8 @@ service-com-amazonaws-ec2-amazonec2 = { workspace = true }
 # callback step's whole work is the message it hands the caller's own queue, so the suite
 # creates that queue through SQS's own API and reads the message back off it.
 service-com-amazonaws-sqs-amazonsqs = { workspace = true }
+# Test approval decisions on the default bus and an independently addressed queue.
+service-com-amazonaws-eventbridge-awsevents = { workspace = true }
 # Amazon EFS, mounted beside SageMaker on one engine by the Studio home-volume suite: the
 # volume a domain's create provisions is a file system of that service, so the suite reads it
 # back through `DescribeFileSystems` under the id `DescribeDomain` reports.

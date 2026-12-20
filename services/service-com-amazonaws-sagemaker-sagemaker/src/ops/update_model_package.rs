@@ -190,6 +190,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        let mut approval = None;
+        let output = self.commit_update(input, ctx, &mut approval)?;
+        if let Some(event) = approval {
+            event.publish(ctx.callback()).await;
+        }
+        Ok(output)
+    }
+}
+
+impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> UpdateModelPackage<Eng> {
+    fn commit_update(
+        &self,
+        input: UpdateModelPackageInput,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
+        approval: &mut Option<crate::state::approval_events::Approval>,
+    ) -> Result<UpdateModelPackageOutput, UpdateModelPackageError> {
+        use smithy_server_runtime::Operation;
         let state = crate::state::service_state(&*self.engine)
             .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
 
@@ -365,10 +382,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let replaces = |requested: Option<&String>, stored: Option<&String>| {
             requested.is_some_and(|value| stored != Some(value))
         };
-        let changed = replaces(
+        let decision_changed = replaces(
             input.model_approval_status.as_ref(),
             package.model_approval_status.as_ref(),
-        ) || replaces(
+        );
+        let changed = decision_changed || replaces(
             input.approval_description.as_ref(),
             package.approval_description.as_ref(),
         ) || replaces(
@@ -440,6 +458,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         package.last_modified_by = Some(modified_by);
         if let Some(token) = input.client_token {
             package.remember_update_token(token);
+        }
+        if decision_changed {
+            *approval = crate::state::approval_events::Approval::of(package);
         }
         let arn = package.arn.clone();
         drop(store);

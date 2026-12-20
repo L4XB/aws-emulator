@@ -61,6 +61,8 @@ use std::time::{Duration, SystemTime};
 pub mod auto_ml_job_v2;
 pub use auto_ml_job_v2::*;
 
+pub(crate) mod approval_events;
+
 /// Accepting an AutoML job into that one store, which BOTH creates of this resource
 /// (`CreateAutoMLJob`, `CreateAutoMLJobV2`) share. See `state/auto_ml_job_admission.rs`.
 pub mod auto_ml_job_admission;

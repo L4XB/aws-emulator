@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
+// The realtime frame handler needs 130 layout queries on macOS with Rust 1.99.1.
+#![recursion_limit = "256"]
 #![allow(clippy::doc_lazy_continuation)]
 #![allow(clippy::default_trait_access, clippy::use_self, clippy::derivable_impls, clippy::default_constructed_unit_structs)]
 #![allow(non_camel_case_types)]

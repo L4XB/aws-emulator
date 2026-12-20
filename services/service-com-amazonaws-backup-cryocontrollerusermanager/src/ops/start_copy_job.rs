@@ -558,11 +558,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> StartCopyJob<Eng>
             }
         }
 
+        // Freeze the lock decision after resolving a replay. A rejected lifetime
+        // still yields a job and its terminal event, but writes no recovery point.
+        let rejected = destination_vault
+            .lock
+            .as_ref()
+            .is_some_and(|lock| lock.rejects_copy_retention(input.lifecycle.as_ref()));
+
         // The stores are in memory and every request adds to them, so the
         // number of jobs and recovery points they keep is bounded. AWS caps
         // concurrent copy jobs per account and answers the same modelled error.
         if store.copy_jobs.len() >= crate::state::MAX_COPY_JOBS
-            || store.recovery_points.len() >= crate::state::MAX_RECOVERY_POINTS
+            || (!rejected && store.recovery_points.len() >= crate::state::MAX_RECOVERY_POINTS)
         {
             return Err(StartCopyJobErrorModeled::LimitExceededException(
                 LimitExceededException {
@@ -580,10 +587,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> StartCopyJob<Eng>
         // measured against the same budget every capture is
         // (`crate::state::captured_contents`): a copy that does not fit is refused
         // rather than stored holding part of the backup it copies.
-        if store
-            .captured_content_bytes()
-            .saturating_add(source_point.captured_contents.size_in_bytes)
-            > crate::state::MAX_CAPTURED_CONTENT_BYTES
+        if !rejected
+            && store
+                .captured_content_bytes()
+                .saturating_add(source_point.captured_contents.size_in_bytes)
+                > crate::state::MAX_CAPTURED_CONTENT_BYTES
         {
             return Err(StartCopyJobErrorModeled::LimitExceededException(
                 LimitExceededException {
@@ -623,7 +631,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> StartCopyJob<Eng>
         // vault, kept under the lifecycle THIS request asked for (the source
         // recovery point keeps its own), and still being written until the copy
         // job settles.
-        let point = crate::state::RecoveryPoint {
+        let point = (!rejected).then(|| crate::state::RecoveryPoint {
             arn: point_arn.clone(),
             backup_vault_name: destination_vault.name.clone(),
             backup_vault_arn: destination_vault.arn.clone(),
@@ -657,7 +665,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> StartCopyJob<Eng>
             // And it holds the same DATA: a restore of the copy puts back what a
             // restore of the source point would (`crate::state::captured_contents`).
             captured_contents: source_point.captured_contents.clone(),
-        };
+        });
         let job = crate::state::CopyJobRecord {
             copy_job_id: copy_job_id.clone(),
             source_backup_vault_name: source_point.backup_vault_name.clone(),
@@ -665,7 +673,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> StartCopyJob<Eng>
             source_recovery_point_arn: source_point.arn.clone(),
             destination_backup_vault_name: destination_vault.name.clone(),
             destination_backup_vault_arn: input.destination_backup_vault_arn.clone(),
-            destination_recovery_point_arn: point_arn.clone(),
+            destination_recovery_point_arn: point.as_ref().map(|p| p.arn.clone()),
             destination_encryption_key_arn,
             destination_recovery_point_lifecycle: input.lifecycle,
             resource_arn: source_point.resource_arn.clone(),
@@ -687,15 +695,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> StartCopyJob<Eng>
             is_parent: job.is_parent,
         };
 
-        store
-            .recovery_points_by_vault
-            .entry(crate::state::vault_key(
-                &destination_vault.region,
-                &destination_vault.name,
-            ))
-            .or_default()
-            .push(point.arn.clone());
-        store.recovery_points.insert(point.arn.clone(), point);
+        if let Some(point) = point {
+            store
+                .recovery_points_by_vault
+                .entry(crate::state::vault_key(
+                    &destination_vault.region,
+                    &destination_vault.name,
+                ))
+                .or_default()
+                .push(point.arn.clone());
+            store.recovery_points.insert(point.arn.clone(), point);
+        }
         if let Some(token) = input.idempotency_token {
             store.copy_job_idempotency_tokens.insert(
                 token,

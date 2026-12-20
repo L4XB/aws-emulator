@@ -631,10 +631,9 @@ fn copy_job_change(job: &CopyJobRecord) -> JobStateChange {
         "destinationBackupVaultArn".to_string(),
         job.destination_backup_vault_arn.clone().into(),
     );
-    detail.insert(
-        "destinationRecoveryPointArn".to_string(),
-        job.destination_recovery_point_arn.clone().into(),
-    );
+    if let Some(point) = &job.destination_recovery_point_arn {
+        detail.insert("destinationRecoveryPointArn".to_string(), point.clone().into());
+    }
     detail.insert("resourceArn".to_string(), job.resource_arn.clone().into());
     detail.insert("iamRoleArn".to_string(), job.iam_role_arn.clone().into());
     detail.insert(
@@ -656,7 +655,10 @@ fn copy_job_change(job: &CopyJobRecord) -> JobStateChange {
         // FROM: the destination vault may be in another Region, and the copy's own events
         // are not that Region's.
         region: vault_region(&job.source_backup_vault_arn),
-        resource: job.destination_recovery_point_arn.clone(),
+        resource: job
+            .destination_recovery_point_arn
+            .clone()
+            .unwrap_or_else(|| job.source_recovery_point_arn.clone()),
         at: epoch_millis(moved_at(job.completion_date, job.creation_date)),
         detail: ::serde_json::Value::Object(detail),
     }

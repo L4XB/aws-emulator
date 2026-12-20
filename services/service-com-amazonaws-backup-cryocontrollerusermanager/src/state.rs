@@ -390,6 +390,8 @@ pub const BACKUP_JOB_STATE_FAILED: &str = "FAILED";
 pub const COPY_JOB_STATE_CREATED: &str = "CREATED";
 /// `CopyJobState` a settled copy job is in.
 pub const COPY_JOB_STATE_COMPLETED: &str = "COMPLETED";
+/// A copy that cannot produce its destination recovery point.
+pub const COPY_JOB_STATE_FAILED: &str = "FAILED";
 /// `DestinationVaultLockState` of a destination vault a Backup Vault Lock has
 /// been applied to (`CopyJob$DestinationVaultLockState`: "Valid values include
 /// LOCKED and UNLOCKED").
@@ -3082,6 +3084,20 @@ pub struct VaultLock {
 }
 
 impl VaultLock {
+    /// Compare an explicit copy lifetime with both inclusive destination bounds.
+    /// A request for indefinite storage exceeds every finite ceiling.
+    /// https://docs.aws.amazon.com/aws-backup/latest/devguide/API_PutBackupVaultLockConfiguration.html
+    pub fn rejects_copy_retention(&self, lifecycle: Option<&Lifecycle>) -> bool {
+        let Some(days) = lifecycle.and_then(|policy| policy.delete_after_days) else {
+            return false;
+        };
+        if days == INDEFINITE_LIFECYCLE_DAYS {
+            return self.max_retention_days.is_some();
+        }
+        self.min_retention_days.is_some_and(|min| days < min)
+            || self.max_retention_days.is_some_and(|max| days > max)
+    }
+
     /// Whether this configuration can no longer be changed or deleted: the
     /// model documents that "on and after the lock date, the Vault Lock becomes
     /// immutable and cannot be changed or deleted".
@@ -3503,9 +3519,8 @@ pub struct IdempotencyRecord {
 ///
 /// A copy job is the job that puts a COPY of one vault's recovery point into
 /// another vault, so it records both ends: the recovery point it reads and the
-/// one it writes ([`Self::destination_recovery_point_arn`], a
-/// [`RecoveryPoint`] stored in the destination vault), which is why a read of
-/// the destination vault reports the copy and the copy job agrees with it.
+/// one it writes when the destination admits the copy. A job that cannot
+/// meet its retention bounds never reserves a destination point.
 #[derive(Debug, Clone)]
 pub struct CopyJobRecord {
     pub copy_job_id: String,
@@ -3518,7 +3533,7 @@ pub struct CopyJobRecord {
     /// The destination vault's ARN as the request named it, which carries the
     /// destination region — not this request's — for a copy across regions.
     pub destination_backup_vault_arn: String,
-    pub destination_recovery_point_arn: String,
+    pub destination_recovery_point_arn: Option<String>,
     /// The key the copy in the destination vault is stored under, when that
     /// vault was created with one of its own; see [`BackupVault::named_encryption_key_arn`].
     pub destination_encryption_key_arn: Option<String>,
@@ -3534,8 +3549,7 @@ pub struct CopyJobRecord {
     /// stays 0 rather than reporting a size no copy produced.
     pub backup_size_in_bytes: i64,
     pub creation_date: SystemTime,
-    /// When the clock owes this copy job its `CREATED` -> `COMPLETED`
-    /// transition. See [`JOB_SETTLE_AFTER`].
+    /// When the copy reaches its terminal state. See [`JOB_SETTLE_AFTER`].
     pub settles_at: SystemTime,
     pub completion_date: Option<SystemTime>,
     pub is_parent: bool,
@@ -4767,10 +4781,8 @@ impl ComAmazonawsBackupCryocontrollerusermanagerState {
         }
     }
 
-    /// The same for a COPY job, which the clock owes its `CREATED` ->
-    /// `COMPLETED` transition in the same way, and for the recovery point that
-    /// copy writes into the destination vault, so the job and the vault holding
-    /// its copy can never disagree about whether the copy is there.
+    /// Settle the job against the retention decision taken at start. Only an
+    /// eligible copy can have a destination recovery point to settle.
     pub fn settle_copy_job(&mut self, copy_job_id: &str, now: SystemTime) {
         let Some(job) = self.copy_jobs.get_mut(copy_job_id) else {
             return;
@@ -4778,8 +4790,15 @@ impl ComAmazonawsBackupCryocontrollerusermanagerState {
         if job.state != COPY_JOB_STATE_CREATED || now < job.settles_at {
             return;
         }
-        job.state = COPY_JOB_STATE_COMPLETED.to_string();
         job.completion_date = Some(job.settles_at);
+        if job.destination_recovery_point_arn.is_none() {
+            job.state = COPY_JOB_STATE_FAILED.to_string();
+            job.status_message = Some(
+                "Copy retention is outside the destination backup vault lock bounds".to_string(),
+            );
+            return;
+        }
+        job.state = COPY_JOB_STATE_COMPLETED.to_string();
         let destination = job.destination_backup_vault_arn.clone();
         if let Some(parts) = backup_vault_arn_parts(&destination) {
             self.settle_recovery_points_in(&parts.region, &parts.name, now);
@@ -4822,7 +4841,7 @@ impl ComAmazonawsBackupCryocontrollerusermanagerState {
             destination_vault_lock_state: destination_vault
                 .filter(|vault| vault.lock.is_some())
                 .map(|_| VAULT_LOCK_STATE_LOCKED.to_string()),
-            destination_recovery_point_arn: Some(job.destination_recovery_point_arn.clone()),
+            destination_recovery_point_arn: job.destination_recovery_point_arn.clone(),
             destination_encryption_key_arn: job.destination_encryption_key_arn.clone(),
             destination_recovery_point_lifecycle: job
                 .destination_recovery_point_lifecycle

@@ -4250,6 +4250,8 @@ pub struct ComAmazonawsEc2Amazonec2State {
     /// have left here. Keyed by that identity, so the map's order is the stable order the
     /// describe reports and pages over.
     pub network_performance_subscriptions: BTreeMap<String, Subscription>,
+    /// Active publishers keyed by the exact subscription identity.
+    pub(crate) performance_publishers: BTreeMap<String, super::performance_metrics::Publisher>,
     /// The state of the account's *block public access for snapshots* setting — see the
     /// module docs.
     ///

@@ -467,6 +467,7 @@ impl Default for ComAmazonawsEc2Amazonec2State {
             // A fresh account has enabled no Infrastructure Performance metric
             // subscription.
             network_performance_subscriptions: BTreeMap::new(),
+            performance_publishers: BTreeMap::new(),
             // "Public sharing is not blocked" is where an account that has never called
             // `EnableSnapshotBlockPublicAccess` sits.
             snapshot_block_public_access: SNAPSHOT_BLOCK_PUBLIC_ACCESS_UNBLOCKED,

@@ -3398,6 +3398,7 @@ mod fleet_modification;
 /// `crate::state::FleetHistoryEvent` like any primitive of this module.
 mod fleet_history;
 mod network_insights;
+mod performance_metrics;
 /// Reading an Amazon Resource Name — the one reader of an ARN's fields and of the resource its
 /// resource field names, in a file of its own rather than as more lines here. Everything it
 /// declares is re-exported below, so a handler reaches it as `crate::state::arn_resource` like

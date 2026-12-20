@@ -1899,9 +1899,9 @@ impl ComAmazonawsEc2Amazonec2State {
         metric: &str,
         statistic: &str,
     ) -> bool {
-        self.network_performance_subscriptions
-            .remove(&subscription_key(source, destination, metric, statistic))
-            .is_some()
+        let key = subscription_key(source, destination, metric, statistic);
+        self.performance_publishers.remove(&key);
+        self.network_performance_subscriptions.remove(&key).is_some()
     }
 }
 

@@ -200,9 +200,7 @@ pub struct FileSystemRecord {
     /// requests to describe the file system", and the modelled `FileSystem` shape has no
     /// member for it.
     pub security_group_ids: Vec<String>,
-    /// The elastic network interfaces FSx creates for the file system. Empty: the
-    /// account's network model carries no interfaces, and an `eni-...` id for an interface
-    /// nothing allocated would report a resource that does not exist.
+    /// Interfaces allocated through the EC2 callback, empty for unmodeled deployments.
     pub network_interface_ids: Vec<String>,
     pub dns_name: String,
     pub kms_key_id: Option<String>,
@@ -855,6 +853,7 @@ pub fn fsx_arn(region: &str, resource_type: &str, resource_id: &str) -> String {
 /// [`resolve_requested_subnets`] through `crate::state` the way it reaches
 /// everything else here.
 mod ec2_subnets;
+pub(crate) use ec2_subnets::{ontap_interfaces, release_interfaces};
 pub use ec2_subnets::{
     placement_has_dedicated_tenancy, resolve_requested_subnets, DEDICATED_TENANCY_MESSAGE,
 };

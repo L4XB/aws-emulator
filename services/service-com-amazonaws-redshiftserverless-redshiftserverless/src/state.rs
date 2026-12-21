@@ -29,6 +29,8 @@ use crate::ops::types::{
 /// that asks it, and nothing else about it, lives in its own module beside this one.
 pub mod managed_vpc_endpoint;
 
+pub(crate) mod custom_domains;
+
 /// The Secrets Manager secret this service MANAGES for a namespace whose admin password the
 /// caller handed to it (`manageAdminPassword`), which lives in the service that owns secrets
 /// rather than in this store — so the minting and the release of it, and nothing else about
@@ -1034,7 +1036,8 @@ impl ComAmazonawsRedshiftserverlessRedshiftserverlessState {
         custom_domain_name: &str,
     ) -> Option<&WorkgroupRecord> {
         self.workgroups.values().find(|record| {
-            record.workgroup.custom_domain_name.as_deref() == Some(custom_domain_name)
+            record.workgroup.custom_domain_name.as_deref()
+                .is_some_and(|name| name.eq_ignore_ascii_case(custom_domain_name))
         })
     }
 

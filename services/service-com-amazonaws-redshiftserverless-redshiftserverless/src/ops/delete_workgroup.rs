@@ -184,6 +184,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         };
 
+        if record.workgroup.custom_domain_name.is_some() {
+            if let Some(arn) = record.workgroup.workgroup_arn.as_deref() {
+                crate::state::custom_domains::publish(&*self.engine, arn, None);
+            }
+        }
+
         // The managed VPC endpoint and its interfaces carried this workgroup's traffic, so
         // they do not outlive it: the endpoint is given back to the service that created it,
         // with no store guard held. See [`crate::state::managed_vpc_endpoint`].

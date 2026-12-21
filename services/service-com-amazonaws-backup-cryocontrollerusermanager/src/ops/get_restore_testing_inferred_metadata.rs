@@ -171,24 +171,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         }
-        let acls = store
-            .backup_jobs
-            .get(&point.created_by_job_id)
-            .and_then(|job| job.backup_options.get("BackupACLs"))
-            .is_none_or(|value| {
-                !matches!(value.to_ascii_lowercase().as_str(), "disabled" | "false")
-            });
-        let target = format!("awsbackup-restore-test-{}", uuid::Uuid::new_v4().simple());
         Ok(GetRestoreTestingInferredMetadataOutput {
-            inferred_metadata: [
-                ("destinationBucketName".to_owned(), target),
-                ("newBucket".to_owned(), "true".to_owned()),
-                ("encrypted".to_owned(), "true".to_owned()),
-                ("encryptionType".to_owned(), "SSE-S3".to_owned()),
-                ("restoreACLs".to_owned(), acls.to_string()),
-            ]
-            .into_iter()
-            .collect(),
+            inferred_metadata: crate::state::s3_snapshot::inferred(&store, point),
         })
     }
 }

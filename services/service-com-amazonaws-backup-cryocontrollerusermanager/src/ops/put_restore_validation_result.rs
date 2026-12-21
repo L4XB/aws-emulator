@@ -11,8 +11,8 @@
 //! An id naming no stored restore job is the one not-found refusal every call
 //! that addresses a restore job shares
 //! ([`crate::state::restore_job_not_found`]), and a refused call records
-//! nothing. A later result REPLACES the one recorded before it: a restore has
-//! one validation result, which is the latest one reported for it.
+//! nothing. A manual restore retains its latest result. A scheduled test
+//! accepts a terminal result only while its validation window is open.
 //!
 //! Shared types live in `super::types`; the error channel in `crate::scaffolded`.
 //!
@@ -81,10 +81,16 @@ impl PutRestoreValidationResultOutput {
     ));
 }
 
-pub static PUT_RESTORE_VALIDATION_RESULT_OUTPUT_SCHEMA: &::aws_smithy_schema::Schema = &PutRestoreValidationResultOutput::SCHEMA;
+pub static PUT_RESTORE_VALIDATION_RESULT_OUTPUT_SCHEMA: &::aws_smithy_schema::Schema =
+    &PutRestoreValidationResultOutput::SCHEMA;
 
 impl ::aws_smithy_schema::serde::SerializableStruct for PutRestoreValidationResultOutput {
-    fn serialize_members(&self, _s: &mut dyn ::aws_smithy_schema::serde::ShapeSerializer) -> Result<(), ::aws_smithy_schema::serde::SerdeError> { Ok(()) }
+    fn serialize_members(
+        &self,
+        _s: &mut dyn ::aws_smithy_schema::serde::ShapeSerializer,
+    ) -> Result<(), ::aws_smithy_schema::serde::SerdeError> {
+        Ok(())
+    }
 }
 
 // The operation's MODELED errors. `#[operation_error]` accepts only variants the
@@ -105,7 +111,8 @@ pub enum PutRestoreValidationResultErrorModeled {
 /// This operation's error channel, as the generated `impl Operation` names it
 /// (`crate::ops::put_restore_validation_result::PutRestoreValidationResultError`). Wrapping the modeled enum is what
 /// lets a scaffolded operation answer 501 for one whose model declares no errors at all.
-pub type PutRestoreValidationResultError = crate::scaffolded::Scaffolded<PutRestoreValidationResultErrorModeled>;
+pub type PutRestoreValidationResultError =
+    crate::scaffolded::Scaffolded<PutRestoreValidationResultErrorModeled>;
 
 /// Lets `?` and `.into()` lift a modeled failure into the error channel, so an
 /// implemented handler writes `Err(SomeModeledError.into())` rather than naming the
@@ -144,8 +151,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     type Error = PutRestoreValidationResultError;
 
     const NAME: &'static str = "PutRestoreValidationResult";
-    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::PUT_RESTORE_VALIDATION_RESULT_INPUT_SCHEMA;
-    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = PUT_RESTORE_VALIDATION_RESULT_OUTPUT_SCHEMA;
+    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
+        super::types::PUT_RESTORE_VALIDATION_RESULT_INPUT_SCHEMA;
+    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
+        PUT_RESTORE_VALIDATION_RESULT_OUTPUT_SCHEMA;
     const SUCCESS_STATUS: u16 = 204u16;
 
     async fn handle(
@@ -169,6 +178,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // The write is on the job, so the transition the clock owes it is
             // materialised first and the job this call writes is the job as it
             // stands now.
+            let store_time = store.plan_clock.now();
             store.settle_restore_job(&input.restore_job_id, now);
             // A transition this call materialised owes the bus its event just as one
             // the clock pump materialised does (`crate::state::events`).
@@ -180,6 +190,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let job = store
                 .stored_restore_job_mut(&input.restore_job_id)
                 .map_err(PutRestoreValidationResultErrorModeled::ResourceNotFoundException)?;
+            if !job.validation_open(store_time) {
+                return Err(
+                    PutRestoreValidationResultErrorModeled::InvalidRequestException(
+                        InvalidRequestException {
+                            message: Some("The validation window is not open".to_string()),
+                            ..Default::default()
+                        },
+                    )
+                    .into(),
+                );
+            }
             job.validation_status = Some(input.validation_status);
             job.validation_status_message = input.validation_status_message;
         }

@@ -20,7 +20,7 @@ use std::time::{Duration, SystemTime};
 pub(crate) struct Clock {
     sweep: Arc<tokio::sync::Mutex<()>>,
     cursor: Option<SystemTime>,
-    controlled: bool,
+    pub(super) controlled: bool,
     timer: Option<tokio::task::AbortHandle>,
     // The ARN is reserved even for a failed job. Preserve its provenance after
     // the point expires. The job store bounds the number of these entries.
@@ -33,6 +33,10 @@ impl Clock {
         self.cursor
             .filter(|_| self.controlled)
             .unwrap_or_else(SystemTime::now)
+    }
+
+    pub(crate) fn controls(&self, arn: &str) -> bool {
+        self.controlled && self.creators.contains_key(arn)
     }
 
     pub(crate) fn creator(&self, arn: &str) -> Option<RecoveryPointCreator> {
@@ -99,6 +103,13 @@ fn targets<'a>(selection: &'a BackupSelectionRecord, region: &str) -> Vec<&'a st
     resources
         .iter()
         .filter(|arn| {
+            // The S3 ARN itself carries neither Region nor owner. The S3
+            // capture checks both against the mounted versioned source.
+            if let Some(bucket) = arn.strip_prefix("arn:aws:s3:::") {
+                return !bucket.is_empty()
+                    && !bucket.contains(['/', ':'])
+                    && !excluded.contains(arn);
+            }
             let mut parts = arn.split(':');
             parts.nth(3) == Some(region)
                 && parts.next() == Some(engine::emulator_account_id())
@@ -258,7 +269,10 @@ fn collect(store: &State, until: SystemTime) -> Result<Vec<Pending>, &'static st
 
 impl State {
     pub(crate) fn stop_idle_plan_clock(&mut self) {
-        if self.backup_selections.is_empty() && self.plan_clock.live.is_empty() {
+        if self.backup_selections.is_empty()
+            && self.plan_clock.live.is_empty()
+            && !super::restore_clock::active(self)
+        {
             if let Some(timer) = self.plan_clock.timer.take() {
                 timer.abort();
             }
@@ -269,7 +283,7 @@ impl State {
     // unrelated services retain their own elapsed-time semantics.
     fn settle_scheduled(&mut self, now: SystemTime) {
         for id in std::mem::take(&mut self.plan_clock.live) {
-            self.settle_job(&id, now);
+            self.settle_backup_at(&id, now);
             let Some(job) = self.backup_jobs.get(&id) else {
                 continue;
             };
@@ -328,7 +342,7 @@ async fn sweep<Eng: Send + Sync + 'static>(
     let state = super::service_state(&**engine).ok_or("no store")?;
     let gate = state.lock().plan_clock.sweep.clone();
     let _guard = gate.lock().await;
-    let pending = {
+    let (pending, tests) = {
         let mut store = state.lock();
         if store.plan_clock.controlled && !controlled {
             return Ok(());
@@ -337,6 +351,7 @@ async fn sweep<Eng: Send + Sync + 'static>(
             return Err("clock cannot go backwards");
         }
         let pending = collect(&store, until)?;
+        let tests = super::restore_clock::collect(&store, store.plan_clock.cursor, until)?;
         store.plan_clock.cursor = Some(until);
         if controlled {
             store.plan_clock.controlled = true;
@@ -344,14 +359,26 @@ async fn sweep<Eng: Send + Sync + 'static>(
                 timer.abort();
             }
         }
-        pending
+        (pending, tests)
     };
     let identity = ServiceIdentity::new("com.amazonaws.backup#CryoControllerUserManager", "backup");
     let (parts, _) = http::Request::new(()).into_parts();
     let ctx = OperationContext::new(&parts, &identity, callback.clone());
     let start = StartBackupJob::new(engine.clone());
     let mut refused = false;
+    let mut tests = tests.into_iter().peekable();
     for item in pending {
+        while tests.peek().is_some_and(|e| e.at < item.origin.due) {
+            let test = tests.next().unwrap();
+            state.lock().settle_scheduled(test.at);
+            super::restore_clock::advance(&state, callback, test.at).await;
+            if super::restore_clock::run::<Eng>(&state, callback, test)
+                .await
+                .is_err()
+            {
+                refused = true;
+            }
+        }
         if start
             .perform(item.request, item.region, &ctx, Some(item.origin))
             .await
@@ -360,7 +387,18 @@ async fn sweep<Eng: Send + Sync + 'static>(
             refused = true;
         }
     }
+    for test in tests {
+        state.lock().settle_scheduled(test.at);
+        super::restore_clock::advance(&state, callback, test.at).await;
+        if super::restore_clock::run::<Eng>(&state, callback, test)
+            .await
+            .is_err()
+        {
+            refused = true;
+        }
+    }
     state.lock().settle_scheduled(until);
+    super::restore_clock::advance(&state, callback, until).await;
     super::publish_queued(callback, &state).await;
     if !controlled {
         super::drive_clock(callback, &state);
@@ -416,7 +454,9 @@ pub(crate) fn arm<Eng: Send + Sync + 'static>(
                     };
                     let store = state.lock();
                     if store.plan_clock.controlled
-                        || (store.backup_selections.is_empty() && store.plan_clock.live.is_empty())
+                        || (store.backup_selections.is_empty()
+                            && store.plan_clock.live.is_empty()
+                            && !super::restore_clock::active(&store))
                     {
                         return;
                     }

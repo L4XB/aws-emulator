@@ -268,6 +268,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> ListBackupJobs<En
         // The oldest job this listing reaches. An instant that far back may not
         // be expressible, in which case no stored job is outside the window.
         let window_floor = now.checked_sub(crate::state::BACKUP_JOB_LIST_WINDOW);
+        let planned_floor = store.plan_clock.now().checked_sub(crate::state::BACKUP_JOB_LIST_WINDOW);
         // This emulator holds exactly one account's jobs, so any other account
         // id names an account it holds no jobs of.
         let own_account = input
@@ -280,7 +281,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> ListBackupJobs<En
                 .backup_jobs
                 .values()
                 .filter(|job| {
-                    window_floor.is_none_or(|floor| job.creation_date >= floor)
+                    let floor = if store.plan_clock.controls(&job.recovery_point_arn) {
+                        planned_floor
+                    } else {
+                        window_floor
+                    };
+                    floor.is_none_or(|floor| job.creation_date >= floor)
                         && input
                             .by_backup_vault_name
                             .as_deref()

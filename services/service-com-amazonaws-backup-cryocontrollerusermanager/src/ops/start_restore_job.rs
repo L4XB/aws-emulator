@@ -188,8 +188,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     type Error = StartRestoreJobError;
 
     const NAME: &'static str = "StartRestoreJob";
-    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::START_RESTORE_JOB_INPUT_SCHEMA;
-    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::START_RESTORE_JOB_OUTPUT_SCHEMA;
+    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
+        super::types::START_RESTORE_JOB_INPUT_SCHEMA;
+    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
+        super::types::START_RESTORE_JOB_OUTPUT_SCHEMA;
     const SUCCESS_STATUS: u16 = 200u16;
 
     async fn handle(
@@ -208,7 +210,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(refusal) =
             crate::state::rejected_arn("RecoveryPointArn", &input.recovery_point_arn)
         {
-            return Err(StartRestoreJobErrorModeled::InvalidParameterValueException(refusal).into());
+            return Err(
+                StartRestoreJobErrorModeled::InvalidParameterValueException(refusal).into(),
+            );
         }
         // The same reading for the role the restore would run as, which the
         // model also types as an unpatterned ARN.
@@ -359,6 +363,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> StartRestoreJob<E
     /// Separate from `handle` so this store's lock lives for exactly this step:
     /// the publication `handle` makes afterwards awaits, and a guard must not be
     /// held across an await.
+    /// Admit test jobs with the same point validation and job limits as direct restores.
+    pub(crate) fn scheduled(
+        store: &mut crate::state::ComAmazonawsBackupCryocontrollerusermanagerState,
+        input: &StartRestoreJobInput,
+        region: &str,
+        now: ::std::time::SystemTime,
+    ) -> Result<String, &'static str> {
+        match Self::stored_restore(store, input, region, now) {
+            Ok(Started::Stored { restore_job_id, .. }) => Ok(restore_job_id),
+            _ => Err("scheduled restore rejected"),
+        }
+    }
+
     fn stored_restore(
         store: &mut crate::state::ComAmazonawsBackupCryocontrollerusermanagerState,
         input: &StartRestoreJobInput,
@@ -484,6 +501,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> StartRestoreJob<E
 
         let restore_job_id = store.next_id(now);
         let record = crate::state::RestoreJobRecord {
+            test: None,
             restore_job_id: restore_job_id.clone(),
             recovery_point_arn,
             source_resource_arn: source_resource_arn.clone(),

@@ -82,10 +82,16 @@ impl DeleteRestoreTestingSelectionOutput {
     ));
 }
 
-pub static DELETE_RESTORE_TESTING_SELECTION_OUTPUT_SCHEMA: &::aws_smithy_schema::Schema = &DeleteRestoreTestingSelectionOutput::SCHEMA;
+pub static DELETE_RESTORE_TESTING_SELECTION_OUTPUT_SCHEMA: &::aws_smithy_schema::Schema =
+    &DeleteRestoreTestingSelectionOutput::SCHEMA;
 
 impl ::aws_smithy_schema::serde::SerializableStruct for DeleteRestoreTestingSelectionOutput {
-    fn serialize_members(&self, _s: &mut dyn ::aws_smithy_schema::serde::ShapeSerializer) -> Result<(), ::aws_smithy_schema::serde::SerdeError> { Ok(()) }
+    fn serialize_members(
+        &self,
+        _s: &mut dyn ::aws_smithy_schema::serde::ShapeSerializer,
+    ) -> Result<(), ::aws_smithy_schema::serde::SerdeError> {
+        Ok(())
+    }
 }
 
 // The operation's MODELED errors. `#[operation_error]` accepts only variants the
@@ -103,7 +109,8 @@ pub enum DeleteRestoreTestingSelectionErrorModeled {
 /// This operation's error channel, as the generated `impl Operation` names it
 /// (`crate::ops::delete_restore_testing_selection::DeleteRestoreTestingSelectionError`). Wrapping the modeled enum is what
 /// lets a scaffolded operation answer 501 for one whose model declares no errors at all.
-pub type DeleteRestoreTestingSelectionError = crate::scaffolded::Scaffolded<DeleteRestoreTestingSelectionErrorModeled>;
+pub type DeleteRestoreTestingSelectionError =
+    crate::scaffolded::Scaffolded<DeleteRestoreTestingSelectionErrorModeled>;
 
 /// Lets `?` and `.into()` lift a modeled failure into the error channel, so an
 /// implemented handler writes `Err(SomeModeledError.into())` rather than naming the
@@ -142,8 +149,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     type Error = DeleteRestoreTestingSelectionError;
 
     const NAME: &'static str = "DeleteRestoreTestingSelection";
-    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::DELETE_RESTORE_TESTING_SELECTION_INPUT_SCHEMA;
-    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = DELETE_RESTORE_TESTING_SELECTION_OUTPUT_SCHEMA;
+    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
+        super::types::DELETE_RESTORE_TESTING_SELECTION_INPUT_SCHEMA;
+    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
+        DELETE_RESTORE_TESTING_SELECTION_OUTPUT_SCHEMA;
     const SUCCESS_STATUS: u16 = 204u16;
 
     async fn handle(
@@ -173,6 +182,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &input.restore_testing_selection_name,
             )
             .map_err(DeleteRestoreTestingSelectionErrorModeled::ResourceNotFoundException)?;
+        store.stop_idle_plan_clock();
         Ok(DeleteRestoreTestingSelectionOutput)
     }
 }

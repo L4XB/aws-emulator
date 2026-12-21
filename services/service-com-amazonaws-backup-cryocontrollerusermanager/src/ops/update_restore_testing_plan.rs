@@ -230,7 +230,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // applied is no longer one this account holds, so the same not-found
         // refusal answers.
         let mut store = state.lock();
-        let now = ::std::time::SystemTime::now();
+        let now = store.plan_clock.now();
         let record = store
             .stored_restore_testing_plan_mut(&name)
             .map_err(UpdateRestoreTestingPlanErrorModeled::ResourceNotFoundException)?;

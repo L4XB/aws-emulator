@@ -137,7 +137,8 @@ pub enum CreateRestoreTestingSelectionErrorModeled {
 /// This operation's error channel, as the generated `impl Operation` names it
 /// (`crate::ops::create_restore_testing_selection::CreateRestoreTestingSelectionError`). Wrapping the modeled enum is what
 /// lets a scaffolded operation answer 501 for one whose model declares no errors at all.
-pub type CreateRestoreTestingSelectionError = crate::scaffolded::Scaffolded<CreateRestoreTestingSelectionErrorModeled>;
+pub type CreateRestoreTestingSelectionError =
+    crate::scaffolded::Scaffolded<CreateRestoreTestingSelectionErrorModeled>;
 
 /// Lets `?` and `.into()` lift a modeled failure into the error channel, so an
 /// implemented handler writes `Err(SomeModeledError.into())` rather than naming the
@@ -176,16 +177,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     type Error = CreateRestoreTestingSelectionError;
 
     const NAME: &'static str = "CreateRestoreTestingSelection";
-    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::CREATE_RESTORE_TESTING_SELECTION_INPUT_SCHEMA;
-    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::CREATE_RESTORE_TESTING_SELECTION_OUTPUT_SCHEMA;
+    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
+        super::types::CREATE_RESTORE_TESTING_SELECTION_INPUT_SCHEMA;
+    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
+        super::types::CREATE_RESTORE_TESTING_SELECTION_OUTPUT_SCHEMA;
     const SUCCESS_STATUS: u16 = 201u16;
 
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let now = ::std::time::SystemTime::now();
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             CreateRestoreTestingSelectionErrorModeled::ServiceUnavailableException(
                 ServiceUnavailableException {
@@ -197,6 +199,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let selection = input.restore_testing_selection;
         let plan_name = input.restore_testing_plan_name;
         let mut store = state.lock();
+        let now = store.plan_clock.now();
 
         // The plan this selection would belong to, resolved BEFORE the body is
         // read: "this request can be sent after CreateRestoreTestingPlan request
@@ -245,11 +248,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The replay first: a retry carrying the token of the create that
         // already stored a selection takes no second action, so it is resolved
         // before the name check that such a retry would otherwise trip.
-        if let Some(existing) = input
-            .creator_request_id
-            .as_deref()
-            .and_then(|token| store.restore_testing_selection_by_creator_request_id(&plan_name, token))
-        {
+        if let Some(existing) = input.creator_request_id.as_deref().and_then(|token| {
+            store.restore_testing_selection_by_creator_request_id(&plan_name, token)
+        }) {
             return Ok(restore_testing_selection_created(&plan_arn, existing));
         }
 
@@ -324,6 +325,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let output = restore_testing_selection_created(&plan_arn, &record);
         store.restore_testing_selections.insert(key, record);
+        crate::state::plan_clock::arm(&mut store, &self.engine, ctx.callback());
         Ok(output)
     }
 }

@@ -116,7 +116,8 @@ pub enum CreateRestoreTestingPlanErrorModeled {
 /// This operation's error channel, as the generated `impl Operation` names it
 /// (`crate::ops::create_restore_testing_plan::CreateRestoreTestingPlanError`). Wrapping the modeled enum is what
 /// lets a scaffolded operation answer 501 for one whose model declares no errors at all.
-pub type CreateRestoreTestingPlanError = crate::scaffolded::Scaffolded<CreateRestoreTestingPlanErrorModeled>;
+pub type CreateRestoreTestingPlanError =
+    crate::scaffolded::Scaffolded<CreateRestoreTestingPlanErrorModeled>;
 
 /// Lets `?` and `.into()` lift a modeled failure into the error channel, so an
 /// implemented handler writes `Err(SomeModeledError.into())` rather than naming the
@@ -155,8 +156,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     type Error = CreateRestoreTestingPlanError;
 
     const NAME: &'static str = "CreateRestoreTestingPlan";
-    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::CREATE_RESTORE_TESTING_PLAN_INPUT_SCHEMA;
-    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::CREATE_RESTORE_TESTING_PLAN_OUTPUT_SCHEMA;
+    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
+        super::types::CREATE_RESTORE_TESTING_PLAN_INPUT_SCHEMA;
+    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
+        super::types::CREATE_RESTORE_TESTING_PLAN_OUTPUT_SCHEMA;
     const SUCCESS_STATUS: u16 = 201u16;
 
     async fn handle(
@@ -164,7 +167,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let now = ::std::time::SystemTime::now();
         let region = crate::state::request_region(ctx);
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             CreateRestoreTestingPlanErrorModeled::ServiceUnavailableException(
@@ -200,6 +202,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         );
 
         let mut store = state.lock();
+        let now = store.plan_clock.now();
 
         // The replay first: a retry carrying the token of the create that
         // already stored a plan takes no second action, so it is resolved before
@@ -222,28 +225,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .restore_testing_plans
             .contains_key(&plan.restore_testing_plan_name)
         {
-            return Err(CreateRestoreTestingPlanErrorModeled::AlreadyExistsException(
-                crate::state::restore_testing_plan_already_exists(
-                    &plan.restore_testing_plan_name,
-                ),
-            )
-            .into());
+            return Err(
+                CreateRestoreTestingPlanErrorModeled::AlreadyExistsException(
+                    crate::state::restore_testing_plan_already_exists(
+                        &plan.restore_testing_plan_name,
+                    ),
+                )
+                .into(),
+            );
         }
 
         // The store is in memory and every request can add to it, so the number
         // of plans it keeps is bounded. AWS answers the same modelled error once
         // an account reaches its own quota.
         if store.restore_testing_plans.len() >= crate::state::MAX_RESTORE_TESTING_PLANS {
-            return Err(CreateRestoreTestingPlanErrorModeled::LimitExceededException(
-                LimitExceededException {
-                    message: Some(format!(
-                        "this emulator keeps at most {} restore testing plans",
-                        crate::state::MAX_RESTORE_TESTING_PLANS
-                    )),
-                    ..Default::default()
-                },
-            )
-            .into());
+            return Err(
+                CreateRestoreTestingPlanErrorModeled::LimitExceededException(
+                    LimitExceededException {
+                        message: Some(format!(
+                            "this emulator keeps at most {} restore testing plans",
+                            crate::state::MAX_RESTORE_TESTING_PLANS
+                        )),
+                        ..Default::default()
+                    },
+                )
+                .into(),
+            );
         }
 
         let record = crate::state::RestoreTestingPlanRecord {
@@ -261,9 +268,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             name: plan.restore_testing_plan_name,
             recovery_point_selection: selection,
             schedule_expression: plan.schedule_expression,
-            schedule_expression_timezone: crate::state::schedule::stored_schedule_expression_timezone(
-                plan.schedule_expression_timezone,
-            ),
+            schedule_expression_timezone:
+                crate::state::schedule::stored_schedule_expression_timezone(
+                    plan.schedule_expression_timezone,
+                ),
             start_window_hours,
             creator_request_id: input.creator_request_id,
             creation_time: now,

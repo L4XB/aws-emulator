@@ -238,13 +238,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // restore job here is never a parent of nested jobs, nor nested
                     // in one.
                     expected_completion_time_minutes: None,
-                    created_by: None,
+                    created_by: job.creator(),
                     validation_status: job.validation_status.clone(),
                     validation_status_message: job.validation_status_message.clone(),
-                    // The deletion status reports the deletion of a resource a
-                    // restore created, which nothing here ever starts.
-                    deletion_status: None,
-                    deletion_status_message: None,
+                    deletion_status: job.test.as_ref().and_then(|t| t.deletion.clone()),
+                    deletion_status_message: job.test.as_ref().and_then(|t| t.reason.clone()),
                     is_parent: false,
                     parent_job_id: None,
                 }),

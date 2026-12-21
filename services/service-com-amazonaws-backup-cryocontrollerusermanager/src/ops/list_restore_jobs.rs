@@ -170,8 +170,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     type Error = ListRestoreJobsError;
 
     const NAME: &'static str = "ListRestoreJobs";
-    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::LIST_RESTORE_JOBS_INPUT_SCHEMA;
-    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::LIST_RESTORE_JOBS_OUTPUT_SCHEMA;
+    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
+        super::types::LIST_RESTORE_JOBS_INPUT_SCHEMA;
+    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
+        super::types::LIST_RESTORE_JOBS_OUTPUT_SCHEMA;
     const SUCCESS_STATUS: u16 = 200u16;
 
     async fn handle(
@@ -276,10 +278,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> ListRestoreJobs<E
                             .is_none_or(|before| job.completion_date.is_some_and(|at| at <= before))
                         && complete_after
                             .is_none_or(|after| job.completion_date.is_some_and(|at| at >= after))
-                        // Nothing in this slice starts a restore from a restore testing
-                        // plan, nor nests one restore job in another, so a filter naming
-                        // either selects no job.
-                        && input.by_restore_testing_plan_arn.is_none()
+                        && input.by_restore_testing_plan_arn.as_ref().is_none_or(|arn| {
+                            job.creator().and_then(|c| c.restore_testing_plan_arn).as_ref() == Some(arn)
+                        })
                         && input.by_parent_job_id.is_none()
                 })
                 .collect()
@@ -330,8 +331,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> ListRestoreJobs<E
             .get(end)
             .map(|job| crate::state::encode_page_token(&job.restore_job_id));
 
-        let restore_jobs: Vec<RestoreJobsListMember> =
-            matching[start..end].iter().map(|job| job.listed()).collect();
+        let restore_jobs: Vec<RestoreJobsListMember> = matching[start..end]
+            .iter()
+            .map(|job| job.listed())
+            .collect();
         // Every job this report settled is a transition the account's event bus is owed:
         // the borrow of the store the page was projected from is released first, then the
         // changes are queued (`crate::state::events`).

@@ -294,6 +294,7 @@ pub const MAX_RESTORE_JOBS: usize = 10_000;
 /// `PutRestoreValidationResult` records a validation result on.
 #[derive(Debug, Clone)]
 pub struct RestoreJobRecord {
+    pub(crate) test: Option<super::restore_clock::Test>,
     pub restore_job_id: String,
     /// The recovery point the restore was asked for, as the resolved stored
     /// point's own ARN — so the job can never name a point the store does not
@@ -396,9 +397,9 @@ impl RestoreJobRecord {
             is_parent: false,
             expected_completion_time_minutes: None,
             parent_job_id: None,
-            created_by: None,
-            deletion_status: None,
-            deletion_status_message: None,
+            created_by: self.creator(),
+            deletion_status: self.test.as_ref().and_then(|t| t.deletion.clone()),
+            deletion_status_message: self.test.as_ref().and_then(|t| t.reason.clone()),
         }
     }
 }
@@ -415,6 +416,16 @@ impl ComAmazonawsBackupCryocontrollerusermanagerState {
     /// resource it created exists. A restore that created nothing is already
     /// terminal ([`RESTORE_JOB_STATUS_FAILED`]), which this leaves alone.
     pub fn settle_restore_job(&mut self, restore_job_id: &str, now: SystemTime) {
+        // Reads and the real-time event pump cannot advance an embedded test.
+        if self.plan_clock.controlled
+            && self.restore_jobs.get(restore_job_id).is_some_and(|j| j.test.is_some())
+        {
+            return;
+        }
+        self.settle_restore_at(restore_job_id, now);
+    }
+
+    pub(super) fn settle_restore_at(&mut self, restore_job_id: &str, now: SystemTime) {
         let Some(job) = self.restore_jobs.get_mut(restore_job_id) else {
             return;
         };
@@ -426,6 +437,9 @@ impl ComAmazonawsBackupCryocontrollerusermanagerState {
         }
         job.status = RESTORE_JOB_STATUS_COMPLETED.to_string();
         job.completion_date = Some(job.settles_at);
+        if job.test.as_ref().is_some_and(|t| !t.window.is_zero()) {
+            job.validation_status = Some("VALIDATING".to_owned());
+        }
     }
 
     /// The same for every stored restore job, for a call that answers about all

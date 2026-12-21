@@ -137,7 +137,8 @@ pub use restore_execution::*;
 /// writes, which a restore of that point puts back. Re-exported for the reason given on
 /// `events`.
 mod captured_contents;
-mod s3_snapshot;
+pub(crate) mod s3_snapshot;
+pub(crate) mod restore_clock;
 pub use captured_contents::*;
 
 /// The SIZE the service that owns a protected resource meters for it, read for the resource
@@ -4748,6 +4749,15 @@ impl ComAmazonawsBackupCryocontrollerusermanagerState {
     /// `ABORTED` at the instant its stop made due, carrying the reason that stop
     /// recorded ([`job_cancellation`]).
     pub fn settle_job(&mut self, job_id: &str, now: SystemTime) {
+        if self.backup_jobs.get(job_id).is_some_and(|job| {
+            self.plan_clock.controls(&job.recovery_point_arn)
+        }) {
+            return;
+        }
+        self.settle_backup_at(job_id, now);
+    }
+
+    fn settle_backup_at(&mut self, job_id: &str, now: SystemTime) {
         let Some(job) = self.backup_jobs.get_mut(job_id) else {
             return;
         };
@@ -4903,7 +4913,7 @@ impl ComAmazonawsBackupCryocontrollerusermanagerState {
             let Some(point) = self.recovery_points.get_mut(&arn) else {
                 continue;
             };
-            if now < point.settles_at {
+            if self.plan_clock.controls(&arn) || now < point.settles_at {
                 continue;
             }
             if point.status == RECOVERY_POINT_STATUS_CREATING {

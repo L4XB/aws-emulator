@@ -240,7 +240,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The rewrite, with the clock read here: the selection carries the
         // instant its merged body landed rather than one read before the rules
         // above were applied.
-        let now = ::std::time::SystemTime::now();
+        let now = store.plan_clock.now();
         let record = store
             .stored_restore_testing_selection_mut(&plan_name, &selection_name)
             .map_err(UpdateRestoreTestingSelectionErrorModeled::ResourceNotFoundException)?;

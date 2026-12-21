@@ -129,6 +129,18 @@ pub(super) async fn capture(
         }
         Err(_) => return CapturedContents::default(),
     }
+    // Do not infer the Region from an S3 ARN. Restore tests use regional
+    // Backup vaults even though bucket names have a global namespace.
+    match client
+        .head_bucket()
+        .bucket(bucket)
+        .expected_bucket_owner(owner)
+        .send()
+        .await
+    {
+        Ok(info) if info.bucket_region() == Some(region) => {}
+        _ => return failed("S3 source Region does not match the backup vault"),
+    }
     let manifest = match latest(&client, bucket, budget).await {
         Ok(m) => m,
         Err(e) => return e,
@@ -180,6 +192,14 @@ pub(super) async fn capture(
 pub(super) async fn restore(
     callback: &EmbeddedEmulator,
     req: &RestoreRequest<'_>,
+) -> RestoreOutcome {
+    restore_tracked(callback, req, &mut BTreeMap::new()).await
+}
+
+pub(super) async fn restore_tracked(
+    callback: &EmbeddedEmulator,
+    req: &RestoreRequest<'_>,
+    versions: &mut BTreeMap<String, String>,
 ) -> RestoreOutcome {
     let fail = |reason: &str| RestoreOutcome::Failed(reason.to_owned());
     let Some(items) = &req.contents.s3 else {
@@ -260,9 +280,109 @@ pub(super) async fn restore(
             .body(item.body.clone().into())
             .send()
             .await;
-        if !response.is_ok_and(|r| r.version_id().is_some()) {
+        let Some(version) = response.ok().and_then(|r| r.version_id) else {
             return fail("Could not restore a new S3 object version");
-        }
+        };
+        versions.insert(item.key.clone(), version);
     }
     RestoreOutcome::Created(format!("arn:aws:s3:::{bucket}"))
+}
+
+pub(crate) fn inferred(
+    store: &super::ComAmazonawsBackupCryocontrollerusermanagerState,
+    point: &super::RecoveryPoint,
+) -> std::collections::HashMap<String, String> {
+    let acls = store
+        .backup_jobs
+        .get(&point.created_by_job_id)
+        .and_then(|job| job.backup_options.get("BackupACLs"))
+        .is_none_or(|value| !matches!(value.to_ascii_lowercase().as_str(), "disabled" | "false"));
+    let target = format!("awsbackup-restore-test-{}", uuid::Uuid::new_v4().simple());
+    [
+        ("destinationBucketName".to_owned(), target),
+        ("newBucket".to_owned(), "true".to_owned()),
+        ("encrypted".to_owned(), "true".to_owned()),
+        ("encryptionType".to_owned(), "SSE-S3".to_owned()),
+        ("restoreACLs".to_owned(), acls.to_string()),
+    ]
+    .into_iter()
+    .collect()
+}
+
+pub(super) async fn retire(
+    callback: &EmbeddedEmulator,
+    region: &str,
+    bucket: &str,
+    versions: &BTreeMap<String, String>,
+) -> bool {
+    // An empty manifest cannot distinguish an empty replacement bucket.
+    if versions.is_empty() || !bucket.starts_with("awsbackup-restore-test-") || region.is_empty() {
+        return false;
+    }
+    let client = service_common::s3_client::s3_client(callback, region);
+    let account = engine::emulator_account_id();
+    // Require an exact inventory before removing anything. A name match alone
+    // must never remove unrelated writes or a replacement resource.
+    let mut actual = BTreeMap::new();
+    let mut marker = None;
+    let mut version = None;
+    for _ in 0..=super::MAX_CAPTURED_ITEMS / 1000 {
+        let Ok(page) = client
+            .list_object_versions()
+            .bucket(bucket)
+            .expected_bucket_owner(account)
+            .max_keys(1000)
+            .set_key_marker(marker)
+            .set_version_id_marker(version)
+            .send()
+            .await
+        else {
+            return false;
+        };
+        if !page.delete_markers().is_empty() {
+            return false;
+        }
+        for entry in page.versions() {
+            let (Some(key), Some(id)) = (entry.key(), entry.version_id()) else {
+                return false;
+            };
+            if actual.insert(key.to_owned(), id.to_owned()).is_some()
+                || !versions.get(key).is_some_and(|v| v == id)
+            {
+                return false;
+            }
+        }
+        if page.is_truncated() == Some(false) {
+            if actual != *versions {
+                return false;
+            }
+            for (key, id) in versions {
+                if client
+                    .delete_object()
+                    .bucket(bucket)
+                    .key(key)
+                    .version_id(id)
+                    .expected_bucket_owner(account)
+                    .send()
+                    .await
+                    .is_err()
+                {
+                    return false;
+                }
+            }
+            return client
+                .delete_bucket()
+                .bucket(bucket)
+                .expected_bucket_owner(account)
+                .send()
+                .await
+                .is_ok();
+        }
+        let Some(next) = page.next_key_marker() else {
+            return false;
+        };
+        marker = Some(next.to_owned());
+        version = page.next_version_id_marker().map(str::to_owned);
+    }
+    false
 }

@@ -304,7 +304,10 @@ impl ComAmazonawsBackupCryocontrollerusermanagerState {
         let backups = self
             .backup_jobs
             .values()
-            .filter(|job| super::backup_job_awaits_the_clock(&job.state))
+            .filter(|job| {
+                super::backup_job_awaits_the_clock(&job.state)
+                    && !self.plan_clock.controls(&job.recovery_point_arn)
+            })
             .map(|job| job.settles_at);
         let copies = self
             .copy_jobs
@@ -321,6 +324,7 @@ impl ComAmazonawsBackupCryocontrollerusermanagerState {
             .filter(|job| {
                 job.status == super::RESTORE_JOB_STATUS_PENDING
                     && job.created_resource_arn.is_some()
+                    && !(self.plan_clock.controlled && job.test.is_some())
             })
             .map(|job| job.settles_at);
         // A recovery point still being written owes its own `CREATING` -> `COMPLETED`
@@ -329,7 +333,10 @@ impl ComAmazonawsBackupCryocontrollerusermanagerState {
         let points = self
             .recovery_points
             .values()
-            .filter(|point| point.status == super::RECOVERY_POINT_STATUS_CREATING)
+            .filter(|point| {
+                point.status == super::RECOVERY_POINT_STATUS_CREATING
+                    && !self.plan_clock.controls(&point.arn)
+            })
             .map(|point| point.settles_at);
         backups.chain(copies).chain(restores).chain(points).min()
     }

@@ -1283,7 +1283,6 @@ const KERNEL_SOURCE: &str = r#"
 """The program one container's `python3` command runs."""
 
 import base64
-import errno
 import io
 import os
 import sys
@@ -1295,7 +1294,9 @@ import _served_program
 # The error an operation the environment this program runs in DOES NOT PROVIDE answers with:
 # the interpreter's own socket module answers it for a port to LISTEN on and for a connection
 # to accept on one, which is the operation a program that SERVES asks for.
-_OPERATION_NOT_SUPPORTED = errno.EOPNOTSUPP
+# Match the Linux errno raised by the guest socket module (xray_daemon).
+# RustPython's errno constants can instead reflect the build host.
+_OPERATION_NOT_SUPPORTED = 95
 
 # The modules of the ENVIRONMENT whose unsupported operations are this emulator's limit rather
 # than the program's own doing: the socket interface the runtime supplies.

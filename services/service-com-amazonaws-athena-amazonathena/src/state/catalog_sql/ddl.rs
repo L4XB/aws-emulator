@@ -498,10 +498,14 @@ fn external_table_input(
         .iter()
         .map(|(name, value)| (name.clone(), value.clone()))
         .collect();
-    parameters.insert(
-        EXTERNAL_PROPERTY.to_string(),
-        EXTERNAL_PROPERTY_VALUE.to_string(),
-    );
+    // Glue's catalog type and Hive's EXTERNAL parameter have different jobs.
+    // The managed Iceberg writer owns the data under its declared root.
+    if iceberg.is_none() {
+        parameters.insert(
+            EXTERNAL_PROPERTY.to_string(),
+            EXTERNAL_PROPERTY_VALUE.to_string(),
+        );
+    }
     let serde_parameters: HashMap<String, String> = table
         .serde_parameters
         .iter()

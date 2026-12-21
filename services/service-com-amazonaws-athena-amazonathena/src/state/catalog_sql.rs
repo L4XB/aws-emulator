@@ -1520,6 +1520,14 @@ fn resolved_destination<Eng: Send + Sync + 'static>(
                 Some(named) => OutputFormat::named(named)?,
                 None => query_output::DEFAULT_TABLE_FORMAT,
             };
+            if let Some(iceberg) = &table.iceberg {
+                if !iceberg.managed || table.external_location.is_some() {
+                    return Err(Failure::user("Iceberg CTAS requires is_external=false and location instead of external_location"));
+                }
+                if format != OutputFormat::Parquet || iceberg.partitioned || !table.partitioned_by.is_empty() {
+                    return Err(Failure::emulator("Iceberg CTAS requires an unpartitioned Parquet destination on this engine"));
+                }
+            }
             let output = Destination::of(
                 &table_location(table, submission)?,
                 format,
@@ -1689,6 +1697,10 @@ fn table_location(
     table: &TableAsSelect,
     submission: &Submission<'_>,
 ) -> Result<String, Failure> {
+    if let Some(iceberg) = &table.iceberg {
+        return iceberg.location.as_deref().map(str::trim).filter(|s| !s.is_empty())
+            .map(str::to_owned).ok_or_else(|| Failure::user(statement::NO_TABLE_LOCATION));
+    }
     if let Some(declared) = table
         .external_location
         .as_deref()
@@ -2243,6 +2255,10 @@ fn written_table<Eng: Send + Sync + 'static>(
         true => return Err(Failure::table_already_exists(&table.target)),
         false => {}
     }
+    if table.iceberg.is_some() {
+        let definition = table_definition(table, output, &columns, &[]);
+        return publish_iceberg(engine, &catalog_id, &definition, output, Sheet { columns, rows: values }, submission);
+    }
 
     let mut objects = Vec::new();
     let mut directories: Vec<(Vec<String>, String)> = Vec::new();
@@ -2276,8 +2292,7 @@ fn written_table<Eng: Send + Sync + 'static>(
         return Err(Failure::emulator(CATALOG_UNREACHABLE));
     };
     let mut store = state.lock();
-    // A `CREATE TABLE … AS <query>` writes the rows as the objects at the table's location,
-    // so the table it registers is a HIVE table and mints no open-table-format metadata.
+    // Only the Hive branch reaches this point. Its partitions are registered below.
     ddl::create_external_table(
         &mut store,
         &catalog_id,
@@ -2287,6 +2302,60 @@ fn written_table<Eng: Send + Sync + 'static>(
         now,
     )?;
     ddl::register_partitions(&mut store, &catalog_id, &table.target, &directories, now)?;
+    Ok(written)
+}
+
+/// Publish a managed, unpartitioned Parquet CTAS through the same metadata and
+/// manifest writer as an Iceberg CREATE followed by an INSERT. Install only the
+/// final pointer in Glue, after the snapshot and every object it names exist.
+fn publish_iceberg<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    catalog_id: &str,
+    definition: &ExternalTable,
+    output: &Destination,
+    sheet: Sheet<'_>,
+    submission: &Submission<'_>,
+) -> Result<Vec<String>, Failure> {
+    use data::iceberg_commits as commits;
+
+    let added = if sheet.rows.is_empty() {
+        None
+    } else {
+        let directory = commits::data_file_directory(&output.location);
+        Some(commits::DataObject {
+            object: query_output::object_of(output, &directory, &sheet)?,
+            records: sheet.rows.len(),
+        })
+    };
+    let minted = iceberg_metadata_of(definition, submission.now)?;
+    let mut marker = minted.marker;
+    query_output::store(engine, vec![minted.object], submission.encryption)?;
+    let mut written = Vec::new();
+    if let Some(snapshot) = commits::committed(
+        engine,
+        &definition.target,
+        &output.location,
+        &marker.metadata_location,
+        added,
+        commits::Change::Appended,
+        submission.now,
+        submission.encryption,
+    )? {
+        marker.metadata_location = snapshot.metadata_location;
+        written = snapshot.data_files;
+    }
+    let Some(state) = glue_state::service_state(engine) else {
+        return Err(Failure::emulator(CATALOG_UNREACHABLE));
+    };
+    let mut store = state.lock();
+    ddl::create_external_table(
+        &mut store,
+        catalog_id,
+        submission.region,
+        definition,
+        Some(&marker),
+        submission.now,
+    )?;
     Ok(written)
 }
 
@@ -2880,6 +2949,9 @@ fn defines_a_table_of_the_engines_own<Eng: Send + Sync + 'static>(
     let WriteDestination::Table(table) = &writing.destination else {
         return false;
     };
+    if table.iceberg.is_some() {
+        return false;
+    }
     if table
         .external_location
         .as_deref()

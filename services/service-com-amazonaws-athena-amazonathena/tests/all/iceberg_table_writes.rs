@@ -937,3 +937,61 @@ async fn a_versioned_read_is_refused_where_the_relation_holds_no_such_snapshot()
         );
     }
 }
+
+#[tokio::test]
+async fn managed_ctas_publishes_only_the_committed_snapshot_at_the_selected_root() {
+    let router = emulator();
+    let case = "managed Iceberg CTAS";
+    given_bucket_and_database(&router, case).await;
+    let root = format!("s3://{BUCKET}/published/");
+    let create = format!(
+        "CREATE TABLE published WITH (table_type='iceberg',is_external=false,location='{root}') \
+         AS SELECT 'north' AS depot, CAST(81 AS BIGINT) AS units"
+    );
+    ran(&router, case, &create).await;
+    let table = stored_table(&router, case, "published").await;
+    assert_eq!(table["Parameters"][TABLE_TYPE_PARAMETER], "ICEBERG");
+    assert!(table["Parameters"].get("EXTERNAL").is_none());
+    let metadata = table["Parameters"][METADATA_LOCATION_PARAMETER].as_str().unwrap();
+    assert!(metadata.starts_with(&format!("{root}metadata/")));
+    let doc: Value = serde_json::from_slice(
+        &object_body(&router, case, &key_of(case, metadata)).await,
+    ).unwrap();
+    assert_eq!(doc["snapshots"].as_array().unwrap().len(), 1);
+    assert_eq!(doc["snapshots"][0]["snapshot-id"], doc["current-snapshot-id"]);
+    assert_eq!(rows_of(&router, case, "SELECT depot, units FROM published").await,
+               vec![vec![Some("north".into()), Some("81".into())]]);
+    ran(&router, case, "INSERT INTO published VALUES ('west', 19)").await;
+    let history = snapshot_log(&router, case, "published").await;
+    assert_eq!(history.len(), 2);
+    assert_eq!(history[1].1.as_ref(), Some(&history[0].0));
+    assert_eq!(rows_of(&router, case, "SELECT sum(units) FROM published").await,
+               vec![vec![Some("100".into())]]);
+}
+
+#[tokio::test]
+async fn managed_ctas_rejects_external_missing_or_occupied_roots_without_overwriting_data() {
+    let router = emulator();
+    let case = "Iceberg destination";
+    given_bucket_and_database(&router, case).await;
+    let location = format!("location='s3://{BUCKET}/reserved/'");
+    let make = |name: &str, options: &str| format!(
+        "CREATE TABLE {name} WITH (table_type='ICEBERG',{options}) AS SELECT 19 AS units"
+    );
+    let valid = format!("is_external=false,{location}");
+    ran(&router, case, &make("first_copy", &valid)).await;
+    for options in [
+        String::from("is_external=false"),
+        format!("is_external=true,{location}"),
+        String::from("location='s3://athena-iceberg-writes/other/'"),
+        String::from("is_external=false,external_location='s3://athena-iceberg-writes/other/'"),
+        String::from("is_external=false,format='JSON',location='s3://athena-iceberg-writes/other/'"),
+        valid,
+    ] {
+        let id = start(&router, case, &make("second_copy", &options)).await;
+        let result = settled(&router, case, &id).await;
+        assert_eq!(result["QueryExecution"]["Status"]["State"], QUERY_STATE_FAILED, "{options}");
+    }
+    assert_eq!(rows_of(&router, case, "SELECT units FROM first_copy").await,
+               vec![vec![Some("19".into())]]);
+}

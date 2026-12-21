@@ -383,6 +383,8 @@ pub struct InsertStatement {
 /// A `CREATE TABLE … AS <query>` statement, as its name and properties state it.
 #[derive(Debug, Clone)]
 pub struct TableAsSelect {
+    /// An Iceberg root is distinct from the external Hive destination.
+    pub iceberg: Option<IcebergDestination>,
     /// The table it defines.
     pub target: Relation,
     /// Whether an existing entry of that name leaves the statement successful.
@@ -396,6 +398,15 @@ pub struct TableAsSelect {
     /// The `partitioned_by` property: the columns the table is partitioned by, in the
     /// order the statement listed them and folded the way the catalog folds a column name.
     pub partitioned_by: Vec<String>,
+}
+
+/// Managed open-table options of a CTAS. A missing root cannot fall
+/// back to the workgroup's ordinary result prefix.
+#[derive(Debug, Clone)]
+pub struct IcebergDestination {
+    pub location: Option<String>,
+    pub managed: bool,
+    pub partitioned: bool,
 }
 
 /// An `UNLOAD (<query>) TO '<location>'` statement, as its destination and properties state
@@ -1434,8 +1445,17 @@ fn plan_of(sql: &str, statement: SqlStatement, context: &QueryContext) -> Plan {
                 return read_plan(SqlStatement::CreateTable(create), context);
             };
             let options = option_list(&create.table_options);
+            let iceberg = string_option(options, "table_type")
+                .is_some_and(|kind| kind.eq_ignore_ascii_case("iceberg"))
+                .then(|| IcebergDestination {
+                    location: string_option(options, "location"),
+                    managed: string_option(options, "is_external")
+                        .is_some_and(|value| value.eq_ignore_ascii_case("false")),
+                    partitioned: string_option(options, "partitioning").is_some(),
+                });
             let destination = WriteDestination::Table(TableAsSelect {
                 target,
+                iceberg,
                 if_not_exists: create.if_not_exists,
                 format: string_option(options, FORMAT_PROPERTY),
                 external_location: string_option(options, EXTERNAL_LOCATION_PROPERTY),

@@ -563,7 +563,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> StartCopyJob<Eng>
         let rejected = destination_vault
             .lock
             .as_ref()
-            .is_some_and(|lock| lock.rejects_copy_retention(input.lifecycle.as_ref()));
+            .is_some_and(|lock| lock.rejects_retention(input.lifecycle.as_ref()));
 
         // The stores are in memory and every request adds to them, so the
         // number of jobs and recovery points they keep is bounded. AWS caps

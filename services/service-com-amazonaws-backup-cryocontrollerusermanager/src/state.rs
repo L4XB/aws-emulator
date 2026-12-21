@@ -3086,13 +3086,14 @@ pub struct VaultLock {
 }
 
 impl VaultLock {
-    /// Compare an explicit copy lifetime with both inclusive destination bounds.
+    /// Compare the backup or copy lifetime with both inclusive destination bounds.
     /// A request for indefinite storage exceeds every finite ceiling.
     /// https://docs.aws.amazon.com/aws-backup/latest/devguide/API_PutBackupVaultLockConfiguration.html
-    pub fn rejects_copy_retention(&self, lifecycle: Option<&Lifecycle>) -> bool {
-        let Some(days) = lifecycle.and_then(|policy| policy.delete_after_days) else {
-            return false;
-        };
+    pub fn rejects_retention(&self, lifecycle: Option<&Lifecycle>) -> bool {
+        // In this store an absent expiry leaves the point indefinitely.
+        let days = lifecycle
+            .and_then(|policy| policy.delete_after_days)
+            .unwrap_or(INDEFINITE_LIFECYCLE_DAYS);
         if days == INDEFINITE_LIFECYCLE_DAYS {
             return self.max_retention_days.is_some();
         }

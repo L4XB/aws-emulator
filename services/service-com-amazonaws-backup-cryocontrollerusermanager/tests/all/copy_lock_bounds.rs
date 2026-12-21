@@ -31,11 +31,15 @@ async fn copies_apply_inclusive_retention_limits_without_phantom_points() {
     assert_eq!(status, 200, "{lock:?}");
     let target = engine::emulator_arn("backup", REGION, "backup-vault:target");
     let mut ids = Vec::new();
-    for days in [6, 7, 30, 31, -1] {
-        let request=json!({"RecoveryPointArn":source,"SourceBackupVaultName":"source",
+    for days in [6, 7, 30, 31, -1, 0] {
+        let mut request = json!({"RecoveryPointArn":source,"SourceBackupVaultName":"source",
             "DestinationBackupVaultArn":target,"Lifecycle":{"DeleteAfterDays":days},
             "IamRoleArn":format!("arn:aws:iam::{ACCOUNT}:role/service-role/AWSBackupDefaultServiceRole"),
-            "IdempotencyToken":format!("retention-{days}")}).to_string();
+            "IdempotencyToken":format!("retention-{days}")});
+        if days == 0 {
+            request.as_object_mut().unwrap().remove("Lifecycle");
+        }
+        let request = request.to_string();
         let (code, body) = call(&router, "PUT", "/copy-jobs", Some(&request)).await;
         assert_eq!(code, 200, "{body:?}");
         let id = string_at(&body, "CopyJobId");

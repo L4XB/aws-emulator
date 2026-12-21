@@ -618,16 +618,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> StartBackupJob<En
             }
         }
 
+        // Decide under the same store lock as the write, after resolving retries.
+        // A later governance change must neither revive a refused job nor revoke
+        // a point the vault accepted. Keep earlier role/resource failures intact.
+        let withheld = withheld.or_else(|| {
+            vault
+                .lock
+                .as_ref()
+                .filter(|lock| lock.rejects_retention(input.lifecycle.as_ref()))
+                .map(|_| crate::state::BackupFailure {
+                    status_message:
+                        "Backup retention is outside the destination backup vault lock bounds"
+                            .into(),
+                    message_category: "RETENTION_POLICY".into(),
+                })
+        });
+
         // The stores are in memory and every request adds to them, so the
         // number of jobs and recovery points they keep is bounded. AWS caps
         // concurrent backup jobs per account and answers the same modelled
         // error.
         if store.backup_jobs.len() >= crate::state::MAX_BACKUP_JOBS
-            || store
-                .recovery_points
-                .len()
-                .saturating_add(composite_members.len())
-                >= crate::state::MAX_RECOVERY_POINTS
+            || (withheld.is_none()
+                && store
+                    .recovery_points
+                    .len()
+                    .saturating_add(composite_members.len())
+                    >= crate::state::MAX_RECOVERY_POINTS)
         {
             return Err(StartBackupJobErrorModeled::LimitExceededException(
                 LimitExceededException {
@@ -653,14 +670,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> StartBackupJob<En
             .fold(captured_contents.size_in_bytes, |total, member| {
                 total.saturating_add(member.contents.size_in_bytes)
             });
-        if captured_contents.over_budget
-            || composite_members
-                .iter()
-                .any(|member| member.contents.over_budget)
-            || store
-                .captured_content_bytes()
-                .saturating_add(captured_bytes)
-                > crate::state::MAX_CAPTURED_CONTENT_BYTES
+        if withheld.is_none()
+            && (captured_contents.over_budget
+                || composite_members
+                    .iter()
+                    .any(|member| member.contents.over_budget)
+                || store
+                    .captured_content_bytes()
+                    .saturating_add(captured_bytes)
+                    > crate::state::MAX_CAPTURED_CONTENT_BYTES)
         {
             return Err(StartBackupJobErrorModeled::LimitExceededException(
                 LimitExceededException {

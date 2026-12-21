@@ -281,6 +281,8 @@ fn rows() -> Vec<Row> {
 #[tokio::test]
 async fn create_dashboard_persists_version_one_and_describe_reports_it() {
     let harness = Harness::new();
+    super::lineage::monthly(&harness, OTHER_ACCOUNT).await;
+
 
     for row in rows() {
         let case = row.case;

@@ -205,8 +205,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     type Error = CreateDashboardError;
 
     const NAME: &'static str = "CreateDashboard";
-    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::CREATE_DASHBOARD_INPUT_SCHEMA;
-    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::CREATE_DASHBOARD_OUTPUT_SCHEMA;
+    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
+        super::types::CREATE_DASHBOARD_INPUT_SCHEMA;
+    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
+        super::types::CREATE_DASHBOARD_OUTPUT_SCHEMA;
     const SUCCESS_STATUS: u16 = 200u16;
 
     async fn handle(
@@ -258,6 +260,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let created_time = crate::state::now_timestamp(now);
 
         let mut store = state.lock();
+        if let Some(entity) = input.source_entity.as_ref() {
+            if input.definition.is_some() {
+                return Err(CreateDashboardErrorModeled::InvalidParameterValueException(InvalidParameterValueException { message: Some("The QuickSight source and data set references must match the declared schema and placeholders.".to_string()), request_id:Some(request_id.clone()), }).into());
+            }
+            let source = entity.source_template.as_ref().ok_or_else(||CreateDashboardErrorModeled::InvalidParameterValueException(InvalidParameterValueException { message: Some("The QuickSight source and data set references must match the declared schema and placeholders.".to_string()), request_id:Some(request_id.clone()), }))?;
+            crate::state::lineage::SavedTemplate::validate(&store, &region, &input.aws_account_id, source).map_err(|why| match why {
+          crate::state::lineage::LineageError::Missing => CreateDashboardErrorModeled::ResourceNotFoundException(ResourceNotFoundException { message: Some("The requested QuickSight asset or data set was not found.".to_string()), request_id:Some(request_id.clone()),resource_type:None, }),
+          crate::state::lineage::LineageError::Invalid => CreateDashboardErrorModeled::InvalidParameterValueException(InvalidParameterValueException { message: Some("The QuickSight source and data set references must match the declared schema and placeholders.".to_string()), request_id:Some(request_id.clone()), }),
+        })?;
+        }
         let key = (input.aws_account_id.clone(), input.dashboard_id.clone());
         if store.dashboards.contains_key(&key) {
             return Err(CreateDashboardErrorModeled::ResourceExistsException(

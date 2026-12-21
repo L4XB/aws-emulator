@@ -19,6 +19,7 @@ mod connection_target;
 mod connection_test;
 mod dashboard_snapshot_jobs;
 mod dashboards;
+pub(crate) mod lineage;
 mod data_source_kind;
 mod external_login;
 mod folder_grants;
@@ -111,6 +112,9 @@ pub struct ComAmazonawsQuicksightQuicksight20180401State {
     /// this one: a dashboard IS its version history, so every version read answers from
     /// the one record this key reaches.
     pub dashboards: HashMap<(String, String), DashboardRecord>,
+    /// Analysis and template lineage is scoped by region, account and public asset ID.
+    pub(crate) analyses: HashMap<lineage::AssetKey, lineage::SourceAnalysis>,
+    pub(crate) templates: HashMap<lineage::AssetKey, lineage::SavedTemplate>,
     /// Folders by `(AwsAccountId, FolderId)`.
     ///
     /// Nesting is held on the record as the ancestors' ARNs rather than as a tree of

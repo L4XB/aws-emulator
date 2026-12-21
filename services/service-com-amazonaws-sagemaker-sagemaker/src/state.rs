@@ -1560,6 +1560,7 @@ pub use notebook_instance::*;
 /// The notebook lifecycle-configuration HOOK slice — what one hook's script does: see
 /// `state/notebook_lifecycle_hook.rs`.
 pub mod notebook_lifecycle_hook;
+pub mod studio_lifecycle;
 pub use notebook_lifecycle_hook::*;
 
 /// The AWS CLI a hook's script reaches Amazon S3 through, as the instance's execution role:
@@ -1797,6 +1798,7 @@ tag_accessors!(
     models,
     notebook_instance_lifecycle_configs,
     notebook_instances,
+    studio_lifecycle_configs,
     partner_apps,
     pipelines,
     processing_jobs,
@@ -3176,6 +3178,8 @@ pub struct ComAmazonawsSagemakerSagemakerState {
     /// Keyed by `TrackingServerName`. See [`MlflowTrackingServer`], further down this
     /// module with the rest of the MLflow tracking-server slice.
     pub mlflow_tracking_servers: BTreeMap<String, MlflowTrackingServer>,
+    /// Studio configuration identity includes its region.
+    pub studio_lifecycle_configs: BTreeMap<String, studio_lifecycle::StudioConfig>,
     /// Keyed by `NotebookInstanceLifecycleConfigName`.
     pub notebook_instance_lifecycle_configs: BTreeMap<String, NotebookInstanceLifecycleConfig>,
     /// Keyed by `AppImageConfigName`, which AWS documents as unique to the account.

@@ -1099,7 +1099,8 @@ impl Bucket {
 
     /// The grants of `stored` an ACL READ reports, given the bucket's Block Public Access
     /// settings: all of them, less every PUBLIC grant ([`acl_grant_is_public`]) while
-    /// `IgnorePublicAcls` is on.
+    /// `IgnorePublicAcls` is on, in the order a read reports an access control list's grants
+    /// ([`reported_grant_order`]).
     ///
     /// "Setting this element to TRUE causes Amazon S3 to ignore all public ACLs on this
     /// bucket and any objects that it contains"
@@ -1114,6 +1115,18 @@ impl Bucket {
     /// configured at: `account` is the owning account's configuration, in force together with
     /// the bucket's own ([`settings_in_force`]).
     pub(super) fn reported_acl_grants(
+        &self,
+        stored: Vec<AclGrant>,
+        account: Option<BucketPublicAccessBlock>,
+    ) -> Vec<AclGrant> {
+        let mut reported = self.granted_acl_grants(stored, account);
+        reported.sort_by_key(|grant| reported_grant_order(&grant.permission));
+        reported
+    }
+
+    /// [`Self::reported_acl_grants`] less the ORDER: the grants of `stored` that still grant
+    /// something, which is all of them but the public ones the settings in force ignore.
+    fn granted_acl_grants(
         &self,
         stored: Vec<AclGrant>,
         account: Option<BucketPublicAccessBlock>,

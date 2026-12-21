@@ -284,6 +284,33 @@ pub fn endpoint_protocol_pair_refusal(requested: &[String]) -> Option<InvalidPar
 pub const PROTOCOL_DOH: &str = "DoH";
 pub const PROTOCOL_DOH_FIPS: &str = "DoH-FIPS";
 
+/// The Route 53 Resolver service error code reported when a create names an
+/// Outpost without the instance type the Resolver endpoint on it runs on.
+///
+/// Carried for the same reason as
+/// [`RSLVR_CODE_ENDPOINT_PROTOCOLS_DOH_AND_DOH_FIPS`].
+pub const RSLVR_CODE_OUTPOST_INSTANCE_TYPE_REQUIRED: &str = "RSLVR-00421";
+
+/// The `InvalidRequestException` `CreateResolverEndpoint` answers for a request
+/// that names an `OutpostArn` and no `PreferredInstanceType`.
+///
+/// "If you specify this, you must also specify a value for the
+/// PreferredInstanceType": the sentence states that requirement, behind the
+/// service error code for the fault
+/// ([`RSLVR_CODE_OUTPOST_INSTANCE_TYPE_REQUIRED`]), and echoes nothing of the
+/// request — the Outpost it named is not reported back. Rendered here rather than
+/// through [`rslvr_message`] because that formatter terminates its sentence with
+/// a period and this body carries none, the same reason
+/// [`invalid_resolver_rule_policy`] is written out.
+pub fn outpost_instance_type_required() -> InvalidRequestException {
+    InvalidRequestException {
+        message: Some(format!(
+            "[{RSLVR_CODE_OUTPOST_INSTANCE_TYPE_REQUIRED}] PreferredInstanceType must be \
+             provided if Outpost Arn is provided"
+        )),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

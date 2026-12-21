@@ -53,3 +53,24 @@ pub(super) fn failed_resource_summary(failed: &[(String, &'static str)]) -> Opti
     }
     (!summary.is_empty()).then_some(summary)
 }
+
+impl Materialised {
+    /// What the STACK reports for a failure of this walk that is itself a failure of the
+    /// checks CloudFormation runs BEFORE provisioning, or `None` for every other failure.
+    ///
+    /// A name conflict the deployment established against CloudFormation's own record of
+    /// which stack holds which name is the EXISTENCE check's finding
+    /// ([`Self::validation_errors`]): the resource it is about was already there when the
+    /// operation began, so the stage that validates before provisioning would have found it
+    /// had it not left that name to the deployment. A client therefore reads the same report
+    /// off the stack either way — the count of errors the validations found and where to
+    /// read their detail, which is the one summary every pre-deployment validation reports
+    /// ([`super::super::early_validation::validation_failure_summary`]) — while each
+    /// finding's own diagnosis stays where it is reported, on the validation result
+    /// `DescribeEvents` carries and on the failed resource's own event.
+    pub fn validation_failure(&self) -> Option<String> {
+        (self.validation_errors > 0).then(|| {
+            super::super::early_validation::validation_failure_summary(self.validation_errors)
+        })
+    }
+}

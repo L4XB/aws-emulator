@@ -118,9 +118,25 @@ pub struct DescribedKey {
     pub key_spec: Option<String>,
     /// The cryptographic operations the key may be used for (`KeyMetadata$KeyUsage`).
     pub key_usage: Option<String>,
+    /// Who manages the key (`KeyMetadata$KeyManager`): "KMS keys in your Amazon Web Services
+    /// account are either customer managed or Amazon Web Services managed", which is what a
+    /// service asking whether there is a statement of the CALLER's to judge reads
+    /// ([`DescribedKey::is_aws_managed`]).
+    pub key_manager: Option<String>,
 }
 
 impl DescribedKey {
+    /// Whether KMS reported this key as one Amazon Web Services MANAGES
+    /// ([`AWS_KEY_MANAGER`]), whose key policy Amazon Web Services writes for the service that
+    /// uses the key — so a service asking whether the key's own policy grants it anything has
+    /// no statement of the caller's to judge on such a key.
+    ///
+    /// Grounded in what KMS ANSWERED: a manager it stated none of decides nothing.
+    #[must_use]
+    pub fn is_aws_managed(&self) -> bool {
+        self.key_manager.as_deref() == Some(AWS_KEY_MANAGER)
+    }
+
     /// The state KMS reported the key in when that state admits no cryptographic use
     /// ([`STATES_THAT_ADMIT_NO_USE`]) — and `None` for a usable key, and for a state this
     /// emulator does not know, which says nothing about the key being unusable.
@@ -206,6 +222,9 @@ pub async fn described_key(
                     .map(|state| state.as_str().to_string()),
                 key_spec: metadata.key_spec().map(|spec| spec.as_str().to_string()),
                 key_usage: metadata.key_usage().map(|usage| usage.as_str().to_string()),
+                key_manager: metadata
+                    .key_manager()
+                    .map(|manager| manager.as_str().to_string()),
             }),
             None => KeyAnswer::Unknown,
         },
@@ -225,8 +244,12 @@ pub async fn described_key(
 /// not this emulator's to hold, and a Region that would name an authority the caller chose.
 ///
 /// The ONE reading of the identifier itself, so every question put to KMS about a caller-supplied
-/// key resolves it in the same Region and withholds the same values from the lookup.
-fn endpoint_holding(
+/// key resolves it in the same Region and withholds the same values from the lookup — including a
+/// question this module does not answer itself (a key policy, the authorization a grant records),
+/// which is why it is public: such a caller asks it over THIS hop rather than building a client and
+/// re-reading the identifier by hand.
+#[must_use]
+pub fn endpoint_holding(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     request_region: &str,
     identifier: &str,
@@ -245,6 +268,10 @@ fn endpoint_holding(
         .unwrap_or(request_region);
     kms_client(ctx, region)
 }
+
+/// The `KeyMetadata$KeyManager` of a key Amazon Web Services manages, as KMS reports it
+/// (`KeyManagerType`'s `AWS` member).
+const AWS_KEY_MANAGER: &str = "AWS";
 
 /// The resource type of a KMS KEY ARN, which the key id follows.
 const KEY_RESOURCE_PREFIX: &str = "key/";
@@ -833,6 +860,7 @@ mod tests {
                 key_state: Some(STATE_ENABLED.to_string()),
                 key_spec: Some(spec.to_string()),
                 key_usage: Some("ENCRYPT_DECRYPT".to_string()),
+                key_manager: Some("CUSTOMER".to_string()),
             };
             let asymmetric = described.is_asymmetric();
             assert_eq!(
@@ -859,6 +887,7 @@ mod tests {
             key_state: None,
             key_spec: spec.map(str::to_string),
             key_usage: usage.map(str::to_string),
+            key_manager: None,
         };
         // (case, the spec KMS stated, the usage it stated, whether that is a key a data key can
         // be generated under). Every value of the key service's `KeyUsageType` enum
@@ -934,11 +963,44 @@ mod tests {
                 key_state: state.map(str::to_string),
                 key_spec: Some(SYMMETRIC_ENCRYPTION_KEY_SPEC.to_string()),
                 key_usage: Some("ENCRYPT_DECRYPT".to_string()),
+                key_manager: Some("CUSTOMER".to_string()),
             };
             let reported = described.state_that_admits_no_use();
             assert_eq!(
                 reported, expected,
                 "case {case:?}: expected {expected:?}, got {reported:?}"
+            );
+        }
+    }
+
+    /// RULE: a key counts as one Amazon Web Services MANAGES only where KMS REPORTED that
+    /// manager, since the question a caller asks of it — is there a statement of the caller's
+    /// own to judge on this key? — is grounded in what KMS answered, and a manager it stated
+    /// none of, or one this emulator does not know, decides nothing.
+    #[test]
+    fn only_the_manager_kms_reported_makes_a_key_aws_managed() {
+        // (case, the `KeyMetadata$KeyManager` KMS stated, whether that is a key AWS manages).
+        // Both members of the key service's `KeyManagerType`
+        // (`smithy_query(query="shape",shape="KeyManagerType")`) appear, beside a value it does
+        // not publish and no value at all.
+        let rows: [(&str, Option<&str>, bool); 4] = [
+            ("a key Amazon Web Services manages", Some("AWS"), true),
+            ("a key the customer manages", Some("CUSTOMER"), false),
+            ("a manager this emulator does not know", Some("PARTNER"), false),
+            ("a key KMS stated no manager for", None, false),
+        ];
+        for (case, manager, expected) in rows {
+            let described = DescribedKey {
+                key_arn: "arn:aws:kms:us-west-2:000000000000:key/a-key".to_string(),
+                key_state: Some(STATE_ENABLED.to_string()),
+                key_spec: Some(SYMMETRIC_ENCRYPTION_KEY_SPEC.to_string()),
+                key_usage: Some("ENCRYPT_DECRYPT".to_string()),
+                key_manager: manager.map(str::to_string),
+            };
+            let reported = described.is_aws_managed();
+            assert_eq!(
+                reported, expected,
+                "case {case:?}: expected aws-managed={expected}, got {reported}"
             );
         }
     }

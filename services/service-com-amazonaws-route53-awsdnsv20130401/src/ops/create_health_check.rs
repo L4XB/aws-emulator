@@ -242,6 +242,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // The COPY of the alarm's settings an alarm-reading check carries, read before this
+        // service's store is locked: the alarm lives in CloudWatch's store and the two are
+        // never locked at once. Configuring the check with the alarm is what takes the copy,
+        // so it is taken here and stored on the record — a later retune of the alarm does not
+        // change what this health check reports (see
+        // [`crate::state::monitored_alarm`]).
+        let monitored_alarm = monitored_alarm::configuration(&*self.engine, &config);
+
         // The write, under the store guard, in a scope of its own: the guard is
         // gone by the time the assessment below AWAITS, because a probe of this
         // health check's endpoint is a call into another service of this emulator
@@ -300,15 +308,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     Some(existing) if health_check_config_eq(&existing.config, &config) => {
                         let location =
                             resource_location(ctx, &format!("healthcheck/{}", existing.id));
-                        // The guard goes before the alarm read: the configuration
-                        // of the CloudWatch alarm an alarm-reading check monitors
-                        // lives in CloudWatch's store, and the two stores are
-                        // never locked at once.
-                        drop(store);
-                        let monitored_alarm =
-                            monitored_alarm::configuration(&*self.engine, &existing.config);
                         return Ok(CreateHealthCheckOutput {
-                            health_check: existing.to_health_check(monitored_alarm),
+                            health_check: existing.to_health_check(),
                             location,
                         });
                     }
@@ -369,6 +370,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // drives below is the first probe, and what it observes is what
                 // the checkers then report.
                 last_probe: None,
+                // The copy taken above, of the alarm this configuration names.
+                monitored_alarm,
             };
             store
                 .health_check_by_caller_reference
@@ -385,13 +388,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The store guard is already gone: publishing a probe reaches the
         // CloudWatch metric store and probing the endpoint reaches whichever
         // service serves it, and no store of another service is ever locked at the
-        // same time as this one. Reporting the alarm an alarm-reading check
-        // monitors reads that service's alarm store under the same rule.
+        // same time as this one.
         health_check_status::drive_health_check_metrics(&self.engine, ctx.callback().clone()).await;
-        let monitored_alarm = monitored_alarm::configuration(&*self.engine, &stored.config);
         let location = resource_location(ctx, &format!("healthcheck/{}", stored.id));
         Ok(CreateHealthCheckOutput {
-            health_check: stored.to_health_check(monitored_alarm),
+            health_check: stored.to_health_check(),
             location,
         })
     }

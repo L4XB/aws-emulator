@@ -10,8 +10,9 @@
 //! largest result there is), every modelled `Engine`, every modelled `LanguageCode`
 //! with and without `IncludeAdditionalLanguageCodes`, both filters together, and a
 //! query no voice satisfies (the empty result). The catalog the expectations are
-//! derived from is the set of voices this service offers (`state::VOICE_CATALOG`),
-//! every id of which is a value of the model's `VoiceId` enumeration.
+//! derived from is the set of voices this service reports (the published rows of
+//! `state::VOICE_CATALOG`), every id of which is a value of the model's `VoiceId`
+//! enumeration.
 //!
 //! The last test is the boundary of the rule: the one operation this service models
 //! WITH a pagination config still pages, so "no token" is a property of the model's
@@ -68,6 +69,7 @@ async fn one_call_reports_every_voice_the_query_keeps() {
     let reported = ids(&all);
     let offered: BTreeSet<String> = VOICE_CATALOG
         .iter()
+        .filter(|voice| voice.published)
         .map(|voice| voice.id.to_string())
         .collect();
     assert_eq!(
@@ -149,7 +151,7 @@ async fn a_next_token_this_read_never_mints_is_refused() {
     let empty = voices(&polly, "?NextToken=").await;
     assert_eq!(
         ids(&empty).len(),
-        VOICE_CATALOG.len(),
+        VOICE_CATALOG.iter().filter(|voice| voice.published).count(),
         "case \"?NextToken=\": an empty token must read as no token, got {} voices",
         empty.len()
     );

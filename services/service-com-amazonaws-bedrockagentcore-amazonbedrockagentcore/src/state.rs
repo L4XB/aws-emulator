@@ -385,6 +385,12 @@ pub use code_interpreter_trust_store::*;
 mod session_secret_material;
 pub use session_secret_material::*;
 
+/// The CERTIFICATES one session carries: [`MAX_SESSION_CERTIFICATES`], the quota a start is
+/// held to, and [`session_certificates`], the tool's own certificates ahead of the ones the
+/// start asked for.
+mod session_certificates;
+pub use session_certificates::*;
+
 /// The Amazon S3 OBJECTS a session's `extensions` and `enterprisePolicies` stand on:
 /// [`session_resource_objects`], the read that establishes each configured object exists, may
 /// be read and is no larger than the service loads, which refuses the start otherwise.
@@ -497,10 +503,17 @@ pub const MAX_IDEMPOTENCY_RECORDS_PER_CODE_INTERPRETER: usize = 1_000;
 pub const MAX_SESSION_FILES: usize = 1_024;
 
 /// The most bytes one code interpreter session's workspace holds across every file in
-/// it. The same EMULATOR ceiling as [`MAX_SESSION_FILES`], over size rather than count:
-/// the modelled `content` member admits 100 MB per block, which no in-memory workspace
-/// can take per request.
-pub const MAX_SESSION_FILE_BYTES: usize = 8 * 1024 * 1024;
+/// it.
+///
+/// Above the largest write any single request can carry: the core listener answers a request
+/// body past its own cap with `413` before a handler sees it, so this ceiling never refuses a
+/// write the service's own published input bound admits (`InputContentBlock`'s `text` and `blob`
+/// each admit 100,000,000 bytes, source: smithy_query query="shape"
+/// shape="InputContentBlock"). What it bounds is ACCUMULATION, which is the EMULATOR's concern
+/// and not an AWS quota: the workspace lives in this process's memory and a caller chooses every
+/// path it writes. A write past it is refused, which is what a workspace with no room left does
+/// — nothing already written is dropped.
+pub const MAX_SESSION_FILE_BYTES: usize = 32 * 1024 * 1024;
 
 /// The most bytes EVERY code interpreter session in this emulator holds AT ONCE, across
 /// every workspace and every execution context, [as accounted
@@ -516,8 +529,10 @@ pub const MAX_SESSION_FILE_BYTES: usize = 8 * 1024 * 1024;
 /// equivalent for the state that carries caller-chosen payloads.
 ///
 /// A write that would pass it is refused exactly as a full workspace is
-/// ([`WorkspaceFull::StoreBytes`]) — nothing already stored is dropped.
-pub const MAX_STORED_SESSION_BYTES: usize = 64 * 1024 * 1024;
+/// ([`WorkspaceFull::StoreBytes`]) — nothing already stored is dropped. It is a multiple of
+/// what ONE session may hold, so a single session can really reach its own ceiling
+/// ([`MAX_SESSION_FILE_BYTES`]) while the store as a whole stays bounded.
+pub const MAX_STORED_SESSION_BYTES: usize = 2 * MAX_SESSION_FILE_BYTES;
 
 /// What ONE workspace entry is charged beside its content in the whole-store accounting
 /// ([`MAX_STORED_SESSION_BYTES`]): the map entry holding it, on top of the key and the

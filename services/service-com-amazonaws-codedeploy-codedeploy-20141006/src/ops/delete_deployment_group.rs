@@ -173,29 +173,40 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The deployments this group ran are HISTORY and are deliberately kept, as
         // `DeleteApplication` keeps them: a deployment records something that
         // happened, and is not part of the group's definition.
-        crate::state::with_state(&*self.engine, |state| {
+        let installed_hooks = crate::state::with_state(&*self.engine, |state| {
             let Some(application) = state.applications.get_mut(&application_name) else {
-                return;
+                return ::std::collections::BTreeMap::new();
             };
-            application.deployment_groups.remove(&deployment_group_name);
+            let removed = application
+                .deployment_groups
+                .remove(&deployment_group_name)
+                .map(|group| group.auto_scaling_launch_hooks)
+                .unwrap_or_default();
             application
                 .deployment_group_order
                 .retain(|stored| stored != &deployment_group_name);
+            removed
         })
         .ok_or_else(|| {
             crate::scaffolded::Scaffolded::validation(crate::state::STATE_UNAVAILABLE)
         })?;
+        // The group deployed to those Auto Scaling groups through a lifecycle hook
+        // CodeDeploy installed on each of them, so a group that stops existing stops
+        // holding them: the hooks are removed from the service that OWNS them, with
+        // this store unlocked ([`crate::state::managed_launch_hook`]).
+        crate::state::managed_launch_hook::remove_launch_hooks(&*self.engine, &installed_hooks);
 
         Ok(DeleteDeploymentGroupOutput {
             // `hooksNotCleanedUp` reports the Auto Scaling groups whose CodeDeploy
             // lifecycle hooks could NOT be removed, which is what the member's
             // documentation means by "if the output contains no data ... CodeDeploy
             // successfully removed all corresponding Auto Scaling lifecycle event
-            // hooks". This emulator installs no hook on anything, so there is never
-            // one left behind — and "no data" is the EMPTY list, answered for every
-            // deletion, so a caller iterates the member instead of handling an
-            // absent one. The same answer `UpdateDeploymentGroup` gives for the
-            // same member.
+            // hooks". The removal above writes to the group record that HOLDS each
+            // hook, so a hook this emulator installed is gone with the group and
+            // none is ever left behind — and "no data" is the EMPTY list, answered
+            // for every deletion, so a caller iterates the member instead of
+            // handling an absent one. The same answer `UpdateDeploymentGroup` gives
+            // for the same member.
             hooks_not_cleaned_up: Some(Vec::new()),
         })
     }

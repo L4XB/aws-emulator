@@ -22,14 +22,18 @@
 //! * the object has to be no larger than the ceiling published for that kind of configuration
 //!   ([`MAX_BROWSER_EXTENSION_BYTES`], [`MAX_BROWSER_ENTERPRISE_POLICY_BYTES`]), because a
 //!   session cannot carry data the service would not load;
+//! * an EXTENSION is loaded from a zip ARCHIVE, so the content type the store serves its object
+//!   as has to be one an archive is served as ([`served_as_a_zip`]): an object the store states
+//!   another type for — the byte stream it stores for a write that stated none included — is one
+//!   no extension could ever be loaded from;
 //! * and a location that names a `versionId` is resolved AT that version, so a caller pinning
 //!   one gets that version's properties and not whatever the current object holds.
 //!
 //! The read is a `HeadObject` — "you must have the `s3:GetObject` permission" for it, and it
-//! reports the object's own `Content-Length` — because the three questions above are all
-//! questions about the object's existence, its readability and its size, and none of them is
-//! about its bytes. It changes nothing a later caller of this service or of the object store
-//! sees.
+//! reports the object's own `Content-Length` and `Content-Type` — because the questions above
+//! are all questions about the object's existence, its readability, its size and what the store
+//! serves it as, and none of them is about its bytes. It changes nothing a later caller of this
+//! service or of the object store sees.
 //!
 //! What the store ANSWERED decides the outcome, through the tree's one reading of such an
 //! answer ([`::service_common::s3_object_read::answered_refusal`]), so this service and every
@@ -114,6 +118,30 @@ pub fn s3_object_too_large_message(bucket: &str, key: &str) -> String {
     format!("S3 object too large - bucket: {bucket}, key: {key}")
 }
 
+/// The fixed text the refusal of an EXTENSION object the store serves as something other than a
+/// zip archive carries, around the same two values.
+///
+/// A browser extension is loaded from a zip archive, so an object the store states another
+/// content type for is one no extension could be loaded from — the fourth fact about an address
+/// this resolution establishes, worded in the same form as the others.
+#[must_use]
+pub fn s3_object_not_a_zip_message(bucket: &str, key: &str) -> String {
+    format!("S3 object is not a zip archive - bucket: {bucket}, key: {key}")
+}
+
+/// The content types an object holding a ZIP archive is served as.
+///
+/// The archive media type registered for `.zip` is `application/zip` (IANA media types), and an
+/// object stored by a client that spelled it another way is served as one of the other two. An
+/// object served as ANY other type — the byte stream Amazon S3 stores for a write that named no
+/// type included, since the extension is loaded from an archive and a byte stream is not stated
+/// to be one — is one no extension can be loaded from.
+const ZIP_CONTENT_TYPES: &[&str] = &[
+    "application/zip",
+    "application/x-zip-compressed",
+    "application/zip-compressed",
+];
+
 /// Why no session may be created for a request: an object one of its locations names cannot be
 /// loaded into the session.
 ///
@@ -127,11 +155,15 @@ pub struct UnresolvedSessionObject {
 }
 
 /// What a resolution of one configured object established.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum ResolvedObject {
-    /// The store served the object's own metadata: it is there, it may be read, and it holds
-    /// this many bytes.
-    Readable(u64),
+    /// The store served the object's own metadata: it is there, it may be read, and these are
+    /// the bytes it holds and the content type the store states for it (`None` where it states
+    /// none).
+    Readable {
+        bytes: u64,
+        content_type: Option<String>,
+    },
     /// The store holds nothing at the address — at the version the location named, when it
     /// named one — or the address names no object anywhere.
     Absent,
@@ -168,6 +200,9 @@ pub async fn session_resource_objects(
             request_region,
             location,
             MAX_BROWSER_EXTENSION_BYTES,
+            // An extension is loaded from a ZIP ARCHIVE, so the content type the store serves
+            // the object as has to be one an archive is served as.
+            true,
             &extension_member_path(position),
         )
         .await?;
@@ -183,6 +218,9 @@ pub async fn session_resource_objects(
             request_region,
             location,
             MAX_BROWSER_ENTERPRISE_POLICY_BYTES,
+            // A policy file is a document rather than an archive, so no archive type is
+            // required of it.
+            false,
             &enterprise_policy_member_path(position),
         )
         .await?;
@@ -191,19 +229,29 @@ pub async fn session_resource_objects(
 }
 
 /// `Err` when the object `location` names cannot be loaded into the session under the ceiling
-/// `max_bytes`, attributed to `member`.
+/// `max_bytes`, attributed to `member`. `must_be_a_zip` is set for a configuration loaded from
+/// an archive rather than from a document.
 async fn refused_location(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     request_region: &str,
     location: &S3Location,
     max_bytes: u64,
+    must_be_a_zip: bool,
     member: &str,
 ) -> Result<(), UnresolvedSessionObject> {
     let message = match resolve_object(ctx, request_region, location).await {
-        // The object is there and within the ceiling: the session can be configured from it.
-        ResolvedObject::Readable(bytes) if bytes <= max_bytes => return Ok(()),
-        ResolvedObject::Readable(_) => {
+        ResolvedObject::Readable { bytes, .. } if bytes > max_bytes => {
             s3_object_too_large_message(location.bucket.trim(), location.prefix.trim())
+        }
+        // The object is there and within the ceiling. What is left is WHAT the store serves it
+        // as: a configuration loaded from an archive cannot be loaded from an object the store
+        // states another content type for.
+        ResolvedObject::Readable { content_type, .. } => {
+            if must_be_a_zip && !served_as_a_zip(content_type.as_deref()) {
+                s3_object_not_a_zip_message(location.bucket.trim(), location.prefix.trim())
+            } else {
+                return Ok(());
+            }
         }
         ResolvedObject::Absent => {
             s3_object_not_found_message(location.bucket.trim(), location.prefix.trim())
@@ -219,6 +267,25 @@ async fn refused_location(
         member: member.to_string(),
         message,
     })
+}
+
+/// Whether an object the store states `content_type` for is one an archive is served as.
+///
+/// An object the store states NO type for at all is read as an archive: nothing was established
+/// about what it holds, and this resolution refuses only what the store DID state. The
+/// parameters a type may carry (`; charset=…`) are not part of the type itself, and the type is
+/// case-insensitive (RFC 9110 section 8.3.1).
+fn served_as_a_zip(content_type: Option<&str>) -> bool {
+    let Some(stated) = content_type else {
+        return true;
+    };
+    let stated = stated
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    stated.is_empty() || ZIP_CONTENT_TYPES.contains(&stated.as_str())
 }
 
 /// What the object `location` names IS, read through this emulator's own Amazon S3 in the
@@ -267,12 +334,13 @@ async fn resolve_object(
     };
     // The store served the object's metadata, so it is there and may be read. An answer that
     // states no length at all states nothing about the size, and an empty object holds none.
-    ResolvedObject::Readable(
-        answered
+    ResolvedObject::Readable {
+        bytes: answered
             .content_length()
             .and_then(|length| u64::try_from(length).ok())
             .unwrap_or_default(),
-    )
+        content_type: answered.content_type().map(str::to_string),
+    }
 }
 
 /// Which member of the request an extension's location is, as the `fieldList` entry names it:
@@ -335,10 +403,76 @@ mod tests {
                 s3_object_too_large_message("policies", "over-limit/recommended.json"),
                 "S3 object too large - bucket: policies, key: over-limit/recommended.json",
             ),
+            (
+                "an extension object the store serves as something other than an archive",
+                s3_object_not_a_zip_message("extensions", "bundle.tar.gz"),
+                "S3 object is not a zip archive - bucket: extensions, key: bundle.tar.gz",
+            ),
         ] {
             assert_eq!(
                 actual, expected,
                 "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+        }
+    }
+
+    /// RULE: an object a configuration is loaded from as an ARCHIVE has to be one the store
+    /// serves as an archive; a type that states nothing about the content is no statement that
+    /// it is not one.
+    ///
+    /// The rows span what the rule generalises over: the archive type and the spellings a client
+    /// may store it under, a type carrying parameters, the case it is spelled in, the type the
+    /// store stores for an object whose write named none, no type at all, and document types.
+    #[test]
+    fn an_archive_is_one_the_store_serves_as_an_archive() {
+        // (case, the content type the store states, whether an archive may be loaded from it)
+        let rows: &[(&str, Option<&str>, bool)] = &[
+            ("the registered archive type", Some("application/zip"), true),
+            (
+                "the compressed-zip spelling",
+                Some("application/x-zip-compressed"),
+                true,
+            ),
+            (
+                "the other compressed spelling",
+                Some("application/zip-compressed"),
+                true,
+            ),
+            (
+                "the archive type spelled in capitals",
+                Some("APPLICATION/ZIP"),
+                true,
+            ),
+            (
+                "the archive type carrying a parameter",
+                Some("application/zip; charset=binary"),
+                true,
+            ),
+            (
+                "the type Amazon S3 stores for a write that named none",
+                Some("binary/octet-stream"),
+                false,
+            ),
+            (
+                "the generic byte stream a client may name",
+                Some("application/octet-stream"),
+                false,
+            ),
+            ("no content type at all", None, true),
+            ("an empty content type", Some("  "), true),
+            ("a plain-text document", Some("text/plain"), false),
+            ("a JSON document", Some("application/json"), false),
+            (
+                "another archive format entirely",
+                Some("application/gzip"),
+                false,
+            ),
+        ];
+        for (case, stated, expected) in rows {
+            let read = served_as_a_zip(*stated);
+            assert_eq!(
+                read, *expected,
+                "case {case:?}: expected served_as_a_zip={expected}, got {read}"
             );
         }
     }

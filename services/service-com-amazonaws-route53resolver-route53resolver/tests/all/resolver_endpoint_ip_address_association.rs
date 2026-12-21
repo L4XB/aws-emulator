@@ -401,9 +401,10 @@ struct DisassociateCase {
 /// `GetResolverEndpoint` and `ListResolverEndpointIpAddresses` both stop
 /// reporting it, with every other address left alone.
 ///
-/// The table spans the ways `IpAddressUpdate` names one address: by `IpId`, by
-/// the IPv4 address, by the IPv6 address, by address and subnet together, and
-/// by subnet alone.
+/// The table spans the ways `IpAddressUpdate` names one address: by `IpId`
+/// alone, and by the subnet together with the IPv4 or the IPv6 address — the
+/// forms a removal may take ([`super::fixed_refusal_sentences`] spans the ones
+/// it may not).
 #[tokio::test]
 async fn a_disassociated_ip_address_is_removed_from_state() {
     let router = emulator();
@@ -442,13 +443,19 @@ async fn a_disassociated_ip_address_is_removed_from_state() {
             removes_ip: extra_ips[1].clone(),
         },
         DisassociateCase {
-            case: "by the IPv4 address",
-            ip_address: Some(json!({ "Ip": extra_ips[2].clone() })),
+            case: "by the subnet and the IPv4 address",
+            ip_address: Some(json!({
+                "SubnetId": "subnet-disassoc-extra-2",
+                "Ip": extra_ips[2].clone(),
+            })),
             removes_ip: extra_ips[2].clone(),
         },
         DisassociateCase {
-            case: "by the IPv6 address",
-            ip_address: Some(json!({ "Ipv6": "2001:db8::60" })),
+            case: "by the subnet and the IPv6 address",
+            ip_address: Some(json!({
+                "SubnetId": "subnet-disassoc-extra-0",
+                "Ipv6": "2001:db8::60",
+            })),
             removes_ip: extra_ips[0].clone(),
         },
         DisassociateCase {
@@ -460,8 +467,8 @@ async fn a_disassociated_ip_address_is_removed_from_state() {
             removes_ip: extra_ips[3].clone(),
         },
         DisassociateCase {
-            case: "by the subnet that holds it",
-            ip_address: Some(json!({ "SubnetId": "subnet-disassoc-extra-4" })),
+            case: "by the IpId of the address in the last subnet",
+            ip_address: None,
             removes_ip: extra_ips[4].clone(),
         },
     ];
@@ -575,12 +582,18 @@ async fn the_address_set_stays_within_its_modelled_bounds() {
     let before = stored_addresses(&router, &smallest).await;
     let ip_id = string_member(&before[0], "IpId");
     let stored_ip = string_member(&before[0], "Ip");
+    let stored_subnet = string_member(&before[0], "SubnetId");
+    let second_ip = string_member(&before[1], "Ip");
+    let second_subnet = string_member(&before[1], "SubnetId");
     for (case, ip_address) in [
         ("named by IpId", json!({ "IpId": ip_id })),
-        ("named by its IPv4 address", json!({ "Ip": stored_ip })),
         (
-            "named by its subnet",
-            json!({ "SubnetId": "subnet-bounds-min-1" }),
+            "named by its subnet and IPv4 address",
+            json!({ "SubnetId": stored_subnet, "Ip": stored_ip }),
+        ),
+        (
+            "another address of the same endpoint",
+            json!({ "SubnetId": second_subnet, "Ip": second_ip }),
         ),
     ] {
         let (status, parsed) = call(
@@ -620,12 +633,13 @@ async fn the_address_set_stays_within_its_modelled_bounds() {
     // endpoint KEEPS the minimum from the moment the removal is served, so the
     // next removal is refused while the detach it started is still in flight.
     let id = seed_endpoint(&router, "bounds-edge", MIN_ENDPOINT_IP_ADDRESSES + 1).await;
+    let held = stored_addresses(&router, &id).await;
     ok(
         &router,
         "DisassociateResolverEndpointIpAddress",
         json!({
             "ResolverEndpointId": id,
-            "IpAddress": { "SubnetId": "subnet-bounds-edge-2" },
+            "IpAddress": { "IpId": string_member(&held[2], "IpId") },
         }),
     )
     .await;
@@ -634,7 +648,7 @@ async fn the_address_set_stays_within_its_modelled_bounds() {
         "DisassociateResolverEndpointIpAddress",
         json!({
             "ResolverEndpointId": id,
-            "IpAddress": { "SubnetId": "subnet-bounds-edge-1" },
+            "IpAddress": { "IpId": string_member(&held[1], "IpId") },
         }),
         "one removal past the minimum",
         "InvalidRequestException",
@@ -679,7 +693,7 @@ async fn the_address_set_stays_within_its_modelled_bounds() {
         "DisassociateResolverEndpointIpAddress",
         json!({
             "ResolverEndpointId": largest,
-            "IpAddress": { "SubnetId": "subnet-bounds-max-0" },
+            "IpAddress": { "IpId": string_member(&full[0], "IpId") },
         }),
     )
     .await;
@@ -733,7 +747,7 @@ async fn a_refused_request_writes_nothing() {
             "DisassociateResolverEndpointIpAddress",
             json!({
                 "ResolverEndpointId": "rslvr-out-0000000000000000",
-                "IpAddress": { "Ip": held_ip.clone() },
+                "IpAddress": { "IpId": stored_ip_id.clone() },
             }),
             "ResourceNotFoundException",
         ),
@@ -773,7 +787,10 @@ async fn a_refused_request_writes_nothing() {
         (
             "an address the endpoint does not hold",
             "DisassociateResolverEndpointIpAddress",
-            json!({ "ResolverEndpointId": id, "IpAddress": { "Ip": unused_ip } }),
+            json!({
+                "ResolverEndpointId": id,
+                "IpAddress": { "SubnetId": "subnet-refusals-new", "Ip": unused_ip },
+            }),
             "ResourceNotFoundException",
         ),
         (
@@ -789,7 +806,7 @@ async fn a_refused_request_writes_nothing() {
             "a removal that names no address at all",
             "DisassociateResolverEndpointIpAddress",
             json!({ "ResolverEndpointId": id, "IpAddress": {} }),
-            "InvalidParameterException",
+            "InvalidRequestException",
         ),
     ];
 

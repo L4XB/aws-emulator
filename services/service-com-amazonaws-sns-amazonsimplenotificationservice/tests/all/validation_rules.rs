@@ -351,9 +351,10 @@ async fn an_attribute_is_refused_on_a_topic_whose_kind_does_not_carry_it() {
         ("content-based deduplication on a standard topic", &standard, "ContentBasedDeduplication", "true", true),
         ("the deduplication scope of a FIFO topic", &fifo, "FifoThroughputScope", "MessageGroup", false),
         ("the deduplication scope on a standard topic", &standard, "FifoThroughputScope", "MessageGroup", true),
-        ("tracing on a standard topic", &standard, "TracingConfig", "Active", false),
-        // Tracing is NOT scoped to a kind: a FIFO topic takes the mode too
+        // Tracing is NOT scoped to a kind: the model lists it among the attributes of every
+        // topic, so a FIFO topic takes the mode too
         // (`topic_tracing_mode_on_either_kind.rs`).
+        ("tracing on a standard topic", &standard, "TracingConfig", "Active", false),
         ("tracing on a FIFO topic", &fifo, "TracingConfig", "Active", false),
     ];
 

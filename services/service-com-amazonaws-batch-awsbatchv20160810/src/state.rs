@@ -2560,9 +2560,13 @@ pub struct ComAmazonawsBatchAwsbatchv20160810State {
     /// Which claim the running pump holds, so a pump releases its OWN claim and never
     /// a later pump's (see [`Self::release_clock_pump`]).
     clock_pump_generation: u64,
+    /// The claim the task handle below belongs to, so a handle that has ENDED only frees the
+    /// claim it was itself holding (see [`Self::start_clock_pump`]).
+    clock_pump_handle_generation: u64,
     /// The task handle of the pump holding the claim, kept so an EARLIER pump is aborted
     /// rather than merely forgotten — never the one now driving this store
-    /// (see [`Self::set_clock_pump`]).
+    /// (see [`Self::set_clock_pump`]) — and so a claim whose task has ended can be taken over
+    /// (see [`Self::start_clock_pump`]).
     clock_pump: Option<::tokio::task::JoinHandle<()>>,
     /// Where the last bounded walk of the Amazon ECS TASK plane stopped, so the next one
     /// continues from there ([`bounded_drain`]): the steps one drain performs are capped
@@ -3739,13 +3743,35 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
     /// The generation is what makes a release safe: a pump releases its own claim
     /// and never a later pump's (see [`Self::release_clock_pump`]), and only the
     /// claim holder's task handle is kept (see [`Self::set_clock_pump`]).
+    ///
+    /// The claim is a pump's to hold only while that pump is RUNNING, never a lease on the
+    /// store: a pump releases it as its last act, so a task that ended without reaching that
+    /// act — one aborted, or one whose work panicked — would otherwise hold it for the life of
+    /// the process, and no later call could ever start another pump. The store would then
+    /// advance only as far as each incoming request's own bounded drain carried it, which is
+    /// not a budget any client polling a wide array has. So a claim whose task has FINISHED is
+    /// taken over here, and only when the handle belongs to the claim being examined: a claim
+    /// whose pump has not stored its handle yet is a pump that has only just started.
     pub fn start_clock_pump(&mut self) -> Option<u64> {
-        if self.clock_pump_running {
+        if self.clock_pump_running && !self.clock_pump_task_ended() {
             return None;
         }
         self.clock_pump_running = true;
         self.clock_pump_generation = self.clock_pump_generation.wrapping_add(1);
         Some(self.clock_pump_generation)
+    }
+
+    /// Whether the task of the pump HOLDING the current claim has ended.
+    ///
+    /// `false` while the claim holder has not stored its handle yet — such a pump has only just
+    /// been spawned — and `false` for a handle an earlier claim left behind, which says nothing
+    /// about the pump now driving this store.
+    fn clock_pump_task_ended(&self) -> bool {
+        self.clock_pump_handle_generation == self.clock_pump_generation
+            && self
+                .clock_pump
+                .as_ref()
+                .is_some_and(::tokio::task::JoinHandle::is_finished)
     }
 
     /// Release the claim `generation` took — and ONLY that one.
@@ -3773,6 +3799,7 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
             handle.abort();
             return;
         }
+        self.clock_pump_handle_generation = generation;
         if let Some(previous) = self.clock_pump.replace(handle) {
             previous.abort();
         }

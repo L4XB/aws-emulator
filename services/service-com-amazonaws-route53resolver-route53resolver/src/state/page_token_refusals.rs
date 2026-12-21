@@ -6,10 +6,12 @@
 //! one that was never minted is THAT component's refusal, and which component it is
 //! decides the sentence a caller reads:
 //!
-//! * a listing over this service's OWN records (the DNS Firewall domain lists, rule
-//!   groups, rules and associations, and the Resolvers on an Outpost) is refused by
-//!   Route 53 Resolver itself, with its coded "invalid next token" sentence
-//!   ([`coded_next_token_validation`]);
+//! * a listing over this service's OWN records (the Resolvers on an Outpost) is
+//!   refused by Route 53 Resolver itself, with its coded "invalid next token"
+//!   sentence ([`coded_next_token_validation`]), and a listing over the DNS FIREWALL
+//!   records (the domain lists, rule groups, rules and associations) with the fixed
+//!   sentence DNS Firewall words the same fault with
+//!   ([`firewall_next_token_validation`]);
 //! * the per-VPC firewall configuration listing pages the account's Amazon EC2 VPC
 //!   inventory, whose cursors that service mints and validates, so the refusal is
 //!   EC2's own `InvalidParameterValue` sentence as the SDK layer that relayed the
@@ -127,6 +129,42 @@ pub fn coded_next_token_validation(next_token: &str, trace_root: &str) -> Valida
     ValidationException {
         message: Some(traced_message(
             coded_next_token_message(next_token),
+            trace_root,
+        )),
+    }
+}
+
+/// The Route 53 Resolver service error code a DNS FIREWALL listing reports a
+/// `NextToken` it never issued under.
+///
+/// Which of its token refusals a listing answers, and under which code, is the
+/// LISTING's and not uniform across the service ([`unissued_next_token_parameter`]
+/// states the same for the two that answer the parameter fault): the recorded
+/// refusals show the DNS Firewall listings answering this code where the listings
+/// over the Resolver endpoints, rules and associations answer
+/// [`RSLVR_CODE_INVALID_NEXT_TOKEN`].
+pub const RSLVR_CODE_FIREWALL_NEXT_TOKEN: &str = "RSLVR-02009";
+
+/// The `ValidationException` a DNS Firewall listing answers for a cursor it never
+/// issued.
+///
+/// The body is ENTIRELY fixed text behind the code DNS Firewall states for the
+/// fault ([`RSLVR_CODE_FIREWALL_NEXT_TOKEN`]): the token is NOT echoed — unlike
+/// [`coded_next_token_message`], whose sentence quotes it — so a caller resuming a
+/// cursor these listings never minted is told what to do about it without the
+/// value it sent being reflected back into the error body. Closed with the trace
+/// clause of the request, as every other DNS Firewall refusal is
+/// ([`traced_message`]), which is the only part of it that is not fixed text.
+pub fn firewall_next_token_validation(trace_root: &str) -> ValidationException {
+    ValidationException {
+        message: Some(traced_message(
+            rslvr_message_sentences(
+                RSLVR_CODE_FIREWALL_NEXT_TOKEN,
+                &[
+                    "The NextToken included in the request isn’t valid",
+                    "Delete it, and try again",
+                ],
+            ),
             trace_root,
         )),
     }

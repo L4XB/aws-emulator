@@ -46,6 +46,7 @@ use std::sync::Arc;
 use crate::ops::get_browser_session::GetBrowserSession;
 use crate::ops::get_code_interpreter_session::GetCodeInterpreterSession;
 use crate::ops::invoke_agent_runtime_command::InvokeAgentRuntimeCommand;
+use crate::ops::invoke_browser::InvokeBrowser;
 use crate::ops::invoke_code_interpreter::InvokeCodeInterpreter;
 use crate::ops::invoke_harness::InvokeHarness;
 use service_common::event_stream::EventStreamRoute;
@@ -68,6 +69,10 @@ pub(crate) mod resource_token_auth_consent;
 /// that names no credential provider to speak for is refused as unauthorized, which no handler
 /// of that surface could answer because the walk judges the member first.
 pub(crate) mod resource_credential_provider_name;
+
+/// How a request that does not name exactly one `BrowserAction` is refused: a union's ARITY is
+/// decided while the request is read, so no handler of `InvokeBrowser` could state that rule.
+pub(crate) mod browser_action_union;
 
 /// The host-style endpoint this service is addressed by:
 /// `bedrock-agentcore.<region>.amazonaws.com`.
@@ -107,7 +112,6 @@ const HARNESSES_SEGMENT: &str = "harnesses";
 /// `/browsers/{browserIdentifier}/sessions/get` (source: `smithy_query(query="operation",
 /// operation="GetBrowserSession")`), read by the same seam.
 const BROWSERS_SEGMENT: &str = "browsers";
-
 /// The segments of `InvokeAgentRuntimeCommand`'s modelled URI,
 /// `/runtimes/{agentRuntimeArn}/commands` (source: `smithy_query(query="operation",
 /// operation="InvokeAgentRuntimeCommand")`), whose runtime ARN is a label so the match is on
@@ -186,6 +190,10 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// provider with; see [`resource_credential_provider_name`].
     credential_provider_name_required:
         resource_credential_provider_name::CredentialProviderNameRequired,
+    /// The front that refuses an action naming other than exactly one `BrowserAction` member;
+    /// see [`browser_action_union`]. It stands in FRONT of the generated `InvokeBrowser` and
+    /// delegates every request it states nothing about to it.
+    invoke_browser_action: browser_action_union::BrowserActionUnion<InvokeBrowser<Eng>>,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -193,8 +201,10 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<Eng>) -> Self {
+        let entry = crate::ServiceDefinition::new(Arc::clone(&engine));
+        let invoke_browser_action = browser_action_union::BrowserActionUnion::serving(&entry);
         Self {
-            entry: crate::ServiceDefinition::new(Arc::clone(&engine)),
+            entry,
             invoke_code_interpreter: EventStreamRoute(InvokeCodeInterpreter::new(Arc::clone(
                 &engine,
             ))),
@@ -208,6 +218,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
                 resource_token_auth_consent::ResourceTokenAuthConsent::new(engine),
             credential_provider_name_required:
                 resource_credential_provider_name::CredentialProviderNameRequired,
+            invoke_browser_action,
         }
     }
 }
@@ -356,6 +367,18 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
             && service_common::nth_path_segment(path, 2).is_none();
         if addresses_harness_invocation {
             return Some(&self.invoke_harness as &dyn ErasedOperation);
+        }
+        // The browser ACTION: `POST /browsers/{browserIdentifier}/sessions/invoke`, whose
+        // identifier is a label so the match is on the method and on the two segments after it.
+        // It is served through the front that states the `BrowserAction` arity rule, which
+        // delegates to the generated operation for every request it has nothing to state about.
+        let addresses_browser_action = service_common::nth_path_segment(path, 0)
+            == Some(BROWSERS_SEGMENT)
+            && service_common::nth_path_segment(path, 2) == Some(SESSIONS_SEGMENT)
+            && service_common::nth_path_segment(path, 3) == Some(INVOKE_SEGMENT)
+            && service_common::nth_path_segment(path, 4).is_none();
+        if addresses_browser_action {
+            return Some(&self.invoke_browser_action as &dyn ErasedOperation);
         }
         // The command invocation of an agent runtime, whose answer is the same kind of
         // `@streaming` union: `POST /runtimes/{agentRuntimeArn}/commands`, whose ARN is a

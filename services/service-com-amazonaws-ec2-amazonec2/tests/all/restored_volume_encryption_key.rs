@@ -18,8 +18,8 @@
 //!    DECIDES, and a restore decides its key the same way twice, so a replayed token answers
 //!    with the volume it minted rather than `IdempotentParameterMismatch`.
 //! 3. A KEY NAMED WITHOUT `Encrypted` IS REFUSED AS A PARAMETER DEPENDENCY, in EC2's own
-//!    sentence — "The parameter [KmsKeyId] requires the parameter Encrypted to be set.",
-//!    with the member the request GAVE in brackets — and nothing is stored.
+//!    sentence — "The parameter KmsKeyId requires the parameter Encrypted to be set.",
+//!    naming both members plainly — and nothing is stored.
 //!
 //! Each table row is a distinct input along what the rules generalise over: the form the key
 //! reference takes (key ARN, key id, alias), whether the source snapshot is encrypted,
@@ -44,7 +44,7 @@ const ACCOUNT: &str = engine::EMULATOR_ACCOUNT_ID;
 /// wrong constant in the implementation cannot make this suite pass.
 const DEPENDENCY_CODE: &str = "InvalidParameterDependency";
 const DEPENDENCY_MESSAGE: &str =
-    "The parameter [KmsKeyId] requires the parameter Encrypted to be set.";
+    "The parameter KmsKeyId requires the parameter Encrypted to be set.";
 
 /// Two key identifiers of the four forms `CreateVolumeRequest$KmsKeyId` admits ("key ID, key
 /// alias, key ARN, alias ARN"), and an alias, so a row can show the volume carries whichever

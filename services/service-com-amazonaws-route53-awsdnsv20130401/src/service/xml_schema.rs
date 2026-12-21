@@ -44,10 +44,13 @@
 //! model's: each row carries the schema TYPE its element is declared with, which
 //! no generated schema can state (a member schema carries the member's own id and
 //! nothing of the shape it targets), and the facets of that type as the model
-//! declares them, with the member each is read off named. [`BOUNDED_CONTAINERS`]
-//! holds the content models that bound their children, which are the model's own
-//! collection bounds. An element the catalogs do not name is judged by the parameter
-//! validation in front of the handler, in its own envelope.
+//! declares them, with the member each is read off named. [`INCOMPLETE_ELEMENTS`]
+//! holds the containers whose CONTENT the schema requires at least one child
+//! element in, and [`BOUNDED_CONTAINERS`] the content models that bound their
+//! children — the two ends of a collection's own bound, which a document breaks by
+//! carrying no child or one too many rather than a wrong value. An element the
+//! catalogs do not name is judged by the parameter validation in front of the
+//! handler, in its own envelope.
 
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
 use aws_smithy_schema_server::ProtocolError;
@@ -84,6 +87,43 @@ const ENUMERATED_ELEMENTS: &[EnumeratedElement] = &[EnumeratedElement {
     element: "RequestInterval",
     values: &["10", "30"],
 }];
+
+/// One element of this service's request bodies whose CONTENT the schema requires
+/// at least one child element in, so a document that spells the container with
+/// nothing in it is an incomplete document rather than one carrying a bad value.
+struct IncompleteElement {
+    /// The root element of the request document the element belongs to, which is
+    /// what tells two elements of the same name apart (see [`FacetedElement`]).
+    request: &'static str,
+    /// The container element as the request body spells it.
+    element: &'static str,
+    /// The child element the schema expects inside it, which the violation names.
+    expected: &'static str,
+}
+
+/// Every container element of this service's request bodies the schema requires
+/// content in.
+///
+/// Each row is a `@required` list member whose target declares `@length min 1`,
+/// with the element its items are spelled as — the `@xmlName` on the list's own
+/// member, which is the element name the schema declares at that position
+/// (`smithy_query(query="shape",shape="ResourceRecordSetProtectionConfigBatch,\
+/// ResourceRecordSetProtectionKeyBatch")`). A minimum of one entry is a
+/// requirement about the DOCUMENT: the schema declares the container to hold one
+/// or more of that element, so an empty container breaks the content model and the
+/// parse states which element it expected there.
+const INCOMPLETE_ELEMENTS: &[IncompleteElement] = &[
+    IncompleteElement {
+        request: "CreateResourceRecordSetProtectionsRequest",
+        element: "Protections",
+        expected: "ResourceRecordSetProtectionConfig",
+    },
+    IncompleteElement {
+        request: "DeleteResourceRecordSetProtectionsRequest",
+        element: "Protections",
+        expected: "ResourceRecordSetProtectionKey",
+    },
+];
 
 /// One element whose value the request schema holds to the LENGTH bounds or the
 /// PATTERN of the type it is declared with.
@@ -518,6 +558,10 @@ pub fn violation_in(body: &str) -> Option<String> {
     // nothing per element.
     let mut faceted: Option<&'static FacetedElement> = None;
     let mut enumerated: Option<&'static EnumeratedElement> = None;
+    // The container the reader is inside that the schema requires content in, held until a
+    // child element of it is read: what is left when its end tag arrives is an empty
+    // container, which is the incomplete document below.
+    let mut incomplete: Option<&'static IncompleteElement> = None;
     // The container the reader is inside, with how many children it has carried so far
     // ([`BOUNDED_CONTAINERS`]), and how deep the reader stands — which is what tells a
     // CHILD of that container from anything deeper inside it. One container at a time,
@@ -549,8 +593,27 @@ pub fn violation_in(body: &str) -> Option<String> {
                 }
                 if !root_read {
                     root_read = true;
-                    request = FACETED_ELEMENTS.iter().find_map(|faceted| {
-                        (faceted.request.as_bytes() == name).then_some(faceted.request)
+                    request = FACETED_ELEMENTS
+                        .iter()
+                        .find_map(|faceted| {
+                            (faceted.request.as_bytes() == name).then_some(faceted.request)
+                        })
+                        .or_else(|| {
+                            INCOMPLETE_ELEMENTS.iter().find_map(|row| {
+                                (row.request.as_bytes() == name).then_some(row.request)
+                            })
+                        });
+                }
+                // An element inside the container is the content the schema asks for, so
+                // the container is complete whatever else the document goes on to carry.
+                if incomplete.is_some_and(|row| row.element.as_bytes() != name) {
+                    incomplete = None;
+                }
+                if incomplete.is_none() {
+                    incomplete = request.and_then(|request| {
+                        INCOMPLETE_ELEMENTS.iter().find(|row| {
+                            row.request == request && row.element.as_bytes() == name
+                        })
                     });
                 }
                 faceted = request.and_then(|request| {
@@ -579,8 +642,20 @@ pub fn violation_in(body: &str) -> Option<String> {
                 .map(|text| text.trim().to_string())
                 .unwrap_or_default(),
             // The value of an element ends with it, so nothing after its end tag
-            // is judged against that element's facets.
-            Ok(Event::End(_)) => {
+            // is judged against that element's facets — and a container whose end
+            // tag arrives with no child element read is the incomplete content the
+            // schema refuses, stated where the parse found it: at that end tag.
+            Ok(Event::End(end)) => {
+                let local = end.local_name();
+                if let Some(row) =
+                    incomplete.filter(|row| row.element.as_bytes() == local.as_ref())
+                {
+                    let ends_at = usize::try_from(reader.buffer_position()).ok()?;
+                    return Some(frame(
+                        &position_of(body, ends_at)?,
+                        &incomplete_element_violated(row),
+                    ));
+                }
                 depth = depth.saturating_sub(1);
                 // The container the children were counted in has closed, so its count is
                 // spent: a later container of the same document starts afresh.
@@ -596,10 +671,27 @@ pub fn violation_in(body: &str) -> Option<String> {
             }
             // An element spelled with no content at all (`<member/>`) carries no value
             // to judge against a facet, but it IS a child: the content model counts it
-            // like any other.
+            // like any other — and a CONTAINER spelled that way (`<Protections/>`) carries
+            // no content at all, which is the incomplete document.
             Ok(Event::Empty(empty)) => {
                 let local = empty.local_name();
                 let name = local.as_ref();
+                if let Some(row) = request.and_then(|request| {
+                    INCOMPLETE_ELEMENTS
+                        .iter()
+                        .find(|row| row.request == request && row.element.as_bytes() == name)
+                }) {
+                    let ends_at = usize::try_from(reader.buffer_position()).ok()?;
+                    return Some(frame(
+                        &position_of(body, ends_at)?,
+                        &incomplete_element_violated(row),
+                    ));
+                }
+                // An empty element INSIDE a container is still an element, which is the
+                // content the schema asks that container for.
+                if incomplete.is_some_and(|row| row.element.as_bytes() != name) {
+                    incomplete = None;
+                }
                 if let Some(element) = child_past_the_bound(request, &mut counted, depth + 1, name)
                 {
                     let ends_at = usize::try_from(reader.buffer_position()).ok()?;
@@ -708,6 +800,23 @@ fn no_more_content_violated(element: &str) -> String {
 /// the standard schema-validator clause for content found where the schema declares none.
 fn undefined_element_violated(element: &str) -> String {
     format!("cvc-complex-type.2.4.a: Invalid content was found starting with element '{element}'.")
+}
+
+/// The violation a container the schema requires content in, spelled with none, is stated
+/// as: the standard schema-validator clause for an incomplete content model, naming the
+/// element the schema expected there.
+///
+/// The expected element is named as the schema names it — qualified with the document
+/// namespace of the API version the request was sent at, which is the namespace that
+/// version's schema declares its elements in.
+fn incomplete_element_violated(row: &IncompleteElement) -> String {
+    format!(
+        "cvc-complex-type.2.4.b: The content of element '{}' is not complete. One of \
+         '{{\"{}\":{}}}' is expected.",
+        row.element,
+        crate::service::api_version::document_namespace(),
+        row.expected
+    )
 }
 
 /// The refusal `req` earns from the request schema, or `None` when its body

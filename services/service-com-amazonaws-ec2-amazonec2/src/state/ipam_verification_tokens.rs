@@ -20,12 +20,13 @@ use super::*;
 ///
 /// The model publishes no pattern for `IpamExternalResourceVerificationTokenId`
 /// (`smithy_query(query="shape",shape="IpamExternalResourceVerificationToken")` targets a
-/// plain `String`), so the id takes EC2's own `<prefix>-<hex>` form through
-/// [`ComAmazonawsEc2Amazonec2State::next_id`] with the prefix AWS gives the resource:
-/// `ipam-ervt-<hex>`, the abbreviation beside the resource's full modelled type
-/// ([`RESOURCE_TYPE_IPAM_EXTERNAL_RESOURCE_VERIFICATION_TOKEN`]) exactly as an IPAM resource
-/// discovery's `ipam-res-disco-` id sits beside its `ipam-resource-discovery` ARN type.
-pub const IPAM_VERIFICATION_TOKEN_ID_PREFIX: &str = "ipam-ervt";
+/// plain `String`), so the prefix is the one AWS itself prints: a recorded contract over this
+/// resource reads the id of a token it has just created and requires it to begin
+/// `ipam-ext-res-ver-token-`, the resource's modelled type
+/// ([`RESOURCE_TYPE_IPAM_EXTERNAL_RESOURCE_VERIFICATION_TOKEN`]) abbreviated word by word
+/// rather than to an acronym. The digits after it are EC2's own `<prefix>-<hex>` id form,
+/// allotted by [`ComAmazonawsEc2Amazonec2State::mint_allotted_long_id`].
+pub const IPAM_VERIFICATION_TOKEN_ID_PREFIX: &str = "ipam-ext-res-ver-token";
 
 /// The ARN resource type of a verification token, which is also the `ResourceType` a
 /// `TagSpecification` names to tag one — from the modelled catalog
@@ -38,11 +39,20 @@ pub const RESOURCE_TYPE_IPAM_EXTERNAL_RESOURCE_VERIFICATION_TOKEN: &str =
 /// `create-complete` member
 /// (`smithy_query(query="shape",shape="IpamExternalResourceVerificationTokenState")`).
 ///
-/// The state a MINT leaves a token in. Nothing is provisioned for a token — its value is drawn
-/// by the call that asks for it ([`ComAmazonawsEc2Amazonec2State::mint_token_value`]) and is
-/// usable the moment that call answers — so the create has nothing left to finish and the
-/// clock owes the record no further move.
+/// The state a minted token reaches on the clock, one [`TRANSITION_DELAY`] after the call that
+/// created it ([`IPAM_VERIFICATION_TOKEN_STATE_CREATE_IN_PROGRESS`]).
 pub const IPAM_VERIFICATION_TOKEN_STATE_CREATE_COMPLETE: &str = "create-complete";
+
+/// A token whose creation has been asked for and has not settled yet: that same enum's
+/// `create-in-progress` member, the FIRST of the two states the catalog gives a create.
+///
+/// The state a MINT leaves a token in, and the state the create itself answers with: the enum
+/// carries a transitional state for the create and a settled one beside it, so a token reaches
+/// `create-complete` on a later read rather than in the response that asked for it. A client
+/// that waits for that progression — or that only starts polling once it has seen an
+/// in-progress state — needs the transient state to be observable, so the span is never zero
+/// and nothing sleeps for it ([`ComAmazonawsEc2Amazonec2State::ipam_verification_token_create_complete_at`]).
+pub const IPAM_VERIFICATION_TOKEN_STATE_CREATE_IN_PROGRESS: &str = "create-in-progress";
 
 /// A token whose deletion has been asked for and has not settled yet: that same enum's
 /// `delete-in-progress` member, which is what
@@ -57,15 +67,6 @@ pub const IPAM_VERIFICATION_TOKEN_STATUS_VALID: &str = "valid";
 /// A token whose value may no longer be presented: that same enum's `expired` member, which
 /// its `Status` reports from its `NotAfter` onwards.
 pub const IPAM_VERIFICATION_TOKEN_STATUS_EXPIRED: &str = "expired";
-
-/// "Token name" (`IpamExternalResourceVerificationToken$TokenName`).
-///
-/// The create carries no name member at all
-/// (`smithy_query(query="operation",operation="CreateIpamExternalResourceVerificationToken")`
-/// takes only the IPAM, the tags, the client token and the dry-run flag), so the name is the
-/// SERVICE's and not a caller's: every token this emulator mints carries the one name the
-/// resource is known by, which is what a `token-name` filter therefore selects on.
-pub const IPAM_VERIFICATION_TOKEN_NAME: &str = "ipam-verification-token";
 
 /// How long a minted token's value stays usable — the span between the mint and the
 /// `NotAfter` it reports.
@@ -193,6 +194,22 @@ impl ComAmazonawsEc2Amazonec2State {
         ::service_common::uuid_from_random_bytes(bytes)
     }
 
+    /// The name one verification token carries: the id the token is known by.
+    ///
+    /// "Token name" (`IpamExternalResourceVerificationToken$TokenName`) is all the model says of
+    /// the member, and the create takes no name at all
+    /// (`smithy_query(query="operation",operation="CreateIpamExternalResourceVerificationToken")`
+    /// takes only the IPAM, the tags, the client token and the dry-run flag) — so the name is the
+    /// SERVICE's, and it names ONE TOKEN rather than the resource kind: the recorded create
+    /// answers a name the corpus keeps as a value of that run, and the describe documents a
+    /// `token-name` filter, which narrows nothing if every token of an account answers one
+    /// literal. The name a token is published under is therefore the token's own id — the one
+    /// value the service has that names exactly this token — which is what a caller pairs with
+    /// the token's value where it proves ownership.
+    fn token_name(token_id: &str) -> String {
+        token_id.to_string()
+    }
+
     /// Whether another verification token fits inside the store's ceiling
     /// ([`MAX_STORED_RECORDS_PER_STORE`]) — the same contract
     /// [`Self::has_ipam_scope_capacity`] has for a scope: a writer asks this BEFORE storing
@@ -208,8 +225,12 @@ impl ComAmazonawsEc2Amazonec2State {
     /// The ONE way a token is stored, so the members the SERVICE owns cannot be built two ways:
     /// the id, the ARN, the random value, the name, the expiration and the state are all
     /// derived here, and the IPAM's own facts come from the stored IPAM the caller resolved.
-    /// The token is stored in the terminal [`IPAM_VERIFICATION_TOKEN_STATE_CREATE_COMPLETE`]
-    /// state for the reason that constant records, so the clock owes a minted token nothing.
+    /// The token is stored in the TRANSIENT
+    /// [`IPAM_VERIFICATION_TOKEN_STATE_CREATE_IN_PROGRESS`] state, with
+    /// [`IPAM_VERIFICATION_TOKEN_STATE_CREATE_COMPLETE`] owed to the clock one
+    /// [`TRANSITION_DELAY`] later ([`Self::materialize_due_ipam_verification_token_creations`],
+    /// applied by [`Self::materialize_due_transitions`]) — the arrangement every other create of
+    /// this crate whose resource has a transitional state keeps. Nothing sleeps for it.
     ///
     /// `spec.client_token` names the token from here on, so a replay of the same request
     /// answers it instead of minting a second one, and every caller-chosen byte the record
@@ -222,8 +243,11 @@ impl ComAmazonawsEc2Amazonec2State {
         if !self.has_ipam_verification_token_capacity() {
             return None;
         }
-        let token_id = self.next_id(IPAM_VERIFICATION_TOKEN_ID_PREFIX);
+        // The id EC2 ALLOTS a token, rather than the next value of a count: the digits of an id
+        // AWS hands out carry no ordinal (see [`Self::mint_allotted_long_id`]).
+        let token_id = self.mint_allotted_long_id(IPAM_VERIFICATION_TOKEN_ID_PREFIX);
         let token_value = self.mint_token_value();
+        let token_name = Self::token_name(&token_id);
         let view = IpamExternalResourceVerificationToken {
             ipam_external_resource_verification_token_id: Some(token_id.clone()),
             // "Token ARN" (`$IpamExternalResourceVerificationTokenArn`): an EC2 IPAM-family
@@ -238,7 +262,7 @@ impl ComAmazonawsEc2Amazonec2State {
             ipam_arn: spec.ipam_arn,
             ipam_region: spec.ipam_region,
             token_value: Some(token_value),
-            token_name: Some(IPAM_VERIFICATION_TOKEN_NAME.to_string()),
+            token_name: Some(token_name),
             // "Token expiration" (`$NotAfter`), one validity span from the mint.
             not_after: Some(system_time_to_date_time(
                 SystemTime::now() + IPAM_VERIFICATION_TOKEN_VALIDITY,
@@ -247,7 +271,7 @@ impl ComAmazonawsEc2Amazonec2State {
             // step with it by [`Self::expire_due_ipam_verification_tokens`].
             status: Some(IPAM_VERIFICATION_TOKEN_STATUS_VALID.to_string()),
             tags: Some(spec.tags.clone()),
-            state: Some(IPAM_VERIFICATION_TOKEN_STATE_CREATE_COMPLETE.to_string()),
+            state: Some(IPAM_VERIFICATION_TOKEN_STATE_CREATE_IN_PROGRESS.to_string()),
         };
         self.add_stored_bytes(
             STORED_RECORD_OVERHEAD_BYTES
@@ -258,24 +282,53 @@ impl ComAmazonawsEc2Amazonec2State {
             self.ipam_verification_token_client_tokens
                 .insert(client_token, token_id.clone());
         }
+        self.ipam_verification_token_create_complete_at
+            .insert(token_id.clone(), Instant::now() + TRANSITION_DELAY);
         self.ipam_verification_tokens
             .insert(token_id.clone(), view);
         Some(token_id)
     }
 
-    /// Start deleting the verification token `token_id` names, and answer it as the store then
-    /// holds it — `None` when the account holds no such token.
+    /// Apply the `create-in-progress` -> `create-complete` move the clock owes a minted token, as
+    /// of `now`.
     ///
-    /// The token is left in the TRANSIENT
-    /// [`IPAM_VERIFICATION_TOKEN_STATE_DELETE_IN_PROGRESS`] state the modelled catalog carries,
-    /// with the clock owing its REMOVAL one [`TRANSITION_DELAY`] later
-    /// ([`Self::ipam_verification_token_delete_at`], applied by
-    /// [`Self::materialize_due_transitions`]) — the arrangement
-    /// [`Self::begin_ipam_scope_deletion`] has for a scope, for the same reason: a deleted
-    /// token is one `DescribeIpamExternalResourceVerificationTokens` answers
-    /// [`INVALID_IPAM_VERIFICATION_TOKEN_ID_NOT_FOUND`] for, so the row cannot stay in the
-    /// store for ever. The span is never zero, so a caller acting straight after this call
-    /// still sees the delete under way, and nothing is slept for.
+    /// The move was due at the instant the mint recorded for it whether or not anybody called, so
+    /// it is applied from [`Self::materialize_due_transitions`], its one caller, before anything
+    /// reads the store — the same contract [`Self::materialize_due_ipam_pool_transitions`] has
+    /// for a pool. Only a token still in the state the mint left it in is moved, so one a delete
+    /// has since taken is left alone.
+    pub(super) fn materialize_due_ipam_verification_token_creations(&mut self, now: Instant) {
+        let tokens = &mut self.ipam_verification_tokens;
+        self.ipam_verification_token_create_complete_at
+            .retain(|token_id, due_at| {
+                if now < *due_at {
+                    return true;
+                }
+                if let Some(token) = tokens.get_mut(token_id) {
+                    if token.state.as_deref()
+                        == Some(IPAM_VERIFICATION_TOKEN_STATE_CREATE_IN_PROGRESS)
+                    {
+                        token.state =
+                            Some(IPAM_VERIFICATION_TOKEN_STATE_CREATE_COMPLETE.to_string());
+                    }
+                }
+                // The move is applied once; nothing is owed on this token any more.
+                false
+            });
+    }
+
+    /// Delete the verification token `token_id` names, and answer it as the delete leaves it —
+    /// `None` when the account holds no such token.
+    ///
+    /// The answer carries the TRANSIENT
+    /// [`IPAM_VERIFICATION_TOKEN_STATE_DELETE_IN_PROGRESS`] state the modelled catalog carries
+    /// for a delete, and the row is GONE: the id a delete has been accepted for resolves to
+    /// nothing from that call onwards, which is what the recorded refusal of a second delete of
+    /// one token shows — `InvalidIpamExternalResourceVerificationTokenId.NotFound` for the token
+    /// id, not a refusal about the state some retained row is in. So this is the one place a
+    /// token leaves the store by request, and every later id lookup — a delete's and a
+    /// describe's alike — answers
+    /// [`INVALID_IPAM_VERIFICATION_TOKEN_ID_NOT_FOUND`] for it.
     pub fn begin_ipam_verification_token_deletion(
         &mut self,
         token_id: &str,
@@ -283,8 +336,7 @@ impl ComAmazonawsEc2Amazonec2State {
         let token = self.ipam_verification_tokens.get_mut(token_id)?;
         token.state = Some(IPAM_VERIFICATION_TOKEN_STATE_DELETE_IN_PROGRESS.to_string());
         let view = token.clone();
-        self.ipam_verification_token_delete_at
-            .insert(token_id.to_string(), Instant::now() + TRANSITION_DELAY);
+        self.remove_ipam_verification_token(token_id);
         Some(view)
     }
 
@@ -303,7 +355,7 @@ impl ComAmazonawsEc2Amazonec2State {
             STORED_RECORD_OVERHEAD_BYTES
                 .saturating_add(tag_list_bytes(token.tags.as_deref().unwrap_or_default())),
         );
-        self.ipam_verification_token_delete_at.remove(token_id);
+        self.ipam_verification_token_create_complete_at.remove(token_id);
         let spent: Vec<String> = self
             .ipam_verification_token_client_tokens
             .iter()
@@ -333,26 +385,6 @@ impl ComAmazonawsEc2Amazonec2State {
             .map(|(token_id, _)| token_id.clone())
             .collect();
         for token_id in doomed {
-            self.remove_ipam_verification_token(&token_id);
-        }
-    }
-
-    /// Apply the removal the clock owes a deleted verification token, as of `now`.
-    ///
-    /// A token a `DeleteIpamExternalResourceVerificationToken` left `delete-in-progress` was
-    /// GONE at the instant that call recorded for it, whether or not anybody called again — so
-    /// the removal is applied from [`Self::materialize_due_transitions`], its one caller,
-    /// before anything reads the store, exactly as
-    /// [`Self::materialize_due_ipam_scope_deletions`] applies a scope's.
-    pub(super) fn materialize_due_ipam_verification_token_deletions(&mut self, now: Instant) {
-        let due: Vec<String> = self
-            .ipam_verification_token_delete_at
-            .iter()
-            .filter(|(_, due_at)| now >= **due_at)
-            .map(|(token_id, _)| token_id.clone())
-            .collect();
-        for token_id in due {
-            self.ipam_verification_token_delete_at.remove(&token_id);
             self.remove_ipam_verification_token(&token_id);
         }
     }

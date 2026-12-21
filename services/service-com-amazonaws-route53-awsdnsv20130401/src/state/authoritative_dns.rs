@@ -54,7 +54,7 @@ use ::service_common::dns_record_wire::{
     RESPONSE_NOT_IMPLEMENTED, RESPONSE_NO_ERROR, RESPONSE_REFUSED,
 };
 use ::service_com_amazonaws_kms_trentservice as kms;
-use ::simple_dns::{Packet, PacketFlag, Question, ResourceRecord, QTYPE, TYPE};
+use ::simple_dns::{Packet, PacketFlag, QCLASS, QTYPE, Question, ResourceRecord, Name, TYPE};
 
 use crate::ops::test_dns_answer::{answered_records, wire_origin, AnsweredValue, QueryOrigin};
 
@@ -280,11 +280,34 @@ impl AuthoritativeDns for AuthoritativeZones {
         if !self.answers_at(server, port) {
             return None;
         }
-        let asked = Packet::parse(query).ok()?;
-        if asked.questions.len() > MAX_QUESTIONS_PER_MESSAGE {
+        // WHAT THE QUERY ASKS, read the way a name server reads it: through the message crate
+        // where it can read the message, and off the octets where it refuses one
+        // ([`dnssec_answers::stated_query`]) — a question naming a type that crate models no
+        // `QTYPE` for is a question this zone's record sets still answer, so it is answered
+        // rather than left without a reply.
+        let (id, questions) = match Packet::parse(query) {
+            Ok(asked) => (asked.id(), asked.questions.clone()),
+            Err(_refused) => {
+                let (id, stated) = dnssec_answers::stated_query(query)?;
+                let mut questions: Vec<Question<'_>> = Vec::with_capacity(stated.len());
+                for question in stated {
+                    questions.push(Question::new(
+                        Name::new(&question.name).ok()?.into_owned(),
+                        // The type as the question NAMED it: a code the crate models is that
+                        // type, and any other travels as the code itself (RFC 3597 § 3).
+                        QTYPE::TYPE(TYPE::from(question.qtype)),
+                        QCLASS::try_from(question.qclass)
+                            .unwrap_or(QCLASS::CLASS(::simple_dns::CLASS::IN)),
+                        false,
+                    ));
+                }
+                (id, questions)
+            }
+        };
+        if questions.len() > MAX_QUESTIONS_PER_MESSAGE {
             return None;
         }
-        let mut reply = Packet::new_reply(asked.id());
+        let mut reply = Packet::new_reply(id);
         // A query asked OF a name server is answered out of its own zones: it offers no
         // recursion, whether or not the client asked for it.
         let mut code = RESPONSE_NO_ERROR;
@@ -298,7 +321,7 @@ impl AuthoritativeDns for AuthoritativeZones {
         // ([`wire_origin`]): the client subnet the resolver stated in the query's own EDNS(0)
         // option, and the Region the client that carried the query sits in.
         let origin = wire_origin(edns.client_subnet, from.region());
-        for question in &asked.questions {
+        for question in &questions {
             reply.questions.push(question.clone());
             let answered = answered_question(&store, question, origin, edns.dnssec_ok, &self.served);
             if answered.authoritative {

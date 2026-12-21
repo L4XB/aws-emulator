@@ -285,6 +285,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // How many certificates one session may be started with is a SERVICE quota above the
+        // modelled bound of the list, so it is applied here rather than by the request walk
+        // ([`crate::state::MAX_SESSION_CERTIFICATES`]): a start naming more creates no session.
+        // The count is the request's own member, so the refusal classifies that member.
+        if let Err(said) =
+            crate::state::certificates_within_the_quota(input.certificates.as_deref())
+        {
+            return Err(StartBrowserSessionErrorModeled::ValidationException(
+                ValidationException {
+                    message: said.clone(),
+                    reason: crate::service::validation::FIELD_VALIDATION_FAILED.to_string(),
+                    field_list: Some(vec![ValidationExceptionField {
+                        name: crate::state::CERTIFICATES_MEMBER.to_string(),
+                        message: said,
+                    }]),
+                },
+            )
+            .into());
+        }
+
         // The session is about to be created around material the caller keeps ELSEWHERE: the
         // certificates it asks to have installed, and the credentials its proxies are reached
         // with, live in Secrets Manager secrets. The material each one holds is therefore read
@@ -358,6 +378,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // The certificates the BROWSER itself carries are installed in every session of that
+        // browser, so the session this start creates holds them ahead of the ones the request
+        // asked for. They are the control plane's own record, established when the browser was
+        // created; read here, with no guard of this service's own store held.
+        let tool_certificates =
+            crate::state::browser_tool_certificates(&*self.engine, &input.browser_identifier);
+
         let mut store = state.lock();
         let now = ::std::time::SystemTime::now();
         // `clientToken` is an `@idempotencyToken` on an `@idempotent` operation, and
@@ -379,7 +406,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let seq = store.next_seq();
-        let session = crate::state::BrowserSessionRecord::started(seq, now, &input, &endpoint_host);
+        let session = crate::state::BrowserSessionRecord::started(
+            seq,
+            now,
+            &input,
+            &endpoint_host,
+            &tool_certificates,
+        );
         // Built from what is about to be stored, so the response and the store cannot
         // disagree. `BrowserSessionStatus` models only READY and TERMINATED, so a
         // started session is usable at once — which is why this response models no

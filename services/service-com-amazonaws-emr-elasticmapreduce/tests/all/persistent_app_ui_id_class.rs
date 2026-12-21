@@ -15,18 +15,22 @@
 //!    refused as a bad REQUEST: HTTP 400 `ValidationException` stating the member as a
 //!    validator member path spells it and the value as that member's refusals quote it —
 //!    `<member> '<value>' is not valid.`;
-//! 2. a value INSIDE it is an identifier, so it reaches the LOOKUP, which answers for the
-//!    resource: an id the account holds nothing under is refused with the surface's own
-//!    does-not-exist sentence under this service's modelled client error
-//!    `InvalidRequestException`, and the id is RESOLVED before the request's other members
-//!    are judged.
+//! 2. a value INSIDE it is an identifier, so it reaches the surface that resolves it, which
+//!    answers in its own refusal class: the notebook-execution read and the
+//!    persistent-application-UI DESCRIBE answer their backend's own does-not-exist sentence
+//!    under this service's modelled client error `InvalidRequestException`, while the
+//!    presigned-URL read judges the value against the FORM this surface MINTS its ids in and
+//!    answers for the member the backend that serves it names such an id by
+//!    (`ProfilerId is not valid.`), or — for an id OF that form the account holds no interface
+//!    under — that no interface was named at all (`PersistentAppUIType is not valid.`). Either
+//!    way the id is answered for before the request's other members are judged.
 //!
 //! The rows span what the rule generalises over: which member carries the id (the two
 //! persistent-application-UI reads and the notebook-execution read), which characters put a
 //! value outside the class (a control character, a tab the member's own `@pattern` admits, a
 //! character outside the Basic Multilingual Plane), the width each side of the widest id its
-//! surface serves, and the members a request carries BESIDE the id (the interface type, the
-//! application selector) at and past their own modelled bounds.
+//! surface serves and of the width it mints, and the members a request carries BESIDE the id
+//! (the interface type, the application selector) at and past their own modelled bounds.
 
 use serde_json::{json, Value};
 
@@ -43,6 +47,10 @@ const SERVICE_ERROR: &str = "InvalidRequestException";
 /// The widest value the persistent-application-UI surface serves for the id it resolves:
 /// RECORDED, and narrower than that member's modelled `@length` of 256.
 const LONGEST_PERSISTENT_APP_UI_ID: usize = 130;
+
+/// The width of an id the persistent-application-UI surface MINTS: its prefix and a body of
+/// thirteen uppercase base-36 digits, which is what `CreatePersistentAppUI` hands back.
+const MINTED_PERSISTENT_APP_UI_ID_WIDTH: usize = 15;
 
 /// The `@length` maximum `XmlStringMaxLen256` declares, which the application selector
 /// targets (`smithy_query(query="operation", operation="GetPersistentAppUIPresignedURL")`).
@@ -114,8 +122,9 @@ async fn an_id_carrying_a_character_outside_the_class_is_refused_naming_its_memb
 }
 
 /// RULE 1 and RULE 2 at the boundary between them: a persistent-application-UI id of admitted
-/// characters reaches the LOOKUP up to the widest value its surface serves, and is refused as
-/// an id that is not valid past it — on both reads of that resource.
+/// characters reaches the SURFACE up to the widest value that surface serves, and is refused by
+/// the shared class as an id that is not valid past it — on both reads of that resource, each
+/// answering a value that reached it in its own refusal class.
 #[tokio::test]
 async fn a_persistent_app_ui_id_reaches_the_lookup_up_to_the_width_its_surface_serves() {
     let emr = Emr::new();
@@ -129,8 +138,23 @@ async fn a_persistent_app_ui_id_reaches_the_lookup_up_to_the_width_its_surface_s
                 request["PersistentAppUIType"] = json!("SHS");
             }
             let (status, payload) = emr.call(operation, request).await;
-            assert_refused(&case, status, &payload, SERVICE_ERROR);
             let said = error_message(&payload);
+            if operation == "GetPersistentAppUIPresignedURL" {
+                // The presigned-URL read judges the id on the FORM this surface mints, so a
+                // value of another width names no profiler at all, while the one of the minted
+                // form names no interface to open.
+                assert_refused(&case, status, &payload, REQUEST_VALIDATION);
+                let expected = match width == MINTED_PERSISTENT_APP_UI_ID_WIDTH {
+                    true => "PersistentAppUIType is not valid.",
+                    false => "ProfilerId is not valid.",
+                };
+                assert_eq!(
+                    said, expected,
+                    "case {case:?}: expected the member-named refusal, got {payload}"
+                );
+                continue;
+            }
+            assert_refused(&case, status, &payload, SERVICE_ERROR);
             assert!(
                 said.starts_with(&format!("PersistentAppUI with ID '{id}' does not exist")),
                 "case {case:?}: expected the backend's does-not-exist refusal, got {said:?}"
@@ -169,13 +193,13 @@ async fn a_persistent_app_ui_id_reaches_the_lookup_up_to_the_width_its_surface_s
 /// RULE 2 on the members a presigned-URL read carries BESIDE the id: a member the request
 /// itself got wrong is answered for before the id is resolved — an absent
 /// `PersistentAppUIType` names no interface whatever the account holds — while every member
-/// the request got RIGHT leaves the id's own does-not-exist refusal in place: each modelled
-/// interface type, an application selector at its modelled maximum, past it, and carrying a
-/// character its `@pattern` does not admit.
+/// the request got RIGHT leaves the id's own refusal in place: each modelled interface type, an
+/// application selector at its modelled maximum, past it, and carrying a character its
+/// `@pattern` does not admit.
 #[tokio::test]
 async fn the_presigned_url_read_resolves_its_id_before_the_members_beside_it() {
     let emr = Emr::new();
-    let id = id_of_length("p-", 15);
+    let id = id_of_length("p-", MINTED_PERSISTENT_APP_UI_ID_WIDTH);
 
     let mut requests: Vec<(String, Value)> = Vec::new();
     for ui_type in PERSISTENT_APP_UI_TYPES {
@@ -212,11 +236,30 @@ async fn the_presigned_url_read_resolves_its_id_before_the_members_beside_it() {
         let (status, payload) = emr
             .call("GetPersistentAppUIPresignedURL", request.clone())
             .await;
-        assert_refused(case, status, &payload, SERVICE_ERROR);
+        assert_refused(case, status, &payload, REQUEST_VALIDATION);
         let said = error_message(&payload);
-        assert!(
-            said.starts_with(&format!("PersistentAppUI with ID '{id}' does not exist")),
-            "case {case:?}: expected the backend's does-not-exist refusal, got {said:?}"
+        assert_eq!(
+            said, "PersistentAppUIType is not valid.",
+            "case {case:?}: expected the refusal of the interface the request named, got {said:?}"
+        );
+    }
+
+    // The other side of that boundary: an id that is no id of the minted form at all is
+    // answered for the VALUE rather than for the interface, whatever the members beside it
+    // carry.
+    for malformed in ["p-", "p-lowercase00000", &format!("{id}X")] {
+        let case = format!("the malformed id {malformed:?}");
+        let (status, payload) = emr
+            .call(
+                "GetPersistentAppUIPresignedURL",
+                json!({ "PersistentAppUIId": malformed, "PersistentAppUIType": "SHS" }),
+            )
+            .await;
+        assert_refused(&case, status, &payload, REQUEST_VALIDATION);
+        assert_eq!(
+            error_message(&payload),
+            "ProfilerId is not valid.",
+            "case {case:?}: expected the id's own refusal, got {payload}"
         );
     }
 

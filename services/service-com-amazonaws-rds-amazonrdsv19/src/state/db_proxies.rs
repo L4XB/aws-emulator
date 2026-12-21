@@ -453,6 +453,35 @@ pub fn check_user_auth_config(entries: &[UserAuthConfig]) -> Result<(), String> 
     Ok(())
 }
 
+/// The message Amazon RDS refuses authentication settings that name one secret TWICE with —
+/// "The auth specified isn't valid because one or more secret ARNs is duplicated."
+///
+/// Fixed text that echoes nothing of the request: the refusal names neither the repeated ARN
+/// nor the entries that carried it, which is why it is stated once here rather than built per
+/// call.
+pub const DUPLICATE_AUTH_SECRET_ARNS_MESSAGE: &str =
+    "The auth specified isn't valid because one or more secret ARNs is duplicated.";
+
+/// Whether `entries` name one Secrets Manager secret more than once.
+///
+/// One `Auth` entry maps the proxy to the credentials of ONE database user, held in the
+/// secret that entry names ("the secret that the proxy uses to authenticate to the RDS DB
+/// instance or Aurora DB cluster", `UserAuthConfig$SecretArn`), so two entries naming the
+/// same secret state the same credentials twice: a combination of parameters this request
+/// cannot have, refused as such ([`DUPLICATE_AUTH_SECRET_ARNS_MESSAGE`]) rather than stored
+/// as two mappings of one secret.
+///
+/// An entry that names NO secret is no mapping of one and repeats nothing, so it is not read
+/// here: the authentication an entry without a secret configures is IAM's, which carries no
+/// secret to repeat.
+pub fn names_one_secret_twice(entries: &[UserAuthConfig]) -> bool {
+    let mut named: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+    entries
+        .iter()
+        .filter_map(|entry| entry.secret_arn.as_deref())
+        .any(|secret_arn| !named.insert(secret_arn))
+}
+
 /// `ClientPasswordAuthType` — how clients of a MySQL-family proxy authenticate when the
 /// request states no type of its own, the first of the three defaults
 /// `UserAuthConfig$ClientPasswordAuthType` publishes ("The following values are defaults for

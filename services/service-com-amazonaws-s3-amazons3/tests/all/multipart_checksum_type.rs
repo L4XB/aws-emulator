@@ -364,8 +364,9 @@ async fn an_initiation_naming_no_algorithm_settles_no_checksum_type() {
     let key = "settled/no-algorithm.bin";
 
     // No algorithm means no checksum is computed for the object at all, so there is no
-    // computation for a type to describe — and a type named beside no algorithm settles
-    // nothing either.
+    // computation for a type to describe: an initiation naming neither settles no type, and
+    // one that names a TYPE beside no algorithm states the composition of a checksum nothing
+    // would compute, which S3 refuses for naming a header that needs the other beside it.
     for requested in [None, Some(COMPOSITE), Some(FULL_OBJECT)] {
         let case = format!("no algorithm, asked for {requested:?}");
         let mut headers: Vec<(&str, &str)> = Vec::new();
@@ -380,17 +381,38 @@ async fn an_initiation_naming_no_algorithm_settles_no_checksum_type() {
             "",
         )
         .await;
+        let Some(requested) = requested else {
+            assert_eq!(
+                initiated.status, 200,
+                "case {case:?}: expected the initiation to answer HTTP 200, got {} with body \
+                 {:?}",
+                initiated.status,
+                text(&initiated)
+            );
+            assert_eq!(
+                initiated.header("x-amz-checksum-type"),
+                None,
+                "case {case:?}: expected no checksum type reported, got {:?}",
+                initiated.header("x-amz-checksum-type")
+            );
+            continue;
+        };
+        let _ = requested;
         assert_eq!(
-            initiated.status, 200,
-            "case {case:?}: expected the initiation to answer HTTP 200, got {} with body {:?}",
+            (initiated.status, initiated.error_code().as_str()),
+            (400, "InvalidRequest"),
+            "case {case:?}: expected the initiation to be refused 400 InvalidRequest, got {} \
+             {:?} with body {:?}",
             initiated.status,
+            initiated.error_code(),
             text(&initiated)
         );
         assert_eq!(
-            initiated.header("x-amz-checksum-type"),
-            None,
-            "case {case:?}: expected no checksum type reported, got {:?}",
-            initiated.header("x-amz-checksum-type")
+            initiated.error_message(),
+            "The x-amz-checksum-type header can only be used with the x-amz-checksum-algorithm \
+             header.",
+            "case {case:?}: expected the sentence naming the header it needs beside it, got {:?}",
+            initiated.error_message()
         );
     }
 }

@@ -740,25 +740,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // size is a byte-range copy source here: recorded behaviour is that a copy of
                 // a range of a small object is served.
                 let Some((first, last)) = parse_copy_source_range(range) else {
-                    return Err(crate::scaffolded::Scaffolded::unmodeled(
-                        crate::state::INVALID_ARGUMENT_CODE,
-                        crate::state::INVALID_ARGUMENT_STATUS,
-                        format!(
-                            "The x-amz-copy-source-range value must use the form \
-                             bytes=first-last, where first and last are the zero-based byte \
-                             offsets to copy: {range:?}"
-                        ),
+                    return Err(crate::scaffolded::Scaffolded::invalid_argument(
+                        crate::state::COPY_SOURCE_RANGE_ARGUMENT,
+                        Some(range),
+                        crate::state::COPY_SOURCE_RANGE_FORM_MESSAGE,
                     ));
                 };
-                // A last offset the source does not have — and a first past the last — names
-                // bytes the source does not hold, the range being inclusive of both.
-                if first > last || last >= source_object.body.len() {
-                    return Err(crate::scaffolded::Scaffolded::unmodeled(
-                        crate::state::INVALID_ARGUMENT_CODE,
-                        crate::state::INVALID_ARGUMENT_STATUS,
-                        format!(
-                            "Range specified is not valid for source object of size: {}",
-                            source_object.body.len()
+                // A last offset the source does not have names bytes the source does not
+                // hold, the range being inclusive of both. The refused argument is the header
+                // that carried the range and the value is the range as the request spelled it,
+                // named the way every value this service refuses in a request field is
+                // ([`crate::scaffolded::Scaffolded::invalid_argument`]): the sentence states
+                // the size the range was judged against and names neither.
+                if last >= source_object.body.len() {
+                    return Err(crate::scaffolded::Scaffolded::invalid_argument(
+                        crate::state::COPY_SOURCE_RANGE_ARGUMENT,
+                        Some(range),
+                        crate::state::copy_source_range_out_of_bounds_message(
+                            source_object.body.len(),
                         ),
                     ));
                 }
@@ -936,7 +935,15 @@ fn copy_source_conditions(input: &UploadPartCopyInput) -> crate::state::CopySour
 /// the first 10 bytes of the source" (`UploadPartCopyRequest$CopySourceRange`) — so both
 /// offsets are required, which is what makes this narrower than the `Range` of a read, where
 /// either side may be left open.
+///
+/// A FIRST offset past the LAST is not of that form either: the two are "the zero-based
+/// offsets of the first and last bytes to copy" ([`crate::state::COPY_SOURCE_RANGE_FORM_MESSAGE`]
+/// states the form the recorded refusal words it in), and no byte of any object is both after
+/// the last and before the first — so the pair names no span whatever object it is read
+/// against, which is why it is judged here, with the form, rather than against the source's
+/// own size.
 fn parse_copy_source_range(value: &str) -> Option<(usize, usize)> {
     let (first, last) = value.trim().strip_prefix("bytes=")?.split_once('-')?;
-    Some((first.trim().parse().ok()?, last.trim().parse().ok()?))
+    let (first, last): (usize, usize) = (first.trim().parse().ok()?, last.trim().parse().ok()?);
+    (first <= last).then_some((first, last))
 }

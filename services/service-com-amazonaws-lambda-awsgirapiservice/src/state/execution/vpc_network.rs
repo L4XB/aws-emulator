@@ -38,11 +38,23 @@
 //! zone that names no address in the VPC with `NXDOMAIN`, and a name of another zone — one the
 //! resolver recurses for — with what that recursion can establish from this emulator: a name a
 //! DNS STANDARD reserves for documentation is answered out of the one reading of those names
-//! this tree holds (`service_common::public_dns_standard`), a name the public namespace fixes as
+//! this tree holds (`service_common::public_dns_standard`), a name a public hosted zone of THIS
+//! ACCOUNT is delegated is answered out of that zone's own name server, which the recursion
+//! reaches in this very process (`service_common::authoritative_dns`), a name of one of this
+//! emulator's own SERVICE ENDPOINTS is answered with the address that endpoint is served at
+//! ([`super::guest_service_endpoint`], so an SDK that asks this resolver for an endpoint host
+//! reaches the same address its language's own name calls resolve), a name the public
+//! namespace fixes as
 //! absent (`::service_common::vpc_private_dns::established_not_to_exist`) does not exist, so it
 //! is `NXDOMAIN`, and every other such name is one nothing here can answer, so it is `SERVFAIL`.
 //! The DNS messages themselves are read and written by the `simple-dns` crate, so what travels
 //! is a real DNS exchange rather than a shape of this module's own.
+//!
+//! That resolver serves its VPC's clients' RECURSIVE queries, which is what it is for: a query
+//! that asks for no recursion asks this server to answer out of zones it is not the authority
+//! for, which it will not do, so it is answered with the response code for a query a server
+//! refuses to perform — the question echoed and no record in any section, because nothing was
+//! resolved.
 //!
 //! Before the resolver reads anything for a query, the DNS FIREWALL filtering that VPC decides
 //! it: the rule groups that reach the VPC — its own associations, and the Route 53 Profiles
@@ -85,8 +97,10 @@ use ::std::net::{IpAddr, Ipv4Addr};
 
 use ::ipnet::Ipv4Net;
 use ::service_com_amazonaws_ec2_amazonec2::state as ec2;
+use ::service_common::authoritative_dns::{AuthoritativeDnsPlane, Querier};
 use ::service_common::dns_record_wire::{
-    RESPONSE_NAME_ERROR, RESPONSE_NO_ERROR, RESPONSE_SERVER_FAILURE,
+    read_response_code, RESPONSE_NAME_ERROR, RESPONSE_NO_ERROR, RESPONSE_REFUSED,
+    RESPONSE_SERVER_FAILURE,
 };
 use ::service_common::vpc_dns_firewall::{
     FirewallDecision, VpcQueryFilters, OVERRIDE_DNS_TYPE_CNAME,
@@ -138,6 +152,11 @@ const IP_NAME_PREFIX: &str = "ip-";
 /// query is built, handed to the resolver and read back before the next is built, so the id
 /// matches no other exchange and is the same for every one of them.
 const LOOKUP_QUERY_ID: u16 = 1;
+
+/// The id the question this resolver RECURSES with carries ([`VpcAttachment::recursed`]): one
+/// question is carried to the zone's own name server and its reply read back before the next is
+/// built, for the reason [`LOOKUP_QUERY_ID`] is the one id of a lookup.
+const RECURSION_QUERY_ID: u16 = 1;
 
 /// The zone a reverse lookup of an IPv4 address is asked in (RFC 1035's `IN-ADDR.ARPA`
 /// domain).
@@ -247,6 +266,12 @@ pub struct VpcAttachment {
     /// `None` for an engine that vends no such register, which then has no such resource
     /// anywhere.
     resource_names: Option<VpcResourceNameRegister>,
+    /// Where this resolver RECURSES for a name no zone of the VPC holds: the authoritative DNS of
+    /// the account, whose public hosted zones a recursion for such a name reaches
+    /// ([`::service_common::authoritative_dns`]). `None` for an engine that vends no such
+    /// register — then this account publishes no zone anywhere and a recursion establishes
+    /// nothing, exactly as before one existed.
+    served: Option<AuthoritativeDnsPlane>,
 }
 
 /// The attachment of the function whose interfaces are `interface_ids`, read out of the
@@ -384,6 +409,7 @@ pub fn attachment_of<Eng: Send + Sync + 'static>(
         groups,
         plane: VpcPrivateDnsPlane::of(engine),
         resource_names: VpcResourceNameRegister::of(engine),
+        served: AuthoritativeDnsPlane::of(engine),
         vpc_id,
         source_interface_id,
     })
@@ -474,12 +500,23 @@ impl VpcAttachment {
             return None;
         }
         let mut reply = Packet::new_reply(asked.id());
-        if asked.has_flags(PacketFlag::RECURSION_DESIRED) {
+        let recursion_asked = asked.has_flags(PacketFlag::RECURSION_DESIRED);
+        if recursion_asked {
             reply.set_flags(PacketFlag::RECURSION_DESIRED);
         }
         // The server is a resolver: it answers for the zone it holds and recurses for the
         // rest.
         reply.set_flags(PacketFlag::RECURSION_AVAILABLE);
+        // A query that asks for NO recursion is one this server will not perform: the
+        // Amazon-provided resolver of a VPC serves its clients' recursive queries, and the
+        // question section is all such a query is answered with — no record of any zone, and no
+        // authority, because nothing was resolved ([`Self::refused`]).
+        if !recursion_asked {
+            for question in &asked.questions {
+                reply.questions.push(question.clone());
+            }
+            return refused(reply);
+        }
         // What the firewall decides about this message's questions, read ONCE for the whole
         // message however many questions it carries.
         let mut filtered = self.filtered(&asked.questions);
@@ -597,8 +634,90 @@ impl VpcAttachment {
             // The name is under no zone of this resolver, so the answer is not its own
             // authority's: what establishes the name does not exist is the recursion.
             Answer::Nonexistent => Answered::of(Vec::new(), RESPONSE_NAME_ERROR, false),
-            Answer::Elsewhere => Answered::of(Vec::new(), RESPONSE_SERVER_FAILURE, false),
+            // A name under a zone somebody OWNS is one the recursion has to follow: where that
+            // zone is a public hosted zone of THIS ACCOUNT, the recursion reaches it in this very
+            // process and the client is answered what it holds ([`Self::recursed`]); where the name
+            // is one of this emulator's OWN service endpoints, it is answered with the address that
+            // endpoint is served at ([`Self::served_endpoint`]); where it is anybody else's,
+            // nothing here can establish what the name stands for.
+            Answer::Elsewhere => self
+                .recursed(question)
+                .or_else(|| self.served_endpoint(question))
+                .unwrap_or_else(|| Answered::of(Vec::new(), RESPONSE_SERVER_FAILURE, false)),
         }
+    }
+
+    /// The answer for a question about a host naming the ENDPOINT of a service of this emulator:
+    /// the address that endpoint is really served at, which is this machine's own
+    /// ([`super::guest_service_endpoint`], the one reading of which hosts those are — shared with
+    /// the name service of the environment, so a client that resolves an endpoint through its
+    /// language's own calls and one that asks the VPC's resolver for it cannot disagree).
+    ///
+    /// `None` for every other host, and for a question about a type such a host carries no record
+    /// of — an endpoint of this emulator stands at an IPv4 address and nothing else, so a question
+    /// about another type is answered with no record rather than as a name that is not there.
+    ///
+    /// Not authoritative: this resolver holds no zone of AWS's own endpoint names, and what it
+    /// answers for one is what a recursion for it comes to in this process.
+    fn served_endpoint(&self, question: &Question<'_>) -> Option<Answered> {
+        let name = normalized_name(&question.qname.to_string());
+        if !super::guest_service_endpoint::names_a_service_endpoint(&name) {
+            return None;
+        }
+        if question.qtype != QTYPE::TYPE(TYPE::A) {
+            return Some(Answered::of(Vec::new(), RESPONSE_NO_ERROR, false));
+        }
+        Some(Answered::of(
+            vec![ResourceRecord::new(
+                question.qname.clone().into_owned(),
+                CLASS::IN,
+                ANSWER_TTL_SECONDS,
+                RData::A(A {
+                    address: u32::from(super::guest_service_endpoint::ENDPOINT_ADDRESS),
+                }),
+            )],
+            RESPONSE_NO_ERROR,
+            false,
+        ))
+    }
+
+    /// What a RECURSION for one question comes to: the reply a name server of the public hosted
+    /// zone of this account the name is DELEGATED to answers the client's own question with,
+    /// relayed as this resolver's answer to it.
+    ///
+    /// `None` for a name under no public hosted zone of this account — which a recursion out on
+    /// the network would have followed to somebody else's servers, and this process can read
+    /// nothing of — and for an engine that carries no such zones at all.
+    ///
+    /// The recursion itself is the tree's one step for it
+    /// ([`::service_common::authoritative_dns::AuthoritativeDnsPlane::recursed_reply`], which
+    /// follows the published delegation and asks a server of the zone), so this resolver and the
+    /// name service of the environment around it cannot disagree about what such a name stands
+    /// for. A relayed answer is NOT authoritative: the authority for the name is that zone's, not
+    /// this resolver's, and its response code is the one the zone stated rather than a reading of
+    /// the records it carried.
+    fn recursed(&self, question: &Question<'_>) -> Option<Answered> {
+        let served = self.served.as_ref()?;
+        // The name as a resolver hands one to a name server: folded the way this module reads
+        // every name ([`normalized_name`]), which is the spelling the recursion step is asked in.
+        let name = normalized_name(&question.qname.to_string());
+        let mut query = Packet::new_query(RECURSION_QUERY_ID);
+        query.questions.push(question.clone());
+        let bytes = query.build_bytes_vec().ok()?;
+        // Where the client that asked sits, which is what a record set answering by the origin of
+        // a query is read against: a function runs in the Region it was invoked in.
+        let answered = served.recursed_reply(&name, &bytes, &Querier::in_region(&self.region))?;
+        let code = read_response_code(&answered)?;
+        let reply = Packet::parse(&answered).ok()?;
+        Some(Answered::of(
+            reply
+                .answers
+                .into_iter()
+                .map(ResourceRecord::into_owned)
+                .collect(),
+            code,
+            false,
+        ))
     }
 
     /// Record every question of one message in the Resolver query logging configurations
@@ -1023,8 +1142,21 @@ fn response_code_keyword(code: u8) -> &'static str {
     match code {
         RESPONSE_NAME_ERROR => "NXDOMAIN",
         RESPONSE_SERVER_FAILURE => "SERVFAIL",
+        RESPONSE_REFUSED => "REFUSED",
         _no_error => "NOERROR",
     }
+}
+
+/// `reply` — a message carrying the questions it answers and nothing else — built as the answer to
+/// a query this server WILL NOT PERFORM: the response code that states a refused query (RFC 1035
+/// §4.1.1), with no record in any section.
+///
+/// `None` where the message cannot be built or carries no header to write the code into, which is
+/// the nothing-at-all a datagram this server drops comes to.
+fn refused(reply: Packet<'_>) -> Option<Vec<u8>> {
+    let mut bytes = reply.build_bytes_vec().ok()?;
+    ::service_common::dns_record_wire::write_response_code(&mut bytes, RESPONSE_REFUSED)
+        .then_some(bytes)
 }
 
 /// The records a question for a name whose addresses a DNS STANDARD fixes is answered with, and

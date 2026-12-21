@@ -24,6 +24,7 @@ fn group(platform: &str) -> DeploymentGroup {
         ec2_tag_filters: Vec::new(),
         on_premises_instance_tag_filters: Vec::new(),
         auto_scaling_groups: Vec::new(),
+        auto_scaling_launch_hooks: BTreeMap::new(),
         trigger_configurations: Vec::new(),
         alarm_configuration: None,
         auto_rollback_configuration: None,

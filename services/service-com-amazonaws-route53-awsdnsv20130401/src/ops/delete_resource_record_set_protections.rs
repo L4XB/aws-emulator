@@ -74,8 +74,8 @@
 use super::types::*;
 
 use crate::state::record_set_protection::{
-    batch_too_long_message, delete_entry_problem, ProtectionKey, MAX_PROTECTIONS_PER_BATCH,
-    MAX_REPORTED_PROTECTION_ERRORS,
+    batch_refusal_message, batch_too_long_message, delete_entry_problem, ProtectionKey,
+    MAX_PROTECTIONS_PER_BATCH, MAX_REPORTED_PROTECTION_ERRORS,
 };
 use crate::state::{no_such_hosted_zone, normalize_zone_id};
 
@@ -201,11 +201,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(
                 DeleteResourceRecordSetProtectionsErrorModeled::InvalidResourceRecordSetProtectionBatch(
                     InvalidResourceRecordSetProtectionBatch {
-                        message: Some(format!(
-                            "{failed} of the {} entries in the request couldn't be processed, so \
-                             no protections were deleted.",
-                            input.protections.len()
-                        )),
+                        message: Some(batch_refusal_message(failed)),
                         errors,
                     },
                 )

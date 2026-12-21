@@ -1015,6 +1015,10 @@ pub mod aws_sts_cli;
 /// line — the commands an in-guest queue worker takes its work off a queue and gives it back
 /// with.
 pub mod aws_sqs_cli;
+/// The ONE bound on what the QUEUE POLLS of one program this process runs may spend of this
+/// host's clock between them, for every service that runs such a program and every transport
+/// one of them polls through.
+pub mod guest_queue_polls;
 /// The ONE construction of the in-process Amazon CloudWatch client a service publishing an
 /// observation or reading a metric drives, so no two services configure that hop differently.
 pub mod cloudwatch_client;

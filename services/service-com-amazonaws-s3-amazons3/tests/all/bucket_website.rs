@@ -724,16 +724,16 @@ fn redirect_code_configuration(code: &str) -> String {
 }
 
 #[tokio::test]
-async fn a_routing_rules_container_naming_no_rule_is_no_routing_rules() {
+async fn a_routing_rules_container_naming_no_rule_does_not_validate() {
     let router = router();
     let bucket = "website-empty-routing-rules";
     create_bucket(&router, bucket, None, None).await;
 
-    // The XML boundary parses a `RoutingRules` container with no `<RoutingRule>` child to
-    // the same absent list as no container at all, so the two configurations are the SAME
-    // configuration: accepted, and reported with no `RoutingRules` in the document. Pinned
-    // here because it is what makes "no routing rules" one state in the store rather than
-    // two indistinguishable ones.
+    // The published schema declares the `RoutingRules` container FOR the rules inside it, and
+    // restXml spells a list with no entry by leaving the container out altogether — so a
+    // container naming no `<RoutingRule>` states a list no document the schema admits can
+    // state, and S3 answers that the document did not validate rather than storing a
+    // configuration with no routing rule in it.
     let put = put_website(
         &router,
         bucket,
@@ -741,19 +741,24 @@ async fn a_routing_rules_container_naming_no_rule_is_no_routing_rules() {
     )
     .await;
     assert_eq!(
-        put.status, 200,
-        "a RoutingRules container naming no rule carries no rule, so the put must succeed, \
-         got {} with body {:?}",
+        (put.status, put.error_code().as_str()),
+        (400, "MalformedXML"),
+        "a RoutingRules container naming no rule does not validate, so the put must be \
+         refused, got {} {:?} with body {:?}",
         put.status,
+        put.error_code(),
         String::from_utf8_lossy(&put.body)
     );
 
+    // And the bucket holds no website configuration, so the refused put stored nothing — the
+    // index document it also named included.
     let read = get_website(&router, bucket).await;
     assert_eq!(
-        reported(&read),
-        content(&payload(&index_document("index.html"))),
-        "the bucket must report the index document alone, with no RoutingRules container, \
-         got body {:?}",
+        (read.status, read.error_code().as_str()),
+        (404, "NoSuchWebsiteConfiguration"),
+        "the refused put must leave the bucket with no website configuration, got {} with \
+         body {:?}",
+        read.status,
         String::from_utf8_lossy(&read.body)
     );
 }

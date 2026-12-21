@@ -132,6 +132,12 @@ fn served_operation_name(svc: &dyn Service, req: &RtRequest) -> String {
 /// [`crate::service::unresolved_reference`]). Every other request is served exactly as
 /// before.
 ///
+/// It is also where the one HALF of a constraint refusal the refusal seam cannot state is
+/// restored: a `@length` broken by a COLLECTION is refused quoting the collection the
+/// request carried, which no violation carries and only the request can answer (see
+/// [`crate::service::submitted_collections`]). A request with no such clause is handed on
+/// untouched.
+///
 /// And it is where the AUTHORIZATION gate runs
 /// ([`crate::service::authorization::refusal`]), ahead of the operation: whether the caller
 /// may perform the action at all is a fact of the credential the request presented, not of
@@ -218,10 +224,20 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for RequestIdEnvelopeOperation<
                     // [`crate::service::request_validation_codes`]). The scope ends with this
                     // request, so nothing is carried into the next one.
                     let served = served_operation_name(svc, req);
-                    let resp = ::service_common::restated_refusal::serving(
-                        &served,
-                        async { with_request_id(op.run(svc, req, ctx).await) },
-                    )
+                    let resp = ::service_common::restated_refusal::serving(&served, async {
+                        // The one clause the refusal seam cannot state: a `@length` broken by
+                        // a COLLECTION quotes the collection the request carried, which no
+                        // violation carries and only the request can answer (see
+                        // [`crate::service::submitted_collections`]). Decided here, inside the
+                        // scope the served operation is in, because the code that clause
+                        // travels with is a fact of the operation the request addressed.
+                        if let Some(resp) = crate::service::submitted_collections::refusal::<Eng>(
+                            svc, req, &served,
+                        ) {
+                            return with_request_id(resp);
+                        }
+                        with_request_id(op.run(svc, req, ctx).await)
+                    })
                     .await;
                     // Every lifecycle change the call just recorded is also an event on the
                     // account's default bus, which Amazon RDS publishes with no opt-in. It

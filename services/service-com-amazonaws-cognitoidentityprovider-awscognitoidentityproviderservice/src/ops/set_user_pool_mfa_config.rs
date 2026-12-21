@@ -291,6 +291,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(invalid_parameter(MFA_METHOD_REQUIRED_MESSAGE.to_string()));
         }
 
+        // The mirror of that rule: turning MFA OFF is turning the challenge off,
+        // so the same call cannot ACTIVATE a factor to present it with. `OFF` is
+        // the mode in which "MFA tokens are not required and cannot be specified
+        // during user registration" (`MfaConfiguration` in this service's model),
+        // so a request that asks for it while switching one of the factors on
+        // ([`activates_an_mfa_factor`]) asks for two things at once and is refused
+        // before anything is stored. Switching a factor OFF alongside is the
+        // documented way to deactivate it, so a factor configuration that
+        // activates nothing is stored as sent.
+        if mfa_configuration == crate::state::MFA_OFF
+            && activates_an_mfa_factor(input.software_token_mfa_configuration.as_ref())
+        {
+            return Err(invalid_parameter(MFA_OFF_WITH_A_FACTOR_MESSAGE.to_string()));
+        }
+
         // SMS codes are delivered through the Amazon SNS caller that
         // `SmsConfiguration` names, so a pool that offers SMS as an MFA factor needs
         // one: configuring `SmsMfaConfiguration` without a caller to send through —
@@ -381,6 +396,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// text, naming the three factors a pool can challenge with.
 const MFA_METHOD_REQUIRED_MESSAGE: &str =
     "Invalid MFA Configuration given. SMS MFA, Email MFA, or Software Token MFA must be enabled.";
+
+/// The message this operation's `InvalidParameterException` carries for a request
+/// that turns MFA OFF while ACTIVATING one of the factors an MFA challenge is
+/// presented over ([`activates_an_mfa_factor`]). Fixed text, naming neither the
+/// factor the request switched on nor the pool it was asked of.
+const MFA_OFF_WITH_A_FACTOR_MESSAGE: &str =
+    "Invalid MFA configuration given, can't turn off MFA and configure an MFA together.";
+
+/// Whether this request SWITCHES ON one of the factors an MFA challenge is
+/// presented over, which is what a request turning MFA off may not do.
+///
+/// A factor's configuration activates it only where it carries an activation
+/// state that is on: `SoftwareTokenMfaConfigType.Enabled` is "the activation
+/// state of TOTP MFA" (this service's model) and is the only such flag the
+/// factors have. The SMS and email blocks carry the message a code is sent with
+/// and the pool's own SMS delivery settings — "user pool configuration for
+/// delivery of SMS messages" that you "can set in `CreateUserPool` and
+/// `UpdateUserPool`, or in `SetUserPoolMfaConfig`" — which a pool keeps whether
+/// or not MFA is on, so neither of them switches a factor on by itself.
+fn activates_an_mfa_factor(software_token: Option<&SoftwareTokenMfaConfigType>) -> bool {
+    software_token.is_some_and(|software_token| software_token.enabled)
+}
 
 /// Whether this request leaves the pool with at least one MFA factor to
 /// challenge with.

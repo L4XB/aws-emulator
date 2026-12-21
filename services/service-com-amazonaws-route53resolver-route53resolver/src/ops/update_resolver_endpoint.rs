@@ -401,10 +401,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .any(|stored| !stored.is_detaching() && stored.ip_id == update.ip_id)
             {
                 return Err(UpdateResolverEndpointErrorModeled::ResourceNotFoundException(
-                    crate::state::endpoint_ip_address_not_found(
-                        &input.resolver_endpoint_id,
-                        &format!("with ID '{}'", update.ip_id),
-                    ),
+                    crate::state::endpoint_ip_address_not_found(),
                 )
                 .into());
             }

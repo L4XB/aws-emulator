@@ -45,8 +45,8 @@ pub const IMAGE_USAGE_REPORT_ID_PREFIX: &str = "imgusgrpt";
 ///   ([`prefixed_id_is_well_formed`]).
 /// * NOT the NULL id — the one definition of that clause, [`id_is_not_the_null_id`]: AWS
 ///   answers the all-zero suffix `InvalidImageUsageReportId.Malformed` rather than
-///   `.NotFound`, and the mint counts from one
-///   ([`ComAmazonawsEc2Amazonec2State::next_id`]), so no report can ever hold it.
+///   `.NotFound`, and the mint allots every identifier out of a block high in the space
+///   ([`ComAmazonawsEc2Amazonec2State::mint_allotted_long_id`]), so no report can ever hold it.
 ///
 /// The null-id clause is this resource's, not a rule about every EC2 id: the same all-zero
 /// suffix on a network interface (`eni-00000000000000000`) IS answered `NotFound`, which is

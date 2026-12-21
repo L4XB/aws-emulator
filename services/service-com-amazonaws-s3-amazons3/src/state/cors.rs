@@ -159,6 +159,10 @@ pub fn cors_configuration_bytes(rules: &[BucketCorsRule]) -> usize {
 /// wording. [`Self::code`] is the wire error code each one goes out with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CorsConfigurationRejection {
+    /// A DOCUMENT that does not validate against the schema S3 publishes for the container —
+    /// an element it does not declare in the position it arrived in, a single member named
+    /// twice, or bytes no XML reader can walk. See [`cors_document_rejection`].
+    MalformedDocument,
     /// A `CORSConfiguration` naming no `CORSRule` at all: `CORSConfiguration$CORSRules` is
     /// a REQUIRED member, so a document naming none does not validate against the schema
     /// S3 publishes.
@@ -214,6 +218,15 @@ pub enum CorsConfigurationRejection {
         /// How many characters it carried.
         length: usize,
     },
+    /// Two rules carrying the SAME `ID`: "unique identifier for the rule"
+    /// (`CORSRule$ID`), so one configuration cannot name two rules by one id.
+    DuplicateRuleId {
+        /// Which rule names it again, counted from 1.
+        rule: usize,
+        /// The id the two rules share, as the request spelled it — the one part of this
+        /// refusal's sentence that comes from the document.
+        id: String,
+    },
     /// A `MaxAgeSeconds` below zero, which is no cache time: the member is "the time in
     /// seconds that your browser is to cache the preflight response".
     NegativeMaxAgeSeconds {
@@ -240,15 +253,17 @@ impl CorsConfigurationRejection {
     /// published set above all — is [`INVALID_REQUEST_CODE`].
     pub fn code(&self) -> &'static str {
         match self {
-            Self::NoRules | Self::NoAllowedMethods { .. } | Self::NoAllowedOrigins { .. } => {
-                MALFORMED_XML_CODE
-            }
+            Self::MalformedDocument
+            | Self::NoRules
+            | Self::NoAllowedMethods { .. }
+            | Self::NoAllowedOrigins { .. } => MALFORMED_XML_CODE,
             Self::TooManyRules { .. }
             | Self::UnsupportedMethod { .. }
             | Self::SeveralWildcardsInOrigin { .. }
             | Self::SeveralWildcardsInHeader { .. }
             | Self::WildcardInExposeHeader { .. }
             | Self::IdTooLong { .. }
+            | Self::DuplicateRuleId { .. }
             | Self::NegativeMaxAgeSeconds { .. }
             | Self::DocumentTooLarge { .. } => INVALID_REQUEST_CODE,
         }
@@ -302,9 +317,14 @@ const EXPOSE_HEADER_MEMBER: &str = "ExposeHeader";
 impl std::fmt::Display for CorsConfigurationRejection {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            // The three refusals S3 answers `MalformedXML` carry that code's own published
+            // The refusals S3 answers `MalformedXML` carry that code's own published
             // sentence on the wire ([`Self::message`]); what they write here is the schema
             // rule the document broke, for a caller reading this as a Rust error.
+            Self::MalformedDocument => write!(
+                f,
+                "the CORSConfiguration document does not validate against the schema S3 \
+                 publishes for it"
+            ),
             Self::NoRules => write!(
                 f,
                 "CORSConfiguration.CORSRules names no CORSRule; a cors configuration \
@@ -343,6 +363,13 @@ impl std::fmt::Display for CorsConfigurationRejection {
                 f,
                 "CORS rule ID exceeds the maximum length of {MAX_CORS_RULE_ID_CHARS} \
                  characters."
+            ),
+            // The sentence S3 refuses a repeated rule id with: the id as the document spelled
+            // it, and then the rule it states — nothing about which rule of the document
+            // repeated it.
+            Self::DuplicateRuleId { id, .. } => write!(
+                f,
+                "CORS rule ID \"{id}\" is not unique. Each CORS rule ID must be unique."
             ),
             Self::NegativeMaxAgeSeconds { .. } => {
                 write!(f, "The MaxAgeSeconds of a CORS rule should not be negative.")
@@ -438,6 +465,20 @@ pub fn validate_cors_configuration(
                     length,
                 });
             }
+            // "Unique identifier for the rule" (`CORSRule$ID`): the id names ONE rule of the
+            // configuration, so a configuration naming two rules by it describes no cors
+            // state S3 can hold and is refused rather than recorded. Judged against the rules
+            // BEFORE this one, so the refusal names the rule that repeats an id rather than
+            // the one that introduced it.
+            if rules[..index]
+                .iter()
+                .any(|earlier| earlier.id.as_deref() == Some(id))
+            {
+                return Err(CorsConfigurationRejection::DuplicateRuleId {
+                    rule: position,
+                    id: id.to_string(),
+                });
+            }
         }
         if let Some(seconds) = rule.max_age_seconds {
             if seconds < 0 {
@@ -450,4 +491,86 @@ pub fn validate_cors_configuration(
     }
 
     Ok(())
+}
+
+/// Every element the published `CORSConfiguration` schema declares, with the elements each
+/// one may contain — the ROOT element FIRST.
+///
+/// Source: the `CORSConfiguration` shape closure
+/// (`smithy_query(query="shape",shape="CORSConfiguration,CORSRule",
+/// model_path="services/service-com-amazonaws-s3-amazons3/smithy-model/com-amazonaws-s3-amazons3.json")`).
+/// Each structure's children are its members under the element name restXml spells them with
+/// — the `xmlName` of each of the five flattened lists (`CORSRule`, `AllowedHeader`,
+/// `AllowedMethod`, `AllowedOrigin`, `ExposeHeader`) and the declared name of the two scalars
+/// — and a member whose target is a plain string or an integer is a LEAF, so it declares no
+/// child element.
+pub const CORS_DOCUMENT_SCHEMA: &[(&str, &[&str])] = &[
+    ("CORSConfiguration", &["CORSRule"]),
+    (
+        "CORSRule",
+        &[
+            "ID",
+            "AllowedHeader",
+            "AllowedMethod",
+            "AllowedOrigin",
+            "ExposeHeader",
+            "MaxAgeSeconds",
+        ],
+    ),
+];
+
+/// The child element each of [`CORS_DOCUMENT_SCHEMA`]'s containers REQUIRES.
+///
+/// Source: the same shape closure, whose `required` members are
+/// `CORSConfiguration$CORSRules`, `CORSRule$AllowedMethods` and `CORSRule$AllowedOrigins`. A
+/// container that names none of them does not validate against the published schema, however
+/// well spelled the children it does name are.
+pub const CORS_DOCUMENT_REQUIRED_ELEMENTS: &[(&str, &str)] = &[
+    ("CORSConfiguration", "CORSRule"),
+    ("CORSRule", "AllowedMethod"),
+    ("CORSRule", "AllowedOrigin"),
+];
+
+/// The children of [`CORS_DOCUMENT_SCHEMA`] a container may name MORE THAN ONCE: its LIST
+/// members.
+///
+/// Source: the same shape closure, whose lists are the five flattened ones — the rules of the
+/// configuration and the four per-rule vocabularies. The remaining two children (`ID` and
+/// `MaxAgeSeconds`) are single members of the rule, which a document may state once: restXml
+/// writes a single member one element, so a second element of that name is a child the
+/// published schema does not declare there a second time.
+pub const CORS_DOCUMENT_REPEATABLE_ELEMENTS: &[(&str, &str)] = &[
+    ("CORSConfiguration", "CORSRule"),
+    ("CORSRule", "AllowedHeader"),
+    ("CORSRule", "AllowedMethod"),
+    ("CORSRule", "AllowedOrigin"),
+    ("CORSRule", "ExposeHeader"),
+];
+
+/// The three tables above as the one schema a cors document is walked against
+/// ([`super::document_schema`]), which is the one reading of "validates" every document of
+/// this service is judged by.
+const CORS_DOCUMENT: DocumentSchema = DocumentSchema {
+    elements: CORS_DOCUMENT_SCHEMA,
+    required: CORS_DOCUMENT_REQUIRED_ELEMENTS,
+    repeatable: CORS_DOCUMENT_REPEATABLE_ELEMENTS,
+};
+
+/// Why S3 refuses the cors document `document`, read from the DOCUMENT itself rather than
+/// from the configuration parsed out of it, or `None` for a document it refuses nothing
+/// about.
+///
+/// This refusal can only be read HERE: a codec reads an element it does not know by IGNORING
+/// it, so a document that misspells, misnests or invents an element — or that repeats one the
+/// schema declares once inside its container — parses to a configuration MISSING the member
+/// that element was meant to carry, or carrying one of the several values it named. What S3
+/// answers such a document is that the document did not validate, not that the configuration
+/// it parsed to is wrong, so refusing the parsed configuration would state the absence of a
+/// member the caller did spell.
+///
+/// The same reading [`website_document_rejection`] gives the website document, over this
+/// document's own schema, so the two cannot disagree about what "validates" means.
+#[must_use]
+pub fn cors_document_rejection(document: &[u8]) -> Option<CorsConfigurationRejection> {
+    document_fault(&CORS_DOCUMENT, document).map(|_| CorsConfigurationRejection::MalformedDocument)
 }

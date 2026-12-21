@@ -121,66 +121,17 @@ pub(super) fn expression(text: &str, input: &Value, context: &Value) -> Result<V
 ///
 /// A path the document does not carry a value for is the state's own failure, reported
 /// with [`no_results_for_path`] — which the state that evaluated it names itself
-/// around ([`diagnosed`]) — unless one of the path's own STEPS could not be applied to
-/// the document at all, which is the conflict [`REFERENCE_PATH_CONFLICT_ERROR`] reports
-/// ([`conflicting_step`]).
+/// around ([`diagnosed`]) — whatever the document along the path looks like: READING a
+/// path is not applying anything to the document, so a step that reached a value carrying
+/// no members selected nothing exactly as a step the document does not carry did. The
+/// conflict [`REFERENCE_PATH_CONFLICT_ERROR`] reports belongs to a result being PLACED
+/// through a reference path ([`set_at_reference_path`]), which is the only reading that
+/// applies a step to the document.
 pub(super) fn select(path: &str, input: &Value, context: &Value) -> Result<Value, Failure> {
-    let selected = select_optional(path, input, context)?;
-    if let Some(value) = selected {
-        return Ok(value);
+    match select_optional(path, input, context)? {
+        Some(value) => Ok(value),
+        None => Err(runtime(no_results_for_path(path))),
     }
-    // A reference path is applied STEP BY STEP to the document it names a place in, so
-    // the two ways it can select nothing are different failures and the language names
-    // each: a step that names a place the document does not CARRY selected nothing, while
-    // a step that could not be applied to the value it was reached at — a member of a
-    // value that is not an object, an index of a value that is not an array — is the
-    // conflict, exactly as it is where a result is PLACED through such a path
-    // ([`set_at_reference_path`]).
-    let conflict = match (is_context_path(path), variable_reference(path)) {
-        (true, _) => conflicting_step(&path[1..], context),
-        // The value a VARIABLE carries is not the state's data, and a path into a variable
-        // nothing assigned reached no document at all, so no step of it was applied to
-        // one.
-        (false, Some(_)) => None,
-        (false, None) => conflicting_step(path, input),
-    };
-    Err(match conflict {
-        Some(conflict) => named(REFERENCE_PATH_CONFLICT_ERROR, conflict),
-        None => runtime(no_results_for_path(path)),
-    })
-}
-
-/// The diagnosis of the first STEP of the path `text` that could not be applied to
-/// `document`, or `None` where every step of it names a place the document could carry.
-///
-/// Read only of a path that selected NOTHING ([`select`]): it is why that path selected
-/// nothing, which is what tells a document the path names no place in from one that
-/// simply does not carry the place it names. A step of a path whose own form names a LIST
-/// of nodes (a wildcard, a filter, the descendant step) is applied to the members of a
-/// value rather than to a place in it, so it conflicts with nothing and ends the reading
-/// here.
-fn conflicting_step(text: &str, document: &Value) -> Option<String> {
-    // The segments are already charged and bounded where the path was evaluated
-    // ([`select_path`]), and a text that is no path this service follows was reported
-    // there.
-    let segments = path_segments(text).ok()?;
-    let mut cursor = document;
-    for segment in &segments {
-        cursor = match segment {
-            Segment::Key(key) => match cursor {
-                Value::Object(members) => members.get(key)?,
-                // The value the step was reached at carries no members at all, so the
-                // step names no place in it however the document is written.
-                other => return Some(unable_to_apply_step(key, other)),
-            },
-            Segment::Index(index) => match cursor {
-                Value::Array(items) => items.get(*index)?,
-                other => return Some(unable_to_apply_step(&index.to_string(), other)),
-            },
-            Segment::Wildcard | Segment::Descendant | Segment::Filter(_) => return None,
-        };
-    }
-    None
 }
 
 /// [`select`], telling a value the document does not carry (`Ok(None)`) apart from a

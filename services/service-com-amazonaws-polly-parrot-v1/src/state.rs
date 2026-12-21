@@ -14,9 +14,11 @@
 //! * [`ComAmazonawsPollyParrotV1State::voices`] — the catalog of the voices Amazon
 //!   Polly PROVIDES, which `DescribeVoices` serves. Seeded once from [`VOICE_CATALOG`]
 //!   when the state is first touched and never written at runtime; no operation
-//!   mutates a voice the service provides. A request may name a voice the catalog does
-//!   not list, so a `VoiceId` is resolved through
-//!   [`ComAmazonawsPollyParrotV1State::voice`] rather than over that field.
+//!   mutates a voice the service provides. The same rows resolve a request's `VoiceId`
+//!   ([`ComAmazonawsPollyParrotV1State::voice`]), and the ones Amazon Polly's published
+//!   voice list carries are the ones the listing reports
+//!   ([`ComAmazonawsPollyParrotV1State::published_voices`]), so discovery and synthesis
+//!   never disagree about a voice.
 //! * [`ComAmazonawsPollyParrotV1State::custom_voices`] — the custom voices
 //!   `CreateVoice` makes and `GetVoice`, `DescribeVoices` and `DeleteVoice` read.
 //!   Keyed by [`CustomVoiceKey`] — the Region the voice was created in, then its id —
@@ -162,6 +164,17 @@ pub struct StoredVoice {
     pub additional_language_codes: &'static [&'static str],
     /// The `Engine` values this voice supports (`Voice$SupportedEngines`).
     pub supported_engines: &'static [&'static str],
+    /// Whether Amazon Polly's published voice list carries this voice — which is what
+    /// `DescribeVoices` reports.
+    ///
+    /// `VoiceId` is the set of ids a REQUEST may name and runs ahead of that list: an id
+    /// is modelled as soon as the API accepts it, and a voice appears in the published
+    /// list with its language, gender and engines. A row that is not published yet is
+    /// therefore resolved for a request that names its id
+    /// ([`ComAmazonawsPollyParrotV1State::voice`]) and is not advertised by the
+    /// discovery call, so no client is offered a voice whose language and engines
+    /// Amazon Polly has published nothing about.
+    pub published: bool,
 }
 
 impl StoredVoice {
@@ -660,18 +673,24 @@ impl ComAmazonawsPollyParrotV1State {
         self.page_token_key
     }
 
-    /// The voice a request's `VoiceId` names, whether or not the catalog lists it.
+    /// The provided voices `DescribeVoices` REPORTS: the catalog rows Amazon Polly's
+    /// published voice list carries ([`StoredVoice::published`]), in catalog order.
     ///
-    /// A request may name any value of the model's `VoiceId` enum, which is wider than
-    /// the offered catalog ([`UNLISTED_VOICES`]), so the lookup reads the catalog first
-    /// and then the voices the catalog does not list — a synthesis request therefore
-    /// reads the gender and engines of the voice it actually named, and never falls
-    /// through to no voice at all.
+    /// Reported and resolved voices come from the one table, so the listing a client
+    /// picks a `VoiceId` from and the state a synthesis request is checked against can
+    /// never disagree about a voice's language or its engines.
+    pub fn published_voices(&self) -> impl Iterator<Item = &StoredVoice> {
+        self.voices.iter().filter(|voice| voice.published)
+    }
+
+    /// The voice a request's `VoiceId` names, published or not.
+    ///
+    /// ONE table answers both halves of the service: a `VoiceId` the model declares
+    /// before Amazon Polly publishes the voice resolves to its own row, so synthesis
+    /// reads that voice's gender and engines rather than reading nothing, and a
+    /// published row is the very row the listing reported.
     pub fn voice(&self, id: &str) -> Option<&StoredVoice> {
-        self.voices
-            .iter()
-            .find(|voice| voice.id == id)
-            .or_else(|| UNLISTED_VOICES.iter().find(|voice| voice.id == id))
+        self.voices.iter().find(|voice| voice.id == id)
     }
 
     /// Materialise everything the CLOCK already owes the task store at `now`, and
@@ -894,13 +913,15 @@ pub fn is_unmintable_page_token(token: Option<&str>) -> bool {
 /// it speaks, so `hi-IN` and `arb` are reported as additional languages of the Indian
 /// English and Gulf Arabic voices rather than as those voices' default language.
 ///
-/// The catalog is the voices the service OFFERS, which is what this operation reports
-/// — "the list of voices that are available for use when requesting speech synthesis".
-/// The model's `VoiceId` enum is WIDER than it: the enum is the set of ids a request
-/// may name, and it carries ids of voices the offered table does not list.
-/// [`UNLISTED_VOICES`] holds those, so a request naming one is still resolved against
-/// the voice it names rather than against nothing, and no voice the catalog reports is
-/// hidden from a filtered query.
+/// The catalog holds ONE row per modelled `VoiceId` and nothing else keeps a voice:
+/// the rows Amazon Polly's published voice list carries are the voices this operation
+/// reports, each with its own language and the COMPLETE set of engines that voice runs
+/// on, so a filtered query selects from the same rows an unfiltered one reports and no
+/// published voice — generative or otherwise — is withheld from discovery. An id the
+/// published list does not carry a voice for yet is marked
+/// [`StoredVoice::published`]`== false`: it is resolved for a request that names it and
+/// not advertised, because the published list states no language, gender or engine for
+/// it to be advertised with.
 pub const VOICE_CATALOG: &[StoredVoice] = &[
     // ---- English ----
     voice("Danielle", "Female", "en-US", "US English", &[], &["generative", "neural"]),
@@ -910,10 +931,14 @@ pub const VOICE_CATALOG: &[StoredVoice] = &[
     voice("Joey", "Male", "en-US", "US English", &[], &["neural", "standard"]),
     voice("Justin", "Male", "en-US", "US English", &[], &["neural", "standard"]),
     voice("Kendra", "Female", "en-US", "US English", &[], &["neural", "standard"]),
+    voice("Kenneth", "Male", "en-US", "US English", &[], &["generative"]),
     voice("Kevin", "Male", "en-US", "US English", &[], &["neural"]),
     voice("Kimberly", "Female", "en-US", "US English", &[], &["neural", "standard"]),
     voice("Matthew", "Male", "en-US", "US English", &[], &["generative", "neural", "standard"]),
+    voice("Nate", "Male", "en-US", "US English", &[], &["generative"]),
+    unpublished_voice("Nick", "Male", "en-US", "US English", &["generative"]),
     voice("Ruth", "Female", "en-US", "US English", &[], &["generative", "neural"]),
+    unpublished_voice("Sadie", "Female", "en-US", "US English", &["generative"]),
     voice("Salli", "Female", "en-US", "US English", &[], &["generative", "neural", "standard"]),
     voice("Stephen", "Male", "en-US", "US English", &[], &["generative", "neural"]),
     voice("Tiffany", "Female", "en-US", "US English", &[], &["generative"]),
@@ -921,15 +946,20 @@ pub const VOICE_CATALOG: &[StoredVoice] = &[
     voice("Arthur", "Male", "en-GB", "British English", &[], &["neural"]),
     voice("Brian", "Male", "en-GB", "British English", &[], &["generative", "neural", "standard"]),
     voice("Emma", "Female", "en-GB", "British English", &[], &["neural", "standard"]),
+    unpublished_voice("Spencer", "Male", "en-GB", "British English", &["generative"]),
     voice("Geraint", "Male", "en-GB-WLS", "Welsh English", &[], &["standard"]),
+    voice("Curtis", "Male", "en-AU", "Australian English", &[], &["generative"]),
     voice("Nicole", "Female", "en-AU", "Australian English", &[], &["standard"]),
     voice("Olivia", "Female", "en-AU", "Australian English", &[], &["generative", "neural"]),
-    voice("Russell", "Male", "en-AU", "Australian English", &[], &["standard"]),
+    voice("Russell", "Male", "en-AU", "Australian English", &[], &["generative", "standard"]),
     voice("Aditi", "Female", "en-IN", "Indian English", &["hi-IN"], &["standard"]),
+    voice("Arjun", "Male", "en-IN", "Indian English", &["hi-IN"], &["generative"]),
     voice("Kajal", "Female", "en-IN", "Indian English", &["hi-IN"], &["generative", "neural"]),
+    voice("Kiara", "Female", "en-IN", "Indian English", &["hi-IN"], &["generative"]),
     voice("Raveena", "Female", "en-IN", "Indian English", &[], &["standard"]),
     voice("Aria", "Female", "en-NZ", "New Zealand English", &[], &["generative", "neural"]),
     voice("Ayanda", "Female", "en-ZA", "South African English", &[], &["generative", "neural"]),
+    unpublished_voice("Kieran", "Male", "en-IE", "Irish English", &["generative"]),
     voice("Niamh", "Female", "en-IE", "Irish English", &[], &["generative", "neural"]),
     voice("Jasmine", "Female", "en-SG", "Singaporean English", &[], &["generative", "neural"]),
     // ---- German ----
@@ -937,6 +967,7 @@ pub const VOICE_CATALOG: &[StoredVoice] = &[
     voice("Hans", "Male", "de-DE", "German", &[], &["standard"]),
     voice("Lennart", "Male", "de-DE", "German", &[], &["generative"]),
     voice("Marlene", "Female", "de-DE", "German", &[], &["standard"]),
+    voice("Tina", "Female", "de-DE", "German", &[], &["generative"]),
     voice("Vicki", "Female", "de-DE", "German", &[], &["generative", "neural", "standard"]),
     voice("Hannah", "Female", "de-AT", "Austrian German", &[], &["generative", "neural"]),
     voice("Sabrina", "Female", "de-CH", "Swiss Standard German", &[], &["generative", "neural"]),
@@ -955,9 +986,12 @@ pub const VOICE_CATALOG: &[StoredVoice] = &[
     voice("Conchita", "Female", "es-ES", "Castilian Spanish", &[], &["standard"]),
     voice("Enrique", "Male", "es-ES", "Castilian Spanish", &[], &["standard"]),
     voice("Lucia", "Female", "es-ES", "Castilian Spanish", &[], &["generative", "neural", "standard"]),
+    unpublished_voice("Maitane", "Female", "es-ES", "Castilian Spanish", &["generative"]),
     voice("Sergio", "Male", "es-ES", "Castilian Spanish", &[], &["generative", "neural"]),
+    unpublished_voice("Tereixa", "Female", "es-ES", "Castilian Spanish", &["generative"]),
     voice_spelled("Andres", "Andrés", "Male", "es-MX", "Mexican Spanish", &[], &["generative", "neural"]),
     voice("Mia", "Female", "es-MX", "Mexican Spanish", &[], &["generative", "neural", "standard"]),
+    voice("Carlos", "Male", "es-US", "US Spanish", &[], &["generative"]),
     voice("Lupe", "Female", "es-US", "US Spanish", &[], &["generative", "neural", "standard"]),
     voice("Miguel", "Male", "es-US", "US Spanish", &[], &["standard"]),
     voice("Pedro", "Male", "es-US", "US Spanish", &[], &["generative", "neural"]),
@@ -971,6 +1005,8 @@ pub const VOICE_CATALOG: &[StoredVoice] = &[
     voice("Lorenzo", "Male", "it-IT", "Italian", &[], &["generative"]),
     // ---- Portuguese ----
     voice("Camila", "Female", "pt-BR", "Brazilian Portuguese", &[], &["generative", "neural", "standard"]),
+    voice("Carolina", "Female", "pt-BR", "Brazilian Portuguese", &[], &["generative"]),
+    voice("Leo", "Male", "pt-BR", "Brazilian Portuguese", &[], &["generative"]),
     voice("Ricardo", "Male", "pt-BR", "Brazilian Portuguese", &[], &["standard"]),
     voice("Thiago", "Male", "pt-BR", "Brazilian Portuguese", &[], &["neural"]),
     voice_spelled("Vitoria", "Vitória", "Female", "pt-BR", "Brazilian Portuguese", &[], &["neural", "standard"]),
@@ -981,6 +1017,7 @@ pub const VOICE_CATALOG: &[StoredVoice] = &[
     voice("Mizuki", "Female", "ja-JP", "Japanese", &[], &["standard"]),
     voice("Takumi", "Male", "ja-JP", "Japanese", &[], &["neural", "standard"]),
     voice("Tomoko", "Female", "ja-JP", "Japanese", &[], &["neural"]),
+    voice("Hyunduk", "Male", "ko-KR", "Korean", &[], &["generative"]),
     voice("Jihye", "Female", "ko-KR", "Korean", &[], &["neural"]),
     voice("Seoyeon", "Female", "ko-KR", "Korean", &[], &["generative", "neural", "standard"]),
     voice("Zhiyu", "Female", "cmn-CN", "Chinese Mandarin", &[], &["neural", "standard"]),
@@ -997,7 +1034,7 @@ pub const VOICE_CATALOG: &[StoredVoice] = &[
     voice("Sofie", "Female", "da-DK", "Danish", &[], &["neural"]),
     voice("Ida", "Female", "nb-NO", "Norwegian", &[], &["neural"]),
     voice("Liv", "Female", "nb-NO", "Norwegian", &[], &["standard"]),
-    voice("Suvi", "Female", "fi-FI", "Finnish", &[], &["neural"]),
+    voice("Suvi", "Female", "fi-FI", "Finnish", &[], &["generative", "neural"]),
     voice_spelled("Dora", "Dóra", "Female", "is-IS", "Icelandic", &[], &["standard"]),
     voice("Karl", "Male", "is-IS", "Icelandic", &[], &["standard"]),
     // ---- Other European ----
@@ -1010,7 +1047,9 @@ pub const VOICE_CATALOG: &[StoredVoice] = &[
     voice("Jan", "Male", "pl-PL", "Polish", &[], &["standard"]),
     voice("Maja", "Female", "pl-PL", "Polish", &[], &["standard"]),
     voice("Ola", "Female", "pl-PL", "Polish", &[], &["generative", "neural"]),
+    unpublished_voice("Gergely", "Male", "cs-CZ", "Czech", &["generative"]),
     voice("Jitka", "Female", "cs-CZ", "Czech", &[], &["neural"]),
+    unpublished_voice("Lubomir", "Male", "cs-CZ", "Czech", &["generative"]),
     voice("Carmen", "Female", "ro-RO", "Romanian", &[], &["standard"]),
     voice("Arlet", "Female", "ca-ES", "Catalan", &[], &["neural"]),
     voice("Gwyneth", "Female", "cy-GB", "Welsh", &[], &["standard"]),
@@ -1020,54 +1059,10 @@ pub const VOICE_CATALOG: &[StoredVoice] = &[
     voice("Tatyana", "Female", "ru-RU", "Russian", &[], &["standard"]),
 ];
 
-/// The voices the model's `VoiceId` enum declares that the offered catalog
-/// ([`VOICE_CATALOG`]) does not list.
-///
-/// `VoiceId` is the set of ids a REQUEST may name, and it is wider than the catalog:
-/// a voice id gets into the enum when the voice exists, and the catalog
-/// `DescribeVoices` reports is the narrower set of voices offered for synthesis. These
-/// rows are therefore NOT reported by `DescribeVoices` — a discovery call must not
-/// offer a voice the catalog does not list — but they are still resolved for a request
-/// that names one ([`ComAmazonawsPollyParrotV1State::voice`]), so synthesis reads such
-/// a voice's own gender and engines rather than reading nothing.
-///
-/// Every row is a generative-only voice, which is what the newer `VoiceId` values are.
-///
-/// For such a voice the model declares the ID and nothing else: it carries no gender,
-/// no language and no engine for it, and the published voice table [`VOICE_CATALOG`]'s
-/// rows are read from does not list the voice either. A row here therefore records the
-/// least resolving the id needs — a generative voice, the gender its name carries, and
-/// a language the model's `LanguageCode` enum declares, read as the language of the
-/// region the name belongs to (its nearest modelled neighbour where the enum declares
-/// no language for that region), since the updates that added these ids added no
-/// language code. None of it reaches a client: a voice in this table is resolved for a
-/// synthesis request and is never reported by a discovery call. The size of this
-/// table is therefore how far `VoiceId` runs ahead of the published table, and a voice
-/// moves out of it when that table lists it.
-pub const UNLISTED_VOICES: &[StoredVoice] = &[
-    voice("Kenneth", "Male", "en-US", "US English", &[], &["generative"]),
-    voice("Nick", "Male", "en-US", "US English", &[], &["generative"]),
-    voice("Sadie", "Female", "en-US", "US English", &[], &["generative"]),
-    voice("Tina", "Female", "en-US", "US English", &[], &["generative"]),
-    voice("Curtis", "Male", "en-GB", "British English", &[], &["generative"]),
-    voice("Spencer", "Male", "en-GB", "British English", &[], &["generative"]),
-    voice("Nate", "Male", "en-AU", "Australian English", &[], &["generative"]),
-    voice("Kieran", "Male", "en-IE", "Irish English", &[], &["generative"]),
-    voice("Kiara", "Female", "en-IN", "Indian English", &[], &["generative"]),
-    voice("Arjun", "Male", "hi-IN", "Hindi", &[], &["generative"]),
-    voice("Maitane", "Female", "es-ES", "Castilian Spanish", &[], &["generative"]),
-    voice("Tereixa", "Female", "es-ES", "Castilian Spanish", &[], &["generative"]),
-    voice("Carolina", "Female", "es-MX", "Mexican Spanish", &[], &["generative"]),
-    voice("Carlos", "Male", "es-US", "US Spanish", &[], &["generative"]),
-    voice("Leo", "Male", "pt-BR", "Brazilian Portuguese", &[], &["generative"]),
-    voice("Gergely", "Male", "cs-CZ", "Czech", &[], &["generative"]),
-    voice("Lubomir", "Male", "cs-CZ", "Czech", &[], &["generative"]),
-    voice("Hyunduk", "Male", "ko-KR", "Korean", &[], &["generative"]),
-];
-
 /// One catalog row whose voice name is already ASCII, so `Voice$Name` and `Voice$Id`
-/// are the same string. `const fn` so [`VOICE_CATALOG`] stays a compile-time constant
-/// and the table above reads as data rather than as struct literals.
+/// are the same string, for a voice the published list carries. `const fn` so
+/// [`VOICE_CATALOG`] stays a compile-time constant and the table above reads as data
+/// rather than as struct literals.
 const fn voice(
     id: &'static str,
     gender: &'static str,
@@ -1085,6 +1080,30 @@ const fn voice(
         additional_language_codes,
         supported_engines,
     )
+}
+
+/// One catalog row for a modelled `VoiceId` Amazon Polly's published voice list does
+/// not carry yet ([`StoredVoice::published`]): a row that resolves the id for a
+/// synthesis request and that the discovery call does not advertise.
+///
+/// The published list says nothing about such a voice, so the row records the LEAST
+/// resolving its id needs: the generative engine, which is what the newer `VoiceId`
+/// values are added for, the gender the voice's name carries, and the language of the
+/// region that name belongs to among the languages the model's `LanguageCode` enum
+/// declares. None of it reaches a client while the voice is unpublished, and a row
+/// becomes a published one — with the language, gender and engines Amazon Polly
+/// publishes for it — when that list carries the voice.
+const fn unpublished_voice(
+    id: &'static str,
+    gender: &'static str,
+    language_code: &'static str,
+    language_name: &'static str,
+    supported_engines: &'static [&'static str],
+) -> StoredVoice {
+    StoredVoice {
+        published: false,
+        ..voice_spelled(id, id, gender, language_code, language_name, &[], supported_engines)
+    }
 }
 
 /// One catalog row whose voice name carries diacritics, so it is spelled out beside
@@ -1107,6 +1126,7 @@ const fn voice_spelled(
         language_name,
         additional_language_codes,
         supported_engines,
+        published: true,
     }
 }
 
@@ -1114,13 +1134,13 @@ const fn voice_spelled(
 mod tests {
     use super::*;
 
-    /// Every row of either voice table must name values the model declares, or
+    /// Every row of the voice table must name values the model declares, or
     /// `DescribeVoices` would serve — or synthesis would resolve — a voice no SDK can
     /// deserialize.
     #[test]
     fn every_seeded_voice_uses_modeled_enum_values() {
         use crate::ops::types::{ENGINE_VALUES, GENDER_VALUES, LANGUAGE_CODE_VALUES, VOICE_ID_VALUES};
-        for voice in VOICE_CATALOG.iter().chain(UNLISTED_VOICES) {
+        for voice in VOICE_CATALOG {
             assert!(
                 VOICE_ID_VALUES.contains(&voice.id),
                 "voice {:?}: id is not a modeled VoiceId",
@@ -1160,10 +1180,9 @@ mod tests {
         }
     }
 
-    /// A `VoiceId` a request may name resolves to exactly one voice: the two tables
-    /// together cover the model's whole enum and share no id, so synthesis reads the
-    /// voice the request named whether or not the catalog lists it, and
-    /// `DescribeVoices` reports each listed voice once.
+    /// A `VoiceId` a request may name resolves to exactly one voice: the catalog covers
+    /// the model's whole enum and declares no id twice, so synthesis reads the voice the
+    /// request named and `DescribeVoices` reports each voice once.
     #[test]
     fn every_modeled_voice_id_resolves_to_exactly_one_voice() {
         use crate::ops::types::VOICE_ID_VALUES;
@@ -1176,29 +1195,44 @@ mod tests {
             );
         }
         let mut seen = std::collections::BTreeSet::new();
-        for voice in VOICE_CATALOG.iter().chain(UNLISTED_VOICES) {
+        for voice in VOICE_CATALOG {
             assert!(
                 seen.insert(voice.id),
-                "voice {:?}: declared twice across the voice tables",
+                "voice {:?}: declared twice in the voice catalog",
                 voice.id
             );
         }
         assert_eq!(
             seen.len(),
             VOICE_ID_VALUES.len(),
-            "the voice tables must declare each modelled VoiceId once, got {} for {}",
+            "the catalog must declare each modelled VoiceId once, got {} for {}",
             seen.len(),
             VOICE_ID_VALUES.len()
         );
-        // And the catalog is the narrower of the two: a voice the catalog does not list
-        // is not reported, so it must not be in the catalog as well.
-        for voice in UNLISTED_VOICES {
+        // The reported half is a view over those same rows: every row the published
+        // list carries is reported, and a row it does not carry still resolves.
+        let published: std::collections::BTreeSet<&str> =
+            state.published_voices().map(|voice| voice.id).collect();
+        for voice in VOICE_CATALOG {
+            assert_eq!(
+                published.contains(voice.id),
+                voice.published,
+                "voice {:?}: the reported voices are the published rows",
+                voice.id
+            );
             assert!(
-                !VOICE_CATALOG.iter().any(|listed| listed.id == voice.id),
-                "voice {:?}: a voice the catalog does not list cannot also be listed",
+                state.voice(voice.id).is_some(),
+                "voice {:?}: every row resolves for a request that names it",
                 voice.id
             );
         }
+        assert!(
+            published.len() < VOICE_ID_VALUES.len() && published.len() * 2 > VOICE_ID_VALUES.len(),
+            "the published list is most of the modelled ids and runs behind the enum, \
+             got {} of {}",
+            published.len(),
+            VOICE_ID_VALUES.len()
+        );
     }
 
     /// Whatever engines a voice is offered on, and whatever order its catalog row names
@@ -1248,7 +1282,7 @@ mod tests {
     #[test]
     fn a_voice_id_is_the_ascii_form_of_its_name() {
         let mut spelled = 0usize;
-        for voice in VOICE_CATALOG.iter().chain(UNLISTED_VOICES) {
+        for voice in VOICE_CATALOG {
             assert!(
                 voice.id.is_ascii(),
                 "voice {:?}: an id is the ASCII form of the name",

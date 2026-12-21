@@ -2,10 +2,11 @@
 
 //! End-to-end tests for the two rules the voice catalog answers by:
 //!
-//! * the catalog `DescribeVoices` serves is the set of voices the service offers, which
-//!   is what the model's `VoiceId` enum enumerates — so no modelled voice is missing
-//!   from an unfiltered or a filtered query, and the voices synthesis accepts are the
-//!   same set;
+//! * the catalog `DescribeVoices` serves is the set of voices Amazon Polly's published
+//!   voice list carries, every id of which the model's `VoiceId` enum declares — so no
+//!   published voice is missing from an unfiltered or a filtered query, the ids it does
+//!   not report are exactly the rows no published voice exists for yet, and the voices
+//!   synthesis accepts under an engine are the voices reported under it;
 //! * an optional list member of a reported resource is sent only when the resource has
 //!   values for it, so a monolingual voice carries NO `AdditionalLanguageCodes` key and
 //!   a task that applied no lexicon carries no `LexiconNames` key — not an empty array.
@@ -19,7 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use service_com_amazonaws_polly_parrot_v1::ops::types::{
     ENGINE_VALUES, GENDER_VALUES, LANGUAGE_CODE_VALUES, VOICE_ID_VALUES,
 };
-use service_com_amazonaws_polly_parrot_v1::state::{UNLISTED_VOICES, VOICE_CATALOG};
+use service_com_amazonaws_polly_parrot_v1::state::VOICE_CATALOG;
 
 use crate::lexicons_and_speech::{error_code, ids, json, voices, Polly};
 use crate::support::{fixture_task_id, get_task, seed_task, stored_task};
@@ -36,12 +37,18 @@ use crate::voice_catalog_naming_and_engines::ascii_version_of;
 #[path = "voice_catalog/custom_voices_and_tags.rs"]
 mod custom_voices_and_tags;
 
-/// RULE: `DescribeVoices` reports every voice the service OFFERS, each exactly once
-/// and each with a modelled gender, default language and non-empty set of supported
-/// engines. The model's `VoiceId` enum is wider than that catalog — it is the set of
-/// ids a request may name — so a reported id is always one the enum declares, and the
-/// ids the catalog does not report are exactly the voices it does not offer, which
-/// synthesis still resolves.
+/// The suite for the GENERATIVE coverage of the same listing: that the catalog hides no
+/// voice a request may name, and reports every engine each voice runs on. Declared here
+/// for the reason above.
+#[path = "voice_catalog/generative_catalog.rs"]
+mod generative_catalog;
+
+/// RULE: `DescribeVoices` reports every voice Amazon Polly's published voice list
+/// carries, each exactly once and each with a modelled gender, default language and
+/// non-empty set of supported engines. The model's `VoiceId` enum is the set of ids a
+/// request may name and runs ahead of that list, so a reported id is always one the enum
+/// declares, and the ids it does not report are exactly the rows no published voice
+/// exists for yet, which synthesis still resolves.
 #[tokio::test]
 async fn describe_voices_reports_every_modeled_voice() {
     let polly = Polly::new();
@@ -50,6 +57,7 @@ async fn describe_voices_reports_every_modeled_voice() {
     let reported = ids(&all);
     let offered: BTreeSet<String> = VOICE_CATALOG
         .iter()
+        .filter(|voice| voice.published)
         .map(|voice| voice.id.to_string())
         .collect();
     let modeled: BTreeSet<String> = VOICE_ID_VALUES.iter().map(|id| (*id).to_string()).collect();
@@ -73,20 +81,21 @@ async fn describe_voices_reports_every_modeled_voice() {
         offered.len()
     );
 
-    // The ids the catalog does not report are the voices it does not offer, and every
-    // one of them is still a voice a request may name: nothing modelled is unaccounted
-    // for, and no unoffered voice is advertised.
-    let unlisted: BTreeSet<String> = UNLISTED_VOICES
+    // The ids the listing does not report are exactly the rows the published list
+    // carries no voice for, and every one of them is still a voice a request may name:
+    // nothing modelled is unaccounted for, and no voice of the published list is hidden.
+    let unpublished: BTreeSet<String> = VOICE_CATALOG
         .iter()
+        .filter(|voice| !voice.published)
         .map(|voice| voice.id.to_string())
         .collect();
     assert_eq!(
         modeled.difference(&reported).cloned().collect::<BTreeSet<String>>(),
-        unlisted,
-        "case \"unfiltered\": the unreported ids must be exactly the voices the catalog \
-         does not offer"
+        unpublished,
+        "case \"unfiltered\": the unreported ids must be exactly the rows no published \
+         voice exists for"
     );
-    for id in &unlisted {
+    for id in &unpublished {
         let response = polly
             .synthesize(&serde_json::json!({
                 "Text": "hi",
@@ -98,8 +107,8 @@ async fn describe_voices_reports_every_modeled_voice() {
         assert_eq!(
             response.status(),
             200,
-            "case {id:?}: a voice the catalog does not list must still be resolved by \
-             synthesis, body {:?}",
+            "case {id:?}: a modelled id the listing does not report must still be resolved \
+             by synthesis, body {:?}",
             String::from_utf8_lossy(response.body())
         );
     }

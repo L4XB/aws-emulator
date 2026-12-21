@@ -155,6 +155,20 @@ const PUBLISHED_RECORDS: &[PublishedRecord] = &[
                       CloudWatchLogsLogGroupArn property of the trail is empty.",
         release_time: 1_540_166_400,
     },
+    // A control released years after the body of Config-rule controls around it, whose
+    // description names the resource property the rule reads and the input parameter it
+    // compares it against: its release instant is the catalog's own for that control and
+    // nothing in the row derives it.
+    PublishedRecord {
+        identifier: "45du52gha9l59sznumimptmcj",
+        name: "Checks if an Amazon Kinesis Data Stream has its data record retention \
+               period set to a specific number of hours",
+        description: "Checks if an Amazon Kinesis Data Stream has its data record \
+                      retention period set to a specific number of hours. The rule is \
+                      NON_COMPLIANT if the property `RetentionPeriodHours` is set to a \
+                      value less than the value specified by the parameter.",
+        release_time: 1_713_916_800,
+    },
     PublishedRecord {
         identifier: "87qo8rsoettjrxjevmjqcw1tu",
         name: "Detect whether Amazon EBS snapshots are restorable by all AWS accounts",

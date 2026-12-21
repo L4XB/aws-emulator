@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListTagsForResource
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListTagsForResource`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListTagsForResource::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports the tag map of the DataBrew resource its `ResourceArn` addresses: the map that
+//! resource's own create stored and its own read answers with, resolved out of the ARN by
+//! [`crate::state::addressed_resource`]. A value that addresses no DataBrew resource is
+//! refused on the member (400), and an ARN addressing a resource this account does not
+//! hold is refused about that resource (404), in the sentence DataBrew words a miss of
+//! that kind with.
 //!
 //! ## Shape of an operation
 //!
@@ -138,20 +136,51 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListTagsForResource` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListTagsForResourceErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListTagsForResource"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListTagsForResourceErrorModeled::InternalServerException(InternalServerException {
+                message: Some("DataBrew is mounted on an engine that holds no state".to_string()),
+            })
+        })?;
+
+        // `ResourceArn` "uniquely identifies the DataBrew resource" (model:
+        // `ListTagsForResourceRequest$ResourceArn`), so a value that addresses no DataBrew
+        // resource at all is a bad input rather than a missing resource: there is nothing
+        // for a 404 to be about. The modelled length bounds are already enforced; which
+        // resource a value within them addresses is not.
+        let Some(addressed) = crate::state::addressed_resource(&input.resource_arn) else {
+            return Err(ListTagsForResourceErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(crate::state::resource_arn_not_a_resource_message(
+                        "ResourceArn",
+                    )),
+                },
+            )
+            .into());
+        };
+
+        // A read: it answers from the resource's own stored tag map and writes nothing, so
+        // a second call reports the same set.
+        let store = state.lock();
+        let Some(tags) = store.tags_of(&addressed) else {
+            return Err(ListTagsForResourceErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: Some(crate::state::not_found_message(
+                        addressed.kind.in_prose(),
+                        addressed.name,
+                    )),
+                },
+            )
+            .into());
+        };
+
+        Ok(ListTagsForResourceOutput {
+            // Absent rather than empty on an untagged resource: `TagMap` is `len 1..200`
+            // (model: `ListTagsForResourceResponse$Tags`), so a resource carrying no tag
+            // carries no map at all — the rule every DataBrew tag member is reported
+            // under (`crate::state::wire_tags`).
+            tags: crate::state::wire_tags(tags),
+        })
     }
 }

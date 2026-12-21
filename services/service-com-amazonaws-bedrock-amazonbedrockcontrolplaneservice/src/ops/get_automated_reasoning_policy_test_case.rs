@@ -153,6 +153,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let store = state.lock();
 
+        // A test is authored against the policy's DRAFT definition, and a version is a frozen
+        // snapshot that holds none, so this call does not take the `:<version>` suffix
+        // `AutomatedReasoningPolicyArn` also admits: it is refused ahead of the lookup, in the
+        // words every call whose `policyArn` names the policy itself refuses the suffix with
+        // ([`crate::state::policy_arn_carries_version_message`]).
+        if crate::state::policy_arn_carries_version(&input.policy_arn) {
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::state::policy_arn_carries_version_message(&input.policy_arn),
+            ));
+        }
+
         // The policy ARN is matched as the caller spelled it, exactly as a read of the
         // policy itself matches it; the test is then looked up under that policy, so an id
         // minted under another policy names no test here.

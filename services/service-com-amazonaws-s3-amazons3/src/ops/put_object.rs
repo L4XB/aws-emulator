@@ -1799,18 +1799,17 @@ fn declared_checksums(input: &PutObjectInput) -> crate::state::DeclaredChecksums
     }
 }
 
-/// The wire code, status and sentence S3 answers one rejected integrity value with.
+/// The wire code, status and sentence S3 answers one rejected integrity value with, with the
+/// members its document carries for that condition.
 ///
-/// The store owns all three ([`crate::state::IntegrityRejection`]) so that a malformed
-/// header and a digest that does not describe the bytes stay two different answers, and the
-/// same ones for every write that carries these headers; this lifts that answer into this
-/// operation's error channel.
+/// The store owns the code, the status and the sentence
+/// ([`crate::state::IntegrityRejection`]) so that a malformed header and a digest that does
+/// not describe the bytes stay two different answers, and the same ones for every write that
+/// carries these headers; the one envelope that renders them
+/// ([`crate::scaffolded::Scaffolded::integrity`]) lifts that answer into this operation's
+/// error channel.
 fn integrity_refusal(rejection: crate::state::IntegrityRejection) -> PutObjectError {
-    crate::scaffolded::Scaffolded::unmodeled(
-        rejection.code(),
-        rejection.status(),
-        rejection.to_string(),
-    )
+    crate::scaffolded::Scaffolded::integrity("PutObject", &rejection)
 }
 
 /// The IAM action this operation is performed under — `s3:<OperationName>`, as the IAM

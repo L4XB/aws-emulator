@@ -8,8 +8,9 @@
 //! session's own viewport ([`BrowserSurface`]) — the visible area the start asked for,
 //! which is "the visible area of the web content" the session renders. So a screenshot is
 //! encoded at exactly those dimensions, and a point outside them is not on this session's
-//! screen at all: nothing can be delivered there, which the action reports as a FAILED
-//! result rather than as a refusal of the request.
+//! screen at all: an action naming one addresses nothing the session can receive it at, so the
+//! REQUEST is refused ([`action_outside_the_viewport`]) and nothing of the action is performed
+//! — the pointer stays where the last delivered action left it.
 //!
 //! What a pointer or keyboard action leaves behind is the session's
 //! [`BrowserInputState`]: where its pointer stands, how far the wheel has scrolled it and
@@ -24,7 +25,7 @@
 
 use std::time::SystemTime;
 
-use crate::ops::types::ViewPort;
+use crate::ops::types::{BrowserAction, ViewPort};
 
 use super::BrowserSessionRecord;
 
@@ -209,12 +210,13 @@ impl BrowserSessionRecord {
         BrowserSurface::of(&self.view_port)
     }
 
-    /// Move the pointer to `(x, y)`, or say why that point is not on this session's
-    /// screen.
-    pub fn deliver_pointer_move(&mut self, x: i32, y: i32, now: SystemTime) -> Result<(), String> {
-        self.place_pointer(x, y)?;
+    /// Move the pointer to `(x, y)`.
+    ///
+    /// The point has to be ON this session's screen, which the ONE place that rule lives
+    /// establishes before any delivery ([`action_outside_the_viewport`]).
+    pub fn deliver_pointer_move(&mut self, x: i32, y: i32, now: SystemTime) {
+        self.place_pointer(x, y);
         self.record_action(now);
-        Ok(())
     }
 
     /// Click `button` `click_count` times at `(x, y)`, leaving the pointer there.
@@ -225,29 +227,27 @@ impl BrowserSessionRecord {
         button: Option<&str>,
         click_count: Option<i32>,
         now: SystemTime,
-    ) -> Result<(), String> {
-        self.place_pointer(x, y)?;
+    ) {
+        self.place_pointer(x, y);
         let clicks = u64::try_from(click_count.unwrap_or(SINGLE_CLICK)).unwrap_or(0);
         self.input.clicks = self.input.clicks.saturating_add(clicks);
         self.press_button(button);
         self.record_action(now);
-        Ok(())
     }
 
     /// Drag from `start` to `end` with `button` held, leaving the pointer at `end`. A drag
-    /// is one gesture over the screen, so BOTH of its points have to be on it.
+    /// is one gesture over the screen, so BOTH of its points are on it.
     pub fn deliver_drag(
         &mut self,
         start: (i32, i32),
         end: (i32, i32),
         button: Option<&str>,
         now: SystemTime,
-    ) -> Result<(), String> {
-        self.place_pointer(start.0, start.1)?;
-        self.place_pointer(end.0, end.1)?;
+    ) {
+        self.place_pointer(start.0, start.1);
+        self.place_pointer(end.0, end.1);
         self.press_button(button);
         self.record_action(now);
-        Ok(())
     }
 
     /// Deliver a wheel turn of `delta_x` by `delta_y` at `(x, y)`, which moves the
@@ -259,12 +259,11 @@ impl BrowserSessionRecord {
         delta_x: i32,
         delta_y: i32,
         now: SystemTime,
-    ) -> Result<(), String> {
-        self.place_pointer(x, y)?;
+    ) {
+        self.place_pointer(x, y);
         self.input.scroll_x = self.input.scroll_x.saturating_add(delta_x);
         self.input.scroll_y = self.input.scroll_y.saturating_add(delta_y);
         self.record_action(now);
-        Ok(())
     }
 
     /// Type `text` into this session. Text of no characters sends no keystroke and is no
@@ -311,15 +310,13 @@ impl BrowserSessionRecord {
         self.surface().render_png(self.input.pointer)
     }
 
-    /// Put the pointer at `(x, y)`, or say why that point is not on this session's
-    /// screen: the ONE bounds check every pointer action goes through.
-    fn place_pointer(&mut self, x: i32, y: i32) -> Result<(), String> {
-        let surface = self.surface();
-        if !surface.contains(x, y) {
-            return Err(point_off_surface(x, y, surface));
-        }
+    /// Put the pointer at `(x, y)`.
+    ///
+    /// Whether a point is ON this session's screen is decided in ONE place
+    /// ([`action_outside_the_viewport`]), ahead of every delivery, so nothing is decided
+    /// again here: a session's pointer stands wherever the action that was performed put it.
+    fn place_pointer(&mut self, x: i32, y: i32) {
         self.input.pointer = Some((x, y));
-        Ok(())
     }
 
     /// Record the button a click or a drag used, leaving the last one standing when this
@@ -338,11 +335,69 @@ impl BrowserSessionRecord {
     }
 }
 
-/// How a pointer action that lands off the session's screen says so: the point it asked
-/// for and the screen it was asked for on, both of which the caller has to reconcile.
-fn point_off_surface(x: i32, y: i32, surface: BrowserSurface) -> String {
+/// The coordinate PAIRS `action` names, in the order the action would perform them, each
+/// member spelled as the request carries it.
+///
+/// A keyboard action and a screenshot name no coordinate at all, so they have no pair to
+/// check: the screen is not addressed by them.
+fn named_coordinates(action: &BrowserAction) -> Vec<[(&'static str, i32); 2]> {
+    match action {
+        BrowserAction::mouseClick(arguments) => {
+            vec![[("x", arguments.x), ("y", arguments.y)]]
+        }
+        BrowserAction::mouseMove(arguments) => {
+            vec![[("x", arguments.x), ("y", arguments.y)]]
+        }
+        BrowserAction::mouseScroll(arguments) => {
+            vec![[("x", arguments.x), ("y", arguments.y)]]
+        }
+        // A drag is one gesture over the screen, performed from its start to its end, so both
+        // of its points are checked in that order.
+        BrowserAction::mouseDrag(arguments) => vec![
+            [
+                ("startX", arguments.start_x),
+                ("startY", arguments.start_y),
+            ],
+            [("endX", arguments.end_x), ("endY", arguments.end_y)],
+        ],
+        BrowserAction::keyType(_)
+        | BrowserAction::keyPress(_)
+        | BrowserAction::keyShortcut(_)
+        | BrowserAction::Screenshot(_) => Vec::new(),
+    }
+}
+
+/// The sentence refusing `action` when one of the points it names does not lie on `surface`,
+/// or `None` when every point it names does.
+///
+/// The screen a session's pointer actions happen on is its own viewport, so a point outside it
+/// addresses nothing the session can receive an action at: the action is refused and NOTHING of
+/// it is performed — the pointer stays where the last delivered action left it.
+#[must_use]
+pub fn action_outside_the_viewport(
+    action: &BrowserAction,
+    surface: BrowserSurface,
+) -> Option<String> {
+    named_coordinates(action)
+        .into_iter()
+        .find(|[(_, x), (_, y)]| !surface.contains(*x, *y))
+        .map(|named| coordinates_outside_message(named, surface))
+}
+
+/// How that refusal is worded: the coordinates the request named, under the member names it
+/// named them with, and the viewport they have to lie within.
+///
+/// FIXED text around those values — the pair is the request's own and the dimensions are the
+/// session's, so nothing of this sentence is invented per call. The origin of a viewport is its
+/// top-left corner, so the points it admits are `0..width` by `0..height`.
+fn coordinates_outside_message(
+    named: [(&str, i32); 2],
+    surface: BrowserSurface,
+) -> String {
+    let [(first, first_value), (second, second_value)] = named;
     format!(
-        "the point ({x}, {y}) is outside this session's viewport of {}x{} pixels",
+        "Coordinates ({first}={first_value}, {second}={second_value}) must be within viewport \
+         bounds ({}x{})",
         surface.width, surface.height
     )
 }

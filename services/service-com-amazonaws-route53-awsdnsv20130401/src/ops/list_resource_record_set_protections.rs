@@ -88,13 +88,17 @@ use super::types::*;
 use crate::state::record_set_protection::{unusable_start_record_name, ProtectionKey};
 use crate::state::{
     invalid_next_token, no_such_hosted_zone, normalize_zone_id, served_page_size_worded,
-    DEFAULT_PAGE_SIZE, NON_POSITIVE_MAX_RESULTS_MESSAGE,
+    NON_POSITIVE_MAX_RESULTS_MESSAGE,
 };
 
-/// The most protections one page carries, however many the request asks for.
+/// The most protections one page carries, however many the request asks for — and the page a
+/// request that asks for none is served.
 ///
 /// `ListResourceRecordSetProtectionsRequest$MaxResults`: "If you don't specify a value, or if
-/// you specify a value greater than 300, Route 53 returns up to 300 protections."
+/// you specify a value greater than 300, Route 53 returns up to 300 protections." The two
+/// halves of that sentence are one number, so the default and the ceiling are the same
+/// constant here rather than this listing paging at the size the listings whose own maximum
+/// is 100 page at (`crate::state::DEFAULT_PAGE_SIZE`).
 const MAX_PAGE_SIZE: i32 = 300;
 
 /// The token one protection of the listing stands at: the (name, type) pair that identifies
@@ -188,17 +192,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
+        // The token the listing RESUMES at, when the request carries one. A token names the
+        // position the previous page stopped at, so it is what the page begins at: "If you
+        // specify NextToken, Route 53 ignores StartRecordName" and "If you specify NextToken,
+        // Route 53 ignores StartRecordType" — a request that carries both a token and a start
+        // position is a page of the token's listing, not a refusal.
+        let resume_at = input
+            .next_token
+            .as_deref()
+            .map(str::trim)
+            .filter(|token| !token.is_empty());
         let start_name = input
             .start_record_name
             .as_deref()
             .map(str::trim)
-            .filter(|name| !name.is_empty());
+            .filter(|name| !name.is_empty())
+            // Ignored, with the start type below it, for the reason just stated.
+            .filter(|_| resume_at.is_none());
         // A type only orders the protections that share a name, so naming one without a
         // name names no position — "If you specify StartRecordType, you must also specify
         // StartRecordName" (`ListResourceRecordSetProtections$StartRecordType`). The
         // sentence is Route 53's own for that pairing, and carries no request value at all:
-        // it names the two members, which the request itself already carried.
-        if start_name.is_none() && input.start_record_type.is_some() {
+        // it names the two members, which the request itself already carried. A request a
+        // token resumes names no position at all, so there is no pairing to hold it to.
+        if resume_at.is_none() && start_name.is_none() && input.start_record_type.is_some() {
             return Err(ListResourceRecordSetProtectionsErrorModeled::InvalidInput(
                 InvalidInput {
                     message: Some(START_RECORD_TYPE_WITHOUT_NAME_MESSAGE.to_string()),
@@ -224,7 +241,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // worded in this listing's own sentence for the class.
         let page_size = served_page_size_worded(
             input.max_results,
-            DEFAULT_PAGE_SIZE,
+            MAX_PAGE_SIZE,
             MAX_PAGE_SIZE,
             NON_POSITIVE_MAX_RESULTS_MESSAGE,
         )
@@ -263,12 +280,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // page left out, so it is a position in the order above; a token that stands at no
         // protection of it identifies no page, which is what `InvalidPaginationToken` is
         // about.
-        if let Some(token) = input
-            .next_token
-            .as_deref()
-            .map(str::trim)
-            .filter(|token| !token.is_empty())
-        {
+        if let Some(token) = resume_at {
             let at = ordered
                 .iter()
                 .position(|protection| {

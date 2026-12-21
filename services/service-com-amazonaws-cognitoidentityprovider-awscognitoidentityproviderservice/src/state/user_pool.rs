@@ -2047,7 +2047,27 @@ impl UserPool {
     /// user pool supports as the first factor" (this service's model), and a pool
     /// that configures none admits `PASSWORD` alone
     /// ([`effective_policies`]).
+    ///
+    /// A factor whose challenge DELIVERS a one-time password needs a delivery
+    /// path for that message as well: `SMS_OTP` is presented by sending a code
+    /// over SMS, which a pool sends through the caller its `SmsConfiguration`
+    /// names — "the user pool configuration for delivery of SMS messages with
+    /// Amazon Simple Notification Service" (`SmsConfigurationType` in this
+    /// service's model) — so a pool that names no such caller
+    /// ([`names_an_sms_caller`]) cannot present the factor however its sign-in
+    /// policy lists it. It is the pool's OWN SMS configuration that admits the
+    /// factor and not any path a message could take: a `CustomSMSSender` routes
+    /// the messages a configured pool sends ("rout[ing] all SMS notifications
+    /// from a user pool to a Lambda function", `LambdaConfigType$CustomSMSSender`)
+    /// rather than making SMS a factor the pool offers.
+    ///
+    /// Asked here, where both the challenges a sign-in OFFERS and the selection it
+    /// ACCEPTS read it, so the two cannot disagree about which factors this pool
+    /// can really present.
     pub fn allows_first_auth_factor(&self, factor: &str) -> bool {
+        if factor == SMS_OTP_AUTH_FACTOR && !names_an_sms_caller(self.sms_configuration.as_ref()) {
+            return false;
+        }
         self.policies
             .sign_in_policy
             .as_ref()

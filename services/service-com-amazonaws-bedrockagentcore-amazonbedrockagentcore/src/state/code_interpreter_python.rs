@@ -237,10 +237,14 @@ pub fn run_budget() -> Budget {
 
 /// The most bytes of the session workspace handed to one run.
 ///
-/// The workspace may hold more ([`super::MAX_SESSION_FILE_BYTES`]), and the files go in with
-/// the run, so this is what keeps one tool call's event proportional to the call: the files
-/// past it are not handed to that run, which reads and writes the ones that were.
-const MAX_WORKSPACE_BYTES_PER_RUN: usize = 4 * 1024 * 1024;
+/// The files go IN with the run, so this is what keeps one tool call's event proportional to the
+/// call. It is above what one session's file tools stage for a run to read — the workspace may
+/// hold more ([`super::MAX_SESSION_FILE_BYTES`], the service's own input bound) — so a file a
+/// caller wrote is a file the next run SEES: a program that cannot see a file the workspace
+/// holds would report it absent, which is a workspace the three views of this session do not
+/// share. The files past it are not handed to that run, which reads and writes the ones that
+/// were.
+const MAX_WORKSPACE_BYTES_PER_RUN: usize = 16 * 1024 * 1024;
 
 /// What one program run produced.
 #[derive(Debug, Clone)]
@@ -266,13 +270,19 @@ pub struct PythonRun {
 /// `filesystem` — the session's own workspace, which the program reads and writes through the
 /// kernel's `open` and nothing else.
 ///
+/// `held` is whatever the CALLER is spending on this run — its run slot — and it travels into
+/// the run's own thread: it is released when that thread really ends rather than when this call
+/// stops waiting for its answer, so a run that outlived the wait still accounts for what it is
+/// spending.
+///
 /// Nothing of the run happens on the async executor and nothing of it happens under this
 /// service's state guard: the interpreter is synchronous and CPU-bound, so it runs on a
 /// thread of its own and this call awaits its answer under a ceiling.
-pub async fn run_python(
+pub async fn run_python<Held: Send + 'static>(
     context_scripts: &[String],
     script: &str,
     filesystem: &Arc<Mutex<SandboxFilesystem>>,
+    held: Held,
 ) -> PythonRun {
     let event = match run_event(context_scripts, script, filesystem) {
         Ok(event) => event,
@@ -284,6 +294,9 @@ pub async fn run_python(
         .name("code-interpreter-python".to_string())
         .stack_size(RUN_STACK_BYTES)
         .spawn(move || {
+            // Released when THIS thread ends, which is what makes a run that outlived the
+            // wait for it still account for what it is spending.
+            let _held = held;
             let modules = vec![PackageModule {
                 path: KERNEL_MODULE.to_string(),
                 source: KERNEL_SOURCE.to_string(),
@@ -610,9 +623,11 @@ def _install_filesystem(files, open_file, remove_file):
     makes the one filesystem of this session the one filesystem of the run: the same in-memory
     mapping, with no path of the host in it.
 
-    Only the calls that READ, WRITE, LIST or REMOVE a path are installed. Nothing that would
-    reach the host is: a descriptor, a process or a mount of the host stays exactly as the
-    engine left it, which is refused.
+    Only the calls that READ, WRITE, LIST or REMOVE a path are installed, and the ones that
+    report what a path IS (whether it exists, whether it is a file or a directory, and how many
+    bytes it holds), since those answer about the same mapping. Nothing that would reach the
+    host is: a descriptor, a process or a mount of the host stays exactly as the engine left it,
+    which is refused.
     """
     import builtins
 
@@ -650,6 +665,15 @@ def _install_filesystem(files, open_file, remove_file):
             return False
         return key in ("", ".") or bool(_entries_under(files, path))
 
+    def getsize(path):
+        key = _path_key(path)
+        held = files.get(key)
+        if held is None:
+            if _entries_under(files, path):
+                raise IsADirectoryError(21, "Is a directory", path)
+            raise FileNotFoundError(2, "No such file or directory", path)
+        return len(held)
+
     os.listdir = listdir
     os.remove = remove_file
     os.unlink = remove_file
@@ -657,6 +681,7 @@ def _install_filesystem(files, open_file, remove_file):
     os.path.lexists = exists
     os.path.isfile = isfile
     os.path.isdir = isdir
+    os.path.getsize = getsize
     try:
         import fnmatch
         import glob
@@ -685,8 +710,17 @@ def _install_filesystem(files, open_file, remove_file):
 
 
 def _opener(files, written, removed):
-    """`open` over the session's workspace: the only filesystem a run sees."""
+    """`open` over the session's workspace: the only filesystem a run sees.
+
+    Answers the three things the run needs: the `open` the program resolves, the `os.remove` it
+    resolves, and the flush of whatever is still OPEN when the program ends. A program that
+    writes to a file and never closes it has still written it — the data is in the file when the
+    program ends, exactly as it is on a real filesystem, where the runtime flushes what the
+    program left open as it shuts down — so the files a run carries back cannot depend on whether
+    the program closed its handles.
+    """
     path_of = _path_key
+    open_for_writing = []
 
     class WorkspaceFile:
         """One open file of the workspace, over an in-memory stream."""
@@ -699,6 +733,11 @@ def _opener(files, written, removed):
             self._errors = errors
             self._writing = any(flag in mode for flag in ("w", "a", "x", "+"))
             self._closed = False
+            # What this handle last put in the workspace, so a later flush of it writes only
+            # what the handle itself added. Two handles on one path then behave as they do on a
+            # real filesystem: each write lands when it is made, and no handle re-writes its own
+            # older content over what another one put there.
+            self._flushed = None
             self.name = path
             self.mode = mode
 
@@ -730,10 +769,27 @@ def _opener(files, written, removed):
             held = self._stream.getvalue()
             if not self._binary:
                 held = held.encode(self._encoding, self._errors)
+            if held == self._flushed:
+                return None
             files[self._path] = held
             written[self._path] = held
+            self._flushed = held
             if self._path in removed:
                 removed.remove(self._path)
+            return None
+
+        def write(self, text):
+            # What a program writes is in the file from the moment it writes it, as it is on a
+            # real filesystem: the workspace is updated here rather than only when the handle is
+            # closed, so two handles on one path see each other's writes in the order they were
+            # made.
+            written_count = self._stream.write(text)
+            self.flush()
+            return written_count
+
+        def writelines(self, lines):
+            self._stream.writelines(lines)
+            self.flush()
             return None
 
         def close(self):
@@ -782,6 +838,10 @@ def _opener(files, written, removed):
             # A file opened for writing EXISTS from the instant it is opened, as it does on
             # a real filesystem.
             opened.flush()
+        if opened._writing:
+            # Whatever is still open when the program ends is flushed then, so a program that
+            # never closed its file has written it all the same.
+            open_for_writing.append(opened)
         return opened
 
     def remove_file(path):
@@ -794,7 +854,22 @@ def _opener(files, written, removed):
             removed.append(path)
         return None
 
-    return open_file, remove_file
+    def flush_open_files():
+        """Flush every file the program left open for writing, as a runtime shutting down does.
+
+        A file whose flush raises is left as whatever was already written to it: the program is
+        over, so there is nothing to report the failure to, and the rest of its files are still
+        written.
+        """
+        for held in open_for_writing:
+            try:
+                held.flush()
+            except Exception:
+                pass
+        del open_for_writing[:]
+        return None
+
+    return open_file, remove_file, flush_open_files
 
 
 def _install_trust_store(event):
@@ -831,7 +906,7 @@ def execute(event, context):
     files = _files_of(event)
     written = {}
     removed = []
-    open_file, remove_file = _opener(files, written, removed)
+    open_file, remove_file, flush_open_files = _opener(files, written, removed)
     _install_filesystem(files, open_file, remove_file)
     _install_trust_store(event)
     out = io.StringIO()
@@ -875,6 +950,9 @@ def execute(event, context):
             err.write(traceback.format_exc())
             status = 1
     finally:
+        # What the program left open is written before anything is answered: the data a program
+        # wrote is in the workspace when the program ends, whether or not it closed the file.
+        flush_open_files()
         sys.stdout, sys.stderr = held_out, held_err
     return {
         "stdout": out.getvalue(),

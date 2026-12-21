@@ -149,6 +149,18 @@ pub struct ZoneAnswer {
     /// does not exist, which is what a resolver reads the negative-caching TTL off (RFC 2308 §3).
     /// `None` for every answer that carried none.
     pub authority: Option<crate::published_resource_names::ZoneAuthority>,
+    /// The RESPONSE CODE the zone's own server stated for the question (RFC 1035 §4.1.1), read
+    /// through the tree's one reading of that field ([`crate::dns_record_wire::read_response_code`]).
+    ///
+    /// What tells a name the zone holds no record of the asked type (no error, no record) from one
+    /// the zone establishes does not exist at all — a difference the records of an answer do not
+    /// carry, and the resolver that asked has to state as the zone stated it.
+    pub code: u8,
+    /// The TTL the answer's own records carry, which is the smallest of theirs
+    /// ([`crate::dns_record_wire::AnsweredSection::ttl`]) — so a resolver relaying this answer
+    /// holds it for as long as the zone said to, and no longer. `None` for an answer that carried
+    /// no record.
+    pub ttl: Option<u32>,
 }
 
 /// One engine's registered plane.
@@ -290,12 +302,37 @@ impl AuthoritativeDnsPlane {
         plane.reply(server, port, query, from)
     }
 
+    /// The reply a RECURSION for `name` comes to: `query` answered by a name server of the public
+    /// hosted zone of this account the name is DELEGATED to, read off the wire exactly as a
+    /// resolver out on the network reads one.
+    ///
+    /// This is the ONE recursion step of this tree — the step every resolver here takes for a name
+    /// it cannot answer out of its own sources: it follows the delegation of the name
+    /// ([`AuthoritativeDns::delegated_name_server_addresses`]) and asks that server the client's
+    /// OWN question, so what comes back is the zone's own answer to it, records, response code and
+    /// all, and no second copy of its record sets is kept anywhere. A resolver that renders the
+    /// answer as record SETS rather than as wire records reads the same reply through
+    /// [`Self::zone_answer`].
+    ///
+    /// `None` for a name under no public hosted zone of this account — which is a name this
+    /// account's own DNS says nothing about, so the resolver that asked goes on with its own
+    /// reading of it — and for an engine with no such zones at all.
+    ///
+    /// `from` is where the client that asked sits ([`Querier`]), carried through so a record set
+    /// that answers by the origin of a query is answered for the client that really asked.
+    #[must_use]
+    pub fn recursed_reply(&self, name: &str, query: &[u8], from: &Querier) -> Option<Vec<u8>> {
+        let plane = self.zones.lock().plane.clone()?;
+        let server = *plane.delegated_name_server_addresses(name).first()?;
+        plane.reply(server, DNS_PORT, query, from)
+    }
+
     /// What the public hosted zone of this account that is DELEGATED `name` answers about it, and
     /// `None` for a name under no such zone — which is a name this account's own DNS says nothing
     /// about, and for one its servers would not answer at all.
     ///
-    /// This is the step a RECURSING resolver takes for a name it cannot answer out of its own
-    /// sources: it follows the delegation and asks a name server of the zone that holds the name
+    /// This is [`Self::recursed_reply`] read as record sets: the recursion step asks a name server
+    /// of the zone that holds the name
     /// ([`AuthoritativeDns::delegated_name_server_addresses`]), reading the reply off the wire
     /// exactly as a resolver out on the network reads one — so what a client of this emulator is
     /// told about such a name is what that zone's own record sets hold at the instant it asked,
@@ -310,8 +347,6 @@ impl AuthoritativeDnsPlane {
     /// that answers by the origin of a query is answered for the client that really asked.
     #[must_use]
     pub fn zone_answer(&self, name: &str, from: &Querier) -> Option<ZoneAnswer> {
-        let plane = self.zones.lock().plane.clone()?;
-        let server = *plane.delegated_name_server_addresses(name).first()?;
         let asked = ::simple_dns::Name::new(name).ok()?.into_owned();
         let mut query = ::simple_dns::Packet::new_query(ZONE_LOOKUP_QUERY_ID);
         // Both address families in ONE message, because the resolver that asked answers a name
@@ -326,7 +361,7 @@ impl AuthoritativeDnsPlane {
             ));
         }
         let bytes = query.build_bytes_vec().ok()?;
-        let answered = plane.reply(server, DNS_PORT, &bytes, from)?;
+        let answered = self.recursed_reply(name, &bytes, from)?;
         let reply = ::simple_dns::Packet::parse(&answered).ok()?;
         // A server that will not answer the query at all says nothing about the name, so neither
         // does this: the resolver that asked goes on with its own reading of it.
@@ -338,6 +373,9 @@ impl AuthoritativeDnsPlane {
             chain: answers.chain,
             addresses: answers.addresses,
             authority: crate::dns_record_wire::read_zone_authority(&reply.name_servers),
+            code: crate::dns_record_wire::read_response_code(&answered)
+                .unwrap_or(crate::dns_record_wire::RESPONSE_NO_ERROR),
+            ttl: answers.ttl,
         })
     }
 

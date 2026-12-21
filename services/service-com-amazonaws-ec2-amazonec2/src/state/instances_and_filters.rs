@@ -1988,13 +1988,13 @@ impl ComAmazonawsEc2Amazonec2State {
         // [`Self::begin_ipam_scope_deletion`] gives: a deleted scope is one
         // `DescribeIpamScopes` reports as not existing.
         self.materialize_due_ipam_scope_deletions(now);
-        // A verification token a `DeleteIpamExternalResourceVerificationToken` answered as
-        // `delete-in-progress` was GONE at the instant that call recorded for it, whether or not
-        // anybody called again — removed rather than parked in a terminal state for the reason
-        // [`Self::begin_ipam_verification_token_deletion`] gives. And a token whose `NotAfter`
-        // has passed was `expired` at that instant, on the WALL clock the member names, whether
-        // or not anybody called.
-        self.materialize_due_ipam_verification_token_deletions(now);
+        // A verification token a `CreateIpamExternalResourceVerificationToken` answered as
+        // `create-in-progress` reaches `create-complete` once its own due instant has passed,
+        // whether or not anybody called — the same contract the IPAM above has. And a token whose
+        // `NotAfter` has passed was `expired` at that instant, on the WALL clock the member
+        // names, whether or not anybody called. A DELETED token needs no sweep: the delete takes
+        // the row with it ([`Self::begin_ipam_verification_token_deletion`]).
+        self.materialize_due_ipam_verification_token_creations(now);
         self.expire_due_ipam_verification_tokens(SystemTime::now());
         // The resources whose own record carries the move the clock owes it
         // ([`PendingStateMove`]): a transit gateway attachment an acceptance or a rejection

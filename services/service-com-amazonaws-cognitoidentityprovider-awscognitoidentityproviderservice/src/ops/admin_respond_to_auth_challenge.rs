@@ -1891,6 +1891,12 @@ fn srp_refused(refusal: crate::state::UserSrpRefusal) -> AdminRespondToAuthChall
         crate::state::UserSrpRefusal::ClaimNotVerified => {
             not_authorized(crate::state::INCORRECT_CREDENTIALS_MESSAGE)
         }
+        // A locked-out user is refused for the state the user is IN rather than
+        // for the claim presented, so the refusal carries that class's own
+        // sentence ([`crate::state::PASSWORD_ATTEMPTS_EXCEEDED_MESSAGE`]).
+        crate::state::UserSrpRefusal::PasswordAttemptsExceeded => {
+            not_authorized(crate::state::PASSWORD_ATTEMPTS_EXCEEDED_MESSAGE)
+        }
     }
 }
 

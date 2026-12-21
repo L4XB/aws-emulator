@@ -560,6 +560,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> SignUp<Eng> {
                 "Invalid attributes given, {unknown} is not a valid attribute of this user pool"
             )));
         }
+        // The app client this registration is made through is what bounds the
+        // attributes it may set: `WriteAttributes` is "the list of user attributes
+        // that you want your app client to have write access to"
+        // (`CreateUserPoolClient.WriteAttributes` in this service's model), so an
+        // attribute outside the list the client holds is not this caller's to
+        // write and the whole registration is refused — before any user is
+        // created, so none of the other attributes it named is written either.
+        // The same gate the signed-in attribute writes apply
+        // ([`crate::state::UserPoolClient::writes_every_attribute`]), asked of the
+        // same list: a client that holds no list narrows nothing.
+        if !client.writes_every_attribute(
+            requested_attributes
+                .iter()
+                .map(|attribute| attribute.name.as_str()),
+        ) {
+            return Err(not_authorized(
+                crate::state::UNAUTHORIZED_ATTRIBUTE_WRITE_MESSAGE,
+            ));
+        }
         // A submitted value whose attribute has a FORM of its own has to have
         // that form, whichever operation submitted it
         // ([`crate::state::attribute_value_defect`]).
@@ -747,6 +766,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> SignUp<Eng> {
             software_token_spent_step: None,
             software_token_enrolment_step: None,
             software_token_key: None,
+            pending_software_token_key: None,
+            password_attempts: crate::state::PasswordAttempts::default(),
             web_authn_mfa_enabled: None,
             // The registration this call logs is appended once the user is
             // stored, so the history it starts out with is empty.

@@ -149,9 +149,9 @@ async fn a_create_stating_the_enabling_setting_holds_the_acl_it_states() {
     assert_eq!(
         reported_grants(&get_acl(&router, bucket).await),
         vec![
-            user_grant(&owner, PERMISSION_FULL_CONTROL),
             group_grant(LOG_DELIVERY_GROUP_URI, PERMISSION_WRITE),
             group_grant(LOG_DELIVERY_GROUP_URI, PERMISSION_READ_ACP),
+            user_grant(&owner, PERMISSION_FULL_CONTROL),
         ],
         "expected the bucket to hold the grants that canned ACL's own row states"
     );

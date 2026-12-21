@@ -231,6 +231,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let _ = (&input.checksum_algorithm, &input.content_md5);
         let rules = stored_rules(&input.cors_configuration);
 
+        // The DOCUMENT is judged first, from the bytes the request carried: a codec reads an
+        // element it does not know by ignoring it, so a document that misspells, misnests or
+        // invents one — or that names a single member of a rule twice — parses to a
+        // configuration missing the member that element was meant to carry, and what S3
+        // answers such a document is that the document did not validate, not that the
+        // configuration it parsed to is wrong ([`crate::state::cors_document_rejection`]).
+        // Before the bucket lookup, which is where the boundary's own refusal of this
+        // document would have been answered too.
+        if let Some(rejection) = crate::service::wire::request_document()
+            .as_deref()
+            .and_then(crate::state::cors_document_rejection)
+        {
+            return Err(crate::scaffolded::Scaffolded::unmodeled(
+                rejection.code(),
+                CORS_REJECTION_STATUS,
+                rejection.message(),
+            ));
+        }
+
         // The bucket is looked up FIRST, so a request that names a bucket this emulator
         // does not hold answers that — the order every other bucket subresource put keeps —
         // rather than reporting whatever is wrong with a configuration the bucket could

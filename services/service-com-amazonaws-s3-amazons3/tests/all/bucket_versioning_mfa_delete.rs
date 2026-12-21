@@ -10,8 +10,9 @@
 //! bucket it is not in force on — is applied with no `x-amz-mfa` header at all, and the
 //! recorded state afterwards is exactly what that configuration carried.
 //!
-//! A request that needs the authentication and carries none is refused 400 `InvalidRequest`
-//! and records NOTHING: the bucket keeps the versioning state it had.
+//! A request that needs the authentication and carries none is one the caller may not make:
+//! it is refused 403 `AccessDenied`, carrying the sentence that names the authentication it is
+//! missing, and records NOTHING — the bucket keeps the versioning state it had.
 //!
 //! The table below spans the dimensions the rule generalises over: the MFA Delete state the
 //! bucket starts in (never configured, configured and off, in force), each published
@@ -19,7 +20,7 @@
 //! the request carries the header.
 
 use service_com_amazonaws_s3_amazons3::state::{
-    INVALID_REQUEST_CODE, INVALID_REQUEST_STATUS, MFA_AUTHENTICATION_REQUIRED_MESSAGE,
+    ACCESS_DENIED_CODE, ACCESS_DENIED_STATUS, MFA_AUTHENTICATION_REQUIRED_MESSAGE,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -201,15 +202,15 @@ async fn the_mfa_header_is_required_only_where_mfa_delete_is_in_play() {
                         );
                     } else {
                         assert_eq!(
-                            answer.status, INVALID_REQUEST_STATUS,
-                            "case {case:?}: expected HTTP {INVALID_REQUEST_STATUS}, got {} with \
+                            answer.status, ACCESS_DENIED_STATUS,
+                            "case {case:?}: expected HTTP {ACCESS_DENIED_STATUS}, got {} with \
                              body {body:?}",
                             answer.status
                         );
                         assert_eq!(
                             answer.error_code(),
-                            INVALID_REQUEST_CODE,
-                            "case {case:?}: expected code {INVALID_REQUEST_CODE}, got {:?}",
+                            ACCESS_DENIED_CODE,
+                            "case {case:?}: expected code {ACCESS_DENIED_CODE}, got {:?}",
                             answer.error_code()
                         );
                         assert_eq!(

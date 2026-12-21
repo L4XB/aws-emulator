@@ -1052,6 +1052,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // CREATE change set executes into existence is a stack creation. An UPDATE keeps
         // the previous template in force and is reported as `UPDATE_FAILED`.
         let unwind = {
+            // Whether the deployment's failure IS a failure of the checks CloudFormation runs
+            // before provisioning: a name conflict it established against its own record of
+            // which stack holds which name is the EXISTENCE check's finding, about a resource
+            // that was already there when this execution began, so the stack reports it as
+            // the summary over the operation's validation errors — the same report that
+            // stage's own finding gets
+            // ([`crate::state::provisioning::Materialised::validation_failure`]).
+            let refused_by_validation = materialised.validation_failure();
             let mut store = state.lock();
             // The INVOCATION RESULTS of the Hooks this execution invoked, which are records of
             // the ACCOUNT and Region rather than of the stack
@@ -1108,17 +1116,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         unappliable_change: materialised.unappliable_change.clone(),
                     };
                     stack.record_materialised_resources(materialised.resources);
+                    // WHICH operation this execution opened, read once for both arms: a
+                    // CREATE change set creates the stack it had left in REVIEW_IN_PROGRESS,
+                    // an UPDATE one updates a stack that already exists, and the two end and
+                    // roll back differently.
+                    let creating = stack.status == status::CREATE_IN_PROGRESS;
                     // ...and the physical resources this walk SUPERSEDED without taking down:
                     // the old half of a replacement whose new physical resource this
                     // execution is still waiting for the signals of, which is not in force
                     // until they arrive
                     // ([`crate::state::provisioning::Materialised::superseded`]).
                     stack.hold_superseded_resources(materialised.superseded);
-                    // WHICH operation this execution opened, read once for both arms: a
-                    // CREATE change set creates the stack it had left in REVIEW_IN_PROGRESS,
-                    // an UPDATE one updates a stack that already exists, and the two end and
-                    // roll back differently.
-                    let creating = stack.status == status::CREATE_IN_PROGRESS;
                     // A deployment whose resources were all made can still be one
                     // CloudFormation cannot carry through: the exports it would publish are
                     // installed when the operation completes, so an export name another live
@@ -1128,7 +1136,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // and before it takes down anything it supersedes — so they arrive here as
                     // its own failure ([`crate::state::exports::ExportPublication`] records
                     // why that is the stage).
-                    let failure = materialised.failure;
+                    let failure = refused_by_validation.clone().or(materialised.failure);
                     // Whether CloudFormation itself reached that failure before asking any
                     // owning service for anything — a dynamic reference the deployment could
                     // not resolve — which is the report whose diagnostic no resource's event
@@ -1179,7 +1187,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                                 // begins at this very instant and its own event is what
                                 // reports the failure
                                 // ([`crate::state::StoredStack::fail_transition_superseded`]).
-                                if stack.disable_rollback {
+                                if refused_by_validation.is_some() {
+                                    // The EXISTENCE check's own finding: the stack's event
+                                    // reports it whether or not the rollback it owes begins
+                                    // at this instant, carrying the detailed status a
+                                    // validation failure takes
+                                    // ([`crate::state::StoredStack::fail_transition_on_validation`]).
+                                    stack.fail_transition_on_validation(
+                                        failed_at,
+                                        status::CREATE_FAILED,
+                                        failure.clone(),
+                                        stack.disable_rollback,
+                                    );
+                                } else if stack.disable_rollback {
                                     stack.fail_transition(
                                         failed_at,
                                         status::CREATE_FAILED,
@@ -1262,7 +1282,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                                     ::std::time::SystemTime::now(),
                                     status::UPDATE_FAILED,
                                     failure,
-                                    false,
+                                    refused_by_validation.is_some(),
                                     diagnosed,
                                     &materialised.transitions,
                                 );

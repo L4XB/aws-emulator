@@ -386,14 +386,15 @@ impl ServiceError {
     /// The `InvalidParameterDependency` sentence
     /// ([`Scaffolded::invalid_parameter_dependency`]).
     ///
-    /// The parameter the request GAVE is bracketed, which is how EC2 words this class: the
-    /// sentence names the offending member in square brackets and the member it depends on
-    /// plainly, so a client matching the published text recognises the refusal.
+    /// Both members are named PLAINLY, with the member names the model declares: the
+    /// sentence states the member the request gave, that it requires the member it left out,
+    /// and that the latter has to be set, so a client matching the published text recognises
+    /// the refusal.
     pub fn invalid_parameter_dependency(dependent: &str, required: &str) -> Self {
         Self::new(
             "InvalidParameterDependency",
             400,
-            format!("The parameter [{dependent}] requires the parameter {required} to be set."),
+            format!("The parameter {dependent} requires the parameter {required} to be set."),
         )
     }
 
@@ -832,9 +833,8 @@ impl<E> Scaffolded<E> {
     /// A DIFFERENT failure from [`Self::invalid_parameter_combination`], which is for two
     /// parameters that each stand alone and cannot be given together: here one parameter
     /// DEPENDS on the other, so what the request got wrong is the half it left out, and EC2
-    /// answers the dependency code for it. Both parameters are named with the member names
-    /// the model declares, and the one the request gave is bracketed, so the sentence reads
-    /// as the API documents the pair.
+    /// answers the dependency code for it. Both parameters are named plainly, with the member
+    /// names the model declares, so the sentence reads as the API documents the pair.
     pub fn invalid_parameter_dependency(dependent: &str, required: &str) -> Self {
         Self::ServiceError(ServiceError::invalid_parameter_dependency(
             dependent, required,

@@ -923,6 +923,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> AdminCreateUser<E
             software_token_spent_step: None,
             software_token_enrolment_step: None,
             software_token_key: None,
+            pending_software_token_key: None,
+            password_attempts: crate::state::PasswordAttempts::default(),
             web_authn_mfa_enabled: None,
             // Nothing has been attempted against this user yet, so its threat
             // protection history is empty.

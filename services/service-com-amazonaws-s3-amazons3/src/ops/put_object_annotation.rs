@@ -248,8 +248,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // MD5 digest of the message" and each `Checksum*` member is the client's digest of
         // the same payload under one algorithm, so each is checked against the payload
         // actually received — first for its SHAPE, then against the digest — before the
-        // annotation is recorded. The codes and the sentences are the store's
-        // ([`crate::state::verify_declared_integrity`]), the same ones `PutObject` and
+        // annotation is recorded. The codes, the sentences and the members each refusal's own
+        // document carries are the shared envelope's
+        // ([`crate::scaffolded::Scaffolded::integrity`] over
+        // [`crate::state::verify_declared_integrity`]), the same ones `PutObject` and
         // `UploadPart` answer the same headers with.
         let declared = declared_checksums(&input);
         crate::state::verify_declared_integrity(
@@ -258,11 +260,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &input.annotation_payload,
         )
         .map_err(|rejection| {
-            crate::scaffolded::Scaffolded::unmodeled(
-                rejection.code(),
-                rejection.status(),
-                rejection.to_string(),
-            )
+            crate::scaffolded::Scaffolded::integrity("PutObjectAnnotation", &rejection)
         })?;
 
         // "must be valid UTF-8 encoded text. If the payload contains invalid UTF-8 bytes,
@@ -286,21 +284,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // fixed sentence — rather than reporting an unspecified invalid parameter, so a client
         // learns which way to change the payload. Neither bound is expressed in the model, so
         // nothing refused either at the boundary. Both travel on the unmodelled channel, which
-        // is what carries a code this model declares no shape for.
+        // is what carries a code this model declares no shape for, each naming the size that
+        // was proposed and the bound it broke ([`crate::scaffolded::ErrorDetail::ProposedSize`],
+        // the pair every payload this service refuses for its size reports), since those two
+        // sentences name neither number.
         let size = input.annotation_payload.len();
         if size < crate::state::MIN_ANNOTATION_PAYLOAD_BYTES {
             return Err(crate::scaffolded::Scaffolded::unmodeled(
                 crate::state::ENTITY_TOO_SMALL_CODE,
                 crate::state::ENTITY_SIZE_STATUS,
                 crate::state::ANNOTATION_PAYLOAD_TOO_SMALL_MESSAGE,
-            ));
+            )
+            .naming(crate::scaffolded::ErrorDetail::proposed_size(
+                size as u64,
+                crate::scaffolded::SizeBound::Minimum(crate::scaffolded::reported_byte_count(
+                    crate::state::MIN_ANNOTATION_PAYLOAD_BYTES as u64,
+                )),
+            )));
         }
         if size > crate::state::MAX_ANNOTATION_PAYLOAD_BYTES {
             return Err(crate::scaffolded::Scaffolded::unmodeled(
                 crate::state::ENTITY_TOO_LARGE_CODE,
                 crate::state::ENTITY_SIZE_STATUS,
                 crate::state::ANNOTATION_PAYLOAD_TOO_LARGE_MESSAGE,
-            ));
+            )
+            .naming(crate::scaffolded::ErrorDetail::proposed_size(
+                size as u64,
+                crate::scaffolded::SizeBound::Maximum(crate::scaffolded::reported_byte_count(
+                    crate::state::MAX_ANNOTATION_PAYLOAD_BYTES as u64,
+                )),
+            )));
         }
 
         // The conditional member this operation defines for itself, judged as the ARGUMENT it

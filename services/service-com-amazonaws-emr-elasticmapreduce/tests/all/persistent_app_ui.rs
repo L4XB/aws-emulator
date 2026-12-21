@@ -695,10 +695,12 @@ async fn the_account_quota_is_enforced_at_its_bound() {
 /// both readers — never answered empty — and so is a `PersistentAppUIType` the UI does
 /// not publish and an `ExecutionRoleArn` that is not an ARN. The rows span the id forms
 /// a caller can get wrong: another UI's shape, a cluster id, an empty id and a
-/// stale-looking one. Both readers answer the same refusal for an id the account holds
-/// nothing under — this service's modelled `InvalidRequestException`, since the one backend
-/// that serves them both raises it — while a `PersistentAppUIType` that names no interface to
-/// open is the presigned-URL read's own `ValidationException`.
+/// stale-looking one. The two readers answer an id the account holds nothing under in their
+/// own refusal classes — the describe read states this service's modelled
+/// `InvalidRequestException`, raised by the backend that serves it, while the presigned-URL
+/// read resolves the id as the cluster id it derives from and answers `ValidationException` —
+/// and a `PersistentAppUIType` that names no interface to open is that read's
+/// `ValidationException` too.
 #[tokio::test]
 async fn unknown_persistent_app_ui_ids_and_types_are_refused_rather_than_answered() {
     let uis = PersistentAppUis::new();
@@ -730,7 +732,7 @@ async fn unknown_persistent_app_ui_ids_and_types_are_refused_rather_than_answere
                 "PersistentAppUIType": DEFAULT_UI_TYPE,
             }))
             .await;
-        assert_refused(&label, status, &payload, "InvalidRequestException");
+        assert_refused(&label, status, &payload, "ValidationException");
     }
 
     // The UI publishes SHS, so the other two types it does not publish are refused.
@@ -801,18 +803,17 @@ async fn unknown_persistent_app_ui_ids_and_types_are_refused_rather_than_answere
 // WHICH member a refusal names
 // ---------------------------------------------------------------------------
 
-/// THE RULE: a refusal names the member the caller got WRONG. A member the REQUEST itself got
-/// wrong is answered for before any resource it names is resolved: a
-/// `GetPersistentAppUIPresignedURL` that names no `PersistentAppUIType` names no interface to
-/// open whatever the account holds, and is refused by naming that member
-/// ("PersistentAppUIType is not valid.") in the request-validation envelope. Once the
-/// request's own members are right, the id is RESOLVED: an id of the class this surface's ids
-/// are drawn from that no user interface of the account
-/// is held under is refused by the backend that serves it, stating that no such UI exists and
-/// quoting the id ("PersistentAppUI with ID '<id>' does not exist (Service: EMRProfilers; …)")
-/// under this operation's own modelled client error; and a type the UI it resolved does not
-/// publish is refused by naming that member, the same sentence an absent one earns. Both are
-/// HTTP 400.
+/// THE RULE: a refusal names the member the caller got WRONG, and a member the REQUEST itself
+/// got wrong is answered for before any resource it names is resolved. On
+/// `GetPersistentAppUIPresignedURL` a value that is no id of the form this surface MINTS is
+/// refused by naming the member the backend that serves it identifies such an id by
+/// ("ProfilerId is not valid."), ahead of everything else the request carries; a request that
+/// names no `PersistentAppUIType` names no interface to open whatever the account holds, and
+/// is refused by naming that member ("PersistentAppUIType is not valid."); and once the
+/// request's own members are right the id is RESOLVED, where an id OF the minted form the
+/// account holds no user interface under, and a type the UI it resolved does not publish, each
+/// name no interface this call could open and earn that same sentence. All of them are HTTP
+/// 400 in the request-validation envelope.
 ///
 /// The rows span what the rule generalises over: WHICH member is unresolvable (the id, the
 /// type, both at once) and the id forms a caller can get wrong — another resource's shape, a
@@ -824,10 +825,21 @@ async fn unknown_persistent_app_ui_ids_and_types_are_refused_rather_than_answere
 async fn a_presigned_url_refusal_names_the_member_that_did_not_resolve() {
     /// The sentence a `PersistentAppUIType` that names no interface to open is refused with.
     const UNKNOWN_TYPE_SENTENCE: &str = "PersistentAppUIType is not valid.";
+    /// The sentence a value that is no id of the form this surface mints is refused with.
+    const MALFORMED_ID_SENTENCE: &str = "ProfilerId is not valid.";
     /// The error code the request-validation envelope carries.
     const REQUEST_VALIDATION: &str = "ValidationException";
-    /// The error code this operation's own modelled client error carries.
-    const SERVICE_ERROR: &str = "InvalidRequestException";
+
+    /// Whether `value` has the form this surface mints its ids in: its prefix and a body of
+    /// thirteen uppercase base-36 digits, which is what `CreatePersistentAppUI` hands back.
+    fn of_the_minted_form(value: &str) -> bool {
+        value.strip_prefix("p-").is_some_and(|body| {
+            body.len() == 13
+                && body
+                    .bytes()
+                    .all(|digit| digit.is_ascii_digit() || digit.is_ascii_uppercase())
+        })
+    }
 
     let uis = PersistentAppUis::new();
     let cluster_arn = uis
@@ -851,10 +863,10 @@ async fn a_presigned_url_refusal_names_the_member_that_did_not_resolve() {
         "p-0000000000000",
         &format!("{id}x"),
     ] {
-        // An id of this surface's class that resolves to no UI: once the request's own
-        // members are right, what did not resolve is the id, whether the type is one this UI
-        // would publish or one it would not. A request naming NO type got its own member
-        // wrong, so it is refused for that member ahead of the lookup.
+        // An id of the minted form that resolves to no UI: once the request's own members are
+        // right, what did not resolve is the interface the call would open, whether the type is
+        // one this UI would publish or one it would not. A value that is no id of that form at
+        // all is answered for as that value, ahead of every other member.
         for (what, ui_type) in [
             ("a well-formed type", Some(DEFAULT_UI_TYPE)),
             ("a type this UI would not publish", Some("YTS")),
@@ -866,15 +878,21 @@ async fn a_presigned_url_refusal_names_the_member_that_did_not_resolve() {
             rows.push((
                 format!("an unresolvable id {unknown:?} with {what}"),
                 request,
-                SERVICE_ERROR,
-                format!("PersistentAppUI with ID '{unknown}' does not exist"),
+                REQUEST_VALIDATION,
+                match of_the_minted_form(unknown) {
+                    true => UNKNOWN_TYPE_SENTENCE.to_string(),
+                    false => MALFORMED_ID_SENTENCE.to_string(),
+                },
             ));
         }
         rows.push((
             format!("an unresolvable id {unknown:?} with no type at all"),
             json!({ "PersistentAppUIId": unknown }),
             REQUEST_VALIDATION,
-            UNKNOWN_TYPE_SENTENCE.to_string(),
+            match of_the_minted_form(unknown) {
+                true => UNKNOWN_TYPE_SENTENCE.to_string(),
+                false => MALFORMED_ID_SENTENCE.to_string(),
+            },
         ));
     }
     // Once the id RESOLVES, the type is what is judged: a type this UI does not publish, and
@@ -898,25 +916,10 @@ async fn a_presigned_url_refusal_names_the_member_that_did_not_resolve() {
         let (status, payload) = uis.presigned(request.clone()).await;
         assert_refused(case, status, &payload, code);
         let message = super::refusal_messages::message(case, &payload);
-        assert!(
-            message.starts_with(sentence.as_str()),
-            "case {case:?}: expected the refusal {sentence:?}, got {message:?} in {payload}"
+        assert_eq!(
+            message, *sentence,
+            "case {case:?}: expected exactly {sentence:?}, got {message:?} in {payload}"
         );
-        // The id's own refusal is the backend's, so it carries that backend's fixed detail
-        // around the per-call request id; the type's is this service's own one sentence.
-        if *code == SERVICE_ERROR {
-            assert!(
-                message.contains("Service: EMRProfilers")
-                    && message.contains("Error Code: InvalidRequestException")
-                    && message.ends_with("; Proxy: null)"),
-                "case {case:?}: expected the backend's own detail, got {message:?}"
-            );
-        } else {
-            assert_eq!(
-                message, *sentence,
-                "case {case:?}: expected exactly {sentence:?}, got {message:?} in {payload}"
-            );
-        }
     }
 
     // The other half of the rule: the type the UI DOES publish is not refused at all.

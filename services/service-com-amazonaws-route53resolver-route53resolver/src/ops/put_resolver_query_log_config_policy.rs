@@ -212,6 +212,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // configuration's policy reports exactly this document, and a second
         // write replaces it.
         //
+        // The `Arn` is checked for being an ARN at all BEFORE anything is looked
+        // up (`::service_common::arn::parse`, this tree's one reading of the
+        // form): a value that is no ARN addresses no configuration of any
+        // account, so it is refused as the invalid parameter it is
+        // (`crate::state::invalid_resource_arn`) rather than as a configuration
+        // that does not exist — which is what a WELL-FORMED ARN the store holds
+        // nothing under is refused as, below. The two input classes are therefore
+        // distinguishable by the error code a client branches on.
+        if ::service_common::arn::parse(&input.arn).is_none() {
+            return Err(
+                PutResolverQueryLogConfigPolicyErrorModeled::InvalidParameterException(
+                    crate::state::invalid_resource_arn(),
+                )
+                .into(),
+            );
+        }
+
         // An `Arn` the store holds no configuration under is refused as the
         // configuration that does not exist, in the generic not-found class the
         // rest of the query-logging plane answers with and with that plane's own

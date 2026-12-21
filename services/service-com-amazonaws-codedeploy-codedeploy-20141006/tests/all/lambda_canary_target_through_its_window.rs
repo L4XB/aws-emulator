@@ -181,6 +181,24 @@ async fn a_lambda_target_reads_back_while_its_canary_holds_and_after_a_stop() {
     for row in rows {
         let case = row.case;
         function_with_alias(&emulator, row.function, row.versions, row.alias).await;
+        // This row's AppSpec moves the alias off `current_version`, so the alias has
+        // to BE on that version when the deployment is created: the harness points a
+        // new alias at version 1, and CodeDeploy fails a deployment whose AppSpec
+        // names a `CurrentVersion` the alias is no longer on.
+        if row.current_version != "1" {
+            emulator
+                .lambda_ok(
+                    case,
+                    "PUT",
+                    &format!(
+                        "/2015-03-31/functions/{}/aliases/{}",
+                        row.function, row.alias
+                    ),
+                    json!({"FunctionVersion": row.current_version}),
+                    200,
+                )
+                .await;
+        }
         let application = format!("{}-app", row.function);
         let group = lambda_group(
             &emulator,

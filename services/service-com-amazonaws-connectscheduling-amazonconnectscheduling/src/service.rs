@@ -41,9 +41,24 @@
 //! do not write it; editing the entry would let this file drift from the model.
 
 use smithy_server_runtime::{
-    http, ErasedOperation, Refusal, Refused, Service,
+    http, ErasedOperation, Operation, OperationRoutingTable, Refusal, Refused, Service,
 };
 use std::sync::Arc;
+
+/// Whether the caller may use the Amazon Connect instance a request names: the decision
+/// every modelled operation of this service is served behind ([`authorization::Gated`],
+/// wired in [`Service::override_operation`]), taken before the operation reads or writes
+/// anything.
+pub mod authorization;
+
+/// How this service states a request the model's own constraints refuse: the modelled
+/// `ValidationException`, with the `Reason` and the `FieldList` the model declares. Reached
+/// from the gate above, which decides it ahead of the instance.
+pub mod validation;
+
+/// The order this service states an enum's value set in when it refuses a value outside it:
+/// the one fact about such a refusal that the model does not carry.
+mod enum_value_sets;
 
 /// The `com-amazonaws-connectscheduling-amazonconnectscheduling` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
@@ -52,6 +67,8 @@ use std::sync::Arc;
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
+    /// Every modelled operation behind the instance-authorization gate.
+    gated: OperationRoutingTable,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -60,7 +77,8 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<Eng>) -> Self {
         Self {
-            entry: crate::ServiceDefinition::new(engine),
+            entry: crate::ServiceDefinition::new(Arc::clone(&engine)),
+            gated: gated_table::<Eng>(&engine),
         }
     }
 }
@@ -71,6 +89,41 @@ pub fn emulated_service(
     engine: Arc<::engine::InMemoryEngine>,
 ) -> EmulatedService<::engine::InMemoryEngine> {
     EmulatedService::new(engine)
+}
+
+/// Every modelled operation this service publishes (`smithy_query(query="digest")`, all six
+/// of them) behind [`authorization::Gated`].
+///
+/// Whether the caller may use the instance a request names is a property of the request and
+/// of the account's instance registry rather than of what a handler goes on to do, so it is
+/// taken here for all of them at once: no handler can forget it and none of them takes it
+/// twice. Each wrapper serves the operation the generated table already holds, so no
+/// operation is constructed a second time.
+fn gated_table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> OperationRoutingTable {
+    let mut table = OperationRoutingTable::new();
+    macro_rules! gated {
+        ($($module:ident :: $operation:ident),+ $(,)?) => {
+            $(
+                table.add_operation(
+                    <crate::ops::$module::$operation<Eng> as Operation>::NAME,
+                    Box::new(authorization::Gated::<
+                        crate::ops::$module::$operation<Eng>,
+                        Eng,
+                    >::new(Arc::clone(engine)))
+                        as Box<dyn ErasedOperation>,
+                );
+            )+
+        };
+    }
+    gated!(
+        approve_time_off::ApproveTimeOff,
+        cancel_time_off::CancelTimeOff,
+        create_time_off::CreateTimeOff,
+        get_time_off::GetTimeOff,
+        put_time_off_balance::PutTimeOffBalance,
+        reject_time_off::RejectTimeOff,
+    );
+    table
 }
 
 impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
@@ -107,12 +160,18 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
-        // Return `Some(op)` to serve a request the model's routing key cannot name
-        // correctly; `None` (the default) lets the generated routing table resolve
-        // it. `req` is the whole request, so a decision that depends on the body —
-        // the `Action` form field on a query protocol, say — is reachable here.
-        let _ = req;
-        None
+        // NOT a re-route: the key is the one the generated table's own protocol resolves, and
+        // the operation it names is the one served — behind [`authorization::Gated`], so
+        // whether the caller may use the Amazon Connect instance the request names is decided
+        // before the operation reads or writes anything, and a request that may not use it
+        // reaches no handler at all. Every operation this service publishes is in that table;
+        // a key the model does not name resolves to `None` here, so the router's
+        // routing-error path is untouched.
+        self.entry
+            .protocol()
+            .routing_key(req)
+            .ok()
+            .and_then(|key| self.gated.get(key))
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {

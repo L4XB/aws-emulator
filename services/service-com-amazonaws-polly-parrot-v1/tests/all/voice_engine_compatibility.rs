@@ -18,7 +18,7 @@
 //! (single-engine voices, every pair, and the three-engine sets) crossed with every
 //! modelled `Engine` value, so each row is both a refusal case and a success case for
 //! the voices that do support it, plus the request that names no engine at all (the
-//! default engine, which is `standard`), plus every modelled `VoiceId` the catalog does
+//! default engine, which is `standard`), plus every modelled `VoiceId` the listing does
 //! NOT report — because the check is made against the voice the id names, which the
 //! service resolves whether or not a discovery call offers it.
 
@@ -204,16 +204,17 @@ async fn the_default_engine_is_checked_against_the_voice_too() {
 }
 
 /// RULE: a `VoiceId` the model declares resolves to exactly ONE voice, whether or not
-/// `DescribeVoices` reports it — so a synthesis request naming an id the catalog does
+/// `DescribeVoices` reports it — so a synthesis request naming an id the listing does
 /// not report is served on the engines that voice is offered on and refused, with the
 /// same mismatch sentence, on the rest. A modelled id that resolved to nothing would be
 /// refused on every engine (or served on every engine, unchecked), which is what this
 /// pins.
 ///
-/// The rows are the modelled ids `DescribeVoices` does NOT report, read off the
-/// response rather than named by hand, crossed with every modelled `Engine` value — so
-/// the table grows with the enum and spans the half of it the first test, which reads
-/// its rows from the reported catalog, cannot reach.
+/// The rows are the modelled ids `DescribeVoices` does NOT report — the voices Amazon
+/// Polly's published voice list carries no entry for yet — read off the response rather
+/// than named by hand, crossed with every modelled `Engine` value, so the table grows
+/// with the enum and spans the half of it the first test, which reads its rows from the
+/// reported catalog, cannot reach.
 #[tokio::test]
 async fn a_modeled_voice_the_catalog_does_not_report_still_resolves_to_its_own_voice() {
     let polly = Polly::new();

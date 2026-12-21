@@ -129,6 +129,10 @@ pub(super) const PUBLISHED_DATA_PROTECTION_CONTROLS: &[ControlSeed] = &[
         // Amazon Kinesis.
         designators: &["CONFIG.KINESIS.DT.2"],
         scope: REGIONAL,
+        // The partition-wide upper bound this table's header states for a row whose own
+        // published availability this crate does not record: the catalog publishes
+        // availability per control, so a narrower set is carried only where the row holds
+        // the catalog's own list for that control (see the retention control below).
         deployable_regions: GENERALLY_AVAILABLE_REGIONS,
         parameters: NO_PARAMETERS,
         governed_resources: &["AWS::Kinesis::Stream"],
@@ -329,7 +333,9 @@ pub(super) const PUBLISHED_DATA_PROTECTION_CONTROLS: &[ControlSeed] = &[
         // Amazon Kinesis, beside `CONFIG.KINESIS.DT.2` over stream encryption above.
         designators: &["CONFIG.KINESIS.DT.1"],
         scope: REGIONAL,
-        deployable_regions: GENERALLY_AVAILABLE_REGIONS,
+        // The availability the catalog publishes for THIS control, read off the catalog's
+        // own `RegionConfiguration` for it rather than from the partition-wide bound.
+        deployable_regions: KINESIS_STREAM_RETENTION_REGIONS,
         parameters: NO_PARAMETERS,
         governed_resources: &["AWS::Kinesis::Stream"],
         governed_providers: AWS,
@@ -406,12 +412,14 @@ pub(super) const PUBLISHED_DATA_PROTECTION_CATALOG_RECORDS: &[PublishedCatalogRe
         identifier: "3b7ib9mi87kcw90atgx2nboax",
         release_time: Some(1_564_012_800),
     },
-    // The identifier the catalog publishes the stream-retention control's ARN under. Its
-    // release instant is a separate published fact this crate does not hold, so the
-    // control is dated from its slug as the table's header says.
+    // The identifier the catalog publishes the stream-retention control's ARN under, and
+    // the instant the catalog publishes as its release time. Both are the catalog's own
+    // published facts: neither is derived from the row above or from anything a request
+    // carries, and the instant is later than the one the catalog dates the encryption
+    // control over the same stream with, because it released the two controls apart.
     PublishedCatalogRecord {
         slug: "kinesis-stream-backup-retention-check",
         identifier: "45du52gha9l59sznumimptmcj",
-        release_time: None,
+        release_time: Some(1_713_916_800),
     },
 ];

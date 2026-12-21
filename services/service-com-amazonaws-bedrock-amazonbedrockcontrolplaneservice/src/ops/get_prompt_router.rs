@@ -155,6 +155,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let store = state.lock();
 
+        // The identifier is READ before it is looked up: a `promptRouterArn` whose resource
+        // id is neither the `[a-z0-9]{12}` of a router of the account nor an id of the
+        // published catalogue names no router this service could hold, so it is refused as
+        // the identifier it is rather than reported as a router that is not there
+        // ([`crate::state::unreadable_prompt_router_identifier`]).
+        if let Some(refusal) =
+            crate::state::unreadable_prompt_router_identifier(&input.prompt_router_arn)
+        {
+            return Err(crate::scaffolded::Scaffolded::validation(refusal));
+        }
+
         let Some(router) = store
             .prompt_router(&input.prompt_router_arn)
             .map(crate::state::prompt_router_summary)

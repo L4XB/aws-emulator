@@ -296,6 +296,54 @@ const REDSHIFT_SERVERLESS_REGIONS: &[&str] = &[
     "us-west-2",
 ];
 
+/// The Regions the catalog publishes the control over an Amazon Kinesis data stream's
+/// record-retention period as deployable in.
+///
+/// Source: the Control Catalog's own `RegionConfiguration.DeployableRegions` for THAT
+/// control — "the Regions in which the control is available for deployment"
+/// (`smithy_query(query="doc", shape="RegionConfiguration", member="DeployableRegions")`).
+/// Availability is published per control, so this list is recorded against the one control
+/// whose published availability this crate holds; a row whose list this crate does not
+/// hold carries the partition-wide upper bound ([`GENERALLY_AVAILABLE_REGIONS`]) instead of
+/// a narrower set guessed for it.
+///
+/// It is a THIRD distinct set, neither of the two recorded above: wider than both — it
+/// covers `af-south-1`, `ap-east-1`, `ap-south-2`, `ap-southeast-3`, `ap-southeast-4`,
+/// `eu-central-2`, `eu-south-1`, `eu-south-2`, `me-central-1` and `me-south-1`, which no
+/// single one of the sets above carries — while leaving out the seven Regions the catalog
+/// does not publish this control in at all: `ap-east-2`, `ap-southeast-5`,
+/// `ap-southeast-6`, `ap-southeast-7`, `ca-west-1`, `il-central-1` and `mx-central-1`.
+/// Ordered by Region code, the order the catalog reports them in.
+const KINESIS_STREAM_RETENTION_REGIONS: &[&str] = &[
+    "af-south-1",
+    "ap-east-1",
+    "ap-northeast-1",
+    "ap-northeast-2",
+    "ap-northeast-3",
+    "ap-south-1",
+    "ap-south-2",
+    "ap-southeast-1",
+    "ap-southeast-2",
+    "ap-southeast-3",
+    "ap-southeast-4",
+    "ca-central-1",
+    "eu-central-1",
+    "eu-central-2",
+    "eu-north-1",
+    "eu-south-1",
+    "eu-south-2",
+    "eu-west-1",
+    "eu-west-2",
+    "eu-west-3",
+    "me-central-1",
+    "me-south-1",
+    "sa-east-1",
+    "us-east-1",
+    "us-east-2",
+    "us-west-1",
+    "us-west-2",
+];
+
 /// A control that supports no control parameter: nothing is supplied when it is
 /// enabled, so its `ParameterRequirementSummary` is `NONE`.
 const NO_PARAMETERS: &[(&str, &str)] = &[];

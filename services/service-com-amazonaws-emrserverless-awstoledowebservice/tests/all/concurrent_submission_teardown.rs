@@ -110,7 +110,7 @@ fn submission(token: &str, ordinal: usize) -> serde_json::Value {
 }
 
 /// Poll `GetApplication` until the application reports `want`.
-async fn poll_until_state(
+pub(crate) async fn poll_until_state(
     router: &MultiServiceRouter,
     case: &str,
     application_id: &str,
@@ -141,7 +141,7 @@ async fn poll_until_state(
 }
 
 /// Every job run id `ListJobRuns` reports for an application, following the cursor it issues.
-async fn listed_job_run_ids(
+pub(crate) async fn listed_job_run_ids(
     router: &MultiServiceRouter,
     case: &str,
     application_id: &str,

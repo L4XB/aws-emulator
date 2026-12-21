@@ -107,11 +107,13 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use ::ipnet::IpNet;
+
 use crate::state::client_location::{self, ClientLocation};
 use crate::state::zone_tree;
 use crate::state::{
-    authoritative_dns::name_server_address, canonical_dns_name, dns_name_address, dnssec_answers,
-    geo_proximity, name_is_in_zone, no_such_hosted_zone, normalize_zone_id,
+    authoritative_dns::name_server_address, canonical_dns_name, cidr_routing, dns_name_address,
+    dnssec_answers, geo_proximity, name_is_in_zone, no_such_hosted_zone, normalize_zone_id,
     ComAmazonawsRoute53Awsdnsv20130401State, ServedPlanes, StoredHealthCheck, StoredZone,
 };
 
@@ -158,13 +160,6 @@ const PRIVATE_ZONE_QUERY_MESSAGE: &str = "Cannot send DNS query to a Private Hos
 /// resource record set, Route 53 returns a "no answer" response for queries from
 /// those locations."
 const UNPLACEABLE_COUNTRY_CODE: &str = "*";
-
-/// The `LocationName` of the CIDR record set that answers a query from an
-/// address no CIDR block in the collection holds.
-///
-/// `CidrRoutingConfig$LocationName`'s own documentation calls `*` the default
-/// location, which is the same role `*` plays for a geolocation group.
-const DEFAULT_CIDR_LOCATION: &str = "*";
 
 /// The `Failover` of the record set a failover group answers from while it is
 /// healthy.
@@ -316,6 +311,12 @@ pub(crate) struct QueryOrigin {
     /// delegation record places, which `GeoLocation`'s documentation calls a
     /// query "from [an IP address] that [isn't] mapped to a location".
     location: Option<ClientLocation>,
+    /// The BLOCK of the address space the query's client subnet names, which is what a
+    /// policy routing by the address space itself is answered by
+    /// ([`cidr_routing::answering_member`]) — the same fact the geographic location above is
+    /// read from, kept as the subnet rather than as the country it sits in. `None` for a
+    /// query that states no client subnet.
+    client_subnet: Option<IpNet>,
 }
 
 /// Where the request says this query comes from.
@@ -359,6 +360,12 @@ pub(crate) fn origin_of(
             Some(address) => client_location::locate_client_subnet(address, client_subnet_mask),
             None => resolver_ip.and_then(client_location::locate_address),
         },
+        // The subnet ITSELF, for the policy that routes by the address space: only a client
+        // subnet names one — a resolver's own address is where the resolver is, not where the
+        // client it asks for sits, and `CidrRoutingConfig` maps the CLIENT's address.
+        client_subnet: client_subnet_ip.and_then(|address| {
+            client_location::stated_client_subnet_block(address, client_subnet_mask)
+        }),
     }
 }
 
@@ -384,6 +391,9 @@ pub(crate) fn wire_origin(
         resolver_region: querier_region.and_then(modelled_region),
         location: client_subnet
             .and_then(|subnet| client_location::locate_subnet(subnet.address, subnet.prefix_bits)),
+        client_subnet: client_subnet.and_then(|subnet| {
+            client_location::client_subnet_block(subnet.address, subnet.prefix_bits)
+        }),
     }
 }
 
@@ -585,8 +595,10 @@ fn weighted_member<'a>(group: &[&'a ResourceRecordSet]) -> Option<&'a ResourceRe
 ///   ([`DEFAULT_RESOLVER_REGION`]). Latency to the other Regions is not
 ///   something this emulator can measure, so a group holding no member in that
 ///   Region answers from its first member;
-/// * IP-based — the member for the default location, the same role `*` plays for
-///   a geolocation group ([`DEFAULT_CIDR_LOCATION`]);
+/// * IP-based — the member whose CIDR location's blocks HOLD the client subnet the
+///   query carries, and the member for the default location, the same role `*` plays for
+///   a geolocation group, for a query no location covers
+///   ([`cidr_routing::answering_member`]);
 /// * geoproximity — the member whose place is NEAREST the querier, bias applied
 ///   ([`geo_proximity::nearest_member`]), where the querier is at the published
 ///   location of the Region the query came from;
@@ -648,12 +660,14 @@ pub(crate) fn answering_members<'a>(
         .iter()
         .any(|record| record.cidr_routing_config.is_some())
     {
-        return one(group.iter().copied().find(|record| {
-            record
-                .cidr_routing_config
-                .as_ref()
-                .is_some_and(|config| config.location_name == DEFAULT_CIDR_LOCATION)
-        }));
+        // IP-BASED: the member whose CIDR location holds the client subnet the query
+        // carries, and the default member for a query no location covers
+        // ([`cidr_routing::answering_member`]).
+        return one(cidr_routing::answering_member(
+            store,
+            group,
+            origin.client_subnet,
+        ));
     }
     if group
         .iter()

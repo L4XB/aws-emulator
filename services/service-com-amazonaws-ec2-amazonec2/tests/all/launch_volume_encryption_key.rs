@@ -62,7 +62,7 @@ pub(crate) const OTHER_DEVICE: &str = "/dev/sdf";
 /// so a wrong constant in the implementation cannot make this suite pass.
 const DEPENDENCY_CODE: &str = "InvalidParameterDependency";
 const DEPENDENCY_MESSAGE: &str =
-    "The parameter [KmsKeyId] requires the parameter Encrypted to be set.";
+    "The parameter KmsKeyId requires the parameter Encrypted to be set.";
 
 /// The `StateReason` an instance whose volume key will not serve it reports, likewise spelled
 /// out here.

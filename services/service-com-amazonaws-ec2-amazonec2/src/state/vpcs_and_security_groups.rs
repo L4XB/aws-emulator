@@ -17,6 +17,25 @@ use crate::ops::types::{NetworkInterfaceAssociation, VpcIpv6CidrBlockAssociation
 /// own width beside it ([`crate::state::IPAM_POOL_ALLOCATION_ID_DIGITS`]).
 pub const OPAQUE_HEX_ID_DIGITS: usize = 32;
 
+/// How many of an ALLOTTED identifier's low bits are MIXED
+/// ([`ComAmazonawsEc2Amazonec2State::mint_allotted_long_id`]): forty, ten of the seventeen
+/// hexadecimal digits such an id prints.
+///
+/// Wide enough that the digits of one id say nothing about the next, and narrow enough that the
+/// block above them — the part that climbs once per mint — leaves room for far more ids than
+/// this store's record ceilings admit.
+const ALLOTTED_ID_MIXED_BITS: u32 = 40;
+
+/// The block an account's FIRST allotted identifier sits in
+/// ([`ComAmazonawsEc2Amazonec2State::mint_allotted_long_id`]), which is the top 24 bits of that
+/// identifier — the part that climbs once per mint.
+///
+/// High in the space, so the digits of an id this service allots do not open with the run of
+/// `0`s that a small number written out in hexadecimal prints as, and far enough below the top
+/// of the 64-bit space — the space the seventeenth digit of the long id form leaves `0` — that
+/// several million further blocks fit above it.
+const ALLOTTED_ID_FIRST_BLOCK: u64 = 0x8d_4e1b << ALLOTTED_ID_MIXED_BITS;
+
 impl ComAmazonawsEc2Amazonec2State {
     /// Mint the next id for `prefix`, e.g. `vpc-00000000000000001`.
     ///
@@ -26,6 +45,40 @@ impl ComAmazonawsEc2Amazonec2State {
     pub fn next_id(&mut self, prefix: &str) -> String {
         self.id_counter = self.id_counter.saturating_add(1);
         format!("{prefix}-{:017x}", self.id_counter)
+    }
+
+    /// Mint the id of a resource whose identifier AWS ALLOTS rather than counts: `prefix`, a
+    /// hyphen and [`LONG_RESOURCE_ID_DIGITS`] lowercase hexadecimal digits of an identifier
+    /// whose low [`ALLOTTED_ID_MIXED_BITS`] bits are mixed.
+    ///
+    /// The form [`Self::next_id`] prints, of an identifier that is NOT the next value of a
+    /// count. EC2 allots a resource identifier out of a wide space, so the digits of an id it
+    /// issues carry no ordinal a reader could count with, derive its neighbour from or guess the
+    /// next of — which is what tells an id the service issued from a value a caller wrote down
+    /// for itself. A counter written out as hexadecimal is the opposite: it prints as a run of
+    /// `0`s and one or two significant digits, so a client that validates or correlates ids by
+    /// the form AWS mints them in rejects it.
+    ///
+    /// The identifier still CLIMBS with every mint — each id sits a whole block
+    /// ([`ALLOTTED_ID_MIXED_BITS`] bits wide) above the one before it — so no two resources can
+    /// be handed one id and creation order is still id order, which is the order the describes
+    /// of these resources report and page over. Inside its block the identifier is the store's
+    /// own counter MIXED by the shared bijection ([`spread_counter`]), so nothing is read off a
+    /// clock or a random source: the same sequence of calls mints the same ids. The arithmetic
+    /// is written saturating, so a run longer than the space holds prints the top of it rather
+    /// than wrapping onto an id already issued.
+    ///
+    /// `prefix` carries no trailing separator, the way every other id reader and mint of this
+    /// crate takes it.
+    pub fn mint_allotted_long_id(&mut self, prefix: &str) -> String {
+        self.id_counter = self.id_counter.saturating_add(1);
+        let ordinal = self.id_counter;
+        let block = ordinal.saturating_mul(1 << ALLOTTED_ID_MIXED_BITS);
+        let mixed = spread_counter(ordinal) & ((1 << ALLOTTED_ID_MIXED_BITS) - 1);
+        let identifier = ALLOTTED_ID_FIRST_BLOCK
+            .saturating_add(block)
+            .saturating_add(mixed);
+        format!("{prefix}-{identifier:0width$x}", width = LONG_RESOURCE_ID_DIGITS)
     }
 
     /// Mint an id of the OPAQUE form AWS hands out for a resource that no request names by id

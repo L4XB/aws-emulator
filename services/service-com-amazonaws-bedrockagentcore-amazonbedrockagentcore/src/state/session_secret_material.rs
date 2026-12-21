@@ -35,15 +35,19 @@
 //!
 //! # A secret this emulator cannot read
 //!
-//! Only material that was READ is checked. A reference the holding service answers nothing for
-//! — no such secret, no permission to read it, no Secrets Manager mounted beside this service —
-//! carries no material to check, so it neither refuses the start nor installs an authority:
-//! whether a session may stand on a secret the caller cannot read is the PERMISSION-and-existence
-//! question that service's own `GetSecretValue` decides (`secretsmanager:GetSecretValue` is the
-//! permission the member's own documentation names), and this reading decides only what the
-//! material IS. That answer is asserted by its own row of
-//! `tests/all/session_secret_material.rs`, so it is a stated behaviour rather than a gap.
+//! A reference the holding service ANSWERED about and would not serve — no such secret, or a read
+//! the policies in force do not permit — carries no material at all, so it refuses the start
+//! exactly as material that cannot be used does: the session would otherwise run claiming trust
+//! material nothing could ever fetch. What the holding service said decides it
+//! ([`SECRET_UNREADABLE_CODES`]), the same way the objects a session is configured from are
+//! resolved on what the object store said ([`super::session_resource_objects`]).
+//!
+//! Nothing ANSWERED is a different fact: no Secrets Manager mounted beside this service, or a
+//! call that could not be dispatched, establishes nothing about the reference and is nobody's
+//! fault, so it refuses nothing — which is the rule every cross-service pre-condition of this
+//! tree follows.
 
+use ::aws_smithy_types::error::metadata::ProvideErrorMetadata;
 use std::time::SystemTime;
 
 use crate::ops::types::{
@@ -99,8 +103,13 @@ pub struct UnusableSecretMaterial {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CertificateMaterialFault {
     /// The value holds no PEM-encoded X.509 certificate at all, or holds PEM that does not
-    /// decode as one.
+    /// decode as one. A secret whose value is held as BINARY bytes rather than as a string is
+    /// this fault too: a certificate is installed from the secret's STRING value, so bytes are
+    /// no certificate material.
     NotACertificate,
+    /// The holding service would not serve the secret at all: there is no such secret, or this
+    /// caller may not read it.
+    Unreadable,
     /// The certificate's validity window has not opened yet, at the instant carried.
     NotYetValid(SystemTime),
     /// The certificate's validity window has closed, at the instant carried.
@@ -110,8 +119,12 @@ pub enum CertificateMaterialFault {
 /// What a proxy credential secret's material is not.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BasicAuthMaterialFault {
-    /// The value is no JSON object.
+    /// The value is no JSON object — a value held as BINARY bytes rather than as a string
+    /// included, since the credentials are read out of the secret's string value.
     NotAJsonObject,
+    /// The holding service would not serve the secret at all: there is no such secret, or this
+    /// caller may not read it.
+    Unreadable,
     /// The object states no `username` string, or states an empty one.
     NoUsername,
     /// The object states no `password` string, or states an empty one.
@@ -131,6 +144,39 @@ pub enum BasicAuthMaterialFault {
 /// stated in HOST code all the same: each reference costs one read of the service holding it,
 /// and what one request may spend is decided here rather than by the request.
 pub const MAX_SECRETS_READ_PER_START: usize = 256;
+
+/// The Secrets Manager error codes in which the holding service ANSWERS that a reference names
+/// nothing this caller can read: there is no such secret, or the read is not permitted (source:
+/// smithy_query query="operation" operation="GetSecretValue" on that service's model, whose
+/// errors are `ResourceNotFoundException` | `InvalidParameterException` |
+/// `InvalidRequestException` | `DecryptionFailure` | `InternalServiceError`, beside the
+/// `AccessDeniedException` every call of that service is authorized against).
+///
+/// Every OTHER answer, and a failure naming no code at all, establishes nothing about the
+/// reference: a deployment with no Secrets Manager mounted beside this service answers the
+/// routing failure of the emulator itself, which is no statement about the caller's secret.
+pub const SECRET_UNREADABLE_CODES: &[&str] = &[
+    "ResourceNotFoundException",
+    "AccessDeniedException",
+    "InvalidParameterException",
+    "InvalidRequestException",
+    "DecryptionFailure",
+];
+
+/// What a read of ONE referenced secret established.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SecretRead {
+    /// The holding service served the secret's STRING value, which is the material.
+    Held(String),
+    /// It served the secret and the secret carries no string value: the material is held as
+    /// binary bytes, which is neither a certificate nor a credentials document.
+    NoStringValue,
+    /// It answered that the reference names nothing this caller can read
+    /// ([`SECRET_UNREADABLE_CODES`]).
+    Unreadable,
+    /// Nothing was established about the reference at all.
+    Unestablished,
+}
 
 /// Read and check every secret the start of a session references, and answer the certificate
 /// authorities a usable certificate secret installs.
@@ -158,8 +204,28 @@ pub async fn session_secret_material(
         let CertificateLocation::secretsManager(location) = &certificate.location;
         let secret_arn = location.secret_arn.as_str();
         read = read.saturating_add(1);
-        let Some(value) = secret_value(ctx, request_region, secret_arn).await else {
-            continue;
+        let value = match secret_value(ctx, request_region, secret_arn).await {
+            SecretRead::Held(value) => value,
+            // The secret was served and holds no string value, so it holds no certificate; and
+            // a secret the holding service would not serve at all carries no material this
+            // session could stand on. Either way no session is created.
+            SecretRead::NoStringValue => {
+                return Err(UnusableSecretMaterial {
+                    member: certificate_member_path(position),
+                    message: certificate_refusal(
+                        secret_arn,
+                        CertificateMaterialFault::NotACertificate,
+                    ),
+                });
+            }
+            SecretRead::Unreadable => {
+                return Err(UnusableSecretMaterial {
+                    member: certificate_member_path(position),
+                    message: certificate_refusal(secret_arn, CertificateMaterialFault::Unreadable),
+                });
+            }
+            // Nothing was established about this reference, so nothing is the caller's fault.
+            SecretRead::Unestablished => continue,
         };
         match certificate_authorities_in(&value, now) {
             Ok(authorities) => installed.extend(authorities),
@@ -176,8 +242,21 @@ pub async fn session_secret_material(
             break;
         }
         read = read.saturating_add(1);
-        let Some(value) = secret_value(ctx, request_region, &secret_arn).await else {
-            continue;
+        let value = match secret_value(ctx, request_region, &secret_arn).await {
+            SecretRead::Held(value) => value,
+            SecretRead::NoStringValue => {
+                return Err(UnusableSecretMaterial {
+                    member: basic_auth_member_path(position),
+                    message: basic_auth_refusal(BasicAuthMaterialFault::NotAJsonObject),
+                });
+            }
+            SecretRead::Unreadable => {
+                return Err(UnusableSecretMaterial {
+                    member: basic_auth_member_path(position),
+                    message: basic_auth_refusal(BasicAuthMaterialFault::Unreadable),
+                });
+            }
+            SecretRead::Unestablished => continue,
         };
         if let Err(fault) = basic_auth_in(&value) {
             return Err(UnusableSecretMaterial {
@@ -208,29 +287,51 @@ fn proxy_credential_secrets(proxy: Option<&ProxyConfiguration>) -> Vec<(usize, S
     held
 }
 
-/// The value the secret `secret_arn` holds, as TEXT, and `None` when this emulator could read
-/// none.
+/// What the secret `secret_arn` holds, as the material a session stands on.
 ///
-/// A secret carries either a string value or binary bytes, and certificate material is text
-/// either way, so bytes that are text are read as the material they carry.
+/// A secret carries either a string value or binary bytes, and both a certificate and a
+/// credentials document are read out of the STRING value: a secret holding only bytes holds
+/// neither, which is what the start is refused for rather than silently read as text.
 async fn secret_value(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     request_region: &str,
     secret_arn: &str,
-) -> Option<String> {
+) -> SecretRead {
     let region = super::resource_api_keys::holding_region(secret_arn, request_region);
-    let answer = super::resource_api_keys::secrets_manager_client(ctx.callback(), region)
+    let answer = match super::resource_api_keys::secrets_manager_client(ctx.callback(), region)
         .get_secret_value()
         .secret_id(secret_arn)
         .send()
         .await
-        .ok()?;
-    if let Some(held) = answer.secret_string() {
-        return Some(held.to_string());
+    {
+        Ok(answer) => answer,
+        Err(failure) => return answered_refusal(&failure),
+    };
+    match answer.secret_string() {
+        Some(held) => SecretRead::Held(held.to_string()),
+        None => SecretRead::NoStringValue,
     }
-    answer
-        .secret_binary()
-        .and_then(|bytes| String::from_utf8(bytes.as_ref().to_vec()).ok())
+}
+
+/// What the holding service's refusal `failure` established about the reference.
+///
+/// An answer naming one of [`SECRET_UNREADABLE_CODES`] is that service itself saying the
+/// reference names nothing this caller can read. Any other answer, and a failure naming no code
+/// at all, establishes nothing: there was no Secrets Manager to ask, or the call could not be
+/// dispatched.
+fn answered_refusal<E: ProvideErrorMetadata + ::std::fmt::Debug>(failure: &E) -> SecretRead {
+    // Only this one read of the error's metadata is about its type; the classification below
+    // names none, so one body of it is compiled for every caller rather than one per SDK error
+    // type.
+    refusal_naming(failure.code())
+}
+
+/// [`answered_refusal`] for a refusal already read as the error CODE it names.
+fn refusal_naming(code: Option<&str>) -> SecretRead {
+    match code {
+        Some(code) if SECRET_UNREADABLE_CODES.contains(&code) => SecretRead::Unreadable,
+        _ => SecretRead::Unestablished,
+    }
 }
 
 /// The certificate authorities the material `value` holds, or why it holds none this session
@@ -372,6 +473,12 @@ fn certificate_refusal(secret_arn: &str, fault: CertificateMaterialFault) -> Str
             "Certificate content is not valid PEM/X.509 format: {secret_arn}. Check your \
              certificate format in Secrets Manager."
         ),
+        // The material was never served, so nothing is said about what it IS: what the caller
+        // has to act on is the reference and the read of it.
+        CertificateMaterialFault::Unreadable => format!(
+            "Unable to retrieve certificate from Secrets Manager: {secret_arn}. Verify that the \
+             secret exists and that you have permission to read it."
+        ),
         CertificateMaterialFault::NotYetValid(not_before) => format!(
             "Certificate is not yet valid. Valid from: {}. Certificate: {secret_arn}",
             certificate_instant(not_before)
@@ -415,6 +522,12 @@ fn basic_auth_refusal(fault: BasicAuthMaterialFault) -> String {
     let said = match fault {
         BasicAuthMaterialFault::NotAJsonObject | BasicAuthMaterialFault::NoUsername => {
             missing_basic_auth_field("username")
+        }
+        // Nothing was served to read a field out of, so the clause is about the read instead.
+        BasicAuthMaterialFault::Unreadable => {
+            "Unable to retrieve credentials from Secrets Manager. Verify that the secret exists \
+             and that you have permission to read it."
+                .to_string()
         }
         BasicAuthMaterialFault::NoPassword => missing_basic_auth_field("password"),
         // Present, but spelled outside what the member publishes: "a JSON object with username

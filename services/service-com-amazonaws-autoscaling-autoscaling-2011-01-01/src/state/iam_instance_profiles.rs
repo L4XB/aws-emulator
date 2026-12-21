@@ -17,6 +17,12 @@
 //! profiles live in IAM's own store, reached through IAM's own accessor, so one instance
 //! profile is never resolved by two services differently.
 //!
+//! The same reading answers WHICH ROLE such a group would make its instances run as
+//! ([`launch_template_passed_roles`]): a profile is a binding to a role, and that role is what a
+//! request pointing a group at the template hands over, so the authorization decision about
+//! the hand-over is taken against the ARN this resolution answers rather than against a value
+//! read somewhere else.
+//!
 //! LOCKING. The launch-template versions are read under Amazon EC2's store lock
 //! ([`super::ec2_instances::launch_template_data`]), which is released before IAM's is
 //! taken for the one pass that resolves the references; nothing awaits while either is
@@ -195,4 +201,66 @@ pub fn unresolved_profile_launch_failure<Eng: Send + Sync + 'static>(
 ) -> Option<String> {
     first_unresolved(engine, launch_template, mixed_instances_policy)
         .map(|reference| reference.launch_failure())
+}
+
+/// The roles each launch-template VERSION a launch source names would make a group's instances
+/// run as: the version itself ([`super::ec2_instances::LaunchTemplateUse`]) and the ARNs of the
+/// roles behind the `IamInstanceProfile` it names — in the order the request names the templates.
+///
+/// A group whose launch template names an instance profile launches its instances AS the role
+/// that profile is bound to, so pointing a group at such a template hands that role over — and
+/// the ARN answered here is the resource IAM judges the hand-over against
+/// ([`crate::service::authorization::PASS_ROLE_ACTION`]). It is the role's own ARN, as IAM holds
+/// it and as every read of that role reports it, so a policy statement scoped to particular
+/// roles names exactly these values.
+///
+/// A template naming no profile, a reference naming no profile of this account, a profile IAM
+/// holds no record of and one carrying no role hand nothing over: the version is then listed
+/// with no role at all. The profile is looked up under the key IAM itself holds it by, since IAM
+/// entity names "are not distinguished by case"; a profile holds at most one role
+/// (`AddRoleToInstanceProfile`), so every role bound to it is listed.
+///
+/// Amazon EC2's store lock is taken for the launch-template walk and released before IAM's is
+/// taken for the one pass that resolves the roles, exactly as [`first_unresolved`] takes them.
+pub fn launch_template_passed_roles<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    launch_template: Option<&LaunchTemplateSpecification>,
+    mixed_instances_policy: Option<&MixedInstancesPolicy>,
+) -> Vec<(super::ec2_instances::LaunchTemplateUse, Vec<String>)> {
+    let uses =
+        super::ec2_instances::launch_template_uses(engine, launch_template, mixed_instances_policy);
+    let state = iam::service_state(engine);
+    let store = state.as_ref().map(|state| state.lock());
+    uses.into_iter()
+        .map(|held| {
+            let roles = store
+                .as_deref()
+                .zip(
+                    held.iam_instance_profile
+                        .as_ref()
+                        .and_then(ProfileReference::of)
+                        .and_then(|reference| reference.name),
+                )
+                .map(|(store, name)| bound_role_arns(store, &name))
+                .unwrap_or_default();
+            (held, roles)
+        })
+        .collect()
+}
+
+/// The ARNs of the roles the instance profile `name` is bound to, as the account's own IAM store
+/// holds them, and none for a profile it holds no record of or whose binding names a role it no
+/// longer holds.
+fn bound_role_arns(
+    store: &iam::ComAmazonawsIamAwsidentitymanagementv20100508State,
+    name: &str,
+) -> Vec<String> {
+    store
+        .instance_profiles
+        .get(&iam::name_key(name))
+        .into_iter()
+        .flat_map(|profile| profile.role_keys.iter())
+        .filter_map(|role_key| store.roles.get(role_key))
+        .map(|role| role.arn.clone())
+        .collect()
 }

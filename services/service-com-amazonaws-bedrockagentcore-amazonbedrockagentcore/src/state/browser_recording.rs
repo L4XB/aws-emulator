@@ -371,9 +371,7 @@ mod tests {
         for (case, clicks, typed) in rows {
             let mut session = session_at(started);
             if clicks > 0 {
-                session
-                    .deliver_click(10, 20, Some("LEFT"), Some(clicks), started)
-                    .expect("the point is on the session's screen");
+                session.deliver_click(10, 20, Some("LEFT"), Some(clicks), started);
             }
             if typed > 0 {
                 session.deliver_typed_text(&"x".repeat(typed), started);
@@ -432,6 +430,6 @@ mod tests {
             session_timeout_seconds: crate::state::MODELLED_SESSION_TIMEOUT_DEFAULT,
             ..crate::ops::types::StartBrowserSessionInput::default()
         };
-        BrowserSessionRecord::started(1, created_at, &input, "example.test")
+        BrowserSessionRecord::started(1, created_at, &input, "example.test", &[])
     }
 }

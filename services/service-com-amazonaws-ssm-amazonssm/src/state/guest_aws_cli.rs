@@ -113,7 +113,9 @@ pub const MAX_TRANSFERRED_BYTES: usize = ec2_store::MAX_GUEST_FILE_BYTES;
 /// wait is given that wait on top of it ([`Self::performed_queue_command`]): "the duration (in
 /// seconds) for which the call waits for a message to arrive in the queue before returning"
 /// (`ReceiveMessage$WaitTimeSeconds`) is a duration the caller named, so a long poll it asked
-/// for must not be cut short by this emulator's own ceiling on a call that waits for nothing.
+/// for must not be cut short by this emulator's own ceiling on a call that waits for nothing —
+/// and never more than the longest wait a receive may ask for ([`waited_for`]), so what the
+/// command line names cannot widen this ceiling.
 pub const CALL_BUDGET: Duration = Duration::from_secs(5);
 
 /// The provider name the credential a call is signed with carries: it names this emulator rather
@@ -162,6 +164,10 @@ pub struct GuestAwsCli {
     /// ([`::service_common::vpc_endpoint_calls`]). `None` for a machine with no such control in
     /// force on it.
     egress: Option<Arc<dyn CallEgress>>,
+    /// What the QUEUE POLLS of this delivery may spend of THIS HOST's clock between them
+    /// ([`::service_common::guest_queue_polls`]), shared with the SDK the guest's interpreter
+    /// supplies so a worker written either way draws from the same allowance.
+    queue_polls: Arc<::service_common::guest_queue_polls::GuestPollBudget>,
 }
 
 /// Prints the Region this CLI is addressed to and NOTHING of the credential it signs with, so no
@@ -179,7 +185,8 @@ impl ::std::fmt::Debug for GuestAwsCli {
 /// The AWS CLI for the guest of a managed node, as the programs its environment provides.
 ///
 /// `access_key_id`, `secret_access_key` and `session_token` are the session the service that owns
-/// the instance minted for it; `egress` is what its network carries. `None` where there is no
+/// the instance minted for it; `egress` is what its network carries; `queue_polls` is what this
+/// delivery's queue polls may spend of this host's clock between them. `None` where there is no
 /// runtime to drive a call on, which is a guest whose session then provides no such program at
 /// all rather than one whose calls go nowhere.
 #[must_use]
@@ -188,6 +195,7 @@ pub fn aws_cli_programs(
     region: &str,
     credentials: Option<(String, String, String)>,
     egress: Option<Arc<dyn CallEgress>>,
+    queue_polls: &Arc<::service_common::guest_queue_polls::GuestPollBudget>,
 ) -> Option<Box<dyn EnvironmentPrograms>> {
     let runtime = ::tokio::runtime::Handle::try_current().ok()?;
     Some(Box::new(GuestAwsCli {
@@ -196,6 +204,7 @@ pub fn aws_cli_programs(
         region: region.to_string(),
         credentials,
         egress,
+        queue_polls: Arc::clone(queue_polls),
     }))
 }
 
@@ -420,11 +429,13 @@ impl GuestAwsCli {
             Ok(client) => client,
             Err(detail) => return failed(cli_options::COMMAND_ERROR, &detail),
         };
-        // The wait a receive asks the service for, held to what a command of a GUEST may wait
-        // ([`MAX_GUEST_POLL`]), and the budget of the call set against the wait it really makes:
-        // the poll then ANSWERS — with the message, or with the nothing a queue that stayed
-        // empty hands over — instead of being cut off part way through a wait it asked for.
-        let command = polled_within(command);
+        // The wait a receive asks the service for, held to what the polls of this delivery may
+        // spend of this host's clock between them ([`polled_within`]), and the budget of the call
+        // set against the wait it really makes, which can never be longer than a receive may ask
+        // for ([`waited_for`]): the poll then ANSWERS — with the message, with the nothing a queue
+        // that stayed empty hands over, or with the service's own refusal of a wait it does not
+        // take — instead of being cut off part way through a wait it asked for.
+        let command = polled_within(command, &self.queue_polls);
         let budget = CALL_BUDGET.saturating_add(waited_for(&command.call));
         reported(self.made_within(budget, sqs_cli::performed(&client, &command)))
     }
@@ -966,39 +977,47 @@ fn lines(written: &str) -> Vec<String> {
 /// command line named and not one this emulator chose: "the duration (in seconds) for which the
 /// call waits for a message to arrive in the queue before returning"
 /// (`ReceiveMessage$WaitTimeSeconds`). Nothing for every other call, which waits for nothing.
+///
+/// Held to the longest wait a receive may ask for
+/// ([`::service_common::guest_queue_polls::LONGEST_RECEIVE_WAIT_SECONDS`]), because that is the
+/// most any poll can be waiting for: a line naming more than that is one the service refuses
+/// before anything waits on it, so a value the COMMAND LINE chose can never widen the span this
+/// program waits for one call over.
 fn waited_for(call: &sqs_cli::QueueCall) -> Duration {
     match call {
         sqs_cli::QueueCall::ReceiveMessage {
             wait_time_seconds, ..
-        } => Duration::from_secs(u64::try_from(wait_time_seconds.unwrap_or(0)).unwrap_or(0)),
+        } => Duration::from_secs(u64::from(
+            u32::try_from(wait_time_seconds.unwrap_or(0))
+                .unwrap_or(0)
+                .min(::service_common::guest_queue_polls::LONGEST_RECEIVE_WAIT_SECONDS),
+        )),
         _ => Duration::ZERO,
     }
 }
 
-/// How long ONE poll of a GUEST's command really waits for a message.
-///
-/// EMULATOR ceiling, not an AWS one: "the duration (in seconds) for which the call waits for a
-/// message to arrive in the queue before returning" is up to twenty seconds
-/// (`ReceiveMessage$WaitTimeSeconds`), and a guest's command runs INSIDE the call that performs
-/// it — so a poll waited out in full would hold that call, and the client's own call, for as
-/// long as the queue stayed empty. The poll still ANSWERS what the queue holds: a message that
-/// is there is handed over at once (`…sqs…`'s arrival signal ends the wait on the instant a
-/// send raises it), and an empty queue answers the nothing it would answer at the end of the
-/// wait — which is what a worker written as a poll loop asks again for.
-const MAX_GUEST_POLL: Duration = Duration::from_secs(10);
-
-/// `command` with the wait a receive asks the service for held to [`MAX_GUEST_POLL`]; every
-/// other command is asked for exactly as the line wrote it.
-fn polled_within(command: &sqs_cli::QueueCommand) -> sqs_cli::QueueCommand {
+/// `command` with the wait a receive asks the service for drawn from `budget`, the allowance
+/// the queue polls of this delivery share
+/// ([`::service_common::guest_queue_polls`], which states why a guest's poll is held to one at
+/// all, why the allowance is the DELIVERY's rather than each poll's, and why a wait outside the
+/// range the service documents is left exactly as the line wrote it); every other command is
+/// asked for exactly as the line wrote it.
+fn polled_within(
+    command: &sqs_cli::QueueCommand,
+    budget: &::service_common::guest_queue_polls::GuestPollBudget,
+) -> sqs_cli::QueueCommand {
     let mut held = command.clone();
     if let sqs_cli::QueueCall::ReceiveMessage {
         wait_time_seconds, ..
     } = &mut held.call
     {
-        let asked = wait_time_seconds.unwrap_or(0);
-        let ceiling = i32::try_from(MAX_GUEST_POLL.as_secs()).unwrap_or(i32::MAX);
-        if asked > ceiling {
-            *wait_time_seconds = Some(ceiling);
+        let asked = u32::try_from(wait_time_seconds.unwrap_or(0)).unwrap_or(0);
+        if asked > 0 && asked <= ::service_common::guest_queue_polls::LONGEST_RECEIVE_WAIT_SECONDS
+        {
+            let allowed = budget.drawn(asked);
+            if allowed < asked {
+                *wait_time_seconds = Some(i32::try_from(allowed).unwrap_or(0));
+            }
         }
     }
     held

@@ -60,9 +60,11 @@ type AclRow = (&'static str, Vec<(&'static str, String)>, bool);
 ///
 /// The grant-header rows are the member's other form — "specify access permissions explicitly
 /// to … grant access permissions to specific Amazon Web Services accounts or groups"
-/// (`PutObjectRequest$GrantRead`) — classified by the same two questions: this account's
-/// canonical user id is the bucket owner and a predefined group's URI is not, and only
-/// `FULL_CONTROL` leaves that owner in full control.
+/// (`PutObjectRequest$GrantRead`) — and a bucket whose ownership setting disables ACLs takes
+/// NONE of them: it "only accept[s] PUT requests that don't specify an ACL or PUT requests that
+/// specify bucket owner full control ACLs, such as the bucket-owner-full-control canned ACL or
+/// an equivalent form of this ACL expressed in the XML format" (`PutObjectRequest$ACL`), and an
+/// explicit grant header is neither of those two forms however little it grants.
 fn acl_rows() -> Vec<AclRow> {
     let owner = canonical_user_id();
     let mut rows: Vec<AclRow> = vec![
@@ -103,7 +105,7 @@ fn acl_rows() -> Vec<AclRow> {
         (
             "the explicit grant of the owner's FULL_CONTROL",
             vec![("x-amz-grant-full-control", format!("id={owner}"))],
-            true,
+            false,
         ),
         (
             "the explicit grant of the owner's READ alone, which is not full control",

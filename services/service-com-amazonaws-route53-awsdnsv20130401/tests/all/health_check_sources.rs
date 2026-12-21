@@ -543,6 +543,72 @@ async fn a_caller_reference_names_one_source() {
     );
 }
 
+/// One row of the caller-reference table: the case and the reference it sends.
+///
+/// `CallerReference` is `@idempotencyToken` with `@length 1..64`, so the rows span the
+/// shapes a token takes — a plain one, one carrying punctuation, and one at the longest
+/// length the model admits — and each is asserted through all three calls of the rule.
+fn caller_references() -> Vec<(&'static str, String)> {
+    vec![
+        ("a plain reference", "reference-naming-one-source".to_string()),
+        (
+            "a reference carrying punctuation",
+            "source.reference-two_3:4".to_string(),
+        ),
+        ("the longest reference the model admits", "r".repeat(64)),
+    ]
+}
+
+#[tokio::test]
+async fn a_repeated_create_is_served_and_a_reused_reference_names_itself_in_the_refusal() {
+    // The rule: the SAME CallerReference with the SAME settings returns the existing source,
+    // and the same reference with settings that differ is refused
+    // `HealthCheckSourceAlreadyExists` in a sentence whose ONE variable part is the
+    // reference the request carried.
+    let router = router();
+    for (case, reference) in caller_references() {
+        let id = create_source_ok(&router, case, &reference, CONFIGS[0].subnets).await;
+
+        // "If you retry a CreateHealthCheckSource request with the same CallerReference and
+        // the same settings as a previous request, Route 53 returns the existing health
+        // check source without creating a duplicate."
+        let repeated = create_source(&router, &reference, HELD_VPC, CONFIGS[0].subnets, &[]).await;
+        assert_eq!(
+            repeated.status, 201,
+            "case {case:?}: an identical repeat is served, got {} with body {}",
+            repeated.status, repeated.body
+        );
+        assert_eq!(
+            source_id(case, &repeated),
+            id,
+            "case {case:?}: an identical repeat reports the source the reference already \
+             names; body {}",
+            repeated.body
+        );
+
+        // The same reference with other settings is the collision, and the sentence names
+        // the reference it refused.
+        let refused =
+            create_source(&router, &reference, HELD_VPC, CONFIGS[1].subnets, &[]).await;
+        assert_eq!(
+            (refused.status, refused.error_code()),
+            (409, "HealthCheckSourceAlreadyExists"),
+            "case {case:?}: a reference that already names another configuration is a \
+             collision; body {}",
+            refused.body
+        );
+        let expected = format!(
+            "A health check source with the same caller reference {reference} has already \
+             been created"
+        );
+        let got = refused.first("Error/Message").unwrap_or_default();
+        assert_eq!(
+            got, expected,
+            "case {case:?}: expected the message {expected:?}, got {got:?}"
+        );
+    }
+}
+
 /// One row of the unusable-configuration table: what is wrong with it, and the refusal it
 /// earns.
 struct RefusalRow {
@@ -824,14 +890,21 @@ async fn a_source_is_deleted_only_once_no_health_check_uses_it() {
         create_source_ok(&router, "the source", "delete-source", CONFIGS[0].subnets).await;
     let delete_uri = format!("/2013-04-01/healthchecksource/{source}");
 
-    // "The request also fails with InvalidInput if the status of the health check source is
-    // CREATE_PENDING or CREATE_IN_PROGRESS."
+    // A create that has not finished is a prior request of this source that is not
+    // complete, and the refusal names the status the caller is waiting out.
     let too_early = call(&router, "DELETE", &delete_uri, "").await;
     assert_eq!(
         (too_early.status, too_early.error_code()),
-        (400, "InvalidInput"),
+        (400, "PriorRequestNotComplete"),
         "a delete of a source still being created is refused; body {}",
         too_early.body
+    );
+    let too_early_message = too_early.first("Error/Message").unwrap_or("");
+    assert!(
+        too_early_message.contains(&source)
+            && (too_early_message.ends_with("in status CREATE_PENDING.")
+                || too_early_message.ends_with("in status CREATE_IN_PROGRESS.")),
+        "the refusal names the source and the status it is in, got {too_early_message:?}"
     );
 
     wait_for_status(&router, "the source", &source, CREATE_COMPLETED).await;

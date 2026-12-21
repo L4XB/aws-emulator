@@ -121,6 +121,9 @@ mod device_records;
 /// caller holds the stored password, and what the sign-in owes once it is
 /// proved.
 mod user_srp_auth;
+/// The failed-password counter and the lockout it earns a user, shared by every
+/// path of this service that verifies a password.
+mod password_attempts;
 /// Choice-based sign-in: which first authentication factor a `USER_AUTH` flow
 /// presents, and what the response that answers its challenge proves.
 mod choice_auth;
@@ -204,6 +207,7 @@ pub use identity_providers::*;
 pub use mfa_challenge::*;
 pub use missing_parameter::*;
 pub use openid_discovery::*;
+pub use password_attempts::*;
 pub use hosted_ui::*;
 pub use pool_encryption_key::*;
 pub use pool_preconditions::*;
@@ -1261,14 +1265,25 @@ pub const HOSTED_UI_CLASSIC_BRANDING: i32 = 1;
 /// `Lite`".
 pub const MANAGED_LOGIN_BRANDING: i32 = 2;
 
-/// The only branding versions `ManagedLoginVersion` names, so a request asking
-/// for any other value asks for a version that does not exist.
-pub const MANAGED_LOGIN_VERSIONS: [i32; 2] = [HOSTED_UI_CLASSIC_BRANDING, MANAGED_LOGIN_BRANDING];
-
-/// The branding version a domain created without one carries: the model names
-/// only the two above, and hosted UI (classic) is the one that needs no feature
-/// plan.
-pub const DEFAULT_MANAGED_LOGIN_VERSION: i32 = HOSTED_UI_CLASSIC_BRANDING;
+/// The branding version a domain a request asked for at `requested` is SERVED
+/// at, which is also the version every later read of that domain reports.
+///
+/// `ManagedLoginVersion` is an UNCONSTRAINED integer in this service's model —
+/// `CreateUserPoolDomain.ManagedLoginVersion` and the update's own member both
+/// target `WrappedIntegerType`, which declares no range — and what it does is
+/// SELECT one of the two branding stacks a domain can serve: "a value of `1`
+/// indicates hosted UI (classic) and a version of `2` indicates managed login".
+/// So only [`MANAGED_LOGIN_BRANDING`] selects managed login, and every other
+/// value leaves the domain on hosted UI (classic): a version the member names
+/// nothing for is not a parameter to correct, it simply asks for no managed
+/// login, exactly as a request that carries the member not at all asks for none.
+#[must_use]
+pub fn served_managed_login_version(requested: Option<i32>) -> i32 {
+    match requested {
+        Some(MANAGED_LOGIN_BRANDING) => MANAGED_LOGIN_BRANDING,
+        _ => HOSTED_UI_CLASSIC_BRANDING,
+    }
+}
 
 /// The message an app client that asks to propagate additional user context data
 /// without holding a client secret is refused with: "You can only activate

@@ -13,8 +13,10 @@
 //!   (its ARN and its home Region) from the stored IPAM and deriving everything else the
 //!   service owns — the id, the ARN, the random value, the name, the expiration, the status and
 //!   the state — so every member of the minted token reads back through the describe;
+//! * a mint answers the token in the TRANSIENT `create-in-progress` state the modelled catalog
+//!   carries and the clock then settles it to `create-complete`;
 //! * the value is drawn rather than computed from the request, so no two mints of one IPAM
-//!   carry the same value;
+//!   carry the same value, and the name names ONE token rather than the resource kind;
 //! * an IPAM id the account holds no IPAM for is refused with that resource's own `NotFound`
 //!   code and something that is no IPAM id at all with its `Malformed` code, and the same two
 //!   questions are asked of a token id by the describe and the delete;
@@ -22,9 +24,9 @@
 //!   asking for anything else is refused;
 //! * the describe narrows by id, by every documented filter and by the page size, and refuses a
 //!   filter it does not resolve;
-//! * a delete leaves the token in the transient state the catalog carries and the clock then
-//!   REMOVES it, a second delete is refused for the state it is in, and a token cannot outlive
-//!   the IPAM that created it;
+//! * a delete answers the token in the transient state the catalog carries and TAKES it, so the
+//!   id resolves to nothing from then on — a second delete, and a describe, each report it
+//!   absent — and a token cannot outlive the IPAM that created it;
 //! * a dry run of any of the three reports that outcome and changes nothing.
 //!
 //! Each table row is a distinct input along what those rules generalise over: how many tags the
@@ -39,15 +41,15 @@ use std::time::{Duration, Instant, SystemTime};
 use ec2::ops::types::{IPAM_EXTERNAL_RESOURCE_VERIFICATION_TOKEN_STATE_VALUES, TOKEN_STATE_VALUES};
 use ec2::state::{
     DRY_RUN_OPERATION, DRY_RUN_OPERATION_MESSAGE, DRY_RUN_OPERATION_STATUS,
-    IDEMPOTENT_PARAMETER_MISMATCH, INCORRECT_STATE, INVALID_IPAM_ID_MALFORMED,
+    IDEMPOTENT_PARAMETER_MISMATCH, INVALID_IPAM_ID_MALFORMED,
     INVALID_IPAM_ID_NOT_FOUND, INVALID_IPAM_VERIFICATION_TOKEN_ID_MALFORMED,
     INVALID_IPAM_VERIFICATION_TOKEN_ID_NOT_FOUND, INVALID_PARAMETER_VALUE,
     IPAM_VERIFICATION_TOKEN_ID_KIND, IPAM_VERIFICATION_TOKEN_ID_PREFIX,
-    IPAM_VERIFICATION_TOKEN_KIND, IPAM_VERIFICATION_TOKEN_NAME,
     IPAM_VERIFICATION_TOKEN_STATE_CREATE_COMPLETE,
+    IPAM_VERIFICATION_TOKEN_STATE_CREATE_IN_PROGRESS,
     IPAM_VERIFICATION_TOKEN_STATE_DELETE_IN_PROGRESS, IPAM_VERIFICATION_TOKEN_STATUS_VALID,
     IPAM_VERIFICATION_TOKEN_VALIDITY, RESOURCE_TYPE_IPAM_EXTERNAL_RESOURCE_VERIFICATION_TOKEN,
-    TRANSITION_DELAY, id_not_found_message, invalid_id_message, resource_state_message,
+    TRANSITION_DELAY, id_not_found_message, invalid_id_message,
 };
 use service_com_amazonaws_ec2_amazonec2 as ec2;
 use smithy_server_runtime::MultiServiceRouter;
@@ -292,8 +294,39 @@ fn is_uuid(value: &str) -> bool {
             })
 }
 
-/// Look at the token AGAIN until the describe of its id refuses it — the removal the clock owed
-/// the delete — or a deadline far past the service's own transition span passes. The condition is
+/// `token` with its `State` dropped, for an assertion about every OTHER member of it.
+///
+/// The state is the one member the service's own clock moves (`create-in-progress` ->
+/// `create-complete`, one [`TRANSITION_DELAY`] after the mint), so an assertion that two reads
+/// agree about the rest of the token cannot depend on which side of that instant each read
+/// happened on — which is a fact of how fast the host runs. Where the MOVE itself is the rule,
+/// [`poll_until_state`] waits for it instead.
+fn without_state(token: &ReportedToken) -> ReportedToken {
+    ReportedToken {
+        state: None,
+        ..token.clone()
+    }
+}
+
+/// Look at the token AGAIN until the describe reports `wanted` as its `State` — the move the
+/// clock owes a mint — or a deadline far past the service's own transition span passes.
+async fn poll_until_state(case: &str, router: &MultiServiceRouter, id: &str, wanted: &str) {
+    let deadline = Instant::now() + removal_deadline();
+    loop {
+        let token = describe_one(case, router, id).await;
+        if token.state.as_deref() == Some(wanted) {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: expected {id} to reach {wanted:?}, got {token:?}"
+        );
+        tokio::time::sleep(poll_interval()).await;
+    }
+}
+
+/// Look at the token AGAIN until the describe of its id refuses it — the removal the delete
+/// owes — or a deadline far past the service's own transition span passes. The condition is
 /// waited for, never a fixed time.
 async fn poll_until_gone(case: &str, router: &MultiServiceRouter, id: &str) {
     let deadline = Instant::now() + removal_deadline();
@@ -336,7 +369,8 @@ async fn poll_until_gone(case: &str, router: &MultiServiceRouter, id: &str) {
 #[test]
 fn the_asserted_words_are_the_models_own() {
     for (case, word) in [
-        ("a minted token", IPAM_VERIFICATION_TOKEN_STATE_CREATE_COMPLETE),
+        ("a token being created", IPAM_VERIFICATION_TOKEN_STATE_CREATE_IN_PROGRESS),
+        ("a token whose creation settled", IPAM_VERIFICATION_TOKEN_STATE_CREATE_COMPLETE),
         (
             "a token being deleted",
             IPAM_VERIFICATION_TOKEN_STATE_DELETE_IN_PROGRESS,
@@ -405,6 +439,7 @@ async fn create_stores_the_token_the_request_describes() {
 
     let mut ids: BTreeSet<String> = BTreeSet::new();
     let mut values: BTreeSet<String> = BTreeSet::new();
+    let mut names: BTreeSet<String> = BTreeSet::new();
     for row in &cases {
         let case = row.case;
         let mut params = vec![param("IpamId", &ipam.id)];
@@ -454,10 +489,20 @@ async fn create_stores_the_token_the_request_describes() {
             Some(REGION),
             "case {case:?}: the token reports that IPAM's home Region, got {token:?}"
         );
+        // The NAME: the service's own, naming this one token rather than the resource kind, so
+        // no two tokens of the account answer the same `token-name`.
+        let name = token
+            .token_name
+            .clone()
+            .unwrap_or_else(|| panic!("case {case:?}: the token carries no name: {token:?}"));
+        assert!(
+            names.insert(name.clone()),
+            "case {case:?}: expected a name no earlier mint was given, got {name:?}"
+        );
         assert_eq!(
-            token.token_name.as_deref(),
-            Some(IPAM_VERIFICATION_TOKEN_NAME),
-            "case {case:?}: the token carries the name the service gives one, got {token:?}"
+            name, id,
+            "case {case:?}: the token is published under the name the service gives it, \
+             got {token:?}"
         );
         assert_eq!(
             token.status.as_deref(),
@@ -466,9 +511,9 @@ async fn create_stores_the_token_the_request_describes() {
         );
         assert_eq!(
             token.state.as_deref(),
-            Some(IPAM_VERIFICATION_TOKEN_STATE_CREATE_COMPLETE),
-            "case {case:?}: the value is drawn by the call, so the mint is complete, \
-             got {token:?}"
+            Some(IPAM_VERIFICATION_TOKEN_STATE_CREATE_IN_PROGRESS),
+            "case {case:?}: the create answers the token in the transitional state the \
+             catalog carries, got {token:?}"
         );
 
         // The value: drawn, not computed from the request, so it is a fresh random value every
@@ -520,12 +565,25 @@ async fn create_stores_the_token_the_request_describes() {
             "case {case:?}: the token carries the tags the request asked for, got {token:?}"
         );
 
-        // The round trip: every member reads back through the describe.
+        // The round trip: every member reads back through the describe. The STATE is the one
+        // member the clock moves, so it is asserted by waiting for that move below rather than
+        // compared between two reads.
         let read_back = describe_one(case, &router, &id).await;
         assert_eq!(
-            read_back, token,
+            without_state(&read_back),
+            without_state(&token),
             "case {case:?}: the describe reports the token the create answered"
         );
+
+        // And the move the clock owed the mint: the token settles into `create-complete` on its
+        // own, which is the progression a client's state machine waits for.
+        poll_until_state(
+            case,
+            &router,
+            &id,
+            IPAM_VERIFICATION_TOKEN_STATE_CREATE_COMPLETE,
+        )
+        .await;
     }
 
     // Every mint of the suite is still there, and the describe reports them in id order.
@@ -669,7 +727,8 @@ async fn a_client_token_names_the_one_token_it_minted() {
         let first = reported_token(case, &ok(case, &router, CREATE, &params).await);
         let again = reported_token(case, &ok(case, &router, CREATE, &params).await);
         assert_eq!(
-            again, first,
+            without_state(&again),
+            without_state(&first),
             "case {case:?}: a replay answers the token that call minted"
         );
 
@@ -677,7 +736,8 @@ async fn a_client_token_names_the_one_token_it_minted() {
         let id = token_id(case, &first);
         let read_back = describe_one(case, &router, &id).await;
         assert_eq!(
-            read_back, first,
+            without_state(&read_back),
+            without_state(&first),
             "case {case:?}: the store holds exactly the token the replay answered"
         );
 
@@ -741,6 +801,11 @@ async fn the_describe_narrows_by_id_filter_and_page() {
             vec![first_id.clone()],
         ),
         (
+            "token-name",
+            first.token_name.clone().expect("a name"),
+            vec![first_id.clone()],
+        ),
+        (
             "ipam-id",
             other.id.clone(),
             vec![elsewhere_id.clone()],
@@ -787,11 +852,22 @@ async fn the_describe_narrows_by_id_filter_and_page() {
     }
 
     // The filters every token of the account answers the same value for: each selects all of
-    // them, so every documented name is exercised rather than only the narrowing ones.
+    // them, so every documented name is exercised rather than only the narrowing ones. The
+    // `state` filter is asked of the state the clock has settled every token into, which is
+    // waited for rather than timed.
+    for token in minted.iter().chain(::std::iter::once(&elsewhere)) {
+        let id = token_id("a token the state filter selects", token);
+        poll_until_state(
+            "a token the state filter selects",
+            &router,
+            &id,
+            IPAM_VERIFICATION_TOKEN_STATE_CREATE_COMPLETE,
+        )
+        .await;
+    }
     for (name, value) in [
         ("status", IPAM_VERIFICATION_TOKEN_STATUS_VALID),
         ("state", IPAM_VERIFICATION_TOKEN_STATE_CREATE_COMPLETE),
-        ("token-name", IPAM_VERIFICATION_TOKEN_NAME),
         ("ipam-region", REGION),
     ] {
         let case = format!("the filter {name}");
@@ -907,13 +983,18 @@ async fn the_describe_narrows_by_id_filter_and_page() {
 }
 
 // ---------------------------------------------------------------------------
-// What the delete records, and what the clock then removes
+// What the delete answers, and what it takes
 // ---------------------------------------------------------------------------
 
-/// The rule: a delete leaves the token in the transient state the catalog carries, the clock then
-/// REMOVES it, and a second delete of the same token is refused for the state it is in.
+/// The rule: a delete answers the token in the transient state the catalog carries and TAKES it,
+/// so its id resolves to nothing from that call onwards — a second delete and a describe each
+/// report it as a token the account does not hold, in this resource's own not-found wording.
+///
+/// The rows differ in what the token carried (no tag, one tag) and in WHICH call asks about the
+/// deleted id afterwards (the delete again, and the describe), which is what a retrying cleanup
+/// loop and a reconciler respectively do.
 #[tokio::test]
-async fn delete_records_the_move_and_the_clock_removes_the_token() {
+async fn delete_takes_the_token_and_the_id_then_resolves_to_nothing() {
     let router = emulator();
     let ipam = create_ipam("the IPAM the tokens are minted by", &router).await;
 
@@ -946,7 +1027,8 @@ async fn delete_records_the_move_and_the_clock_removes_the_token() {
             "case {case:?}: nothing about the token but its state changed, got {deleted:?}"
         );
 
-        // A second delete has nothing left to delete.
+        // A second delete names a token that is no longer there, which is the answer a retry
+        // treats as the deletion having happened.
         let (status, second) = invoke(
             &router,
             DELETE,
@@ -960,20 +1042,17 @@ async fn delete_records_the_move_and_the_clock_removes_the_token() {
         );
         assert_eq!(
             error_code(&second),
-            INCORRECT_STATE,
-            "case {case:?}: expected {INCORRECT_STATE}, got {second}"
+            INVALID_IPAM_VERIFICATION_TOKEN_ID_NOT_FOUND,
+            "case {case:?}: expected {INVALID_IPAM_VERIFICATION_TOKEN_ID_NOT_FOUND}, got {second}"
         );
         assert_eq!(
             error_message(&second),
-            resource_state_message(
-                IPAM_VERIFICATION_TOKEN_KIND,
-                &id,
-                IPAM_VERIFICATION_TOKEN_STATE_DELETE_IN_PROGRESS
-            ),
-            "case {case:?}: expected the state refusal's own sentence, got {second}"
+            id_not_found_message(IPAM_VERIFICATION_TOKEN_ID_KIND, &id),
+            "case {case:?}: expected this resource's own not-found sentence, got {second}"
         );
 
-        // And the removal the clock owed it.
+        // And the describe of that id answers the same way, so one deleted token is absent
+        // whichever call asks about it.
         poll_until_gone(case, &router, &id).await;
     }
 }
@@ -1044,12 +1123,13 @@ async fn a_dry_run_reports_the_outcome_and_changes_nothing() {
         );
     }
 
-    // Nothing the dry runs named changed: the one token is still there, exactly as it was.
+    // Nothing the dry runs named changed: the one token is still there, exactly as it was — its
+    // state aside, which is the one member the clock moves on its own.
     let body = ok("after the dry runs", &router, DESCRIBE, &[]).await;
     let reported = described_tokens("after the dry runs", &body);
     assert_eq!(
-        reported,
-        vec![minted],
+        reported.iter().map(without_state).collect::<Vec<_>>(),
+        vec![without_state(&minted)],
         "expected the one token the mint stored, unchanged, got {body}"
     );
 }

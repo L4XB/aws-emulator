@@ -1138,10 +1138,18 @@ fn well_formed_hash() -> String {
 /// writes of the policy itself, the starts of its workflows and the listing of the policies
 /// themselves word it their own way. `versioned` says whether the ARN carries a
 /// `:<version>` suffix: a call that acts on the policy ITSELF — a write of its draft, a cut
-/// of a version from it, a build started on it — refuses such an ARN on its own terms
+/// of a version from it, a build started on it, and the calls that manage the tests authored
+/// against it — refuses such an ARN on its own terms
 /// before resolving anything (`build_workflow_policy_arn_version.rs`), so those rows are
-/// driven at the unversioned spellings only.
-fn policy_requests(policy_arn: &str, versioned: bool) -> Vec<(&'static str, &'static str, String, Option<Value>)> {
+/// driven at the unversioned spellings only. `another_region` says whether the ARN names
+/// another Region, which the export READS before resolving anything
+/// (`automated_reasoning_policy_definition_export.rs`), so that row is driven at the ARNs of
+/// this Region only.
+fn policy_requests(
+    policy_arn: &str,
+    versioned: bool,
+    another_region: bool,
+) -> Vec<(&'static str, &'static str, String, Option<Value>)> {
     let policy = format!("/automated-reasoning-policies/{}", label(policy_arn));
     let tests = format!("{policy}/test-cases");
     let workflows = format!("{policy}/build-workflows");
@@ -1152,52 +1160,6 @@ fn policy_requests(policy_arn: &str, versioned: bool) -> Vec<(&'static str, &'st
             POLICY_LISTING,
             "GET",
             format!("/automated-reasoning-policies?policyArn={}", label(policy_arn)),
-            None,
-        ),
-        (
-            "ExportAutomatedReasoningPolicyVersion",
-            "GET",
-            format!("{policy}/export"),
-            None,
-        ),
-        (
-            "ListAutomatedReasoningPolicyTestCases",
-            "GET",
-            tests.clone(),
-            None,
-        ),
-        (
-            "CreateAutomatedReasoningPolicyTestCase",
-            "POST",
-            tests.clone(),
-            Some(json!({
-                "guardContent": "a claim to check",
-                "expectedAggregatedFindingsResult": CHECK_RESULTS[0],
-            })),
-        ),
-        (
-            "GetAutomatedReasoningPolicyTestCase",
-            "GET",
-            format!("{tests}/{UNMINTED_TEST_CASE_ID}"),
-            None,
-        ),
-        (
-            "UpdateAutomatedReasoningPolicyTestCase",
-            "PATCH",
-            format!("{tests}/{UNMINTED_TEST_CASE_ID}"),
-            Some(json!({
-                "guardContent": "a rewritten claim",
-                "expectedAggregatedFindingsResult": CHECK_RESULTS[0],
-                "lastUpdatedAt": epoch,
-            })),
-        ),
-        (
-            "DeleteAutomatedReasoningPolicyTestCase",
-            "DELETE",
-            format!(
-                "{tests}/{UNMINTED_TEST_CASE_ID}?updatedAt={}",
-                label(&epoch)
-            ),
             None,
         ),
         (
@@ -1227,7 +1189,55 @@ fn policy_requests(policy_arn: &str, versioned: bool) -> Vec<(&'static str, &'st
             None,
         ),
     ];
+    if !another_region {
+        rows.push((
+            "ExportAutomatedReasoningPolicyVersion",
+            "GET",
+            format!("{policy}/export"),
+            None,
+        ));
+    }
     if !versioned {
+        rows.push((
+            "ListAutomatedReasoningPolicyTestCases",
+            "GET",
+            tests.clone(),
+            None,
+        ));
+        rows.push((
+            "CreateAutomatedReasoningPolicyTestCase",
+            "POST",
+            tests.clone(),
+            Some(json!({
+                "guardContent": "a claim to check",
+                "expectedAggregatedFindingsResult": CHECK_RESULTS[0],
+            })),
+        ));
+        rows.push((
+            "GetAutomatedReasoningPolicyTestCase",
+            "GET",
+            format!("{tests}/{UNMINTED_TEST_CASE_ID}"),
+            None,
+        ));
+        rows.push((
+            "UpdateAutomatedReasoningPolicyTestCase",
+            "PATCH",
+            format!("{tests}/{UNMINTED_TEST_CASE_ID}"),
+            Some(json!({
+                "guardContent": "a rewritten claim",
+                "expectedAggregatedFindingsResult": CHECK_RESULTS[0],
+                "lastUpdatedAt": epoch,
+            })),
+        ));
+        rows.push((
+            "DeleteAutomatedReasoningPolicyTestCase",
+            "DELETE",
+            format!(
+                "{tests}/{UNMINTED_TEST_CASE_ID}?updatedAt={}",
+                label(&epoch)
+            ),
+            None,
+        ));
         rows.push((
             "StartAutomatedReasoningPolicyBuildWorkflow",
             "POST",
@@ -1274,13 +1284,25 @@ async fn a_policy_this_account_does_not_hold_is_refused_in_one_fixed_sentence() 
     let elsewhere = live.replace(REGION, "eu-west-1");
     let versioned = format!("{unminted}:1");
     let arns = [
-        ("a policy id nothing minted", unminted.as_str(), false),
-        ("a live policy addressed in another region", elsewhere.as_str(), false),
-        ("the versioned ARN of a policy nothing minted", versioned.as_str(), true),
+        ("a policy id nothing minted", unminted.as_str(), false, false),
+        (
+            "a live policy addressed in another region",
+            elsewhere.as_str(),
+            false,
+            true,
+        ),
+        (
+            "the versioned ARN of a policy nothing minted",
+            versioned.as_str(),
+            true,
+            false,
+        ),
     ];
 
-    for (arn_case, policy_arn, is_versioned) in arns {
-        for (operation, method, path, body) in policy_requests(policy_arn, is_versioned) {
+    for (arn_case, policy_arn, is_versioned, is_another_region) in arns {
+        for (operation, method, path, body) in
+            policy_requests(policy_arn, is_versioned, is_another_region)
+        {
             let case = format!("{operation} / {arn_case}");
             let reply = emu.call(method, &path, body).await;
             let expected = policy_not_found_sentence(operation);

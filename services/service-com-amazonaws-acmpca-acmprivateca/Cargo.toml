@@ -74,6 +74,10 @@ ciborium = "0.2"
 # CreateCertificateAuthority resolves a CRL configuration's bucket by calling S3 in
 # process.
 service-com-amazonaws-s3-amazons3 = { workspace = true }
+# Mounted beside them for the audit-report suites: the destination bucket's default
+# encryption can name a customer managed key, whose key policy decides whether Private CA
+# may write the report, and the keys are made through KMS's own front door.
+service-com-amazonaws-kms-trentservice = { workspace = true }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

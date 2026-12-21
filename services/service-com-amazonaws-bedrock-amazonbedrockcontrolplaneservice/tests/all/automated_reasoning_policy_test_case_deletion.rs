@@ -387,10 +387,11 @@ async fn a_delete_is_addressed_by_its_policy_and_its_id() {
     let id = ids[0].clone();
     let token = stored_updated_at(&emu, &policy_arn, &id).await;
 
-    // Rows: an ARN of a policy nothing minted, a well-formed ARN of another region, and the
-    // policy's own versioned ARN — `AutomatedReasoningPolicyArn` admits a `:<version>`
-    // suffix and this policy has no versions. None names a policy of this account, so there
-    // is no policy to delete a test from.
+    // Rows: an ARN of a policy nothing minted and a well-formed ARN of another region. Neither
+    // names a policy of this account, so there is no policy to delete a test from. The
+    // policy's own VERSIONED ARN is not a miss at all: a test is authored against the policy's
+    // draft, so this call refuses the `:<version>` suffix before resolving anything
+    // (`build_workflow_policy_arn_version.rs`).
     let unknown_policies: Vec<(&str, String)> = vec![
         (
             "a policy id nothing minted",
@@ -400,7 +401,6 @@ async fn a_delete_is_addressed_by_its_policy_and_its_id() {
             "a policy ARN of another region",
             policy_arn.replace(REGION, "eu-west-1"),
         ),
-        ("a version nothing minted", format!("{policy_arn}:1")),
     ];
     for (case, arn) in &unknown_policies {
         let refused = delete_test_case(&emu, arn, &id, &token).await;

@@ -162,6 +162,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let mut store = state.lock();
 
+        // The identifier is READ before it is looked up, exactly as every operation
+        // addressing a guardrail reads it: a value carrying no guardrail id names no
+        // guardrail this service could hold
+        // ([`crate::state::unreadable_guardrail_identifier`]).
+        if let Some(refusal) =
+            crate::state::unreadable_guardrail_identifier(&input.guardrail_identifier)
+        {
+            return Err(crate::scaffolded::Scaffolded::validation(refusal));
+        }
+
         let Some(guardrail) = store.guardrail_mut(&input.guardrail_identifier) else {
             return Err(CreateGuardrailVersionErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {

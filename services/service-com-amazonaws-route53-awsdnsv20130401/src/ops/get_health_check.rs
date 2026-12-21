@@ -64,7 +64,7 @@
 #[allow(unused_imports)]
 use super::types::*;
 
-use crate::state::{monitored_alarm, no_such_health_check};
+use crate::state::no_such_health_check;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -159,13 +159,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     ))
                 })?
         };
-        // The guard above is released first: the configuration of the CloudWatch
-        // alarm an alarm-reading check monitors is read from CloudWatch's own
-        // store, and the two stores are never locked at once.
-        let monitored_alarm = monitored_alarm::configuration(&*self.engine, &health_check.config);
-
+        // A pure read: the copy of its alarm's settings a health check carries was taken
+        // when the check was configured with that alarm, so reporting it reaches no other
+        // service's store (see [`crate::state::monitored_alarm`]).
         Ok(GetHealthCheckOutput {
-            health_check: health_check.to_health_check(monitored_alarm),
+            health_check: health_check.to_health_check(),
         })
     }
 }

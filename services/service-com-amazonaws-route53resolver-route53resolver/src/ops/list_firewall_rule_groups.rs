@@ -194,16 +194,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let Some(page) = page else {
-            // The collection is this service's own records, so a cursor it never
-            // minted for them is refused with this service's coded sentence for
-            // that fault (`crate::state::coded_next_token_validation`), rather
-            // than being read as "start from the beginning" and silently
+            // The collection is a DNS Firewall record of this service, so a cursor
+            // it never minted for it is refused with the sentence DNS Firewall
+            // words that fault with (`crate::state::firewall_next_token_validation`),
+            // rather than being read as "start from the beginning" and silently
             // repeating page one. This operation models no
             // `InvalidNextTokenException`, so the refusal travels as the
             // `ValidationException` it does model.
             return Err(ListFirewallRuleGroupsErrorModeled::ValidationException(
-                crate::state::coded_next_token_validation(
-                    input.next_token.as_deref().unwrap_or_default(),
+                crate::state::firewall_next_token_validation(
                     &crate::state::request_trace_root(&ctx.parts().headers),
                 ),
             )

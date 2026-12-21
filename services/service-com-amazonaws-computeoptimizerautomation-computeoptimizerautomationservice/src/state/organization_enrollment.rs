@@ -640,9 +640,12 @@ impl ComAmazonawsComputeoptimizerautomationComputeoptimizerautomationserviceStat
     /// restored"
     /// (`smithy_query(query="doc",shape="DeleteOrganizationEnrollmentConfiguration")`)
     /// — so the rule mode an association set on each account this target covers
-    /// is DROPPED here rather than shadowed: from now on the mode of those
+    /// is DROPPED rather than shadowed: from now on the mode of those
     /// accounts comes from the configuration, and removing the configuration
-    /// leaves them with no mode of their own.
+    /// leaves them with no mode of their own. That half is CONTINUOUS too, for
+    /// the same reason the enabling one is, so it is applied through the one
+    /// path both halves of a stored configuration go through
+    /// ([`Self::apply_organization_enrollment_configurations`]).
     ///
     /// And the configuration ENABLES Automation for the member accounts it
     /// affects THAT HAVE OPTED IN to Compute Optimizer — "sets the organization
@@ -689,16 +692,6 @@ impl ComAmazonawsComputeoptimizerautomationComputeoptimizerautomationserviceStat
         mode: &str,
         at: ::aws_smithy_types::DateTime,
     ) -> bool {
-        // The rule-mode half: the setting an association wrote on each account
-        // the target covers is dropped, the configuration supplying it from now
-        // on.
-        for account_id in self.accounts_covered_by(hierarchy, target_id) {
-            if let Some(enrollment) = self.enrollments.get_mut(&account_id) {
-                if enrollment.organization_rule_mode.take().is_some() {
-                    enrollment.last_updated_timestamp = Some(at);
-                }
-            }
-        }
         let changed = match self.organization_enrollment_configurations.get(target_id) {
             Some(stored)
                 if stored.target_type == target_type && stored.organization_rule_mode == mode =>
@@ -717,14 +710,110 @@ impl ComAmazonawsComputeoptimizerautomationComputeoptimizerautomationserviceStat
                 true
             }
         };
-        // The enabling half of the documented sentence, applied over the stored
+        // Both halves of the documented sentence, applied over the stored
         // configurations — this one now among them — through the one path that
-        // applies it, so a put enables exactly what the configuration goes on
-        // enabling. A put that repeated the stored configuration still goes
-        // through it: the accounts the configuration affects are read from the
+        // applies them, so a put reaches exactly what the configuration goes on
+        // reaching. A put that repeated the stored configuration still goes
+        // through it: the accounts the configuration covers are read from the
         // organization's own records, which may have gained one since the put
         // that stored it.
-        self.enable_automation_where_configured(hierarchy, opt_ins, at);
+        self.apply_organization_enrollment_configurations(hierarchy, opt_ins, at);
+        changed
+    }
+
+    /// Apply BOTH halves of every stored organization enrollment configuration
+    /// to the organization and the opt-ins AS THEY STAND NOW: the accounts it
+    /// enables Automation for ([`Self::enable_automation_where_configured`]) and
+    /// the per-account rule modes it takes precedence over
+    /// ([`Self::drop_rule_modes_where_configured`]).
+    ///
+    /// The ONE path a stored configuration is applied through, so the two halves
+    /// cannot disagree about the accounts one configuration covers: both are
+    /// resolved against the same records, at the same instant, over the same
+    /// reach ([`OrganizationHierarchy::target_reaches_account`]). An account the
+    /// organization places at or under a configured node after the put is
+    /// therefore in the same standing as one that was there when the put
+    /// arrived, whichever half is asked about it.
+    ///
+    /// Answers whether anything CHANGED, as each of the two halves answers for
+    /// itself; a caller that only needs the state brought up to date may ignore
+    /// it, which is what the observation point does.
+    pub fn apply_organization_enrollment_configurations(
+        &mut self,
+        hierarchy: &OrganizationHierarchy,
+        opt_ins: &ComputeOptimizerOptIns,
+        at: ::aws_smithy_types::DateTime,
+    ) -> bool {
+        let enabled = self.enable_automation_where_configured(hierarchy, opt_ins, at);
+        let dropped = self.drop_rule_modes_where_configured(hierarchy, at);
+        enabled || dropped
+    }
+
+    /// Drop the organization rule mode an association set on every account a
+    /// STORED organization enrollment configuration covers, resolved against the
+    /// organization as it stands NOW.
+    ///
+    /// A configuration "take[s] precedence over settings made by
+    /// `AssociateAccounts` and `DisassociateAccounts`"
+    /// (`smithy_query(query="doc",shape="PutOrganizationEnrollmentConfiguration")`),
+    /// and deleting it does not bring those settings back: after a delete
+    /// "earlier account associations aren't restored" and the affected accounts
+    /// "inherit the organization rule mode from the closest parent that has an
+    /// organization enrollment configuration, or get None allowed if no parent
+    /// has one"
+    /// (`smithy_query(query="doc",shape="DeleteOrganizationEnrollmentConfiguration")`).
+    /// So the setting is DROPPED rather than shadowed, and — exactly like the
+    /// enabling half of the same configuration, "including accounts that join
+    /// later" — for as long as the configuration is stored, over whichever
+    /// accounts it covers at the time: an account the organization places at or
+    /// under a configured node after the put is covered from that moment, so the
+    /// setting it carried is no more restored by a later delete than that of an
+    /// account the node already held.
+    ///
+    /// Which node holds each account is a record the Organizations control plane
+    /// owns and nothing tells this service when it changes, so this is applied
+    /// wherever this service OBSERVES the organization ([`super::ObservedOrganization`]).
+    /// The write was owed from the instant the account became covered, whether
+    /// or not anybody called: the accounts it reaches are a function of the
+    /// stored configurations and of the organization's own records, never of who
+    /// called or of what the request said, and it changes NO answer while the
+    /// configuration stands, the configuration supplying the mode of every
+    /// account it covers ahead of the account's own setting
+    /// ([`Self::effective_rule_mode_for_account`]). It is idempotent, so an
+    /// account whose setting is already gone is left exactly as it is, its
+    /// update instant included.
+    ///
+    /// Answers whether any stored enrollment CHANGED; `at` is stamped only on an
+    /// enrollment this dropped a mode from.
+    pub fn drop_rule_modes_where_configured(
+        &mut self,
+        hierarchy: &OrganizationHierarchy,
+        at: ::aws_smithy_types::DateTime,
+    ) -> bool {
+        // The target ids are cloned out first because resolving the accounts a
+        // target covers reads the enrollments, which the walk over the
+        // configurations would otherwise still be borrowing; the covered set
+        // then gives one ascending order with no account visited twice when two
+        // configurations (one on an OU and one on the root above it, say) both
+        // cover it, and spends both borrows before the enrollments are written.
+        let targets: Vec<String> = self
+            .organization_enrollment_configurations
+            .keys()
+            .cloned()
+            .collect();
+        let covered: BTreeSet<String> = targets
+            .iter()
+            .flat_map(|target_id| self.accounts_covered_by(hierarchy, target_id))
+            .collect();
+        let mut changed = false;
+        for account_id in covered {
+            if let Some(enrollment) = self.enrollments.get_mut(&account_id) {
+                if enrollment.organization_rule_mode.take().is_some() {
+                    enrollment.last_updated_timestamp = Some(at);
+                    changed = true;
+                }
+            }
+        }
         changed
     }
 

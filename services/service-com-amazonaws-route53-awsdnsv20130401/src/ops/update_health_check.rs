@@ -413,6 +413,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
+        // The COPY of the named alarm's settings, read before this service's store is
+        // locked: the alarm lives in CloudWatch's store and the two are never locked at
+        // once. Only an update that NAMES an alarm configures the check with it again, and
+        // only then is the copy refreshed — an update of anything else leaves the copy the
+        // health check already carries (see [`crate::state::monitored_alarm`]).
+        let renamed_alarm = input
+            .alarm_identifier
+            .as_ref()
+            .map(|identifier| monitored_alarm::snapshot_of(&*self.engine, &identifier.name));
+
         // The compare-and-set, under the store guard, in a scope of its own: the
         // guard is gone by the time the assessment below AWAITS, because a probe
         // of this health check's endpoint is a call into another service of this
@@ -545,6 +555,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 })?;
             stored.config = config;
             stored.version += 1;
+            // Naming an alarm configures this check with that alarm again, which is what
+            // takes a fresh copy of its settings; an update that names none keeps the copy
+            // the check already carries, whatever the alarm has done since. The copy
+            // describes what the check EVALUATES, so a configuration the update leaves
+            // monitoring no alarm carries none rather than the copy it held before.
+            if let Some(copied) = renamed_alarm {
+                stored.monitored_alarm =
+                    match monitored_alarm::monitored_alarm_name(&stored.config) {
+                        Some(_) => copied,
+                        None => None,
+                    };
+            }
             // This update changed the configuration the checkers assess, so the
             // next probe is due at once and the description they report is of the
             // endpoint THIS configuration names: an observation of the
@@ -564,12 +586,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the alarm it reads, the children it adds up, whether it is disabled or
         // inverted), and the assessment reaches the CloudWatch metric store and
         // whichever service serves the endpoint — neither of which is ever locked
-        // at the same time as this store. Reporting the alarm an alarm-reading
-        // check monitors reads that service's alarm store under the same rule.
+        // at the same time as this store.
         health_check_status::drive_health_check_metrics(&self.engine, ctx.callback().clone()).await;
-        let monitored_alarm = monitored_alarm::configuration(&*self.engine, &stored.config);
         Ok(UpdateHealthCheckOutput {
-            health_check: stored.to_health_check(monitored_alarm),
+            health_check: stored.to_health_check(),
         })
     }
 }

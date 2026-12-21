@@ -303,7 +303,9 @@ impl ComAmazonawsEc2Amazonec2State {
     /// The report is stored [`IMAGE_USAGE_REPORT_STATE_PENDING`] with
     /// [`IMAGE_USAGE_REPORT_STATE_AVAILABLE`] owed to the clock one [`TRANSITION_DELAY`]
     /// later (see the module docs), its creation instant read off `created_at` and its
-    /// expiration that instant plus [`IMAGE_USAGE_REPORT_RETENTION`]. The bytes the record
+    /// expiration that instant plus [`IMAGE_USAGE_REPORT_RETENTION`]. Its `ReportId` is
+    /// ALLOTTED rather than counted ([`ComAmazonawsEc2Amazonec2State::mint_allotted_long_id`]),
+    /// which is the form AWS mints an opaque report id in. The bytes the record
     /// retains are NOT charged here: the create asks
     /// [`image_usage_report_payload_bytes`] against the store's budget before it calls this,
     /// the way every other create of this crate does.
@@ -312,7 +314,7 @@ impl ComAmazonawsEc2Amazonec2State {
         spec: ImageUsageReportSpec,
         created_at: SystemTime,
     ) -> String {
-        let report_id = self.next_id(IMAGE_USAGE_REPORT_ID_PREFIX);
+        let report_id = self.mint_allotted_long_id(IMAGE_USAGE_REPORT_ID_PREFIX);
         let report = ImageUsageReport {
             image_id: Some(spec.image_id),
             report_id: Some(report_id.clone()),

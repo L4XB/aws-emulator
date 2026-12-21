@@ -181,18 +181,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let status = source.status();
         let already_deleting = source.deleting_at.is_some();
 
-        // "The request also fails with InvalidInput if the status of the health check
-        // source is CREATE_PENDING or CREATE_IN_PROGRESS. Wait until the status is
-        // CREATE_COMPLETED or CREATE_FAILED, and then try again."
+        // "The request also fails ... if the status of the health check source is
+        // CREATE_PENDING or CREATE_IN_PROGRESS. Wait until the status is CREATE_COMPLETED or
+        // CREATE_FAILED, and then try again." A create that has not finished is a prior
+        // request of this source that is not complete, which is the refusal
+        // `PriorRequestNotComplete` is about — and the STATUS is the whole point of it: it
+        // names what the caller is waiting out, so the sentence states the source the
+        // request named and the status it is in right now.
         if matches!(status, CREATE_PENDING | CREATE_IN_PROGRESS) {
-            return Err(DeleteHealthCheckSourceErrorModeled::InvalidInput(InvalidInput {
-                message: Some(format!(
-                    "Invalid request: the health check source {} has status {status}; wait \
-                     until Route 53 has finished creating it and then try again",
-                    input.health_check_source_id
-                )),
-            })
-            .into());
+            return Err(
+                DeleteHealthCheckSourceErrorModeled::PriorRequestNotComplete(
+                    PriorRequestNotComplete {
+                        message: Some(format!(
+                            "DeleteHealthCheckSource is not allowed for health check source {} \
+                             in status {status}.",
+                            input.health_check_source_id
+                        )),
+                    },
+                )
+                .into(),
+            );
         }
 
         // "Before you delete a health check source, delete or update any health checks

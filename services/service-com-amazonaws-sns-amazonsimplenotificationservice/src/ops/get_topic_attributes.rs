@@ -249,6 +249,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let name = TopicAttributeName::from(name.clone());
             attributes.entry(name).or_insert_with(|| value.clone());
         }
+        // Every topic reports the tracing mode it is run under whether or not its owner has
+        // set one: "By default TracingConfig is set to PassThrough, and the topic passes
+        // through the tracing header it receives from an Amazon SNS publisher to its
+        // subscriptions" (`SetTopicAttributesInput$AttributeName` doc) — so a client reading
+        // the mode back reads the documented default rather than no key at all. An owner
+        // that has set it reports what it is set to (the entry above).
+        attributes
+            .entry(state::topic_attributes::TRACING_CONFIG_ATTRIBUTE.into())
+            .or_insert_with(|| reported(state::topic_attributes::TRACING_CONFIG_ATTRIBUTE));
         // A FIFO topic reports the deduplication setting that governs it whether or not
         // its owner has set one: "By default, ContentBasedDeduplication is set to false.
         // If you create a FIFO topic and this attribute is false, you must specify a

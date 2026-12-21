@@ -14,7 +14,7 @@ use std::time::{Duration, SystemTime};
 use serde_json::{json, Value};
 use service_com_amazonaws_transcribe_transcribe::state::{
     jobs_being_processed, jobs_waiting_in_queue, service_state, DEFAULT_REGION,
-    STATUS_IN_PROGRESS, STATUS_QUEUED,
+    MAX_CONCURRENT_TRANSCRIPTION_JOBS, STATUS_IN_PROGRESS, STATUS_QUEUED,
 };
 use smithy_server_runtime::{MultiServiceRouter, UNSERVED_URL_BASE};
 
@@ -32,15 +32,6 @@ use crate::served_download_locations::named_object;
 pub(crate) fn callers_address(bucket: &str, key: &str) -> String {
     format!("{UNSERVED_URL_BASE}/{bucket}/{key}")
 }
-
-/// Long enough for every clock-owed transition of a job started during the test to
-/// have fallen due: a queued job's `QUEUED -> IN_PROGRESS -> COMPLETED` is two spans
-/// of `crate::state::JOB_TRANSITION_DELAY` (500 ms each).
-///
-/// Waited out with `std::thread::sleep`: the workspace enables tokio's `macros`,
-/// `rt` and `rt-multi-thread` features only, so `tokio::time::sleep` is not
-/// available here.
-const PAST_EVERY_TRANSITION: Duration = Duration::from_millis(1_300);
 
 /// How long [`Transcribe::vocabulary_ready`] and
 /// [`Transcribe::language_model_completed`] wait between two polls, and how many polls
@@ -1407,7 +1398,9 @@ async fn the_service_managed_transcript_uri_is_in_the_signed_region() {
 
 #[tokio::test]
 async fn the_store_is_bounded_by_the_account_job_quota() {
-    let transcribe = Transcribe::new();
+    let (transcribe, engine) = Transcribe::new_keeping_its_engine();
+    let quota = MAX_CONCURRENT_TRANSCRIPTION_JOBS;
+    let over_the_quota = format!("quota-{quota}");
 
     let start = |name: String| {
         let request = json!({
@@ -1418,8 +1411,14 @@ async fn the_store_is_bounded_by_the_account_job_quota() {
         transcribe.call("StartTranscriptionJob", request)
     };
 
-    // Filling the quota succeeds job for job.
-    for index in 0..100 {
+    // Filling the quota succeeds job for job. Each job is HELD in flight as it is
+    // started ([`hold_jobs_in_flight`]) rather than raced: a job's completion is due at
+    // an instant stored on its record, so without the hold the jobs started first would
+    // finish and release their slots on a host that spends one
+    // `crate::state::JOB_TRANSITION_DELAY` getting through the rest of the fill, and the
+    // start beyond the quota below would meet a family with room in it. With the hold,
+    // the family this test acts on really is at its ceiling however long the host took.
+    for index in 0..quota {
         let name = format!("quota-{index}");
         let reply = start(name.clone()).await;
         assert_eq!(
@@ -1427,11 +1426,19 @@ async fn the_store_is_bounded_by_the_account_job_quota() {
             "case {name:?}: a job within the quota must be accepted, got {} with body {:?}",
             reply.status, reply.body
         );
+        hold_jobs_in_flight(&engine);
     }
+    // The premise of the refusal below, read exactly as the start handler counts it.
+    let in_flight = jobs_in_flight(&engine);
+    assert_eq!(
+        in_flight, quota,
+        "case {over_the_quota:?}: the fill must leave the quota's worth of jobs in \
+         flight, got {in_flight}"
+    );
 
     // The next one is refused with the error this operation models for a quota,
     // and nothing is stored for it.
-    let over = start("quota-100".to_string()).await;
+    let over = start(over_the_quota.clone()).await;
     assert_eq!(
         over.status, 400,
         "a start beyond the quota must be HTTP 400, got {} with body {:?}",
@@ -1446,7 +1453,7 @@ async fn the_store_is_bounded_by_the_account_job_quota() {
     let missing = transcribe
         .call(
             "GetTranscriptionJob",
-            json!({"TranscriptionJobName": "quota-100"}),
+            json!({"TranscriptionJobName": over_the_quota.clone()}),
         )
         .await;
     assert_eq!(
@@ -1455,11 +1462,20 @@ async fn the_store_is_bounded_by_the_account_job_quota() {
         missing.status, missing.body
     );
 
-    // Deleting a job makes room again: the quota bounds what is STORED, it is not
-    // a one-way door. The wait is what makes the job deletable: a job the service is
-    // still working on is in a non-terminal state, which `DeleteTranscriptionJob`
-    // refuses.
-    std::thread::sleep(PAST_EVERY_TRANSITION);
+    // Deleting a job makes room again: the quota is not a one-way door. What makes the
+    // job deletable is that the service has FINISHED with it — a job it is still working
+    // on is in a non-terminal state, which `DeleteTranscriptionJob` refuses — so the
+    // completions the fill held are released ([`release_held_job_completions`]) and the
+    // job is polled until the read reports it in a terminal status
+    // ([`Transcribe::transcription_job_settled`]), rather than a span being waited out.
+    release_held_job_completions(&engine);
+    let settled = transcribe.transcription_job_settled("quota-0", None).await;
+    assert_eq!(
+        settled["TranscriptionJobStatus"],
+        json!("COMPLETED"),
+        "the job to delete must have finished first, got {:?}",
+        settled["TranscriptionJobStatus"]
+    );
     transcribe
         .call(
             "DeleteTranscriptionJob",
@@ -1467,7 +1483,7 @@ async fn the_store_is_bounded_by_the_account_job_quota() {
         )
         .await
         .ok_status("delete a completed job to free quota", 200);
-    let after_delete = start("quota-100".to_string()).await;
+    let after_delete = start(over_the_quota.clone()).await;
     assert_eq!(
         after_delete.status, 200,
         "a start after a delete freed quota must be accepted, got {} with body {:?}",
@@ -1535,8 +1551,17 @@ async fn an_unknown_job_is_not_found_and_delete_removes_a_known_one() {
     );
 
     // Once every clock-owed transition has fallen due the job is COMPLETED — a
-    // terminal state — and the same delete goes through.
-    std::thread::sleep(PAST_EVERY_TRANSITION);
+    // terminal state — and the same delete goes through. The transition is due at an
+    // instant stored on the record, so the job is POLLED until a read reports it
+    // finished ([`Transcribe::transcription_job_settled`]) instead of a span being
+    // waited out.
+    let finished = transcribe.transcription_job_settled("demo-job", None).await;
+    assert_eq!(
+        finished["TranscriptionJobStatus"],
+        json!("COMPLETED"),
+        "the job must settle COMPLETED before the delete is retried, got {:?}",
+        finished["TranscriptionJobStatus"]
+    );
     let deleted = transcribe
         .call(
             "DeleteTranscriptionJob",
@@ -1723,11 +1748,14 @@ async fn listing_is_newest_first_and_honours_every_filter_and_page_size() {
     }
 
     // The `Status` filter selects only jobs in that status, is echoed back, and the
-    // four statuses together still cover every job. Waiting past every transition
-    // first keeps the partition from being read mid-transition, and the assertion
-    // is on the UNION of the names rather than on a sum, so it cannot depend on
-    // where the clock is between two of the calls.
-    std::thread::sleep(PAST_EVERY_TRANSITION);
+    // four statuses together still cover every job. Each job is polled to a terminal
+    // status first ([`Transcribe::transcription_job_settled`]), which keeps the
+    // partition from being read mid-transition without timing anything, and the
+    // assertion is on the UNION of the names rather than on a sum, so it cannot depend
+    // on where the clock is between two of the calls.
+    for name in &created {
+        transcribe.transcription_job_settled(name, None).await;
+    }
     let mut covered: Vec<String> = Vec::new();
     for status in ["QUEUED", "IN_PROGRESS", "COMPLETED", "FAILED"] {
         let filtered = transcribe

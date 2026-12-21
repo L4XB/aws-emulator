@@ -811,25 +811,6 @@ pub fn append_extends_its_encryption(
 /// https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-ownership-error-responses.html
 pub const OWNER_FULL_CONTROL_OBJECT_CANNED_ACLS: [&str; 1] = ["bucket-owner-full-control"];
 
-/// Whether `grants` is a bucket owner full control ACL: it gives the bucket owner
-/// `FULL_CONTROL` and gives nobody else anything.
-///
-/// This emulator serves one account ([`state::canonical_user_id`]), which owns every bucket
-/// and — wherever the ownership setting that disables ACLs is in force — every object in one,
-/// so a grant is the owner's own exactly when its grantee is that canonical user; a grant to a
-/// predefined group, to an email address or to any other canonical user names somebody else.
-/// `FULL_CONTROL` "allows grantee the READ, WRITE, READ_ACP, and WRITE_ACP permissions"
-/// (Amazon S3 User Guide, *Access control list (ACL) overview*), so a further grant to that
-/// same owner adds nothing to it.
-pub fn grants_are_the_owners_full_control(grants: &[state::AclGrant]) -> bool {
-    let owner = state::canonical_user_id();
-    let the_owners = |grant: &state::AclGrant| grant.grantee.id.as_deref() == Some(owner.as_str());
-    grants.iter().all(the_owners)
-        && grants
-            .iter()
-            .any(|grant| the_owners(grant) && grant.permission == state::PERMISSION_FULL_CONTROL)
-}
-
 /// The grants the four explicit `x-amz-grant-*` headers of an object write describe, or `None`
 /// when the write carries none of them.
 ///
@@ -865,11 +846,17 @@ pub fn grants_from_headers(
 /// and `None` for every bucket whose ACLs are enabled, which accepts any of them.
 ///
 /// "Buckets that use this setting only accept PUT requests that don't specify an ACL or PUT
-/// requests that specify bucket owner full control ACLs … PUT requests that contain other ACLs
-/// … fail and return a 400 error with the error code `AccessControlListNotSupported`"
-/// (`PutObjectRequest$ACL` and `CopyObjectRequest$ACL`). Canned headers use the
-/// documented allowlist. Explicit grants use their own equivalence check
-/// ([`grants_are_the_owners_full_control`]). A request naming both is refused earlier.
+/// requests that specify bucket owner full control ACLs, such as the bucket-owner-full-control
+/// canned ACL or an equivalent form of this ACL expressed in the XML format … PUT requests that
+/// contain other ACLs … fail and return a 400 error with the error code
+/// `AccessControlListNotSupported`" (`PutObjectRequest$ACL`, and `CopyObjectRequest$ACL` says
+/// the same of a copy): such a bucket admits a request that names NO ACL and one that names the
+/// ACL leaving the bucket owner in full control in one of the two forms that sentence lists —
+/// the canned value ([`OWNER_FULL_CONTROL_OBJECT_CANNED_ACLS`]) and an ACL document, which these
+/// writes cannot carry at all (their body is the object's bytes). Every other ACL is refused,
+/// the explicit `x-amz-grant-*` headers included: those name access permissions of their own
+/// rather than either published form of that one ACL, so a bucket that takes no ACL does not
+/// take them however little they grant.
 ///
 /// The ONE place that gate lives for every write that can carry the member, so `PutObject`,
 /// `CopyObject` and `CreateMultipartUpload` admit and refuse exactly the same ACLs, and each
@@ -885,7 +872,7 @@ pub fn disabled_acl_refusal<E>(
     }
     let admitted = match canned {
         Some(canned) => OWNER_FULL_CONTROL_OBJECT_CANNED_ACLS.contains(&canned),
-        None => grants.is_none_or(grants_are_the_owners_full_control),
+        None => grants.is_none(),
     };
     (!admitted).then(|| {
         crate::scaffolded::Scaffolded::unmodeled(

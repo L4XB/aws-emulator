@@ -119,6 +119,14 @@ use crate::state::{
 // `CreateReusableDelegationSetError` enum is never produced.
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-route53-awsdnsv20130401.json");
 
+/// The refusal text this operation answers a `HostedZoneId` that names a PRIVATE hosted zone
+/// with (`InvalidArgument`, HTTP 400).
+///
+/// A CONSTANT: the field this request got wrong is the one field it named, so the service
+/// states that a field of the request is not a valid one and interpolates nothing — neither
+/// the zone the request asked about nor the member it arrived in.
+const PRIVATE_ZONE_NOT_REUSABLE_MESSAGE: &str = "At least one of the fields specified is not valid.";
+
 // The operation's MODELED errors. `#[operation_error]` accepts only variants the
 // model declares for this operation, so the scaffold's `NotImplemented` cannot live
 // here — hence the `CreateReusableDelegationSetError` alias below. An operation that models no errors
@@ -268,10 +276,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 if zone.private_zone {
                     return Err(CreateReusableDelegationSetErrorModeled::InvalidArgument(
                         InvalidArgument {
-                            message: Some(format!(
-                                "Invalid parameter: HostedZoneId {requested} is a private hosted \
-                                 zone, whose delegation set cannot be made reusable"
-                            )),
+                            message: Some(PRIVATE_ZONE_NOT_REUSABLE_MESSAGE.to_string()),
                         },
                     )
                     .into());

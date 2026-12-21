@@ -56,20 +56,29 @@ pub struct StoredHealthCheck {
     /// also the observation the aggregate assessment beside it was folded from,
     /// so the two planes of the API describe one endpoint rather than two.
     pub last_probe: Option<endpoint_probe::ProbeReport>,
+    /// The COPY of its CloudWatch alarm's settings this health check carries, or
+    /// `None` for a check that monitors no alarm this emulator can describe.
+    ///
+    /// Route 53 copies the alarm's comparison operator, threshold, evaluation
+    /// periods, period, statistic, metric name and namespace when the health check
+    /// is configured with the alarm, and KEEPS that copy when the alarm itself is
+    /// changed; only configuring the check with the alarm again — an
+    /// `UpdateHealthCheck` naming it — takes the alarm's settings as they are then.
+    /// So the copy is taken on those two write paths ([`monitored_alarm`] reads it
+    /// out of CloudWatch's own store, with this service's guard released) and every
+    /// read of the health check reports it from here.
+    pub monitored_alarm: Option<CloudWatchAlarmConfiguration>,
 }
 
 impl StoredHealthCheck {
-    /// The modelled `HealthCheck` for this record, reporting
-    /// `monitored_alarm` as the configuration of the CloudWatch alarm this check
-    /// is monitoring ([`monitored_alarm::configuration`] reads it, since that
-    /// alarm lives in CloudWatch's store rather than this one).
+    /// The modelled `HealthCheck` for this record, reporting the copy of its
+    /// CloudWatch alarm's settings this record holds
+    /// ([`StoredHealthCheck::monitored_alarm`], taken when the check was configured
+    /// with that alarm).
     ///
     /// The ONE projection every health-check response is built from, so a create
     /// and a later read cannot report one health check differently.
-    pub fn to_health_check(
-        &self,
-        monitored_alarm: Option<CloudWatchAlarmConfiguration>,
-    ) -> HealthCheck {
+    pub fn to_health_check(&self) -> HealthCheck {
         HealthCheck {
             id: self.id.clone(),
             caller_reference: self.caller_reference.clone(),
@@ -80,13 +89,11 @@ impl StoredHealthCheck {
             linked_service: None,
             health_check_config: self.config.clone(),
             health_check_version: self.version,
-            // The alarm's own configuration belongs to CloudWatch, which is
-            // where Route 53 reads it from; this store holds the alarm's
-            // identity (`HealthCheckConfig$AlarmIdentifier`), not its settings.
-            // So the caller reads it out of CloudWatch's store and hands it in
-            // ([`monitored_alarm::configuration`]), with this service's own
-            // guard already released.
-            cloud_watch_alarm_configuration: monitored_alarm,
+            // The alarm's settings were COPIED onto this health check when it was
+            // configured with the alarm, so a read reports the copy and reaches
+            // CloudWatch's store not at all: an alarm retuned since then has not
+            // changed what this health check evaluates (see [`monitored_alarm`]).
+            cloud_watch_alarm_configuration: self.monitored_alarm.clone(),
         }
     }
 

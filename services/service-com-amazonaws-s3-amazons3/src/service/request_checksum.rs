@@ -252,14 +252,19 @@ pub(super) fn refusal_of(
         return None;
     }
     let rejection = rejection(operation, req);
-    remember(rejection.clone());
+    remember(operation, rejection.clone());
     rejection
 }
 
 thread_local! {
-    /// Why the integrity value of the request this thread is serving cannot be accepted, or
-    /// `None` for a request whose declared value describes its payload — which is every
-    /// request that declares none.
+    /// Why the integrity value of the request this thread is serving cannot be accepted, and
+    /// the operation it addressed, or `None` for a request whose declared value describes its
+    /// payload — which is every request that declares none.
+    ///
+    /// The operation travels with the verdict because the document a refusal is rendered as
+    /// spells its digests in the notation of the operation addressed
+    /// (`crate::scaffolded::DECLARED_DIGEST_IN_HEX_OPERATIONS`), and the renderer below is
+    /// handed the request rather than the route it was resolved from.
     ///
     /// Not state: a request-scoped note under the discipline its sibling keeps
     /// (`super::chunked_upload`), and here it is written in the one place that routes the
@@ -267,17 +272,20 @@ thread_local! {
     /// same dispatch and on the thread that dispatch is running on. A request the routing seam
     /// does not refuse never reaches the reader, so it can never be answered another request's
     /// verdict.
-    static VERDICT: RefCell<Option<crate::state::IntegrityRejection>> =
+    static VERDICT: RefCell<Option<(String, crate::state::IntegrityRejection)>> =
         const { RefCell::new(None) };
 }
 
-/// Record `rejection` as the verdict the request this thread is serving earned.
-fn remember(rejection: Option<crate::state::IntegrityRejection>) {
-    VERDICT.with(|verdict| *verdict.borrow_mut() = rejection);
+/// Record `rejection` as the verdict the request this thread is serving, addressed at
+/// `operation`, earned.
+fn remember(operation: &str, rejection: Option<crate::state::IntegrityRejection>) {
+    let note = rejection.map(|rejection| (operation.to_string(), rejection));
+    VERDICT.with(|verdict| *verdict.borrow_mut() = note);
 }
 
-/// The verdict the request this thread is serving earned, or `None` when it earned none.
-fn verdict() -> Option<crate::state::IntegrityRejection> {
+/// The verdict the request this thread is serving earned, with the operation it addressed, or
+/// `None` when it earned none.
+fn verdict() -> Option<(String, crate::state::IntegrityRejection)> {
     VERDICT.with(|verdict| verdict.borrow().clone())
 }
 
@@ -440,21 +448,41 @@ impl RefuseRequestChecksum {
         }
     }
 
-    /// The envelope for `rejection`.
-    fn refusal(&self, rejection: &crate::state::IntegrityRejection) -> Option<RtResponse> {
-        let rendered = crate::scaffolded::Unmodeled {
-            code: rejection.code(),
-            status: rejection.status(),
-            message: rejection.to_string(),
-        };
-        self.protocol
-            .serialize_error(
-                &rendered,
-                &crate::scaffolded::UNMODELED_SCHEMA,
-                rejection.code(),
-                rejection.status(),
-            )
-            .ok()
+    /// The envelope for `rejection`: the code, the status and the sentence it publishes, plus
+    /// the members S3's document carries for that condition — written through the one renderer
+    /// that can carry them ([`crate::scaffolded::UnmodeledWithDetail`]), so this seam and the
+    /// handlers that compare their own values answer one condition with one document
+    /// ([`crate::scaffolded::ErrorDetail::of_integrity`] decides which members).
+    fn refusal(
+        &self,
+        operation: &str,
+        rejection: &crate::state::IntegrityRejection,
+    ) -> Option<RtResponse> {
+        let message = rejection.to_string();
+        match crate::scaffolded::ErrorDetail::of_integrity(operation, rejection) {
+            Some(detail) => self
+                .protocol
+                .serialize_error(
+                    &crate::scaffolded::UnmodeledWithDetail { message, detail },
+                    &crate::scaffolded::UNMODELED_SCHEMA,
+                    rejection.code(),
+                    rejection.status(),
+                )
+                .ok(),
+            None => self
+                .protocol
+                .serialize_error(
+                    &crate::scaffolded::Unmodeled {
+                        code: rejection.code(),
+                        status: rejection.status(),
+                        message,
+                    },
+                    &crate::scaffolded::UNMODELED_SCHEMA,
+                    rejection.code(),
+                    rejection.status(),
+                )
+                .ok(),
+        }
     }
 }
 
@@ -476,7 +504,8 @@ impl ErasedOperation for RefuseRequestChecksum {
             // The verdict the routing seam reached for THIS request ([`refusal_of`]), rather
             // than a second reading of the same bytes: one request is judged once, so what is
             // answered cannot differ from what routed it here and the payload is digested once.
-            let rendered = verdict().and_then(|rejection| self.refusal(&rejection));
+            let rendered =
+                verdict().and_then(|(operation, rejection)| self.refusal(&operation, &rejection));
             match rendered {
                 Some(response) => response,
                 // Reached only if the note is gone or the serializer failed on a published code

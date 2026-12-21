@@ -312,6 +312,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(relying_party_mismatch());
         }
 
+        // "The credential public key encoded in COSE_Key format" travels in the
+        // attested credential data (W3C Web Authentication Level 2 §6.5.1), and a
+        // registration completes the creation options it answers: those options
+        // ask for the credential to be minted under one of the algorithms they
+        // name (`pubKeyCredParams`,
+        // [`crate::state::PASSKEY_CREDENTIAL_ALGORITHMS`]), so a response
+        // attesting a key of any other algorithm presents a document this service
+        // can register no passkey from — the same class as a credential whose
+        // members it cannot read ([`INVALID_CREDENTIAL_DATA_MESSAGE`]), because
+        // what is wrong is the DOCUMENT the request carried rather than a setting
+        // of the pool. A response that attests no credential data at all states no
+        // algorithm, so there is nothing of the kind to contradict.
+        let attested = presented
+            .authenticator_data
+            .as_deref()
+            .map_or(crate::state::AttestedPasskey::NotAttested, |data| {
+                crate::state::attested_passkey(data)
+            });
+        let credential_public_key = match attested {
+            crate::state::AttestedPasskey::NotAttested => None,
+            crate::state::AttestedPasskey::Registrable(key) => Some(key),
+            crate::state::AttestedPasskey::OtherAlgorithm(_)
+            | crate::state::AttestedPasskey::UnreadableKey => {
+                return Err(invalid_credential_data())
+            }
+        };
+
         // One user holds a bounded number of passkeys, so a response that would
         // take it past the bound registers nothing. A credential the user ALREADY
         // holds is re-registered rather than added, so it reaches the bound no
@@ -344,11 +371,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // in the authenticator data it signed: a credential is registered
             // with the key it was minted with, because that key is what an
             // assertion presenting the credential is later verified against
-            // ([`crate::state::attested_credential_public_key`]).
-            credential_public_key: presented
-                .authenticator_data
-                .as_deref()
-                .and_then(crate::state::attested_credential_public_key),
+            // ([`crate::state::attested_passkey`]).
+            credential_public_key,
             created_at: now,
         };
         guard
@@ -749,14 +773,13 @@ fn client_mismatch() -> CompleteWebAuthnRegistrationError {
 }
 
 /// The sentence a credential belonging to another relying party is refused with:
-/// the modelled error's own account of the class, which "is thrown when the given
-/// passkey credential is associated with a different relying party ID than the
-/// user pool relying party ID" (this service's model). Fixed text, so neither the
-/// relying party the pool is configured with nor the one the credential reports
+/// the fixed text of this error class, which "is thrown when the given passkey
+/// credential is associated with a different relying party ID than the user pool
+/// relying party ID" (this service's model). It names neither the relying party
+/// the pool is configured with nor the one the credential reports, so neither
 /// reaches a caller holding neither.
 const WEB_AUTHN_RELYING_PARTY_MISMATCH_MESSAGE: &str =
-    "The credential is associated with a different relying party ID than the user pool relying \
-     party ID";
+    "Credential's relying party id does not match with the configured value";
 
 /// The refusal for a credential that is not the pool relying party's: a
 /// registration whose relying party is no longer the pool's, and a response whose
@@ -813,9 +836,10 @@ fn limit_exceeded(message: String) -> CompleteWebAuthnRegistrationError {
 
 /// The message a `Credential` this service cannot read as a registration
 /// response is refused with: one sentence for the whole class — a member that is
-/// absent, one that carries no value this service can read, and client data
-/// collected for another ceremony — so the refusal names no member of the
-/// presented credential and nothing else the request carried.
+/// absent, one that carries no value this service can read, client data collected
+/// for another ceremony, and a public key minted under an algorithm the creation
+/// options never asked for — so the refusal names no member of the presented
+/// credential and nothing else the request carried.
 const INVALID_CREDENTIAL_DATA_MESSAGE: &str = "Credential data is not valid";
 
 /// The refusal for a `Credential` document that is no registration response this

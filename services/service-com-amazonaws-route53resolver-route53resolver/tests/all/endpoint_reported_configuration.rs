@@ -344,12 +344,13 @@ async fn an_endpoint_states_the_step_each_call_leaves_it_in() {
     );
 
     router.hold_subnets(["subnet-req-steps-new"]);
+    let new_ip = router.address_in_subnet("subnet-req-steps-new", 10);
     let added = ok(
         &router,
         "AssociateResolverEndpointIpAddress",
         json!({
             "ResolverEndpointId": id,
-            "IpAddress": { "SubnetId": "subnet-req-steps-new" },
+            "IpAddress": { "SubnetId": "subnet-req-steps-new", "Ip": new_ip.clone() },
         }),
     )
     .await;
@@ -369,7 +370,7 @@ async fn an_endpoint_states_the_step_each_call_leaves_it_in() {
         "DisassociateResolverEndpointIpAddress",
         json!({
             "ResolverEndpointId": id,
-            "IpAddress": { "SubnetId": "subnet-req-steps-new" },
+            "IpAddress": { "SubnetId": "subnet-req-steps-new", "Ip": new_ip },
         }),
     )
     .await;

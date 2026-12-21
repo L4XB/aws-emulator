@@ -41,6 +41,8 @@
 
 use std::net::{IpAddr, Ipv4Addr};
 
+use ::ipnet::IpNet;
+
 /// The widest IPv4 prefix there is: an address is 32 bits, so a mask may name at
 /// most that many of them (`EDNS0ClientSubnetMask`'s own documentation: "IPv4:
 /// Specify a value between 0 and 32").
@@ -52,6 +54,9 @@ const IPV4_BITS: u32 = 32;
 /// `EDNS0ClientSubnetMask`'s own documentation: "The default value is 24 bits for
 /// IPv4 addresses and 64 bits for IPv6 addresses."
 const DEFAULT_IPV4_CLIENT_SUBNET_MASK: u32 = 24;
+
+/// The same default for an IPv6 client address (same documented sentence).
+const DEFAULT_IPV6_CLIENT_SUBNET_MASK: u32 = 64;
 
 /// The location one address block is registered in.
 ///
@@ -199,4 +204,37 @@ pub fn locate_subnet(address: IpAddr, bits: u32) -> Option<ClientLocation> {
 /// address, which carries no mask of its own.
 pub fn locate_address(address: &str) -> Option<ClientLocation> {
     locate(address.parse::<Ipv4Addr>().ok()?)
+}
+
+/// The BLOCK of the address space a client subnet names — the subnet itself, rather than
+/// the location it sits in — which is what a routing policy that reads the address space
+/// directly is answered by ([`super::cidr_routing`]).
+///
+/// The subnet is the network the stated bits of the stated address name, so the bits below
+/// the prefix are cleared: `192.0.2.44` with 24 bits is the block `192.0.2.0/24`, which is
+/// exactly what `EDNS0ClientSubnetIP`/`EDNS0ClientSubnetMask`'s own example says the
+/// checking tool simulates a request from. A prefix wider than the address family admits
+/// names no subnet of it ([`IPV4_BITS`], and 128 bits for IPv6, which the reader holds the
+/// prefix to).
+pub fn client_subnet_block(address: IpAddr, bits: u32) -> Option<IpNet> {
+    let bits = u8::try_from(bits).ok()?;
+    IpNet::new(address, bits).ok().map(|subnet| subnet.trunc())
+}
+
+/// The same block for the pair a REQUEST names, read off its text: the address, and how many
+/// of its bits the query is simulated from — "the default value is 24 bits for IPv4 addresses
+/// and 64 bits for IPv6 addresses" for a request that names an address and no mask
+/// ([`DEFAULT_IPV4_CLIENT_SUBNET_MASK`]).
+pub fn stated_client_subnet_block(address: &str, mask: Option<&str>) -> Option<IpNet> {
+    let address = address.parse::<IpAddr>().ok()?;
+    let default = if address.is_ipv4() {
+        DEFAULT_IPV4_CLIENT_SUBNET_MASK
+    } else {
+        DEFAULT_IPV6_CLIENT_SUBNET_MASK
+    };
+    let bits = match mask {
+        Some(mask) => mask.parse::<u32>().ok()?,
+        None => default,
+    };
+    client_subnet_block(address, bits)
 }

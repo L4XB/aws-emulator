@@ -38,10 +38,18 @@ pub mod tabular_data;
 /// ruleset write stores and the reads of it answer from.
 pub mod rulesets;
 
+/// Which DataBrew resource a caller-supplied resource ARN addresses, and the tag map that
+/// resource carries.
+pub mod tagged_resources;
+
 pub use recipe_steps::recipe_step_error_message;
 pub use rulesets::{
     stored_rules, target_arn_not_a_dataset_message, targeted_dataset_name,
     unbound_substitution_message, RulesetRecord,
+};
+pub use tagged_resources::{
+    addressed_resource, resource_arn_not_a_resource_message, AddressedResource, ResourceKind,
+    EVERY_RESOURCE_KIND,
 };
 
 /// The forms DataBrew words a NOT-FOUND refusal in, each the whole sentence around the

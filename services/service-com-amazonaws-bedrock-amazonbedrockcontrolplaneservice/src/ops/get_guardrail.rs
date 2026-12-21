@@ -194,6 +194,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         };
 
+        // The identifier is READ before it is looked up: a value carrying no guardrail id —
+        // one past the bound `GuardrailId` declares, which `GuardrailIdentifier`'s own
+        // `@length` does not bound — names no guardrail this service could hold, so it is
+        // refused as the identifier it is rather than reported as a guardrail that is not
+        // there ([`crate::state::unreadable_guardrail_identifier`]).
+        if let Some(refusal) =
+            crate::state::unreadable_guardrail_identifier(&input.guardrail_identifier)
+        {
+            return Err(crate::scaffolded::Scaffolded::validation(refusal));
+        }
+
         let Some(guardrail) = store.guardrail(&input.guardrail_identifier) else {
             return Err(not_found().into());
         };

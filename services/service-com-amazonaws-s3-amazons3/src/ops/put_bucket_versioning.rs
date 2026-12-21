@@ -319,15 +319,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // with MFA delete enabled, a request to change the bucket's versioning state must
         // include the header). Everything else — a configuration naming no MfaDelete, or
         // naming it `Disabled`, on a bucket it is not in force on — is a configuration the
-        // service applies with no MFA at all. A request that needs the authentication and
-        // carries none is refused for the REQUEST, which is what `InvalidRequest` reports
-        // (HTTP 400); the code is not a shape in this model, so it goes out through the
-        // unmodelled channel.
+        // service applies with no MFA at all.
+        //
+        // A request that needs that authentication and carries none is one the caller is not
+        // AUTHORIZED to make: the permission to set this bucket's versioning state is held
+        // only by a request authenticated with the owner's device, so S3 answers the
+        // authorization refusal ([`crate::state::ACCESS_DENIED_CODE`], HTTP 403) carrying the
+        // sentence that names the authentication it is missing
+        // ([`crate::state::MFA_AUTHENTICATION_REQUIRED_MESSAGE`]). The code is not a shape in
+        // this model, so it goes out through the unmodelled channel.
         let enabling_mfa_delete = mfa_delete == Some(crate::state::MFA_DELETE_ENABLED_STATUS);
         if (enabling_mfa_delete || bucket.mfa_delete_in_force()) && input.mfa.is_none() {
             return Err(crate::scaffolded::Scaffolded::unmodeled(
-                crate::state::INVALID_REQUEST_CODE,
-                crate::state::INVALID_REQUEST_STATUS,
+                crate::state::ACCESS_DENIED_CODE,
+                crate::state::ACCESS_DENIED_STATUS,
                 crate::state::MFA_AUTHENTICATION_REQUIRED_MESSAGE,
             ));
         }

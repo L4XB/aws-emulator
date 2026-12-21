@@ -634,16 +634,6 @@ async fn a_request_the_documented_rules_forbid_is_refused() {
     // (case, the request, the status and error code it must answer)
     for (label, body, expected) in [
         (
-            "a branding version below the versions the model names",
-            json!({ "UserPoolId": user_pool_id, "Domain": "version-zero", "ManagedLoginVersion": 0 }),
-            (400, "InvalidParameterException"),
-        ),
-        (
-            "a branding version past the versions the model names",
-            json!({ "UserPoolId": user_pool_id, "Domain": "version-three", "ManagedLoginVersion": 3 }),
-            (400, "InvalidParameterException"),
-        ),
-        (
             "managed login branding on a pool in the Lite feature plan",
             json!({ "UserPoolId": lite_pool, "Domain": "lite-managed", "ManagedLoginVersion": 2 }),
             (400, "FeatureUnavailableInTierException"),
@@ -692,8 +682,6 @@ async fn a_request_the_documented_rules_forbid_is_refused() {
     // None of the refused requests stored a domain, and the lite pool is
     // unchanged.
     for (label, domain) in [
-        ("the version-zero request", "version-zero"),
-        ("the version-three request", "version-three"),
         ("the lite-tier request", "lite-managed"),
         ("the prefix-routing request", "prefix-routing"),
         ("the absent-pool request", "orphan-domain"),
@@ -724,6 +712,67 @@ async fn a_request_the_documented_rules_forbid_is_refused() {
         json!(1),
         "hosted UI (classic) branding needs no feature plan, got {created}"
     );
+}
+
+/// RULE: `ManagedLoginVersion` SELECTS the branding stack rather than naming a
+/// value to validate — it is an unconstrained integer in the model
+/// (`smithy_query(query="operation",operation="CreateUserPoolDomain")`:
+/// `ManagedLoginVersion` targets `WrappedIntegerType`, with no range trait) — so
+/// only the managed-login value serves managed login and every other value the
+/// request can carry creates a hosted UI (classic) domain, which is the version a
+/// later read of it reports.
+#[tokio::test]
+async fn a_branding_version_the_model_names_nothing_for_serves_hosted_ui_classic() {
+    let router = router();
+    let user_pool_id = pool(&router, "branding-version-pool").await;
+
+    // The rows span the versions a request can ask for: below the named ones, one
+    // past them, far past them, the member left out, and the two the model does
+    // name as controls.
+    let rows: [(&str, Option<i64>, i64); 7] = [
+        ("a negative version", Some(-1), 1),
+        ("the version zero", Some(0), 1),
+        ("one past managed login", Some(3), 1),
+        ("far past managed login", Some(4096), 1),
+        ("no version at all", None, 1),
+        ("hosted UI (classic) itself", Some(1), 1),
+        ("managed login itself", Some(2), 2),
+    ];
+    for (index, (case, requested, served)) in rows.into_iter().enumerate() {
+        let domain = format!("branding-version-{index}");
+        let mut body = json!({ "UserPoolId": &user_pool_id, "Domain": &domain });
+        if let Some(requested) = requested {
+            body.as_object_mut()
+                .expect("a request body is a JSON object")
+                .insert("ManagedLoginVersion".to_string(), json!(requested));
+        }
+        let created = ok(&router, "CreateUserPoolDomain", &body).await;
+        assert_eq!(
+            created["ManagedLoginVersion"],
+            json!(served),
+            "case {case:?}: the domain must be served at version {served}, got {created}"
+        );
+
+        // The STORED domain carries the version the create answered, so a later
+        // read of it reports the same stack.
+        let read = ok(
+            &router,
+            "DescribeUserPoolDomain",
+            &json!({ "Domain": &domain }),
+        )
+        .await;
+        assert_eq!(
+            read["DomainDescription"]["ManagedLoginVersion"],
+            json!(served),
+            "case {case:?}: the stored domain must read back at version {served}, got {read}"
+        );
+        ok(
+            &router,
+            "DeleteUserPoolDomain",
+            &json!({ "UserPoolId": &user_pool_id, "Domain": &domain }),
+        )
+        .await;
+    }
 }
 
 #[tokio::test]

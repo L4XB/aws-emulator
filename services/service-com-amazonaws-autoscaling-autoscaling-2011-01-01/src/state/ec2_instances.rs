@@ -29,7 +29,8 @@ use std::time::{Duration, SystemTime};
 
 use ::service_com_amazonaws_ec2_amazonec2::ops::types::{
     EbsBlockDevice, IamInstanceProfile, IamInstanceProfileSpecification, LaunchSpecification,
-    RequestLaunchTemplateData, SpotInstanceRequest, SpotInstanceStatus, SpotPlacement,
+    LaunchTemplateIamInstanceProfileSpecificationRequest, RequestLaunchTemplateData,
+    SpotInstanceRequest, SpotInstanceStatus, SpotPlacement,
 };
 use ::service_com_amazonaws_ec2_amazonec2::state as ec2;
 
@@ -1579,6 +1580,42 @@ pub(super) fn specifications<'a>(
         .collect()
 }
 
+/// Whether the request that names this launch source states a launch-template VERSION NUMBER
+/// for every template it names, or `None` when it names no launch template at all.
+///
+/// `LaunchTemplateSpecification$Version` takes "the version number, `$Latest`, or `$Default`
+/// … The default value is `$Default`", so a specification states a particular version exactly
+/// when it carries a value that is neither of those two words: a member left out floats on the
+/// template's default like `$Default` itself. Every specification the launch source names
+/// ([`specifications`]) is read, because a request that pins one template and floats another
+/// has not pinned the version its instances launch from.
+///
+/// This is a fact about the REQUEST alone — no store is read and no template has to exist —
+/// which is why it can be answered before anything the request names is resolved.
+pub(crate) fn launch_template_version_specified(
+    launch_template: Option<&LaunchTemplateSpecification>,
+    mixed_instances_policy: Option<&MixedInstancesPolicy>,
+) -> Option<bool> {
+    let named = specifications(launch_template, mixed_instances_policy);
+    if named.is_empty() {
+        return None;
+    }
+    Some(named.into_iter().all(|specification| {
+        specification
+            .version
+            .as_deref()
+            .is_some_and(|version| !floating_version(version))
+    }))
+}
+
+/// Whether `version` names one of the two words a specification floats its version on rather
+/// than a version of the template: the words the owning service itself reads them under
+/// ([`ec2::LAUNCH_TEMPLATE_VERSION_LATEST`], [`ec2::LAUNCH_TEMPLATE_VERSION_DEFAULT`]).
+fn floating_version(version: &str) -> bool {
+    version == ec2::LAUNCH_TEMPLATE_VERSION_LATEST
+        || version == ec2::LAUNCH_TEMPLATE_VERSION_DEFAULT
+}
+
 /// Complete every launch-template specification a group carries with the half the request did
 /// not state: the `LaunchTemplateName` of a template named by id, and the
 /// `LaunchTemplateId` of one named by name.
@@ -1672,37 +1709,69 @@ pub fn launch_template_data<Eng: Send + Sync + 'static>(
     template_data(&store, specification)
 }
 
-/// The ids of the launch templates a group configured by `launch_template` and
-/// `mixed_instances_policy` would launch from: the id Amazon EC2 holds each of them under,
-/// which is how Amazon EC2 identifies a launch template.
+/// One launch template a group's launch source names, as a decision about USING it needs it.
+///
+/// Reported together because both halves come from ONE resolution of ONE specification: the
+/// template the specification names and the version it resolves to, so the profile judged can
+/// never be read off a different version than the template the refusal names.
+#[derive(Debug, Clone)]
+pub struct LaunchTemplateUse {
+    /// The id Amazon EC2 holds the template under, which is how Amazon EC2 identifies a launch
+    /// template and what a refusal about using it names.
+    pub launch_template_id: String,
+    /// The version of that template the specification resolves to, which is the version an
+    /// instance of the group is launched from.
+    pub version: i64,
+    /// The `IamInstanceProfile` that version names, when it names one: an instance launched
+    /// from it runs as the role the profile is bound to.
+    pub iam_instance_profile: Option<LaunchTemplateIamInstanceProfileSpecificationRequest>,
+}
+
+/// Every launch-template VERSION a group configured by `launch_template` and
+/// `mixed_instances_policy` would launch from, with what using it asks of the caller.
 ///
 /// The set is the one every consumer of a group's templates reads ([`specifications`]), each
 /// resolved against the account's own Amazon EC2 store and listed once, in the order the
-/// request names them: two specifications naming one template name one template. A
-/// specification the account holds no template for contributes nothing — there is no template
-/// of it to name — and neither does an engine carrying no Amazon EC2 store at all.
+/// request names them: two specifications naming one version of one template name one launch
+/// template to decide about, while two versions of it are two — each version carries its own
+/// launch parameters. A specification the account holds no template for contributes nothing —
+/// there is no template of it to name — and neither does an engine carrying no Amazon EC2 store
+/// at all.
 ///
 /// EC2's store lock is taken for this one walk and released before the answer is returned,
 /// so no caller holds it; this reads only.
-pub fn launch_template_ids<Eng: Send + Sync + 'static>(
+pub fn launch_template_uses<Eng: Send + Sync + 'static>(
     engine: &Eng,
     launch_template: Option<&LaunchTemplateSpecification>,
     mixed_instances_policy: Option<&MixedInstancesPolicy>,
-) -> Vec<String> {
+) -> Vec<LaunchTemplateUse> {
     let Some(state) = ec2::service_state(engine) else {
         return Vec::new();
     };
     let store = state.lock();
-    let mut ids: Vec<String> = Vec::new();
+    let mut uses: Vec<LaunchTemplateUse> = Vec::new();
     for specification in specifications(launch_template, mixed_instances_policy) {
-        let Some((launch_template_id, _)) = resolved_version(&store, specification) else {
+        let Some((launch_template_id, version)) = resolved_version(&store, specification) else {
             continue;
         };
-        if !ids.contains(&launch_template_id) {
-            ids.push(launch_template_id);
+        if uses
+            .iter()
+            .any(|held| held.launch_template_id == launch_template_id && held.version == version)
+        {
+            continue;
         }
+        let iam_instance_profile = store
+            .launch_templates
+            .get(&launch_template_id)
+            .and_then(|record| record.versions.get(&version))
+            .and_then(|held| held.data.iam_instance_profile.clone());
+        uses.push(LaunchTemplateUse {
+            launch_template_id,
+            version,
+            iam_instance_profile,
+        });
     }
-    ids
+    uses
 }
 
 /// The launch parameters of the one launch-template version a group's specification

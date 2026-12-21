@@ -17,16 +17,18 @@
 //! would hold the request open for as long as the script waits, and a client whose own read
 //! timeout is shorter never sees that request answered at all.
 //!
-//! The rows differ along what the rule generalises over: whether the delivered script outlasts
-//! the span a send waits for its deliveries in (`state::commands::SEND_WAITS_FOR_DELIVERIES`) —
-//! a script that only computes is still reported by the send itself, while one that waits past
-//! that span is reported by the run that goes on behind it. Both halves assert the same three
-//! facts, read the same way.
+//! The rows differ along what the rule generalises over: whether the SEND had a guest to deliver
+//! the script to at all — a script delivered to a guest that has not come up yet is reported by
+//! the run that happens behind the send, while one the send really did deliver and that waits for
+//! nothing is still reported by the send itself. Both halves assert the same three facts, read
+//! the same way.
 //!
-//! Nothing here asserts on elapsed time or sleeps for a span: what the send answered OVER is
-//! read off the command's own CloudWatch Logs stream, which carries the plugin's output only
-//! once the run that wrote it has ended, and every later condition is LOOKED FOR AGAIN until it
-//! holds or a generous deadline passes.
+//! Nothing here asserts on elapsed time or sleeps for a span: what holds a run back is a STORED
+//! instant of the service that owns the guest (`Emulator::guest_not_up_for`), not a wait of this
+//! host's clock, so which of the two halves a row is decided by does not depend on how fast the
+//! host runs. What the send answered OVER is read off the command's own CloudWatch Logs stream,
+//! which carries the plugin's output only once the run that wrote it has happened, and every
+//! later condition is LOOKED FOR AGAIN until it holds or a generous deadline passes.
 //!
 //! Every call goes through a front door: `AmazonSSM.SendCommand` and
 //! `AmazonSSM.GetCommandInvocation` over `awsJson1_1`, the instance over EC2's `ec2Query` wire,
@@ -78,12 +80,16 @@ const DEADLINE: Duration = Duration::from_secs(120);
 /// How often it looks again. Not a bound on anything.
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
 
-/// How long the one case about a node whose guest is still coming up holds that guest down
-/// for: a STORED instant of the service that owns the guest, not a wait. Past the instant the
-/// clock owes the delivery at (`state::commands::INVOCATION_COMPLETES_AFTER`), so the delivery
-/// is still owed when the guest comes up and the READ that finds it owed is the one that
-/// performs the run — which is the path under test.
-const GUEST_COMES_UP_IN: Duration = Duration::from_secs(6);
+/// How long the cases about a node whose guest is still coming up hold that guest down for: a
+/// STORED instant of the service that owns the guest, not a wait. Past the instant the clock owes
+/// the delivery at (`state::commands::INVOCATION_COMPLETES_AFTER`), so the delivery is still owed
+/// when the guest comes up and the READ that finds it owed is the one that performs the run —
+/// which is the path under test.
+///
+/// `pub(crate)` for the same reason the harness below it is: the suite about a run handed a
+/// message only the test can provide holds its guests down the same way
+/// ([`crate::send_command_answers_while_the_script_runs`]).
+pub(crate) const GUEST_COMES_UP_IN: Duration = Duration::from_secs(6);
 
 /// Launch an instance that becomes a managed node, running as a role that may receive from the
 /// queues of this suite, and answer its id.
@@ -212,26 +218,30 @@ fn reports_the_run(case: &str, answered: &Value) {
 
 #[tokio::test]
 async fn a_send_answers_over_a_script_that_is_still_waiting() {
-    let case = "a script that waits past the span the send waits";
+    let case = "a script the send had no running guest to deliver to yet";
     let emulator = Emulator::new();
     let instance = node(&emulator, case, "send-over-waiting-script-role").await;
     let url = empty_queue(&emulator, case, "send-over-waiting-script-queue").await;
-    // Three receives on a queue with nothing on it, each asking the service to wait for a
-    // message to arrive: together they outlast the span a send waits for its deliveries in, so
-    // the script is still running when the send has to answer.
+    // The node's guest has not come up when the send reaches it, so the send has nothing to
+    // deliver the script to and the run it leaves owed happens behind it. The hold is a stored
+    // instant of the service that owns the guest rather than a span of this host's clock, so the
+    // send answers over a run that has not happened however fast the host runs.
+    emulator.guest_not_up_for(&instance, GUEST_COMES_UP_IN);
+    // The script polls a queue with nothing on it, which is what a worker shipped to a machine
+    // does, and writes its own last line once its passes are over.
     let receive = format!("aws sqs receive-message --queue-url {url} --wait-time-seconds 20");
     let commands = vec![receive.as_str(), receive.as_str(), receive.as_str(), LAST_LINE];
 
     let command_id = sent_with_streamed_output(&emulator, case, &instance, &commands).await;
 
-    // The send has answered and the script has NOT finished: nothing the plugin wrote has
-    // reached the command's log stream, because the run that writes it is still going.
+    // The send has answered and the script has NOT run: nothing the plugin would write has
+    // reached the command's log stream, because the run that writes it has not happened.
     let stdout = stream_name(&command_id, &instance, "stdout");
     let streamed = events(&emulator, DEFAULT_GROUP, &stdout).await;
     assert!(
         streamed.is_empty(),
-        "case {case:?}: the send must answer before the script it delivered has finished, so \
-         nothing it wrote can be streamed yet, got {streamed:?}"
+        "case {case:?}: the send must answer before the script it delivered has run, so nothing \
+         it writes can be streamed yet, got {streamed:?}"
     );
     // ... and the invocation reports the step as one that has not finished either, with nothing
     // of the run on it.

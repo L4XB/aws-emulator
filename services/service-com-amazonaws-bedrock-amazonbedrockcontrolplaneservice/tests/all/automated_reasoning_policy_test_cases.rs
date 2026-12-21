@@ -439,10 +439,11 @@ async fn a_test_is_addressed_by_its_policy_and_its_id() {
     );
     let id = created.text("testCaseId");
 
-    // Rows: an ARN of a policy nothing minted, a well-formed ARN of another region, and
-    // the policy's own versioned ARN — `AutomatedReasoningPolicyArn` admits a `:<version>`
-    // suffix and this policy has no versions. Each names no policy of this account, so
-    // both operations answer 404.
+    // Rows: an ARN of a policy nothing minted and a well-formed ARN of another region. Each
+    // names no policy of this account, so both operations answer 404. The policy's own
+    // VERSIONED ARN is not a miss at all: a test is authored against the policy's draft, so
+    // these calls refuse the `:<version>` suffix before resolving anything
+    // (`build_workflow_policy_arn_version.rs`).
     let unknown_policies: Vec<(&str, String)> = vec![
         (
             "a policy id nothing minted",
@@ -452,7 +453,6 @@ async fn a_test_is_addressed_by_its_policy_and_its_id() {
             "a policy ARN of another region",
             policy_arn.replace(REGION, "eu-west-1"),
         ),
-        ("a version nothing minted", format!("{policy_arn}:1")),
     ];
 
     for (case, arn) in &unknown_policies {
@@ -694,8 +694,9 @@ async fn a_listing_of_a_policy_this_account_holds_none_of_is_not_found() {
     let policy_arn = create_policy(&emu, "listing owner policy").await;
     minted_tests(&emu, &policy_arn, 2).await;
 
-    // The same rows the single read refuses on: a policy nothing minted, one of another
-    // region, and a version nothing minted.
+    // The same rows the single read refuses on: a policy nothing minted and one of another
+    // region. The policy's own versioned ARN is refused ahead of the lookup instead
+    // (`build_workflow_policy_arn_version.rs`).
     let rows: Vec<(&str, String)> = vec![
         (
             "a policy id nothing minted",
@@ -705,7 +706,6 @@ async fn a_listing_of_a_policy_this_account_holds_none_of_is_not_found() {
             "a policy ARN of another region",
             policy_arn.replace(REGION, "eu-west-1"),
         ),
-        ("a version nothing minted", format!("{policy_arn}:1")),
     ];
 
     for (case, arn) in rows {

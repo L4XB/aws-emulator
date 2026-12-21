@@ -14,7 +14,7 @@
 //!   none — "`UserPoolTier` ... determines the eligibility of the user pool for
 //!   features like managed login, access-token customization, and threat
 //!   protection" (`CreateUserPool.UserPoolTier`) — so it is served and the pool
-//!   is created on the cheapest plan that includes every feature its
+//!   is created on the cheapest plan that serves every feature its
 //!   configuration asks for;
 //! * `GetCSVHeader` answers one column per attribute of the pool a user import
 //!   can carry — every attribute of the STORED schema but the minted `sub` and
@@ -132,28 +132,6 @@ fn error_message(payload: &Value) -> &str {
         .unwrap_or("<no message>")
 }
 
-/// Whether `plan` includes a feature whose cheapest plan is `floor`: the plans
-/// are ordered by inclusion, so every plan from the floor upwards includes it.
-fn plan_includes(plan: &str, floor: &str) -> bool {
-    let rank = |named: &str| {
-        PLANS_IN_ORDER
-            .iter()
-            .position(|known| *known == named)
-            .unwrap_or_else(|| panic!("{named} is one of the modelled plans"))
-    };
-    rank(plan) >= rank(floor)
-}
-
-/// The cheapest plan that includes a feature whose floor is `floor`, which is
-/// the documented default when the default already includes it.
-fn cheapest_plan_including(floor: &str) -> &'static str {
-    PLANS_IN_ORDER
-        .iter()
-        .find(|plan| plan_includes(plan, floor) && plan_includes(plan, DEFAULT_PLAN))
-        .copied()
-        .unwrap_or_else(|| panic!("a plan that includes {floor}"))
-}
-
 /// The pool `user_pool_id` names, as `DescribeUserPool` reports it.
 async fn described_pool(router: &MultiServiceRouter, user_pool_id: &str) -> Value {
     ok(
@@ -203,13 +181,15 @@ async fn csv_header(router: &MultiServiceRouter, user_pool_id: &str) -> Vec<Stri
 // ---------------------------------------------------------------------------
 
 /// One plan-gated pool configuration: the members a `CreateUserPool` request
-/// carries for it, the cheapest plan that includes it, and the feature a refusal
-/// names.
+/// carries for it, the plans that REFUSE it, the plan a create naming none lands
+/// on, and the feature a refusal names.
 struct GatedConfiguration {
     case: &'static str,
-    /// The cheapest `UserPoolTierType` value whose plan includes every feature
-    /// these members ask for.
-    floor: &'static str,
+    /// The `UserPoolTierType` values whose plan does not serve these members.
+    refused_on: &'static [&'static str],
+    /// The plan a create that names none is served on: the cheapest plan that
+    /// serves these members, never below the documented [`DEFAULT_PLAN`].
+    without_a_plan: &'static str,
     /// The feature name in the tail of the refusal message.
     feature: &'static str,
     members: fn() -> Value,
@@ -220,10 +200,13 @@ struct GatedConfiguration {
 /// nothing gated at all.
 const GATED_CONFIGURATIONS: [GatedConfiguration; 6] = [
     GatedConfiguration {
-        // `UserPoolAddOnsType`: "To activate this setting, your user pool must
-        // be on the Plus tier."
+        // Threat protection is the one gated feature a plan FLOOR cannot state:
+        // Amazon Cognito's feature-plan comparison leaves it out of the
+        // Essentials plan alone, while the cheapest and the dearest plan both
+        // carry it.
         case: "threat protection enforced",
-        floor: "PLUS",
+        refused_on: &["ESSENTIALS"],
+        without_a_plan: "PLUS",
         feature: "Threat Protection",
         members: || json!({ "UserPoolAddOns": { "AdvancedSecurityMode": "ENFORCED" } }),
     },
@@ -231,7 +214,8 @@ const GATED_CONFIGURATIONS: [GatedConfiguration; 6] = [
         // The same feature asked for together with the additional-flows member,
         // so the rule is not read off one spelling of the request.
         case: "threat protection enforced in custom authentication too",
-        floor: "PLUS",
+        refused_on: &["ESSENTIALS"],
+        without_a_plan: "PLUS",
         feature: "Threat Protection",
         members: || {
             json!({
@@ -246,7 +230,8 @@ const GATED_CONFIGURATIONS: [GatedConfiguration; 6] = [
         // `SignInPolicyType`: "To activate this setting, your user pool must be
         // in the Essentials tier or higher."
         case: "choice-based sign-in with a one-time password factor",
-        floor: "ESSENTIALS",
+        refused_on: &["LITE"],
+        without_a_plan: "ESSENTIALS",
         feature: "Choice Based Authentication",
         members: || {
             json!({
@@ -259,7 +244,8 @@ const GATED_CONFIGURATIONS: [GatedConfiguration; 6] = [
     GatedConfiguration {
         // The same member asking for passkeys, a factor the issue did not cite.
         case: "choice-based sign-in with passkeys",
-        floor: "ESSENTIALS",
+        refused_on: &["LITE"],
+        without_a_plan: "ESSENTIALS",
         feature: "Choice Based Authentication",
         members: || {
             json!({
@@ -269,10 +255,12 @@ const GATED_CONFIGURATIONS: [GatedConfiguration; 6] = [
     },
     GatedConfiguration {
         // Threat protection in the mode that "take[s] no action"
-        // (`UserPoolAddOnsType`) and a policy of username and password alone
-        // activate nothing, so the cheapest plan serves them.
+        // (`UserPoolAddOnsType`) still RUNS it, so it is served by the same plans
+        // as the enforcing mode; the policy of username and password alone
+        // activates nothing and every plan serves it.
         case: "threat protection logging only",
-        floor: "LITE",
+        refused_on: &["ESSENTIALS"],
+        without_a_plan: "PLUS",
         feature: "Threat Protection",
         members: || {
             json!({
@@ -284,7 +272,8 @@ const GATED_CONFIGURATIONS: [GatedConfiguration; 6] = [
     GatedConfiguration {
         // A configuration with no plan-gated member at all.
         case: "no plan-gated member",
-        floor: "LITE",
+        refused_on: &[],
+        without_a_plan: DEFAULT_PLAN,
         feature: "Threat Protection",
         members: || json!({ "MfaConfiguration": "OFF" }),
     },
@@ -334,7 +323,7 @@ async fn the_plan_a_create_configures_is_what_judges_its_configuration() {
             // for can be refused for the plan: the pool lands on the cheapest
             // plan that includes it.
             let expected_plan = match requested {
-                Some(requested) if !plan_includes(requested, row.floor) => {
+                Some(requested) if row.refused_on.contains(&requested) => {
                     let expected = format!(
                         "The following features need to be disabled for the {requested} pricing \
                          tier configured: {}",
@@ -355,7 +344,7 @@ async fn the_plan_a_create_configures_is_what_judges_its_configuration() {
                     continue;
                 }
                 Some(requested) => requested,
-                None => cheapest_plan_including(row.floor),
+                None => row.without_a_plan,
             };
 
             assert_eq!(

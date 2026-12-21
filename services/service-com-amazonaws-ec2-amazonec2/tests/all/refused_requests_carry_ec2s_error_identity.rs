@@ -999,9 +999,9 @@ async fn a_name_outside_the_ami_name_rule_earns_one_code_and_one_sentence() {
 // ---------------------------------------------------------------------------
 
 /// EC2's sentence for a parameter that only has a meaning together with another one the
-/// request left out: the member the request GAVE is bracketed, the member it left out is not.
+/// request left out: both members named plainly, the one the request GAVE first.
 fn dependency_message(dependent: &str, required: &str) -> String {
-    format!("The parameter [{dependent}] requires the parameter {required} to be set.")
+    format!("The parameter {dependent} requires the parameter {required} to be set.")
 }
 
 /// A KMS key identifier of the form AWS KMS publishes.

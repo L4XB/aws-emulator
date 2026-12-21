@@ -87,6 +87,9 @@ async fn topic_attributes_are_reported_in_one_stable_order() {
                 "SubscriptionsConfirmed",
                 "DisplayName",
                 "SubscriptionsDeleted",
+                // The tracing mode every topic is run under, reported at its documented
+                // default for a topic whose owner has set none.
+                "TracingConfig",
             ],
         ),
         (
@@ -102,6 +105,7 @@ async fn topic_attributes_are_reported_in_one_stable_order() {
                 "SubscriptionsConfirmed",
                 "DisplayName",
                 "SubscriptionsDeleted",
+                "TracingConfig",
             ],
         ),
         (
@@ -118,6 +122,7 @@ async fn topic_attributes_are_reported_in_one_stable_order() {
                 "SubscriptionsConfirmed",
                 "DisplayName",
                 "SubscriptionsDeleted",
+                "TracingConfig",
             ],
         ),
         (
@@ -282,11 +287,12 @@ async fn set_topic_attributes_round_trips_every_documented_attribute() {
     }
 
     // A request that carries no value clears the attribute: the topic reports what a
-    // topic that was never given one reports.
+    // topic that was never given one reports — nothing at all for an attribute SNS
+    // documents no default for, and the documented default for one it does.
     let answer = sns
         .call(
             "SetTopicAttributes",
-            &[("TopicArn", &arn), ("AttributeName", "TracingConfig")],
+            &[("TopicArn", &arn), ("AttributeName", "KmsMasterKeyId")],
         )
         .await;
     assert_eq!(
@@ -296,8 +302,26 @@ async fn set_topic_attributes_round_trips_every_documented_attribute() {
     );
     let held = attribute_map(&read(&sns, "cleared", &arn).await);
     assert!(
-        !held.contains_key("TracingConfig"),
+        !held.contains_key("KmsMasterKeyId"),
         "a cleared attribute must not be reported, got {held:?}"
+    );
+
+    let answer = sns
+        .call(
+            "SetTopicAttributes",
+            &[("TopicArn", &arn), ("AttributeName", "TracingConfig")],
+        )
+        .await;
+    assert_eq!(
+        answer.status, 200,
+        "clearing the tracing mode: expected 200, got {} / {}",
+        answer.status, answer.body
+    );
+    let held = attribute_map(&read(&sns, "cleared tracing", &arn).await);
+    assert_eq!(
+        held.get("TracingConfig").map(String::as_str),
+        Some("PassThrough"),
+        "a cleared TracingConfig must read back as the documented default, got {held:?}"
     );
 }
 

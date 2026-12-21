@@ -154,17 +154,17 @@ async fn a_voice_is_named_as_its_table_spells_it_and_identified_by_the_ascii_for
     );
 
     // An independent pin on the SIZE of the catalog: the model enumerates every voice id
-    // the API accepts and eighteen of those are voices this catalog does not offer, so
-    // the reported list is that enumeration less those eighteen. No catalog constant
-    // takes part in this count, so a row moved between the offered and the unoffered
-    // table cannot pass unnoticed by the suites that compare the response against the
+    // the API accepts and eight of those are ids Amazon Polly's published voice list
+    // carries no voice for yet, so the reported list is that enumeration less those
+    // eight. No catalog constant takes part in this count, so a row that stops being
+    // reported cannot pass unnoticed by the suites that compare the response against the
     // seed.
-    const UNOFFERED_MODELED_VOICES: usize = 18;
+    const UNPUBLISHED_MODELED_VOICES: usize = 8;
     assert_eq!(
         all.len(),
-        VOICE_ID_VALUES.len() - UNOFFERED_MODELED_VOICES,
+        VOICE_ID_VALUES.len() - UNPUBLISHED_MODELED_VOICES,
         "the catalog must report every modelled voice but the \
-         {UNOFFERED_MODELED_VOICES} it does not offer, got {} of {}",
+         {UNPUBLISHED_MODELED_VOICES} with no published voice entry, got {} of {}",
         all.len(),
         VOICE_ID_VALUES.len()
     );

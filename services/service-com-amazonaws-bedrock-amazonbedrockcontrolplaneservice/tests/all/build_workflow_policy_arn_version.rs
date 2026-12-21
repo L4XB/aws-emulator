@@ -20,14 +20,20 @@
 //!
 //! A call that addresses a CHILD of the policy — a read, a listing or a cancel of one of its
 //! build workflows — resolves the pair against the store instead and reports what it finds,
-//! which `automated_reasoning_policy_build_workflows.rs` pins; a delete takes the version on
-//! purpose, since that is how one version is removed
-//! (`automated_reasoning_policy_deletion.rs`).
+//! which `automated_reasoning_policy_build_workflows.rs` pins; a delete of the policy takes the
+//! version on purpose, since that is how one version is removed
+//! (`automated_reasoning_policy_deletion.rs`). WHICH calls take the suffix is RECORDED
+//! (`simparity-wire-aws-v1`) rather than modelled: the model documents the two reads that take
+//! it ("Can be either the unversioned ARN for the draft policy or an ARN for a specific policy
+//! version",
+//! `smithy_query(query="doc",shape="GetAutomatedReasoningPolicyRequest",member="policyArn")`)
+//! and says nothing of the rest, and the corpus records the TESTS authored against the policy
+//! refusing the suffix exactly as its draft's writes do.
 //!
 //! # What the table below generalises over
 //!
 //! One row per independent input along the axes the rule spans: WHICH call acts on the
-//! policy (the three, each with its own HTTP binding and its own body), the version NUMBER
+//! policy (each with its own HTTP binding, method and body), the version NUMBER
 //! the suffix carries (one the policy has actually cut, one it never cut, and the largest
 //! the pattern's `[1-9][0-9]{0,11}` admits), and whether the policy the ARN names exists at
 //! all — the refusal is about the identifier, so it does not depend on the store.
@@ -112,13 +118,33 @@ enum Acts {
     UpdateDraft,
     /// `CreateAutomatedReasoningPolicyVersion` — a version is cut from the draft.
     CutVersion,
+    /// `CreateAutomatedReasoningPolicyTestCase` — a test is authored against the draft.
+    CreateTest,
+    /// `GetAutomatedReasoningPolicyTestCase` — one test of the policy, by its id.
+    ReadTest,
+    /// `UpdateAutomatedReasoningPolicyTestCase` — a rewrite of one of those tests.
+    UpdateTest,
+    /// `DeleteAutomatedReasoningPolicyTestCase` — the removal of one of those tests.
+    DeleteTest,
+    /// `ListAutomatedReasoningPolicyTestCases` — the tests the policy holds.
+    ListTests,
 }
+
+/// A test id of the form `AutomatedReasoningPolicyTestCaseId` declares (`^[0-9A-Z]{12}$`,
+/// `smithy_query(query="shape",shape="AutomatedReasoningPolicyTestCaseId")`), so the rows
+/// addressing one test reach the handler rather than the modelled constraint ahead of it.
+const TEST_CASE_ID: &str = "AAAAAAAAAAAA";
+
+/// The instant a test's concurrency token carries, in the `date-time` form that member
+/// declares: the rows that send one are refused for the ARN they carry, not for the token.
+const TOKEN_INSTANT: &str = "2026-01-01T00:00:00Z";
 
 impl Acts {
     /// Make this call against `policy_arn`, carrying `definition_hash` where the call
     /// requires the draft's concurrency token.
     async fn call(self, emu: &Emulator, policy_arn: &str, definition_hash: &str) -> Reply {
         let encoded = label(policy_arn);
+        let tests = format!("/automated-reasoning-policies/{encoded}/test-cases");
         match self {
             Self::StartBuildWorkflow => {
                 emu.call(
@@ -160,6 +186,39 @@ impl Acts {
                 )
                 .await
             }
+            Self::CreateTest => {
+                emu.call(
+                    "POST",
+                    &tests,
+                    Some(json!({
+                        "guardContent": "a claim authored against the draft",
+                        "expectedAggregatedFindingsResult": "VALID",
+                    })),
+                )
+                .await
+            }
+            Self::ReadTest => emu.call("GET", &format!("{tests}/{TEST_CASE_ID}"), None).await,
+            Self::UpdateTest => {
+                emu.call(
+                    "PATCH",
+                    &format!("{tests}/{TEST_CASE_ID}"),
+                    Some(json!({
+                        "guardContent": "a rewritten claim",
+                        "expectedAggregatedFindingsResult": "VALID",
+                        "lastUpdatedAt": TOKEN_INSTANT,
+                    })),
+                )
+                .await
+            }
+            Self::DeleteTest => {
+                emu.call(
+                    "DELETE",
+                    &format!("{tests}/{TEST_CASE_ID}?updatedAt={}", label(TOKEN_INSTANT)),
+                    None,
+                )
+                .await
+            }
+            Self::ListTests => emu.call("GET", &tests, None).await,
         }
     }
 }
@@ -193,7 +252,16 @@ async fn a_version_qualified_policy_arn_is_refused_by_every_call_acting_on_the_p
     ];
 
     for (row, versioned) in rows {
-        for acts in [Acts::StartBuildWorkflow, Acts::UpdateDraft, Acts::CutVersion] {
+        for acts in [
+            Acts::StartBuildWorkflow,
+            Acts::UpdateDraft,
+            Acts::CutVersion,
+            Acts::CreateTest,
+            Acts::ReadTest,
+            Acts::UpdateTest,
+            Acts::DeleteTest,
+            Acts::ListTests,
+        ] {
             let case = format!("{acts:?} with {row}");
             let refused = acts.call(&emu, &versioned, &hash).await;
             assert_eq!(

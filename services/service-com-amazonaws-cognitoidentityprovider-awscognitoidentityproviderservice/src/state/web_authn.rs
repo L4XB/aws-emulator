@@ -151,18 +151,53 @@ const ATTESTED_CREDENTIAL_DATA_AT: usize = SHA_256_DIGEST + 1 + 4;
 /// stated: the AAGUID of the authenticator (16 bytes) precedes it (§6.5.1).
 const CREDENTIAL_ID_LENGTH_AT: usize = 16;
 
-/// The COSE_Key of the credential `authenticator_data` ATTESTS, when it attests
-/// one: "the credential public key encoded in COSE_Key format" follows the
-/// credential id in the attested credential data (W3C Web Authentication
-/// Level 2 §6.5.1).
+/// The COSE_Key of the credential `authenticator_data` ATTESTS, and whether this
+/// service may register a passkey from it ([`AttestedPasskey`]).
 ///
-/// `None` for authenticator data that reports no attested credential data, that
-/// is too short to carry what it claims, or whose key this service cannot read
-/// as one of the algorithms its creation options ask for — so a credential
-/// registered from it holds no key and no assertion it presents can be
-/// verified.
+/// "The credential public key encoded in COSE_Key format" follows the credential
+/// id in the attested credential data (W3C Web Authentication Level 2 §6.5.1), so
+/// authenticator data that reports no attested credential data — and data too
+/// short to carry what it claims — attests no key and no algorithm at all.
 #[must_use]
-pub fn attested_credential_public_key(authenticator_data: &[u8]) -> Option<Vec<u8>> {
+pub fn attested_passkey(authenticator_data: &[u8]) -> AttestedPasskey {
+    let Some(key) = attested_credential_key(authenticator_data) else {
+        return AttestedPasskey::NotAttested;
+    };
+    // Read, so a credential is stored with a key this service can really verify
+    // an assertion against rather than with bytes nothing can be read from, and
+    // so the ALGORITHM the key states is what decides whether the credential is
+    // one these ceremonies asked for.
+    match PasskeyPublicKey::read_stated(key) {
+        Some((_, algorithm)) if PASSKEY_CREDENTIAL_ALGORITHMS.contains(&algorithm) => {
+            AttestedPasskey::Registrable(key.to_vec())
+        }
+        Some((_, algorithm)) => AttestedPasskey::OtherAlgorithm(algorithm),
+        None => AttestedPasskey::UnreadableKey,
+    }
+}
+
+/// What a registration response's authenticator data ATTESTS about the passkey it
+/// would register ([`attested_passkey`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AttestedPasskey {
+    /// No attested credential data at all, so the response states no key and no
+    /// algorithm there is anything to contradict.
+    NotAttested,
+    /// A key of one of the algorithms the creation options asked for
+    /// ([`PASSKEY_CREDENTIAL_ALGORITHMS`]), carrying its COSE_Key bytes — which
+    /// is what an assertion presenting the credential is later verified against.
+    Registrable(Vec<u8>),
+    /// A key of some OTHER COSE algorithm, named by it: a credential the creation
+    /// options never asked for.
+    OtherAlgorithm(i64),
+    /// Bytes this service cannot read as a public key at all, so nothing could
+    /// verify an assertion the credential signs.
+    UnreadableKey,
+}
+
+/// The COSE_Key bytes `authenticator_data` attests, or `None` for data that
+/// attests no credential data or is too short to carry what it claims.
+fn attested_credential_key(authenticator_data: &[u8]) -> Option<&[u8]> {
     let flags = *authenticator_data.get(SHA_256_DIGEST)?;
     if flags & ATTESTED_CREDENTIAL_DATA_FLAG == 0 {
         return None;
@@ -170,16 +205,31 @@ pub fn attested_credential_public_key(authenticator_data: &[u8]) -> Option<Vec<u
     let attested = authenticator_data.get(ATTESTED_CREDENTIAL_DATA_AT..)?;
     let length = attested.get(CREDENTIAL_ID_LENGTH_AT..CREDENTIAL_ID_LENGTH_AT + 2)?;
     let credential_id_length = usize::from(u16::from_be_bytes([length[0], length[1]]));
-    let key = attested.get(
+    attested.get(
         CREDENTIAL_ID_LENGTH_AT
             .checked_add(2)?
             .checked_add(credential_id_length)?..,
-    )?;
-    // Read, so a credential is stored with a key this service can really verify
-    // an assertion against rather than with bytes nothing can be read from.
-    PasskeyPublicKey::read(key)?;
-    Some(key.to_vec())
+    )
 }
+
+/// The COSE algorithm identifiers a passkey of these ceremonies may be minted
+/// with, in the relying party's order of preference: `-7` is ES256 and `-257` is
+/// RS256 (IANA "COSE Algorithms" registry), the two a passkey provider is
+/// expected to implement.
+///
+/// The creation options ASK for exactly these (`pubKeyCredParams`, W3C Web
+/// Authentication Level 2 §5.4) and the registration that completes them accepts
+/// a credential of these and of no other, so both halves of the ceremony read
+/// this one list.
+pub const PASSKEY_CREDENTIAL_ALGORITHMS: [i64; 2] = [ES256_ALGORITHM, RS256_ALGORITHM];
+
+/// ECDSA with SHA-256 on NIST P-256, COSE algorithm `-7` (IANA "COSE
+/// Algorithms").
+pub const ES256_ALGORITHM: i64 = -7;
+
+/// RSASSA-PKCS1-v1_5 with SHA-256, COSE algorithm `-257` (IANA "COSE
+/// Algorithms").
+pub const RS256_ALGORITHM: i64 = -257;
 
 /// The deepest nesting this service reads a COSE_Key at: the key is a map of
 /// scalars (RFC 8152 §7), so a handful of levels reads every key an
@@ -189,6 +239,10 @@ const MAX_COSE_KEY_NESTING: usize = 8;
 
 /// The COSE_Key label of the key type, `kty` (RFC 8152 §7.1).
 const COSE_KEY_TYPE_LABEL: i128 = 1;
+
+/// The COSE_Key label of the algorithm the key is used with, `alg` (RFC 8152
+/// §7.1).
+const COSE_ALGORITHM_LABEL: i128 = 3;
 
 /// The COSE_Key `kty` of an elliptic-curve key with x and y coordinates, `EC2`
 /// (RFC 8152 §13).
@@ -236,6 +290,18 @@ impl PasskeyPublicKey {
     /// The key the COSE_Key `bytes` encode, or `None` when they are no COSE_Key
     /// of an algorithm these ceremonies ask for.
     fn read(bytes: &[u8]) -> Option<Self> {
+        Self::read_stated(bytes).map(|(key, _algorithm)| key)
+    }
+
+    /// The key the COSE_Key `bytes` encode together with the COSE ALGORITHM they
+    /// state it for, or `None` when they are no COSE_Key of a key family this
+    /// service can verify a signature with.
+    ///
+    /// The algorithm is the key's own `alg` (RFC 8152 §7.1) where it states one,
+    /// and otherwise the algorithm its key family and parameters are used with —
+    /// so a key is attributed the algorithm it can actually sign under rather
+    /// than being read as stating none.
+    fn read_stated(bytes: &[u8]) -> Option<(Self, i64)> {
         let decoded = ::ciborium::de::from_reader_with_recursion_limit::<
             ::ciborium::value::Value,
             _,
@@ -264,6 +330,7 @@ impl PasskeyPublicKey {
                 _ => None,
             })
         };
+        let stated = integer(COSE_ALGORITHM_LABEL).and_then(|algorithm| i64::try_from(algorithm).ok());
         match integer(COSE_KEY_TYPE_LABEL)? {
             COSE_KEY_TYPE_EC2 => {
                 if integer(COSE_FIRST_PARAMETER)? != COSE_CURVE_P256 {
@@ -278,12 +345,18 @@ impl PasskeyPublicKey {
                 point.push(UNCOMPRESSED_POINT_TAG);
                 point.extend_from_slice(&x);
                 point.extend_from_slice(&y);
-                Some(Self::EcdsaP256(point))
+                Some((
+                    Self::EcdsaP256(point),
+                    stated.unwrap_or(ES256_ALGORITHM),
+                ))
             }
-            COSE_KEY_TYPE_RSA => Some(Self::RsaPkcs1Sha256 {
-                modulus: bytes_of(COSE_FIRST_PARAMETER)?,
-                exponent: bytes_of(COSE_SECOND_PARAMETER)?,
-            }),
+            COSE_KEY_TYPE_RSA => Some((
+                Self::RsaPkcs1Sha256 {
+                    modulus: bytes_of(COSE_FIRST_PARAMETER)?,
+                    exponent: bytes_of(COSE_SECOND_PARAMETER)?,
+                },
+                stated.unwrap_or(RS256_ALGORITHM),
+            )),
             _ => None,
         }
     }

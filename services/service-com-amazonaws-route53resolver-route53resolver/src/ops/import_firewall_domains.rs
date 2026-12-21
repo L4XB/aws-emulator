@@ -268,20 +268,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // The import's only operation is `REPLACE`
-        // (`ImportFirewallDomains$Operation`), which is "not supported for an
-        // AutoAllowlist rule's managed domain list": that list is DNS Firewall's
-        // own, and what a caller changes on it are the domains the rule allows
-        // (`UpdateFirewallDomains`), so the import is refused and nothing is
-        // written.
+        // (`ImportFirewallDomains$Operation`), and the call itself is "not
+        // supported for an AutoAllowlist rule's managed domain list": that list
+        // is DNS Firewall's own, and what a caller changes on it are the domains
+        // the rule allows (`UpdateFirewallDomains`), so the import is refused and
+        // nothing is written. The refusal is about the OPERATION rather than
+        // about the `Operation` member, so that is what the sentence names
+        // (`crate::state::auto_allowlist_list_unsupported`).
         if record.auto_allowlist.is_some() {
             return Err(ImportFirewallDomainsErrorModeled::ValidationException(
-                ValidationException {
-                    message: Some(format!(
-                        "Operation {} is not supported for the managed domain list of an \
-                         AutoAllowlist rule",
-                        crate::state::FIREWALL_DOMAIN_OPERATION_REPLACE
-                    )),
-                },
+                crate::state::auto_allowlist_list_unsupported(
+                    crate::state::AUTO_ALLOWLIST_IMPORT_SUBJECT,
+                    &crate::state::request_trace_root(&ctx.parts().headers),
+                ),
             )
             .into());
         }

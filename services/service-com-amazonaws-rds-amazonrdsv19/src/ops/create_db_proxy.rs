@@ -13,7 +13,9 @@
 //! publishes "If you don't specify DefaultAuthScheme or specify this parameter as NONE, you
 //! must specify the Auth option", so a request carrying neither is refused before any subnet
 //! is resolved, any listener is bound or any record is stored
-//! ([`crate::state::configures_no_client_authentication`]).
+//! ([`crate::state::configures_no_client_authentication`]). One `Auth` entry maps the proxy
+//! to the credentials held in the ONE secret it names, so a request naming one secret at two
+//! entries is refused there too ([`crate::state::names_one_secret_twice`]).
 //!
 //! ## Shape of an operation
 //!
@@ -216,6 +218,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let auth = input.auth.unwrap_or_default();
         crate::state::check_user_auth_config(&auth)
             .map_err(CreateDBProxyError::invalid_parameter_value)?;
+        // One `Auth` entry maps the proxy to the credentials held in the ONE secret it names,
+        // so two entries naming the same secret state the same mapping twice — a combination
+        // of parameters this request cannot have, refused before any subnet is resolved or
+        // any record is stored (`crate::state::names_one_secret_twice`).
+        if crate::state::names_one_secret_twice(&auth) {
+            return Err(CreateDBProxyError::invalid_parameter_combination(
+                crate::state::DUPLICATE_AUTH_SECRET_ARNS_MESSAGE,
+            ));
+        }
         // The two members that configure how a proxy authenticates its clients cannot BOTH be
         // left out: `DefaultAuthScheme` publishes "If you don't specify DefaultAuthScheme or
         // specify this parameter as NONE, you must specify the Auth option", so a request that

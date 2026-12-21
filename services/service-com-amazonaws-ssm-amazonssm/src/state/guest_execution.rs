@@ -520,6 +520,12 @@ pub fn delivery_in_guest<Eng: Send + Sync + 'static>(
     // the machine's network carries — read here, off two other services' stores and this
     // request's own context, for the reason everything else here is.
     let machine = machine_access(engine, ctx, instance_id, now);
+    // What the QUEUE POLLS of this delivery may spend of this host's clock between them, made
+    // ONCE here and drawn from by both ways a program of the guest reaches a queue — the SDK the
+    // interpreter supplies and the AWS CLI the image ships — so a worker written either way
+    // cannot hold the call that performs it for the sum of the waits its passes asked for
+    // ([`::service_common::guest_queue_polls`]).
+    let queue_polls = ::service_common::guest_queue_polls::GuestPollBudget::for_one_run();
     // The catalog of the guest's own programs, which a program the interpreter runs starts a
     // CHILD out of ([`super::guest_python::MachinePrograms`]): the SESSION a program of this
     // delivery runs in declares its whole catalog to it, which is the machine's own programs
@@ -527,7 +533,7 @@ pub fn delivery_in_guest<Eng: Send + Sync + 'static>(
     let machine_programs = ::std::sync::Arc::new(super::guest_python::MachinePrograms::default());
     let interpreter = Some(super::guest_python::interpreter_programs(
         programs,
-        machine.sdk_access(ctx, region),
+        machine.sdk_access(ctx, region, &queue_polls),
         // ... with the network filesystems of the node's own VPC beside it, so a path of a
         // filesystem the machine MOUNTED is served to the program out of that filesystem
         // itself rather than out of a copy of the machine's storage.
@@ -543,6 +549,7 @@ pub fn delivery_in_guest<Eng: Send + Sync + 'static>(
         region,
         machine.signing_as(),
         machine.egress.clone(),
+        &queue_polls,
     );
     // The one catalog every session of this delivery is given: the guest's shell, and the child
     // a program of that guest starts. It is held as one, so a program reached through either is
@@ -655,6 +662,7 @@ impl MachineAccess {
         &self,
         ctx: &::smithy_server_runtime::OperationContext<'_>,
         region: &str,
+        queue_polls: &::std::sync::Arc<::service_common::guest_queue_polls::GuestPollBudget>,
     ) -> Option<AwsAccess> {
         let (access_key_id, secret_access_key, session_token) = self.signing_as()?;
         Some(
@@ -666,7 +674,11 @@ impl MachineAccess {
                 }))
                 .addressed_at(ctx.endpoint())
                 .leaving_through(self.egress.clone())
-                .attached_in_vpc(self.attachment.clone()),
+                .attached_in_vpc(self.attachment.clone())
+                // ... and the queue polls of this delivery drawing their wait from the one
+                // allowance the AWS CLI beside it draws from
+                // ([`::service_common::guest_queue_polls`]).
+                .polling_within(Some(::std::sync::Arc::clone(queue_polls))),
         )
     }
 }

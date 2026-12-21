@@ -59,7 +59,7 @@ const VOLUME_CONTEXT_KEY: &str = "aws:ebs:id";
 /// EC2's whole sentence for it — the member the request gave is bracketed.
 const DEPENDENCY_CODE: &str = "InvalidParameterDependency";
 const DEPENDENCY_MESSAGE: &str =
-    "The parameter [KmsKeyId] requires the parameter Encrypted to be set.";
+    "The parameter KmsKeyId requires the parameter Encrypted to be set.";
 
 /// An alias of the form KMS publishes, for the row that names the key by one.
 const ALIAS: &str = "alias/volume-data-keys";

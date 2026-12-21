@@ -51,13 +51,17 @@ const CLIENT_UDP_PAYLOAD: u16 = 1232;
 const CLIENT_SUBNET_OPTION_CODE: u16 = 8;
 
 /// The `FAMILY` of an IPv4 and of an IPv6 client subnet (RFC 7871 § 6).
-const FAMILY_IPV4: u16 = 1;
+pub(crate) const FAMILY_IPV4: u16 = 1;
 /// See [`FAMILY_IPV4`].
-const FAMILY_IPV6: u16 = 2;
+pub(crate) const FAMILY_IPV6: u16 = 2;
 
 /// The type code of a `SOA` record (RFC 1035 § 3.2.2), which is the record a negative answer
 /// carries in its authority section.
-const SOA_TYPE_CODE: u16 = 6;
+///
+/// `pub(crate)` — like the query framing and the exchange below it — so a sibling suite that
+/// grades a zone's answers over the wire drives them through the SAME harness rather than
+/// growing a second copy of it.
+pub(crate) const SOA_TYPE_CODE: u16 = 6;
 
 /// One record set of a routing group, as a change batch states it: the name, the identifier that
 /// tells it from its siblings, the routing element itself and the address it answers with.
@@ -211,7 +215,7 @@ const PUBLISHED_TTL: i64 = 60;
 
 /// A router with just this service mounted, beside the engine it was mounted on — which is where
 /// the register of the name servers it answers for lives.
-fn served() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
+pub(crate) fn served() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.register_service(
@@ -221,7 +225,7 @@ fn served() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
 }
 
 /// The register the service recorded its authoritative DNS in when it was mounted.
-fn name_servers(engine: &Arc<engine::InMemoryEngine>) -> AuthoritativeDnsPlane {
+pub(crate) fn name_servers(engine: &Arc<engine::InMemoryEngine>) -> AuthoritativeDnsPlane {
     AuthoritativeDnsPlane::of(&**engine).expect("the engine vends the register")
 }
 
@@ -286,13 +290,13 @@ async fn published_zone() -> (Arc<engine::InMemoryEngine>, Vec<String>) {
 /// The client subnet a query states, as a resolver passes it on: the family, how many bits of the
 /// address it names, and the octets of the prefix itself.
 #[derive(Debug, Clone, Copy)]
-struct ClientSubnet {
+pub(crate) struct ClientSubnet {
     /// `FAMILY` ([`FAMILY_IPV4`], [`FAMILY_IPV6`]).
-    family: u16,
+    pub(crate) family: u16,
     /// `SOURCE PREFIX-LENGTH`.
-    prefix_bits: u8,
+    pub(crate) prefix_bits: u8,
     /// `ADDRESS`, "truncated to the number of bits indicated by the SOURCE PREFIX-LENGTH field".
-    address: &'static [u8],
+    pub(crate) address: &'static [u8],
 }
 
 /// One query for `name` of type `A`, framed the way a resolver frames it: written as its own
@@ -343,15 +347,15 @@ fn query(name: &str, subnet: Option<ClientSubnet>) -> Vec<u8> {
 /// the addresses the answer section carries, the owner name and type of the authority section, and
 /// the client subnet the reply's own OPT record echoed.
 #[derive(Debug)]
-struct Answered {
-    code: RCODE,
-    authoritative: bool,
-    addresses: Vec<String>,
-    authority: Vec<(String, u16)>,
+pub(crate) struct Answered {
+    pub(crate) code: RCODE,
+    pub(crate) authoritative: bool,
+    pub(crate) addresses: Vec<String>,
+    pub(crate) authority: Vec<(String, u16)>,
     /// The echoed client-subnet option as `(family, source prefix length, scope prefix length,
     /// the address octets)`, and `None` for a reply whose OPT record carries none (or that
     /// carries no OPT record at all).
-    echoed_subnet: Option<(u16, u8, u8, Vec<u8>)>,
+    pub(crate) echoed_subnet: Option<(u16, u8, u8, Vec<u8>)>,
 }
 
 /// The client-subnet option the reply `bytes` echoes, read off the octets rather than through the
@@ -394,7 +398,7 @@ fn echoed_subnet(bytes: &[u8]) -> Option<(u16, u8, u8, Vec<u8>)> {
 /// Ask the name server published under `host` about `name`, exactly as a client following the
 /// zone's delegation does: resolve the published host, then exchange one DNS message with the
 /// server at the address it resolves to, on behalf of `from`.
-fn asked(
+pub(crate) fn asked(
     plane: &AuthoritativeDnsPlane,
     case: &str,
     host: &str,
@@ -446,7 +450,7 @@ fn asked(
 }
 
 /// An IPv4 client subnet of `prefix_bits` bits over `address`.
-const fn ipv4(prefix_bits: u8, address: &'static [u8]) -> Option<ClientSubnet> {
+pub(crate) const fn ipv4(prefix_bits: u8, address: &'static [u8]) -> Option<ClientSubnet> {
     Some(ClientSubnet {
         family: FAMILY_IPV4,
         prefix_bits,

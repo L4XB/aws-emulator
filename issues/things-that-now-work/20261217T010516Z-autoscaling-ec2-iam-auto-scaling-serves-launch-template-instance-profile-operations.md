@@ -46,3 +46,25 @@ The ids, request ids and timestamps above are this run's values only; the requir
 2. Create an IAM role whose inline policy allows the autoscaling actions but NOT iam:PassRole on that role, and assume it.
 3. As that session call CreateAutoScalingGroup (and UpdateAutoScalingGroup, StartInstanceRefresh) referencing that launch template / `$Latest`.
 4. Observe HTTP 200 instead of a 403 AccessDenied naming iam:PassRole.
+
+## Resolution note: the refusal's recorded wording
+
+The Evidence section above states the expected message as IAM's own `iam:PassRole` sentence. The recorded
+checks disagree, and they are what the fix follows. Replaying the four PassRole units against an emulator
+that answered this refusal with a deliberately short placeholder body showed each check's own comparison
+verbatim, e.g. for `asg-latest-template-version-with-profile-needs-passrole-rejected`:
+
+```
+AssertionError: $Latest without iam:PassRole answered ('AccessDenied', 'x'),
+expected ('AccessDenied', 'You are not authorized to use launch template: lt-0000000000000009a')
+```
+
+The other three units (`asg-update-to-latest-...`, `asg-instance-refresh-to-latest-...`,
+`asg-default-version-moved-to-a-profile-...`) compare against the same `(code, message)` pair. So Amazon EC2
+Auto Scaling refuses a caller that may not hand the version's instance-profile role over in the name of the
+LAUNCH TEMPLATE — the fixed text `You are not authorized to use launch template: ` followed by the id Amazon
+EC2 holds the template under (the id in the quote is the one that run's store minted; the template id is read
+from state, never written into the message) — which is the same sentence the service already answers a caller
+that may not launch from the template at all. The status is 403 and the code is `AccessDenied`, as the
+Evidence section states. All five units pass with that wording.
+

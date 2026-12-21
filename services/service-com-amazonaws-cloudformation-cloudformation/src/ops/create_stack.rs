@@ -1271,6 +1271,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // as a failure of the stages that process and validate the template is
         // ([`crate::state::provisioning::Materialised::diagnosed`]).
         let diagnosed_deployment = materialised.diagnosed;
+        // ...and whether the deployment's own failure IS a failure of the checks
+        // CloudFormation runs before provisioning: a name conflict it established against its
+        // own record of which stack holds which name is the EXISTENCE check's finding, about
+        // a resource that was already there when this create began, so the stack reports it
+        // as the summary over the operation's validation errors — the same report the stage
+        // that runs that check before anything is provisioned gets
+        // ([`crate::state::provisioning::Materialised::validation_failure`]).
+        let failed_in_the_walk = materialised.validation_failure();
         // What the failure (if any) owes the stack beyond the CREATE_FAILED it records:
         // the resources to remove again, and the status that removal settles the stack
         // into.
@@ -1322,6 +1330,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             match failure {
                 None => None,
                 Some(failure) => {
+                    // A failure of the walk that is the EXISTENCE check's own finding is
+                    // reported on the stack exactly as that stage's is: the summary over the
+                    // operation's validation errors, with the detailed status a validation
+                    // failure carries.
+                    let refused_by_validation =
+                        refused_by_validation || failed_in_the_walk.is_some();
+                    let failure = failed_in_the_walk.unwrap_or(failure);
                     // The deployment could not be carried out: the stack never reaches
                     // CREATE_COMPLETE, and it reports what failed
                     // ([`crate::state::provisioning::Materialised::failure`]) — the

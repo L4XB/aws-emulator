@@ -3887,11 +3887,15 @@ pub struct ComAmazonawsEc2Amazonec2State {
     /// ([`Self::insert_ipam_verification_token`]) and until then every token id a request names
     /// answers [`INVALID_IPAM_VERIFICATION_TOKEN_ID_NOT_FOUND`].
     pub ipam_verification_tokens: BTreeMap<String, IpamExternalResourceVerificationToken>,
-    /// When a `delete-in-progress` verification token's REMOVAL falls due, by
+    /// When a `create-in-progress` verification token's move to `create-complete` falls due, by
     /// `IpamExternalResourceVerificationTokenId` — the arrangement
-    /// [`Self::ipam_scope_delete_at`] holds for a scope, on the same monotonic clock and the
-    /// same [`TRANSITION_DELAY`], applied by the same [`Self::materialize_due_transitions`].
-    pub ipam_verification_token_delete_at: BTreeMap<String, Instant>,
+    /// [`Self::ipam_pool_create_complete_at`] holds for a pool, on the same monotonic clock and
+    /// the same [`TRANSITION_DELAY`], applied by the same [`Self::materialize_due_transitions`].
+    ///
+    /// A token a DELETE took needs no entry of its own: the delete takes the row with it
+    /// ([`Self::begin_ipam_verification_token_deletion`]), so there is nothing left for a clock
+    /// to move.
+    pub ipam_verification_token_create_complete_at: BTreeMap<String, Instant>,
     /// A `CreateIpamExternalResourceVerificationToken` `ClientToken` and the token id that call
     /// minted, so a replay of the same request answers with that token instead of minting a
     /// second one: "a unique, case-sensitive identifier that you provide to ensure the

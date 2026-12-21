@@ -51,10 +51,35 @@ pub(crate) const AWSVPC_START: std::time::Duration = std::time::Duration::from_m
 /// waits for the CONDITION rather than for a span: this is that loop, held here so a suite
 /// does not carry a deadline and an interval of its own. [`POLL_BUDGET`] is generous — a
 /// rollout is several spans, and a poll stops the instant its condition holds — so the
-/// deadline only turns a failure into a failure rather than a hang.
+/// deadline only turns a failure into a failure rather than a hang. A condition whose own
+/// bound is wider than that budget is waited for with [`poll_until_within`], which takes the
+/// deadline the suite states for it.
 pub(crate) async fn poll_until<Read, Reading>(
     case: &str,
     what: &str,
+    read: Read,
+    settled: impl Fn(&Value) -> bool,
+) -> Value
+where
+    Read: FnMut() -> Reading,
+    Reading: std::future::Future<Output = Value>,
+{
+    poll_until_within(case, what, POLL_BUDGET, read, settled).await
+}
+
+/// That same wait, given a deadline of its own: look again at what `read` answers until
+/// `settled` holds of it, giving up after `budget`.
+///
+/// For a condition whose OWN bound is wider than [`POLL_BUDGET`] — the verdict a metric alarm
+/// reports about data published now, which it reports only once the period that data landed in
+/// has closed and its look-back has been graded. A suite states that bound from the
+/// configuration it wrote, so the deadline is generous relative to the span the condition
+/// really takes instead of racing it: a wait that can expire before the emulator could possibly
+/// have satisfied it passes or fails by where the clock happened to stand.
+pub(crate) async fn poll_until_within<Read, Reading>(
+    case: &str,
+    what: &str,
+    budget: std::time::Duration,
     mut read: Read,
     settled: impl Fn(&Value) -> bool,
 ) -> Value
@@ -62,7 +87,7 @@ where
     Read: FnMut() -> Reading,
     Reading: std::future::Future<Output = Value>,
 {
-    let deadline = std::time::Instant::now() + POLL_BUDGET;
+    let deadline = std::time::Instant::now() + budget;
     loop {
         let answered = read().await;
         if settled(&answered) {

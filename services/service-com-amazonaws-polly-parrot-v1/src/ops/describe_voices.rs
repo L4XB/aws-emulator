@@ -16,11 +16,15 @@
 //! ([`crate::state::provided_voice`], [`crate::state::described_custom_voice`]), so no
 //! two operations report one voice differently.
 //!
-//! The provided catalog carries the voices the service OFFERS for synthesis, which is
-//! narrower than the model's `VoiceId` enum, the set of ids a REQUEST may name: the
-//! voices that enum declares and this catalog does not offer
-//! ([`crate::state::UNLISTED_VOICES`]) are resolved for a synthesis request but never
-//! advertised here. `Engine` keeps only voices whose `SupportedEngines` carry it;
+//! The provided catalog holds ONE row per modelled `VoiceId`
+//! ([`crate::state::VOICE_CATALOG`]) and the rows Amazon Polly's published voice list
+//! carries are the ones reported here ([`crate::state::StoredVoice::published`]) — each
+//! with its own language and the COMPLETE set of engines that voice runs on, so the
+//! voices a client discovers and the voices synthesis resolves are read from the one
+//! table and no published voice is withheld from the listing. An id the published list
+//! carries no voice for yet is resolved for a synthesis request and not advertised, for
+//! want of any language or engine to advertise it with. `Engine` keeps only
+//! voices whose `SupportedEngines` carry it;
 //! `LanguageCode` keeps only voices that speak it, counting a bilingual voice's
 //! `AdditionalLanguageCodes` only when `IncludeAdditionalLanguageCodes` is set — the
 //! rule that member documents. Both filters narrow, so a request naming an engine or
@@ -253,8 +257,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Every provided voice the query keeps, in catalog order: the listing is not
         // paged, so the response is the whole filtered set.
         let mut voices: Vec<Voice> = guard
-            .voices
-            .iter()
+            .published_voices()
             .filter(|voice| {
                 input
                     .engine

@@ -39,13 +39,13 @@ pub const PROTECTION_ERROR_NOT_FOUND: &str = "ProtectionNotFound";
 
 /// The most entries one create or delete batch may carry.
 ///
-/// The model puts no maximum on `Protections`, so the batch length is wholly caller-chosen,
-/// and everything a batch does is O(batch): the per-entry walk, the refusal that names each
-/// failing entry, and the write. This is the same number `ChangeResourceRecordSets` bounds
-/// its own batch by ([`crate::state::MAX_CHANGES_PER_BATCH`]), so one call's work, lock hold
-/// and response size are bounded the way the other batching operation of this service
-/// bounds them.
-pub const MAX_PROTECTIONS_PER_BATCH: usize = crate::state::MAX_CHANGES_PER_BATCH;
+/// `CreateResourceRecordSetProtections`'s own documentation: "You can specify up to 100
+/// protections in one request", and `ResourceRecordSetProtectionConfigBatch` repeats it ("The
+/// list must contain at least one entry and can contain up to 100 entries"). The model bounds
+/// the list's MINIMUM only (`@length min 1`), so the maximum is stated here, from the
+/// sentence that publishes it — and it is what bounds the per-entry walk, the refusal that
+/// names each failing entry, and the write, all of which are O(batch).
+pub const MAX_PROTECTIONS_PER_BATCH: usize = 100;
 
 /// The most failing entries one refusal reports.
 ///
@@ -81,10 +81,50 @@ pub fn unusable_start_record_name(name: Option<&str>) -> Option<String> {
 }
 
 /// The refusal text a batch longer than [`MAX_PROTECTIONS_PER_BATCH`] is answered with.
+///
+/// The sentence states the bound the API publishes for one request ("You can specify up to
+/// 100 protections in one request") and how many the request carried: the COUNT is its only
+/// request-derived part.
 pub fn batch_too_long_message(entries: usize) -> String {
     format!(
-        "Invalid request: the request contains {entries} entries, more than the maximum of \
-         {MAX_PROTECTIONS_PER_BATCH} entries in a single request"
+        "A request may contain at most {MAX_PROTECTIONS_PER_BATCH} protections; {entries} were \
+         provided."
+    )
+}
+
+/// The refusal text a batch with one or more failing entries is answered with
+/// (`InvalidResourceRecordSetProtectionBatch`, HTTP 400).
+///
+/// FIXED TEXT but for the COUNT of entries that failed: the entries themselves, and the
+/// reason each one failed, are carried by the refusal's `Errors` list rather than restated in
+/// the sentence, so a client reads how many failed off the message and WHICH failed off the
+/// list.
+pub fn batch_refusal_message(failed: usize) -> String {
+    format!("{failed} of the requested RRSet protection changes failed")
+}
+
+/// The per-entry sentence of an entry the zone already holds a protection for.
+///
+/// A CONSTANT: the entry's own `RecordName` and `RecordType` members name the record the
+/// entry was about, so the sentence states the reason alone and interpolates nothing.
+pub const ALREADY_EXISTS_ENTRY_MESSAGE: &str = "A protection already exists for this record";
+
+/// The per-entry sentence of an entry the zone holds no protection for — the delete's mirror
+/// of [`ALREADY_EXISTS_ENTRY_MESSAGE`], and a CONSTANT for the same reason.
+pub const NOT_FOUND_ENTRY_MESSAGE: &str = "No protection exists for this record";
+
+/// The refusal text `DeleteHostedZone` answers a zone that still holds a protection with.
+///
+/// ONE variable part, the zone the request named: the sentence states which zone is still in
+/// use, that protections are what hold it, and the call that lifts them —
+/// `CreateResourceRecordSetProtections`'s own documentation states the rule ("You can't
+/// delete a hosted zone that has protections. To delete the hosted zone, first delete all of
+/// its protections by using `DeleteResourceRecordSetProtections`").
+pub fn zone_holds_protections_message(zone_id: &str) -> String {
+    format!(
+        "Hosted Zone HostedZoneId:{zone_id} has resource record set protections. All resource \
+         record set protections need to be deleted (DeleteResourceRecordSetProtections) before \
+         deleting hosted zone."
     )
 }
 
@@ -177,10 +217,7 @@ pub fn create_entry_problem(
             record_name,
             rr_type,
             PROTECTION_ERROR_ALREADY_EXISTS,
-            format!(
-                "A protection already exists for name {} and type {rr_type}",
-                canonical_dns_name(record_name)
-            ),
+            ALREADY_EXISTS_ENTRY_MESSAGE.to_string(),
         ));
     }
     seen.push(key);
@@ -206,10 +243,7 @@ pub fn delete_entry_problem(
             record_name,
             rr_type,
             PROTECTION_ERROR_NOT_FOUND,
-            format!(
-                "No protection exists for name {} and type {rr_type}",
-                canonical_dns_name(record_name)
-            ),
+            NOT_FOUND_ENTRY_MESSAGE.to_string(),
         ));
     }
     seen.push(key);

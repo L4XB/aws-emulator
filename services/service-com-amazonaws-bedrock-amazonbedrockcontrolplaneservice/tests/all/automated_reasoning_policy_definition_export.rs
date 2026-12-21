@@ -468,18 +468,15 @@ async fn an_arn_that_names_no_revision_is_refused() {
         .to_string();
 
     // (case, the ARN the export is addressed by, the message it is refused with). Rows: an
-    // id nothing minted and this id in another region name no policy; a version number this
+    // id nothing minted names no policy; a version number this
     // policy has not cut names a revision of a policy that IS there, which is reported as
-    // the missing version.
+    // the missing version. An ARN of another REGION is not a miss at all — this operation
+    // reads the ARN before it resolves anything, so it is refused as an ARN this endpoint
+    // cannot serve (the row below the loop).
     let rows: Vec<(&str, String, String)> = vec![
         (
             "an id nothing minted",
             format!("{prefix}00000000000z"),
-            POLICY_NOT_FOUND.to_string(),
-        ),
-        (
-            "the minted id in another region",
-            format!("arn:aws:bedrock:eu-west-1:{ACCOUNT}:automated-reasoning-policy/{id}"),
             POLICY_NOT_FOUND.to_string(),
         ),
         (
@@ -522,6 +519,30 @@ async fn an_arn_that_names_no_revision_is_refused() {
         served.status, 200,
         "case the version that was cut: must export, got {} {:?}",
         served.status, served.body
+    );
+
+    // An ARN of another REGION is read before anything is resolved: it names no policy this
+    // endpoint can export, so it is refused with this service's own sentence for an ARN it
+    // will not take rather than reported as a policy that is not there.
+    let elsewhere = export(
+        &emu,
+        &format!("arn:aws:bedrock:eu-west-1:{ACCOUNT}:automated-reasoning-policy/{id}"),
+    )
+    .await;
+    assert_eq!(
+        (elsewhere.status, elsewhere.error.as_deref()),
+        (400, Some("ValidationException")),
+        "case \"the minted id in another region\": an ARN of another region is refused before \
+         the lookup, got {} {:?}",
+        elsewhere.status,
+        elsewhere.body
+    );
+    assert_eq!(
+        elsewhere.body.get("message").and_then(Value::as_str),
+        Some("The provided ARN is invalid for the service region"),
+        "case \"the minted id in another region\": expected this service's sentence for an ARN \
+         it will not take, got {:?}",
+        elsewhere.body
     );
 }
 

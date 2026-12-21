@@ -217,6 +217,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The bucket is looked up FIRST, so a request that names a bucket this emulator
         // does not hold answers that rather than reporting whatever is wrong with controls
         // the bucket could never have carried — the same order `PutBucketTagging` keeps.
+        //
+        // Before that, the DOCUMENT itself, judged from the bytes the request carried: a
+        // codec reads an element it does not know by ignoring it, so a document that
+        // misspells, misnests or invents one — or that names a single member of a rule twice
+        // — parses to controls missing what that element was meant to carry, and what S3
+        // answers such a document is that it did not validate, not that the controls it
+        // parsed to are wrong ([`crate::state::ownership_controls_document_is_malformed`]).
+        // Before the bucket lookup, which is where the boundary's own refusal of this
+        // document would have been answered too, and before anything is written, so a bucket
+        // keeps the setting it had.
+        if crate::service::wire::request_document()
+            .as_deref()
+            .is_some_and(crate::state::ownership_controls_document_is_malformed)
+        {
+            return Err(crate::scaffolded::Scaffolded::unmodeled(
+                crate::state::MALFORMED_XML_CODE,
+                MALFORMED_XML_STATUS,
+                crate::state::MALFORMED_XML_MESSAGE,
+            ));
+        }
+
         let mut store = state.lock();
         let Some(bucket) = store.bucket_mut(&input.bucket) else {
             return Err(

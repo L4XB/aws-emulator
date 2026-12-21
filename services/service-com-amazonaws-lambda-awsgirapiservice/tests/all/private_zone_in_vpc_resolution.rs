@@ -50,16 +50,16 @@ const HANDLER: &str = "index.probe";
 /// server is reached either at "the 169.254.169.253 IP address, or the reserved IP address at
 /// the base of the VPC network range plus two"
 /// (`ModifyVpcAttributeRequest$EnableDnsSupport`).
-const LINK_LOCAL_RESOLVER: &str = "169.254.169.253";
+pub(crate) const LINK_LOCAL_RESOLVER: &str = "169.254.169.253";
 
 /// The DNS record types a probe asks for, as RFC 1035 numbers them.
-const TYPE_A: u16 = 1;
-const TYPE_CNAME: u16 = 5;
+pub(crate) const TYPE_A: u16 = 1;
+pub(crate) const TYPE_CNAME: u16 = 5;
 
 /// The response codes the resolver answers with, as RFC 1035 §4.1.1 numbers them.
-const RCODE_NOERROR: u64 = 0;
-const RCODE_SERVFAIL: u64 = 2;
-const RCODE_NXDOMAIN: u64 = 3;
+pub(crate) const RCODE_NOERROR: u64 = 0;
+pub(crate) const RCODE_SERVFAIL: u64 = 2;
+pub(crate) const RCODE_NXDOMAIN: u64 = 3;
 
 /// The private zone the rows ask about, the names it holds and the addresses they stand for.
 ///
@@ -81,7 +81,7 @@ const NEVER_DELEGATED_NAME: &str = "ledger.nothing-here.invalid";
 const DELEGATED_NAME: &str = "broker.example.com";
 
 /// The TTL the record sets below carry, inside `ResourceRecordSet$TTL`'s modelled 0..=172800.
-const RECORD_TTL: i64 = 300;
+pub(crate) const RECORD_TTL: i64 = 300;
 
 /// The handler every row runs: it asks the resolver address the event names about each probe's
 /// name, over the transport the probe names, and reports the reply it read back.
@@ -102,8 +102,8 @@ def _name_bytes(name):
     return b"".join(bytes([len(label)]) + label.encode("ascii") for label in labels) + b"\x00"
 
 
-def _query(name, kind, qid):
-    header = struct.pack(">HHHHHH", qid, 0x0100, 1, 0, 0, 0)
+def _query(name, kind, qid, flags):
+    header = struct.pack(">HHHHHH", qid, flags, 1, 0, 0, 0)
     return header + _name_bytes(name) + struct.pack(">HH", kind, 1)
 
 
@@ -149,22 +149,39 @@ def _records(reply):
     return answered
 
 
+def _questions(reply):
+    pos = 12
+    asked = []
+    for _ in range(int.from_bytes(reply[4:6], "big")):
+        name = _read_name(reply, pos)
+        pos = _skip_name(reply, pos)
+        asked.append({"name": name, "type": int.from_bytes(reply[pos : pos + 2], "big")})
+        pos += 4
+    return asked
+
+
 def _read(reply, peer):
     return {
         "id": int.from_bytes(reply[0:2], "big"),
         "rcode": reply[3] & 0x0F,
+        "qr": bool(reply[2] & 0x80),
+        "aa": bool(reply[2] & 0x04),
+        "rd": bool(reply[2] & 0x01),
+        "ra": bool(reply[3] & 0x80),
+        "question": _questions(reply),
         "ancount": int.from_bytes(reply[6:8], "big"),
+        "nscount": int.from_bytes(reply[8:10], "big"),
         "records": _records(reply),
         "peer": list(peer),
     }
 
 
-def _over_udp(resolver, name, kind, qid):
+def _over_udp(resolver, name, kind, qid, flags):
     """One query carried as a DATAGRAM, which is how a resolver is asked by default."""
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.settimeout(WAIT)
     try:
-        sock.sendto(_query(name, kind, qid), (resolver, 53))
+        sock.sendto(_query(name, kind, qid, flags), (resolver, 53))
         reply, peer = sock.recvfrom(1024)
     except OSError as failed:
         return {"rcode": None, "errno": failed.errno, "error": str(failed)}
@@ -173,14 +190,14 @@ def _over_udp(resolver, name, kind, qid):
     return _read(reply, peer)
 
 
-def _over_tcp(resolver, name, kind, qid):
+def _over_tcp(resolver, name, kind, qid, flags):
     """The same query carried on a CONNECTION to the DNS port, where each message is
     prefixed by its own two-byte length (RFC 1035 section 4.2.2)."""
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     sock.settimeout(WAIT)
     try:
         sock.connect((resolver, 53))
-        asked = _query(name, kind, qid)
+        asked = _query(name, kind, qid, flags)
         sock.sendall(struct.pack(">H", len(asked)) + asked)
         prefix = b""
         while len(prefix) < 2:
@@ -220,26 +237,33 @@ def probe(event, context):
     results = []
     for index, asked in enumerate(event["probes"]):
         qid = 0x600 + index
+        # The RECURSION DESIRED bit is set unless the probe asks for it clear, which is how a
+        # client that wants the server's own zones and no recursion asks.
+        flags = int(asked.get("flags", 0x0100))
         if asked["kind"] == "source":
             results.append(_source(asked["resolver"]))
         elif asked["kind"] == "tcp":
-            results.append(_over_tcp(asked["resolver"], asked["name"], int(asked["type"]), qid))
+            results.append(
+                _over_tcp(asked["resolver"], asked["name"], int(asked["type"]), qid, flags)
+            )
         else:
-            results.append(_over_udp(asked["resolver"], asked["name"], int(asked["type"]), qid))
+            results.append(
+                _over_udp(asked["resolver"], asked["name"], int(asked["type"]), qid, flags)
+            )
     return {"results": results}
 "#;
 
 /// Lambda, the Amazon EC2 service that owns the VPC the function is attached to, the Route 53
 /// service that owns the private hosted zone, and the Route 53 Resolver service that owns the
 /// in-VPC DNS data plane — on ONE shared engine, exactly as the router mounts them.
-struct Emulator {
-    router: MultiServiceRouter,
-    engine: Arc<engine::InMemoryEngine>,
-    ec2: aws_sdk_ec2::Client,
-    route53: aws_sdk_route53::Client,
+pub(crate) struct Emulator {
+    pub(crate) router: MultiServiceRouter,
+    pub(crate) engine: Arc<engine::InMemoryEngine>,
+    pub(crate) ec2: aws_sdk_ec2::Client,
+    pub(crate) route53: aws_sdk_route53::Client,
 }
 
-fn emulator() -> Emulator {
+pub(crate) fn emulator() -> Emulator {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     // Pinned off so the suite does not depend on how the emulator process was started; what is
@@ -290,14 +314,14 @@ fn route53_client(callback: &EmbeddedEmulator) -> aws_sdk_route53::Client {
 
 /// One network a probe function sits in: the VPC, the subnet its interface is placed in, the
 /// group it carries, and the address of that VPC's own resolver.
-struct Network {
-    vpc: String,
-    subnet: String,
-    group: String,
+pub(crate) struct Network {
+    pub(crate) vpc: String,
+    pub(crate) subnet: String,
+    pub(crate) group: String,
     /// The second address of the VPC's range, which is where the Amazon-provided DNS server
     /// answers: "the Amazon DNS server … is located at the base of your VPC network range plus
     /// two" (Amazon VPC User Guide, "Amazon DNS server").
-    resolver: String,
+    pub(crate) resolver: String,
 }
 
 /// Create that network through Amazon EC2's own API.
@@ -305,7 +329,7 @@ struct Network {
 /// The shared helper of these suites ([`crate::vpc_attachment_interfaces::network`]) mints only
 /// a `10.<prefix>.0.0/16`, and the rule here generalises over the VPC's own range — so each row
 /// names the range it runs in.
-async fn network(
+pub(crate) async fn network(
     ec2: &aws_sdk_ec2::Client,
     case: &str,
     vpc_cidr: &str,
@@ -388,7 +412,7 @@ fn package() -> Vec<u8> {
 
 /// Create the probe function `name`, attached to `network`, and bring its activation forward so
 /// it can be invoked — the CLOCK owes that window, so nothing waits for it.
-async fn create_probe_function(emulator: &Emulator, name: &str, network: &Network) {
+pub(crate) async fn create_probe_function(emulator: &Emulator, name: &str, network: &Network) {
     let created = create_function(
         &emulator.router,
         &json!({
@@ -417,7 +441,7 @@ async fn create_probe_function(emulator: &Emulator, name: &str, network: &Networ
 }
 
 /// Invoke `name` with `probes` and answer the results it reported, one per probe.
-async fn probed(emulator: &Emulator, name: &str, probes: &[Value]) -> Vec<Value> {
+pub(crate) async fn probed(emulator: &Emulator, name: &str, probes: &[Value]) -> Vec<Value> {
     let answered = json_call(
         &emulator.router,
         "POST",
@@ -447,7 +471,7 @@ async fn probed(emulator: &Emulator, name: &str, probes: &[Value]) -> Vec<Value>
 }
 
 /// A probe asking `resolver` about `name` of record type `kind`, carried over `transport`.
-fn query(transport: &str, resolver: &str, name: &str, kind: u16) -> Value {
+pub(crate) fn query(transport: &str, resolver: &str, name: &str, kind: u16) -> Value {
     json!({ "kind": transport, "resolver": resolver, "name": name, "type": kind })
 }
 
@@ -495,7 +519,7 @@ async fn private_zone(emulator: &Emulator, network: &Network) -> String {
 }
 
 /// One `CREATE` of a record set holding exactly `value`.
-fn record_change(name: &str, kind: &str, value: &str) -> aws_sdk_route53::types::Change {
+pub(crate) fn record_change(name: &str, kind: &str, value: &str) -> aws_sdk_route53::types::Change {
     aws_sdk_route53::types::Change::builder()
         .action(aws_sdk_route53::types::ChangeAction::Create)
         .resource_record_set(
@@ -607,7 +631,7 @@ fn rows() -> Vec<Row> {
 }
 
 /// The response code and the `(type, value)` records one reply reports.
-fn answered(case: &str, result: &Value) -> (u64, Vec<(u64, String)>) {
+pub(crate) fn answered(case: &str, result: &Value) -> (u64, Vec<(u64, String)>) {
     let rcode = result
         .get("rcode")
         .and_then(Value::as_u64)

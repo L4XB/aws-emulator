@@ -198,6 +198,27 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
         Some(self.rescale(&name, at).unwrap_or(at + JOB_PHASE_MILLIS))
     }
 
+    /// When the job `id` — one that has been RESTING in `RUNNABLE` because the capacity behind
+    /// its queue could not hold it — can be placed, given that capacity at `at`.
+    ///
+    /// The same answer as [`Self::placement_due_at`] WITHOUT the scheduler's own span: that span
+    /// is the look the scheduler takes at a job that has just become `RUNNABLE`, and a resting
+    /// job has been sitting in that status ever since it was looked at — a client polling it has
+    /// had the whole of its rest to observe `RUNNABLE` — so what it is still waiting for is the
+    /// capacity and nothing else. Adding a span here instead would charge every WAVE a capacity
+    /// cap divides an array into one more span than the children's own statuses take, which is
+    /// what a client polling a wide array waits through.
+    pub(super) fn resting_placement_due_at(&mut self, id: &str, at: i64) -> Option<i64> {
+        let environment = self.placement_environment(id)?;
+        if !environment.provisions_instances() {
+            return Some(at);
+        }
+        // An environment that has to provision instances for the job is still what the job
+        // waits for, so the instant its scale-out can hold one is the answer.
+        let name = environment.name.clone();
+        Some(self.rescale(&name, at).unwrap_or(at))
+    }
+
     /// Scale the compute environment `name` to the demand of the jobs its queues are asking
     /// capacity for, at `at`, and answer when that capacity can hold a job placed now.
     ///

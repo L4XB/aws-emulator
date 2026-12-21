@@ -79,6 +79,22 @@ pub const CREDENTIAL_REQUEST_OPTIONS_PARAMETER: &str = "CREDENTIAL_REQUEST_OPTIO
 /// parameter" (`InitiateAuth.AuthParameters` in this service's model).
 pub const PREFERRED_CHALLENGE_PARAMETER: &str = "PREFERRED_CHALLENGE";
 
+/// `AuthFlowType`'s choice-based entry point: "USER_AUTH — The entry point for
+/// choice-based authentication" (`InitiateAuth.AuthFlow` in this service's
+/// model), which is also the flow a refusal of it names
+/// ([`auth_flow_not_enabled_message`]).
+pub const USER_AUTH_FLOW: &str = "USER_AUTH";
+
+/// The sentence a challenge RESPONSE refuses an answer of the choice-based
+/// sign-in with when the app client no longer enables the flow those challenges
+/// belong to: the answer asks for a flow that client is not configured for, which
+/// is the sentence the flow's own entry point carries
+/// ([`auth_flow_not_enabled_message`]).
+#[must_use]
+pub fn choice_flow_not_enabled_message() -> String {
+    auth_flow_not_enabled_message(USER_AUTH_FLOW)
+}
+
 /// The challenges that present the first authentication factor `factor`, in the
 /// order a sign-in offers them.
 ///
@@ -224,6 +240,14 @@ pub enum ChoiceRefusal {
     /// own, or one this user and pool do not offer as a first factor
     /// ([`SELECTED_CHALLENGE_UNAVAILABLE_MESSAGE`]).
     NotAnAvailableChallenge,
+    /// The app client the session belongs to no longer enables the choice-based
+    /// flow these challenges belong to, so its answer asks for a flow that client
+    /// is not configured for ([`choice_flow_not_enabled_message`]).
+    FlowNotEnabled,
+    /// Every password-based sign-in of the user this challenge was served for is
+    /// refused for the window its spent password attempts earned it
+    /// ([`PASSWORD_ATTEMPTS_EXCEEDED_MESSAGE`]).
+    PasswordAttemptsExceeded,
     /// The `SRP_A` the response presented is no public value of the exchange's
     /// group ([`INVALID_SRP_A_MESSAGE`]).
     InvalidPublicValue,
@@ -263,6 +287,8 @@ impl ChoiceRefusal {
             | Self::CredentialNotProved
             | Self::ChallengeDoesNotMatch
             | Self::NotAnAvailableChallenge
+            | Self::FlowNotEnabled
+            | Self::PasswordAttemptsExceeded
             | Self::InvalidPublicValue
             | Self::NoVerifiedDestination(_)
             | Self::Unserved(_) => true,
@@ -302,8 +328,9 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
             session.challenge_name.clone()
         };
         // Read everything the answer is judged against under this one borrow:
-        // the factor the named challenge presents, and whether this pool and
-        // this user offer it at all.
+        // the factor the named challenge presents, whether this pool and this
+        // user offer it at all, and whether the app client still serves the
+        // choice-based flow these challenges belong to.
         let (device_key, session_validity) = {
             let pool = self
                 .pool(&session.user_pool_id)
@@ -311,6 +338,23 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
             let user = pool
                 .user(&session.username)
                 .ok_or(ChoiceRefusal::IncorrectCredentials)?;
+            // `ExplicitAuthFlows` is "the authentication flows that you want your
+            // user pool client to support" (this service's model), read HERE as
+            // what the client supports NOW rather than only where the sign-in
+            // started: every challenge of this flow is one `ALLOW_USER_AUTH`
+            // enables — it "can do username-password and secure remote password
+            // (SRP) authentication without other `ExplicitAuthFlows` permitting
+            // them" (`CreateUserPoolClient.ExplicitAuthFlows`), so the choice-based
+            // challenges are served under that setting and under no other — and an
+            // app client that no longer holds it answers none of them, whichever
+            // other flows it lists.
+            if pool
+                .clients
+                .get(&session.client_id)
+                .is_some_and(|client| !client.allows_user_auth())
+            {
+                return Err(ChoiceRefusal::FlowNotEnabled);
+            }
             if !pool
                 .available_first_auth_challenges(user)
                 .contains(&presented)
@@ -332,12 +376,18 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
             // proved password owes.
             PASSWORD_CHALLENGE => {
                 let password = presented_entry(responses, PASSWORD_RESPONSE)?.to_string();
-                let holds_password = self
-                    .pool(&session.user_pool_id)
-                    .and_then(|pool| pool.user(&session.username))
-                    .is_some_and(|user| user.password.as_deref() == Some(password.as_str()));
-                if !holds_password {
-                    return Err(ChoiceRefusal::IncorrectCredentials);
+                // The stored credential, checked against the one presented, and
+                // the attempt COUNTED against this user: a user whose password
+                // attempts are spent is locked out of every password-based
+                // sign-in for that window, this answer included
+                // ([`Self::judge_password`]).
+                match self.judge_password(&session.user_pool_id, &session.username, &password, now)
+                {
+                    PasswordAttempt::Verified => {}
+                    PasswordAttempt::Incorrect => return Err(ChoiceRefusal::IncorrectCredentials),
+                    PasswordAttempt::LockedOut => {
+                        return Err(ChoiceRefusal::PasswordAttemptsExceeded)
+                    }
                 }
                 let owed = self
                     .sign_in_after_password(
@@ -415,6 +465,13 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
             PASSWORD_SRP_CHALLENGE => {
                 let client_public = presented_entry(responses, SRP_A_RESPONSE)?.to_string();
                 let client_id = session.client_id.clone();
+                // A locked-out user signs in through NO password flow while its
+                // window holds, so the exchange that would prove its password is
+                // not served either: the claim it leads to could never be
+                // accepted.
+                if self.password_attempts_exceeded(&session.user_pool_id, &session.username, now) {
+                    return Err(ChoiceRefusal::PasswordAttemptsExceeded);
+                }
                 // Checked: the window comes from the app client's own
                 // `AuthSessionValidity`, so an instant this clock cannot
                 // represent leaves the exchange on the window the session it

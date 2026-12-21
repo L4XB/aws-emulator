@@ -31,7 +31,8 @@ pub const LIST_BOOTSTRAP_ACTIONS_PAGE_SIZE: usize = 10;
 /// bound to and the position it resumes at. It is what makes a token VERIFIABLE: a string
 /// that merely happens to be base64 is not a resume point, and one minted for another
 /// cluster's listing is not one either — the same reading
-/// [`super::encode_release_label_token`] makes of its own token.
+/// [`super::encode_release_label_token`] makes of its own token, in the same alphabet every
+/// token of this service is rendered in ([`super::PAGE_TOKEN_ALPHABET`]).
 const BOOTSTRAP_ACTION_MARKER_PREFIX: &str = "emr/v1/bootstrapActions/";
 
 /// The opaque token that resumes `cluster_id`'s bootstrap-action listing at `cursor`, the
@@ -43,16 +44,19 @@ const BOOTSTRAP_ACTION_MARKER_PREFIX: &str = "emr/v1/bootstrapActions/";
 /// order every read of it reports. The cluster is bound into the token, with its length
 /// ahead of it so no two cluster ids render the same string.
 pub fn encode_bootstrap_action_marker(cluster_id: &str, cursor: usize) -> String {
-    ::aws_smithy_types::base64::encode(format!(
-        "{BOOTSTRAP_ACTION_MARKER_PREFIX}{}:{cluster_id}/{cursor}",
-        cluster_id.len()
-    ))
+    ::base64::Engine::encode(
+        &super::PAGE_TOKEN_ALPHABET,
+        format!(
+            "{BOOTSTRAP_ACTION_MARKER_PREFIX}{}:{cluster_id}/{cursor}",
+            cluster_id.len()
+        ),
+    )
 }
 
 /// The position a `marker` resumes `cluster_id`'s listing at, or `None` when this listing
 /// minted no such token for this cluster.
 pub fn decode_bootstrap_action_marker(marker: &str, cluster_id: &str) -> Option<usize> {
-    let bytes = ::aws_smithy_types::base64::decode(marker).ok()?;
+    let bytes = ::base64::Engine::decode(&super::PAGE_TOKEN_ALPHABET, marker).ok()?;
     let decoded = String::from_utf8(bytes).ok()?;
     decoded
         .strip_prefix(BOOTSTRAP_ACTION_MARKER_PREFIX)

@@ -15,9 +15,9 @@
 //! a session can only be started on, or read from, a browser that component holds.
 //!
 //! And the rule the action half is under: every action `InvokeBrowser` performs happens on
-//! the session's own viewport — a screenshot is a real PNG of exactly those dimensions, a
-//! pointer action off that screen is reported FAILED in band, and an action on a session
-//! that is no longer running is refused.
+//! the session's own viewport — a screenshot is a real PNG of exactly those dimensions, an
+//! action naming a point off that screen is refused with the modelled 400, and an action on a
+//! session that is no longer running is refused.
 //!
 //! Every case drives real HTTP through the same `MultiServiceRouter` the emulator
 //! serves with, so the wire shape (routes, status codes, `restJson1` bodies, modelled
@@ -1063,9 +1063,10 @@ async fn a_screenshot_is_a_png_of_the_sessions_own_viewport() {
 }
 
 /// The session's viewport is the screen EVERY action happens on: a pointer action at a
-/// point on it is performed, one off it is reported FAILED with the point and the screen
-/// it missed, and a keyboard action naming no key is FAILED for the same reason. A FAILED
-/// action delivers nothing, so it leaves the session's input state where it was.
+/// point on it is performed, one naming a point OFF it is refused with the modelled 400 naming
+/// the coordinates and the viewport they must lie within, and a keyboard action naming no key
+/// is reported FAILED in band. Neither a refused nor a FAILED action delivers anything, so each
+/// leaves the session's input state where it was.
 #[tokio::test]
 async fn an_action_is_performed_only_where_the_session_can_receive_it() {
     let (router, engine) = emulator();
@@ -1075,98 +1076,133 @@ async fn an_action_is_performed_only_where_the_session_can_receive_it() {
     // Rows differ along the action, the point it names relative to the 800x600 screen
     // (its corners, the pixel past each edge, a negative coordinate), and the keys a
     // keyboard action sends.
-    let cases: Vec<(&str, &str, Value, bool)> = vec![
-        ("move-to-the-screens-origin", "mouseMove", json!({"mouseMove": {"x": 0, "y": 0}}), true),
+    let cases: Vec<(&str, &str, Value, ActionOutcome)> = vec![
+        (
+            "move-to-the-screens-origin",
+            "mouseMove",
+            json!({"mouseMove": {"x": 0, "y": 0}}),
+            ActionOutcome::Performed,
+        ),
         (
             "click-the-last-pixel-of-the-screen",
             "mouseClick",
             json!({"mouseClick": {"x": 799, "y": 599, "button": "LEFT", "clickCount": 2}}),
-            true,
+            ActionOutcome::Performed,
         ),
         (
             "click-one-pixel-past-the-right-edge",
             "mouseClick",
             json!({"mouseClick": {"x": 800, "y": 599}}),
-            false,
+            ActionOutcome::Refused("Coordinates (x=800, y=599) must be within viewport bounds \
+                                    (800x600)"),
         ),
         (
             "click-one-pixel-past-the-bottom-edge",
             "mouseClick",
             json!({"mouseClick": {"x": 799, "y": 600}}),
-            false,
+            ActionOutcome::Refused("Coordinates (x=799, y=600) must be within viewport bounds \
+                                    (800x600)"),
         ),
         (
             "move-to-a-negative-coordinate",
             "mouseMove",
             json!({"mouseMove": {"x": -1, "y": 10}}),
-            false,
+            ActionOutcome::Refused("Coordinates (x=-1, y=10) must be within viewport bounds \
+                                    (800x600)"),
         ),
         (
             "scroll-at-a-point-on-the-screen",
             "mouseScroll",
             json!({"mouseScroll": {"x": 400, "y": 300, "deltaX": -1_000, "deltaY": 1_000}}),
-            true,
+            ActionOutcome::Performed,
         ),
         (
             "scroll-at-a-point-off-the-screen",
             "mouseScroll",
             json!({"mouseScroll": {"x": 400, "y": 1_200, "deltaY": 10}}),
-            false,
+            ActionOutcome::Refused("Coordinates (x=400, y=1200) must be within viewport bounds \
+                                    (800x600)"),
         ),
         (
             "drag-between-two-points-on-the-screen",
             "mouseDrag",
             json!({"mouseDrag": {"startX": 10, "startY": 20, "endX": 700, "endY": 500, "button": "MIDDLE"}}),
-            true,
+            ActionOutcome::Performed,
         ),
         (
             "drag-that-ends-off-the-screen",
             "mouseDrag",
             json!({"mouseDrag": {"startX": 10, "startY": 20, "endX": 900, "endY": 500}}),
-            false,
+            ActionOutcome::Refused("Coordinates (endX=900, endY=500) must be within viewport \
+                                    bounds (800x600)"),
         ),
         (
             "type-text-through-the-keyboard",
             "keyType",
             json!({"keyType": {"text": "hello agentcore"}}),
-            true,
+            ActionOutcome::Performed,
         ),
         (
             "type-text-of-no-characters",
             "keyType",
             json!({"keyType": {"text": ""}}),
-            true,
+            ActionOutcome::Performed,
         ),
         (
             "press-a-key-repeatedly",
             "keyPress",
             json!({"keyPress": {"key": "Enter", "presses": 100}}),
-            true,
+            ActionOutcome::Performed,
         ),
         (
             "press-a-key-that-names-none",
             "keyPress",
             json!({"keyPress": {"key": " "}}),
-            false,
+            ActionOutcome::Failed,
         ),
         (
             "hold-a-shortcut-of-keys",
             "keyShortcut",
             json!({"keyShortcut": {"keys": ["Control", "Shift", "t"]}}),
-            true,
+            ActionOutcome::Performed,
         ),
         (
             "hold-a-shortcut-with-a-key-that-names-none",
             "keyShortcut",
             json!({"keyShortcut": {"keys": ["Control", ""]}}),
-            false,
+            ActionOutcome::Failed,
         ),
     ];
 
     let mut performed = actions_performed(&engine, SYSTEM_BROWSER, &session_id);
-    for (case, action, request, expect_performed) in cases {
+    for (case, action, request, expected) in cases {
         let (status, body, answered) =
             invoke(&router, SYSTEM_BROWSER, &session_id, request).await;
+        if let ActionOutcome::Refused(said) = expected {
+            assert_eq!(
+                status, 400,
+                "case {case:?}: an action naming a point off the screen is refused, got {status} \
+                 with {body:?}"
+            );
+            assert_eq!(
+                error_code(&body),
+                "ValidationException",
+                "case {case:?}: expected ValidationException, got {body:?}"
+            );
+            assert_eq!(
+                message(&body),
+                said,
+                "case {case:?}: expected {said:?}, got {:?}",
+                message(&body)
+            );
+            assert_eq!(
+                actions_performed(&engine, SYSTEM_BROWSER, &session_id),
+                performed,
+                "case {case:?}: a refused action performs nothing, got {}",
+                actions_performed(&engine, SYSTEM_BROWSER, &session_id)
+            );
+            continue;
+        }
         assert_eq!(
             status, 200,
             "case {case:?}: an action the session answers for is a 200, got {status} with {body:?}"
@@ -1181,6 +1217,7 @@ async fn an_action_is_performed_only_where_the_session_can_receive_it() {
             !result.is_null(),
             "case {case:?}: expected the result to carry the {action:?} member, got {body:?}"
         );
+        let expect_performed = matches!(expected, ActionOutcome::Performed);
         let expected_status = if expect_performed { "SUCCESS" } else { "FAILED" };
         assert_eq!(
             text(result, "status"),
@@ -1210,8 +1247,19 @@ async fn an_action_is_performed_only_where_the_session_can_receive_it() {
     }
 }
 
-/// A pointer action that misses the screen says which point it was asked for and how big
-/// that screen is, for sessions whose screens differ.
+/// What one row of [`an_action_is_performed_only_where_the_session_can_receive_it`] expects: the
+/// action was performed, it was reported FAILED in band, or the REQUEST was refused with this
+/// sentence.
+#[derive(Debug, Clone, Copy)]
+enum ActionOutcome {
+    Performed,
+    Failed,
+    Refused(&'static str),
+}
+
+/// A pointer action naming a point off the screen is refused, and the refusal names the
+/// coordinates the request carried and the viewport they have to lie within — for sessions whose
+/// screens differ.
 #[tokio::test]
 async fn a_pointer_action_off_the_screen_names_the_point_and_the_screen() {
     let (router, _engine) = emulator();
@@ -1254,14 +1302,21 @@ async fn a_pointer_action_off_the_screen_names_the_point_and_the_screen() {
         )
         .await;
         assert_eq!(
-            status, 200,
-            "case {case:?}: expected HTTP 200, got {status} with {body:?}"
+            status, 400,
+            "case {case:?}: expected HTTP 400, got {status} with {body:?}"
         );
-        let error = text(result_member(&body, "mouseClick"), "error").to_string();
-        assert!(
-            error.contains(&format!("({x}, {y})")) && error.contains(&format!("{width}x{height}")),
-            "case {case:?}: expected the point ({x}, {y}) and the screen {width}x{height} in the \
-             error, got {error:?}"
+        assert_eq!(
+            error_code(&body),
+            "ValidationException",
+            "case {case:?}: expected ValidationException, got {body:?}"
+        );
+        let expected =
+            format!("Coordinates (x={x}, y={y}) must be within viewport bounds ({width}x{height})");
+        assert_eq!(
+            message(&body),
+            expected,
+            "case {case:?}: expected {expected:?}, got {:?}",
+            message(&body)
         );
     }
 }

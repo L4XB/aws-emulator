@@ -258,12 +258,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Documented pairing: "OutpostArn ... If you specify this, you must also
         // specify a value for the PreferredInstanceType", and the converse on
         // `PreferredInstanceType`. The model cannot express it, so the service
-        // refuses the half-specified request here.
-        if input.outpost_arn.is_some() != input.preferred_instance_type.is_some() {
+        // refuses the half-specified request here — the half that names the
+        // Outpost with the service's own coded sentence for that fault
+        // (`crate::state::outpost_instance_type_required`).
+        if input.outpost_arn.is_some() && input.preferred_instance_type.is_none() {
+            return Err(CreateResolverEndpointErrorModeled::InvalidRequestException(
+                crate::state::outpost_instance_type_required(),
+            )
+            .into());
+        }
+        // The converse half. No recorded refusal of this service states a code or
+        // a sentence for it, so neither is invented: the body states the pairing
+        // the request broke and nothing of what it carried.
+        if input.preferred_instance_type.is_some() && input.outpost_arn.is_none() {
             return Err(CreateResolverEndpointErrorModeled::InvalidRequestException(
                 InvalidRequestException {
                     message: Some(
-                        "OutpostArn and PreferredInstanceType must be specified together"
+                        "OutpostArn must be provided if PreferredInstanceType is provided"
                             .to_string(),
                     ),
                 },
@@ -357,6 +368,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Ok(CreateResolverEndpointOutput {
                     resolver_endpoint: Some(record.to_endpoint(::std::time::Instant::now())),
                 });
+            }
+        }
+
+        // "In order to create a Resolver endpoint in an Outpost, you must first
+        // create an Outpost Resolver": an endpoint placed in an Outpost runs on
+        // the Resolver the account created there, so an `OutpostArn` that names
+        // an Outpost holding none of this account's Resolvers is refused before
+        // anything is written (`crate::state::outpost_resolver_required`). A
+        // create that names no Outpost places the endpoint in the Region and asks
+        // nothing of the Outposts.
+        if let Some(outpost_arn) = &input.outpost_arn {
+            if !store.holds_outpost_resolver_on(outpost_arn) {
+                return Err(CreateResolverEndpointErrorModeled::InvalidRequestException(
+                    crate::state::outpost_resolver_required(),
+                )
+                .into());
             }
         }
 

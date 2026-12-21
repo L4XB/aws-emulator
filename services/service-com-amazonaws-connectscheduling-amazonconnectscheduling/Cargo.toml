@@ -29,6 +29,9 @@ service-common = { path = "../common" }
 # `sts:GetCallerIdentity` answers for the request's credential, read from the session
 # registry in the same shared engine.
 service-com-amazonaws-sts-awssecuritytokenservicev20110615 = { workspace = true }
+# WHETHER the Connect instance a request names is one the account holds: Amazon Connect
+# owns the instance registry, so this service resolves the identifier against that store.
+service-com-amazonaws-connect-amazonconnectservice = { workspace = true }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

@@ -1394,6 +1394,8 @@ async fn an_unknown_endpoint_id_is_not_found_everywhere() {
 
 /// `OutpostArn` and `PreferredInstanceType` are documented as a pair: "If you
 /// specify this, you must also specify a value for the PreferredInstanceType."
+/// Supplying both moves the refusal on to the Resolver the Outpost has to hold
+/// first, which [`super::fixed_refusal_sentences`] spans.
 #[tokio::test]
 async fn outpost_arn_and_preferred_instance_type_must_be_specified_together() {
     let router = emulator();
@@ -1421,21 +1423,23 @@ async fn outpost_arn_and_preferred_instance_type_must_be_specified_together() {
         .await;
     }
 
-    // Both together is accepted, and both are stored.
+    // Both together satisfies the pairing, and the create is then refused for
+    // the Outpost holding none of this account's Resolvers — a different fault,
+    // under its own service error code.
     let mut body = create_body("req-outpost-both", Some("outpost-both"), "INBOUND", 2);
     body["OutpostArn"] = json!(outpost_arn);
     body["PreferredInstanceType"] = json!("m5.large");
-    let created = create_endpoint(&router, body).await;
-    let created = endpoint(&created).clone();
+    hold_body_subnets(&router, &body);
+    let (status, parsed) = call(&router, "CreateResolverEndpoint", body).await;
     assert_eq!(
-        string_member(&created, "OutpostArn"),
-        outpost_arn,
-        "the stored OutpostArn must come back, got {created}"
+        status, 400,
+        "an Outpost holding no Resolver of this account takes no endpoint, got {status}: {parsed}"
     );
     assert_eq!(
-        string_member(&created, "PreferredInstanceType"),
-        "m5.large",
-        "the stored PreferredInstanceType must come back, got {created}"
+        string_member(&parsed, "Message"),
+        "[RSLVR-00424] In order to create a Resolver endpoint in an Outpost, you must first \
+         create an Outpost Resolver.",
+        "the refusal must state the Outpost-Resolver fault, got {parsed}"
     );
 }
 

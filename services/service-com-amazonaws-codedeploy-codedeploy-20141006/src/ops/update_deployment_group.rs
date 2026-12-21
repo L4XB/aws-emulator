@@ -477,6 +477,50 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &*self.engine,
             input.auto_scaling_groups.as_deref().unwrap_or_default(),
         );
+        // An update that re-wires a deployment group's Auto Scaling groups, or moves
+        // it onto another service role, leaves it deploying through the managed
+        // lifecycle hook CodeDeploy keeps on those groups — so the role the group
+        // would run as AFTER this update has to be granted the Auto Scaling calls
+        // that hook costs, exactly as a created group's does
+        // ([`crate::state::auto_scaling_hook_permissions`]). Both members are read
+        // as the group would carry them: the value this request states, or the one
+        // the stored group keeps where it states none. An update that states neither
+        // changes nothing about that wiring and asks nothing. Read with this
+        // service's store unlocked and applied below.
+        let hook_permission_refusal = if input.auto_scaling_groups.is_some()
+            || input.service_role_arn.is_some()
+        {
+            crate::state::auto_scaling_hook_permissions::stored_hook_wiring(
+                &*self.engine,
+                &input.application_name,
+                &input.current_deployment_group_name,
+            )
+            .and_then(|(stored_role, stored_groups)| {
+                let role_arn = match input.service_role_arn.as_deref() {
+                    Some(arn) => arn.trim().to_string(),
+                    None => stored_role,
+                };
+                let named = match input.auto_scaling_groups.as_deref() {
+                    Some(named) => named,
+                    None => &stored_groups,
+                };
+                crate::state::auto_scaling_hook_permissions::missing_hook_permission_message(
+                    &*self.engine,
+                    &role_arn,
+                    named,
+                )
+            })
+        } else {
+            None
+        };
+        // The Auto Scaling groups the managed launch hook would be installed on
+        // after this update, resolved against the same owner as the names
+        // themselves: only a group the account holds takes a hook, exactly as at
+        // create time ([`crate::state::managed_launch_hook`]).
+        let hookable_groups = crate::state::managed_launch_hook::hookable_groups(
+            &*self.engine,
+            input.auto_scaling_groups.as_deref().unwrap_or_default(),
+        );
         // The Amazon ECS services the group would target after this update are
         // resolved against the service that OWNS them, exactly as a created
         // group's are: a group may not be moved onto a pair that cannot be loaded,
@@ -566,6 +610,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         },
                     ),
                 );
+            }
+            // And the managed hook those groups would carry: a role that may not
+            // keep it is refused here, so the stored group keeps the wiring it had.
+            // Ordered AFTER the resolution above for the reason it is in
+            // `CreateDeploymentGroup`.
+            if let Some(message) = hook_permission_refusal {
+                return Err(UpdateDeploymentGroupErrorModeled::InvalidRoleException(
+                    InvalidRoleException {
+                        message: Some(message),
+                    },
+                ));
             }
             // The Auto Scaling processes this update would have suspended are
             // suspended on the group's Auto Scaling groups AFTER the update — the
@@ -789,6 +844,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .deployment_groups
                 .remove(&current_name)
                 .expect("the group was found above and the store is locked");
+            // The managed launch hooks this update installs and removes, filled in
+            // by the `autoScalingGroups` branch below and carried out once this
+            // write has landed.
+            let mut installed_hooks: ::std::collections::BTreeMap<String, String> =
+                ::std::collections::BTreeMap::new();
+            let mut removed_hooks: ::std::collections::BTreeMap<String, String> =
+                ::std::collections::BTreeMap::new();
             if let Some(new_name) = new_name.as_ref() {
                 group.deployment_group_name = new_name.clone();
             }
@@ -820,6 +882,37 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 group.on_premises_instance_tag_filters = filters;
             }
             if let Some(groups) = input.auto_scaling_groups {
+                // Re-wiring the Auto Scaling groups re-wires the MANAGED launch
+                // hook CodeDeploy keeps on each of them: a group this update stops
+                // deploying to loses the hook that was installed for it, a group it
+                // keeps keeps the hook it already carries, and a group it starts
+                // deploying to gets one of its own. Both writes land on the service
+                // that OWNS those groups once this one has
+                // ([`crate::state::managed_launch_hook`]).
+                let previous = ::std::mem::take(&mut group.auto_scaling_launch_hooks);
+                let minted = crate::state::managed_launch_hook::minted_launch_hooks(
+                    &mut state.next_id,
+                    &group.deployment_group_name,
+                    &hookable_groups,
+                );
+                let mut standing: ::std::collections::BTreeMap<String, String> =
+                    ::std::collections::BTreeMap::new();
+                for (name, hook) in minted {
+                    match previous.get(&name) {
+                        Some(carried) => {
+                            standing.insert(name, carried.clone());
+                        }
+                        None => {
+                            installed_hooks.insert(name.clone(), hook.clone());
+                            standing.insert(name, hook);
+                        }
+                    }
+                }
+                removed_hooks = previous
+                    .into_iter()
+                    .filter(|(name, _)| !standing.contains_key(name))
+                    .collect();
+                group.auto_scaling_launch_hooks = standing;
                 group.auto_scaling_groups = groups;
             }
             let mut triggers_were_set = false;
@@ -891,6 +984,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
 
             let final_name = group.deployment_group_name.clone();
+            // The role the managed launch hook publishes its notifications under
+            // and the Region the queue it notifies lives in, read off the group as
+            // it now stands.
+            let hook_role_arn = group.service_role_arn.clone();
+            let hook_region = group.region.clone();
             // The verification notification each trigger this request STORED owes
             // its topic: the same one-time notification `CreateDeploymentGroup`
             // publishes, owed by the write that configures the trigger on the
@@ -929,12 +1027,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
             }
             state.queue_trigger_notifications(verifications);
-            Ok(())
+            Ok((removed_hooks, installed_hooks, hook_region, hook_role_arn))
         })
         .ok_or_else(|| {
             crate::scaffolded::Scaffolded::validation(crate::state::STATE_UNAVAILABLE)
         })?;
-        outcome?;
+        let (removed_hooks, installed_hooks, hook_region, hook_role_arn) = outcome?;
+        // Carried out with this store unlocked: each hook is a resource of Amazon
+        // EC2 Auto Scaling, written through that service's own store
+        // ([`crate::state::managed_launch_hook`]).
+        crate::state::managed_launch_hook::remove_launch_hooks(&*self.engine, &removed_hooks);
+        crate::state::managed_launch_hook::install_launch_hooks(
+            &*self.engine,
+            &hook_region,
+            &hook_role_arn,
+            &installed_hooks,
+        );
         // Published with the store unlocked: a publish reaches another service's
         // own handler, which takes that service's lock.
         crate::state::publish_due_announcements(&*self.engine, ctx.callback()).await;
@@ -948,9 +1056,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // group, CodeDeploy successfully removed all corresponding Auto
             // Scaling lifecycle event hooks"
             // (`smithy_query(query="doc",shape="UpdateDeploymentGroupOutput",member="hooksNotCleanedUp")`).
-            // This emulator installs no hooks on anything, so there is never one
-            // left behind and the answer carries no data at all, which is what an
-            // update that cleaned everything up reports.
+            // The removals above write to the group record that HOLDS each hook,
+            // so a hook this emulator installed is gone from the group it was
+            // installed on and none is ever left behind: the answer carries no data
+            // at all, which is what an update that cleaned everything up reports.
             hooks_not_cleaned_up: None,
         })
     }

@@ -59,6 +59,9 @@
 //!
 //! The customer managed key a write states is a reference to a resource of ANOTHER
 //! service, so it is resolved against that service as the write takes it: [`kms_key`].
+//! Whether that key may be USED to encrypt the schedule the write names — the cryptographic
+//! operation the write has the key service perform, under the encryption context naming that
+//! schedule — is [`kms_key_authorization`].
 //!
 //! Whether the CALLER may hand this service the execution role its request names at
 //! all — the `iam:PassRole` every operation that carries a `Target.RoleArn` charges
@@ -76,6 +79,7 @@ mod ecs_target;
 mod event_bridge_target;
 mod kinesis_stream;
 mod kms_key;
+mod kms_key_authorization;
 mod occurrence;
 mod owed_invocations;
 mod queue_target;
@@ -105,6 +109,9 @@ pub(crate) use event_bridge_target::unapplied_source_violations;
 pub use invocation::{drive_invocation_clock, Invocations};
 pub use kms_key::{
     asymmetric_kms_key_refusal, kms_key_refusal, kms_key_violation, unusable_kms_key_refusal,
+};
+pub use kms_key_authorization::{
+    encryption_context, kms_key_use_violation, SCHEDULE_ARN_CONTEXT_KEY,
 };
 pub use occurrence::Occurrences;
 pub(crate) use queue_target::queue_target_parameters_violation;

@@ -416,12 +416,11 @@ impl<Eng: Send + Sync + 'static> StartSpeechSynthesisStream<Eng> {
                 ));
             }
         }
-        // The voice catalog is the set of voices the service OFFERS, and the model's
-        // `VoiceId` enum — which the boundary has already narrowed this value to — is
-        // wider than it, so the lookup resolves a voice the catalog does not list as
-        // well (`crate::state::UNLISTED_VOICES`). It still FAILS CLOSED: a value the
-        // enum declares and no table knows would be this emulator's own fault, and is
-        // reported as one rather than serving a stream whose voice nothing checked.
+        // The voice catalog is the set of voices the service OFFERS, and it covers every
+        // value of the model's `VoiceId` enum — which the boundary has already narrowed
+        // this value to. It still FAILS CLOSED: a value the enum declares and the
+        // catalog does not know would be this emulator's own fault, and is reported as
+        // one rather than serving a stream whose voice nothing checked.
         // `SynthesizeSpeech` reads the voice the same way, so the two cannot disagree
         // about one.
         let voice = {

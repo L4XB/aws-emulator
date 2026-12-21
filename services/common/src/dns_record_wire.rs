@@ -87,6 +87,17 @@ pub fn write_response_code(bytes: &mut [u8], code: u8) -> bool {
     }
 }
 
+/// The RESPONSE CODE the already-built message `bytes` carries, and `None` for octets too short
+/// to hold a header.
+///
+/// The read of the field [`write_response_code`] writes, out of the same four bits of the same
+/// header byte — which is what a resolver RELAYING an answer it read off the wire needs: the code
+/// the server that answered stated, rather than a reading of its records.
+#[must_use]
+pub fn read_response_code(bytes: &[u8]) -> Option<u8> {
+    bytes.get(3).map(|flags| flags & 0x0F)
+}
+
 /// The TYPE code of a record type the message crate carries no record form of, as the RFC that
 /// defines that type numbers it: a secure-shell key fingerprint (RFC 4255 §3.1), a TLS
 /// association (RFC 6698 §7.1) and a sender policy (RFC 4408 §3, the type `TXT` replaced).
@@ -510,6 +521,11 @@ pub struct AnsweredSection {
     pub chain: Vec<String>,
     /// The addresses the answer section carried, in the order the server answered them.
     pub addresses: Vec<::std::net::IpAddr>,
+    /// The TTL the records it read carry, which is the SMALLEST of theirs: the records of one
+    /// answer are one RRset to the client, and "should a client receive a response containing RRs
+    /// with differing TTLs … it should treat it as if the TTL of all were the minimum" (RFC 2181
+    /// §5.2). `None` for an answer section that carried no record this reading holds.
+    pub ttl: Option<u32>,
 }
 
 /// The ANSWER SECTION of a reply to a question about `name`, read apart: the alias chain it
@@ -524,23 +540,31 @@ pub struct AnsweredSection {
 pub fn read_answer_section(name: &str, answers: &[ResourceRecord<'_>]) -> AnsweredSection {
     let mut aliases: Vec<(String, String)> = Vec::new();
     let mut addresses: Vec<::std::net::IpAddr> = Vec::new();
+    let mut ttl: Option<u32> = None;
     for record in answers {
-        match &record.rdata {
+        let held = match &record.rdata {
             RData::A(A { address }) => {
                 addresses.push(::std::net::IpAddr::V4(Ipv4Addr::from(*address)));
+                true
             }
             RData::AAAA(AAAA { address }) => {
                 addresses.push(::std::net::IpAddr::V6(Ipv6Addr::from(*address)));
+                true
             }
             RData::CNAME(CNAME(stands_for)) => {
                 aliases.push((record.name.to_string(), stands_for.to_string()));
+                true
             }
-            _other => {}
+            _other => false,
+        };
+        if held {
+            ttl = Some(ttl.map_or(record.ttl, |smallest: u32| smallest.min(record.ttl)));
         }
     }
     AnsweredSection {
         chain: chained_names(name, &aliases),
         addresses,
+        ttl,
     }
 }
 

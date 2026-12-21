@@ -649,13 +649,24 @@ fn a_name_under_a_zone_of_the_account_is_answered_by_recursing_for_it() {
                 resolved.aliases, *aliases,
                 "case {case:?} ({vantage}): expected the aliases {aliases:?}, got {resolved:?}"
             );        }
-        // With no plane recorded for the engine the seam was built on, the account's own zones
-        // answer nothing: the records are the owning service's, not this resolver's.
-        let unpublished = addresses_of(Some(&attachment), None, host);
+        // The account's own zones are the OWNING service's records rather than a copy this
+        // resolver holds: a lookup handed no plane, made from outside every VPC, has nothing at
+        // all to read them through.
+        let unpublished = addresses_of(None, None, host);
         assert!(
             unpublished.is_empty(),
-            "case {case:?}: expected {host:?} to resolve to nothing with no plane recorded, got \
-             {unpublished:?}"
+            "case {case:?}: expected {host:?} to resolve to nothing with no plane recorded and no \
+             VPC to ask, got {unpublished:?}"
+        );
+        // Inside a VPC the same lookup is answered by that VPC's OWN resolver, which recurses for
+        // the name through the register of the engine the attachment was read off
+        // ([`super::super::vpc_network`]) — so what makes the account's zones answer is the
+        // register the owning service recorded, not the handle this lookup was handed.
+        let through_the_vpc = addresses_of(Some(&attachment), None, host);
+        assert_eq!(
+            through_the_vpc, expected,
+            "case {case:?}: expected {host:?} to resolve to {expected:?} through the VPC's own \
+             resolver, got {through_the_vpc:?}"
         );
     }
 }

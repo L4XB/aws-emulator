@@ -99,6 +99,7 @@ pub mod recorded_response_members;
 pub mod request_validation_codes;
 pub mod service_worded_members;
 pub mod stated_enum_value_sets;
+pub mod submitted_collections;
 pub mod unresolved_reference;
 pub mod validator_enforced_members;
 
@@ -165,6 +166,12 @@ const INVALID_PARAMETER_VALUE: &str = "InvalidParameterValue";
 /// under the generic request-validation code instead. Which operation a refusal belongs to is
 /// read off the request being served ([`request_validation_codes`]), and the clause itself is
 /// the same either way.
+///
+/// One half of that clause the refusal seam cannot state at all: the COLLECTION a clause
+/// about a collection member is about, which no violation carries and which only the request
+/// can answer. It is restored by the pre-dispatch pass that holds the request
+/// ([`submitted_collections`]) and stated through this same function, so a refusal that
+/// quotes a collection carries the code and every other clause this one does.
 ///
 /// One rendering inside that clause is NOT the framework's: a `@pattern` requirement is
 /// quoted as the expression the service ADVERTISES rather than as the model writes it, which

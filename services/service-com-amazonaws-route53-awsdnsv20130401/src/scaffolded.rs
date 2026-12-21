@@ -260,6 +260,87 @@ impl SerializableStruct for AccessDenied {
     }
 }
 
+/// The `message` member of the synthetic unmodelled-refusal error shape.
+static UNMODELED_REFUSAL_MESSAGE: Schema = Schema::new_member(
+    ShapeId::from_static(
+        "smithy.framework#UnmodeledRefusal$message",
+        "smithy.framework",
+        "message",
+    ),
+    ShapeType::String,
+    "message",
+    0,
+)
+.with_xml_name("Message");
+
+/// Schema for the synthetic unmodelled-refusal error shape.
+///
+/// In the `smithy.framework` namespace for the same reason as `NotImplemented`: the shape
+/// is not in this service's model, so it must not collide with a modelled one. The wire
+/// error code and the HTTP status travel beside it, on [`UnmodeledRefusal`], because a
+/// schema only shapes the BODY.
+pub static UNMODELED_REFUSAL_SCHEMA: Schema = Schema::new_struct(
+    ShapeId::from_static(
+        "smithy.framework#UnmodeledRefusal",
+        "smithy.framework",
+        "UnmodeledRefusal",
+    ),
+    ShapeType::Structure,
+    &[&UNMODELED_REFUSAL_MESSAGE],
+);
+
+/// The wire error code Route 53 answers a `DeleteHostedZone` for a zone that is still IN
+/// USE — one holding resource record set protections, which have to be deleted before the
+/// zone can be. It is what a client branches on, and this service's model declares no shape
+/// of that name for any operation.
+pub const HOSTED_ZONE_IN_USE_CODE: &str = "HostedZoneInUse";
+
+/// The HTTP status of that refusal: 400, the status of the input-refusal class the zone's
+/// other delete gates answer under — the request named a zone this call cannot take yet.
+pub const HOSTED_ZONE_IN_USE_STATUS: u16 = 400;
+
+/// One refusal this service states with an error code its model does not declare.
+///
+/// It carries its own wire code, HTTP status and message precisely because the shape is not
+/// in the model, so there is no `#[operation_error]` variant that could render it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnmodeledRefusal {
+    /// The wire error code (`<Code>` in this service's error envelope).
+    pub code: &'static str,
+    /// The HTTP status.
+    pub status: u16,
+    /// The message this refusal carries.
+    pub message: String,
+}
+
+impl UnmodeledRefusal {
+    /// The refusal of a delete of a zone that still holds protections:
+    /// [`HOSTED_ZONE_IN_USE_CODE`] at [`HOSTED_ZONE_IN_USE_STATUS`], carrying `message` —
+    /// which the wording this service owns (`crate::state`) composes.
+    pub fn hosted_zone_in_use(message: impl Into<String>) -> Self {
+        Self {
+            code: HOSTED_ZONE_IN_USE_CODE,
+            status: HOSTED_ZONE_IN_USE_STATUS,
+            message: message.into(),
+        }
+    }
+}
+
+impl std::fmt::Display for UnmodeledRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.code, self.message)
+    }
+}
+
+impl std::error::Error for UnmodeledRefusal {}
+
+impl SerializableStruct for UnmodeledRefusal {
+    fn serialize_members(&self, s: &mut dyn ShapeSerializer) -> Result<(), SerdeError> {
+        s.write_string(&UNMODELED_REFUSAL_MESSAGE, self.message.as_str())?;
+        Ok(())
+    }
+}
+
 /// An operation's error channel: either the synthetic scaffold signal, or one of the
 /// operation's own modeled errors.
 #[derive(Debug)]
@@ -285,6 +366,10 @@ pub enum Scaffolded<E> {
     /// declares for no operation, so there is no modeled shape to carry it — at the status
     /// the denial itself carries ([`AccessDenied::http_status`]).
     AccessDenied(AccessDenied),
+    /// A refusal this service states with an error code its model declares for no
+    /// operation at all, carrying its own wire code and HTTP status
+    /// ([`UnmodeledRefusal`]).
+    Unmodeled(UnmodeledRefusal),
 }
 
 impl<E> Scaffolded<E> {
@@ -330,6 +415,15 @@ impl<E> Scaffolded<E> {
     pub fn access_denied_managed_elsewhere(message: impl Into<String>) -> Self {
         Self::AccessDenied(AccessDenied::managed_elsewhere(message))
     }
+
+    /// Refuse the request under an error code this service's model declares nowhere.
+    ///
+    /// For a refusal Route 53 answers with a code no shape of this model carries — the
+    /// client branches on that code, so the refusal has to reach the wire under it rather
+    /// than under the nearest modelled neighbour.
+    pub fn unmodeled(refusal: UnmodeledRefusal) -> Self {
+        Self::Unmodeled(refusal)
+    }
 }
 
 impl<E: std::fmt::Display> std::fmt::Display for Scaffolded<E> {
@@ -339,6 +433,7 @@ impl<E: std::fmt::Display> std::fmt::Display for Scaffolded<E> {
             Self::Modeled(e) => write!(f, "{e}"),
             Self::ValidationException(e) => write!(f, "{e}"),
             Self::AccessDenied(e) => write!(f, "{e}"),
+            Self::Unmodeled(e) => write!(f, "{e}"),
         }
     }
 }
@@ -352,6 +447,7 @@ impl<E: std::error::Error + 'static> std::error::Error for Scaffolded<E> {
             Self::Modeled(e) => e.source(),
             Self::ValidationException(e) => e.source(),
             Self::AccessDenied(e) => e.source(),
+            Self::Unmodeled(e) => e.source(),
         }
     }
 }
@@ -367,6 +463,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::Modeled(e) => e.as_serializable(),
             Self::ValidationException(e) => e,
             Self::AccessDenied(e) => e,
+            Self::Unmodeled(e) => e,
         }
     }
 
@@ -376,6 +473,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::Modeled(e) => e.variant_schema(),
             Self::ValidationException(_) => &VALIDATION_EXCEPTION_SCHEMA,
             Self::AccessDenied(_) => &ACCESS_DENIED_SCHEMA,
+            Self::Unmodeled(_) => &UNMODELED_REFUSAL_SCHEMA,
         }
     }
 
@@ -389,6 +487,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::Modeled(e) => e.shape_name(),
             Self::ValidationException(_) => "ValidationException",
             Self::AccessDenied(_) => "AccessDenied",
+            Self::Unmodeled(refusal) => refusal.code,
         }
     }
 
@@ -406,6 +505,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             // manage. The `Error/Type` the restXml envelope renders beside it stays
             // `Sender` either way, because neither refusal is the service's fault.
             Self::AccessDenied(denied) => denied.http_status,
+            Self::Unmodeled(refusal) => refusal.status,
         }
     }
 
@@ -417,7 +517,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::NotImplemented(_) => None,
             Self::Modeled(e) => e.query_error_code(),
             // Same reason: the synthetic shape carries no `awsQueryError` trait.
-            Self::ValidationException(_) | Self::AccessDenied(_) => None,
+            Self::ValidationException(_) | Self::AccessDenied(_) | Self::Unmodeled(_) => None,
         }
     }
 }

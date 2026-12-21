@@ -413,19 +413,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // 128-bit MD5 digest of the part data" and each `Checksum*` member is the client's
         // digest of the same bytes under one algorithm, so each is checked against the
         // payload actually received — first for its SHAPE, then against the digest — before
-        // the part is recorded. The codes and the sentences are the store's
-        // ([`crate::state::verify_declared_integrity`]), the same ones `PutObject` answers
+        // the part is recorded. The codes, the sentences and the members each refusal's own
+        // document carries are the shared envelope's
+        // ([`crate::scaffolded::Scaffolded::integrity`] over
+        // [`crate::state::verify_declared_integrity`]), the same ones `PutObject` answers
         // the same headers with. A part whose digest does not describe its bytes is
         // therefore never recorded: the slot that part number addresses is left as it was.
         let declared = declared_checksums(&input);
         crate::state::verify_declared_integrity(input.content_md5.as_deref(), &declared, &input.body)
-        .map_err(|rejection| {
-            crate::scaffolded::Scaffolded::unmodeled(
-                rejection.code(),
-                rejection.status(),
-                rejection.to_string(),
-            )
-        })?;
+            .map_err(|rejection| {
+                crate::scaffolded::Scaffolded::integrity("UploadPart", &rejection)
+            })?;
 
         let Some(state) = crate::state::service_state(&*self.engine) else {
             // Without the store the part cannot be recorded at all, and no modelled error

@@ -687,21 +687,6 @@ async fn a_request_the_documented_rules_forbid_is_refused() {
     // (case, the request, the status and error code it must answer)
     for (label, body, expected) in [
         (
-            "a branding version below the versions the model names",
-            json!({ "UserPoolId": user_pool_id, "Domain": "refusal-prefix", "ManagedLoginVersion": 0 }),
-            (400, "InvalidParameterException"),
-        ),
-        (
-            "a branding version past the versions the model names",
-            json!({ "UserPoolId": user_pool_id, "Domain": "refusal-prefix", "ManagedLoginVersion": 3 }),
-            (400, "InvalidParameterException"),
-        ),
-        (
-            "a negative branding version",
-            json!({ "UserPoolId": user_pool_id, "Domain": "refusal-custom", "ManagedLoginVersion": -1 }),
-            (400, "InvalidParameterException"),
-        ),
-        (
             "managed login branding on a pool in the Lite feature plan",
             json!({ "UserPoolId": lite_pool, "Domain": "lite-prefix", "ManagedLoginVersion": 2 }),
             (400, "FeatureUnavailableInTierException"),
@@ -800,6 +785,32 @@ async fn a_request_the_documented_rules_forbid_is_refused() {
         json!(1),
         "hosted UI (classic) branding needs no feature plan, got {updated}"
     );
+
+    // A branding version the model names nothing for SELECTS no managed login,
+    // so the update is served and leaves the domain on hosted UI (classic) —
+    // `ManagedLoginVersion` carries no range in the model
+    // (`smithy_query(query="operation",operation="UpdateUserPoolDomain")`).
+    for (case, requested) in [
+        ("a negative version", -1),
+        ("the version zero", 0),
+        ("one past managed login", 3),
+    ] {
+        let updated = ok(
+            &router,
+            "UpdateUserPoolDomain",
+            &json!({
+                "UserPoolId": lite_pool,
+                "Domain": "lite-prefix",
+                "ManagedLoginVersion": requested,
+            }),
+        )
+        .await;
+        assert_eq!(
+            updated["ManagedLoginVersion"],
+            json!(1),
+            "case {case:?}: the domain must stay on hosted UI (classic), got {updated}"
+        );
+    }
 }
 
 #[tokio::test]

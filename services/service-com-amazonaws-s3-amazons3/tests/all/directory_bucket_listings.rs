@@ -671,23 +671,25 @@ async fn paging_the_directory_bucket_listing_reports_every_bucket_once() {
         );
     }
 
-    // The model's minimum page size, which the analogous listing of this service answers the
-    // same way: a page that carries no bucket, and a token saying there is more.
-    let empty = list_directory_buckets(&router, "?max-directory-buckets=0").await;
+    // The model's minimum page size, which bounds no page at all: "the maximum number of
+    // buckets that you want to return in the response" of NONE is no maximum, so such a
+    // request is answered the way one naming no page size is — with every directory bucket of
+    // the account, and no cursor, since there is nothing left to resume at.
+    let unbounded = list_directory_buckets(&router, "?max-directory-buckets=0").await;
     assert_eq!(
-        (empty.status, listed_names(&empty).len()),
-        (200, 0),
-        "case \"the model's minimum page size\": expected HTTP 200 with no bucket, got {} and \
-         {:?}",
-        empty.status,
-        listed_names(&empty)
+        (unbounded.status, listed_names(&unbounded)),
+        (200, names.clone()),
+        "case \"the model's minimum page size\": expected HTTP 200 with every bucket, got {} \
+         and {:?}",
+        unbounded.status,
+        listed_names(&unbounded)
     );
     assert!(
-        continuation_token(&empty).is_some(),
-        "case \"the model's minimum page size\": a page that carried none of the {} buckets \
-         must hand back the cursor they start at, got {:?}",
+        continuation_token(&unbounded).is_none(),
+        "case \"the model's minimum page size\": a page that reported every one of the {} \
+         buckets must hand back no cursor, got {:?}",
         names.len(),
-        text(&empty)
+        text(&unbounded)
     );
 
     // A token this listing did not mint names no cursor into it, and is refused rather than

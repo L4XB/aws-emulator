@@ -275,10 +275,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if operation == crate::state::FIREWALL_DOMAIN_OPERATION_DENY && !auto_allowlist {
             return Err(UpdateFirewallDomainsErrorModeled::ValidationException(
                 ValidationException {
-                    message: Some(format!(
-                        "Operation {} applies to the managed domain list of an AutoAllowlist rule \
-                         only",
-                        crate::state::FIREWALL_DOMAIN_OPERATION_DENY
+                    message: Some(crate::state::traced_message(
+                        format!(
+                            "The {} operation applies to AutoAllowlist domain lists only.",
+                            crate::state::FIREWALL_DOMAIN_OPERATION_DENY
+                        ),
+                        &trace_root,
                     )),
                 },
             )
@@ -286,13 +288,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         if operation == crate::state::FIREWALL_DOMAIN_OPERATION_REPLACE && auto_allowlist {
             return Err(UpdateFirewallDomainsErrorModeled::ValidationException(
-                ValidationException {
-                    message: Some(format!(
-                        "Operation {} is not supported for the managed domain list of an \
-                         AutoAllowlist rule",
-                        crate::state::FIREWALL_DOMAIN_OPERATION_REPLACE
-                    )),
-                },
+                crate::state::auto_allowlist_list_unsupported(
+                    &crate::state::auto_allowlist_domain_operation_subject(
+                        crate::state::FIREWALL_DOMAIN_OPERATION_REPLACE,
+                    ),
+                    &trace_root,
+                ),
             )
             .into());
         }

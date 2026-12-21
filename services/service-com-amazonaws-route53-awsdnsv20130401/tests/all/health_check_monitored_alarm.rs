@@ -558,6 +558,155 @@ async fn an_update_reports_the_alarm_the_check_monitors_after_it() {
 }
 
 #[tokio::test]
+async fn the_copied_alarm_settings_stay_put_until_an_update_names_the_alarm_again() {
+    // The rule: a CLOUDWATCH_METRIC health check COPIES the alarm's settings when it is
+    // configured with the alarm and keeps that copy when the alarm itself changes; only an
+    // UpdateHealthCheck naming the alarm again takes the alarm's settings as they are then.
+    //
+    // The rows span what a retune of an alarm can change — each of the copied members on its
+    // own, and all of them at once — so the rule is asserted over the class rather than over
+    // the one setting that exposed it.
+    let retunes: [(&str, Value); 5] = [
+        ("the threshold alone", json!({"Threshold": 42.5})),
+        ("the evaluation periods alone", json!({"EvaluationPeriods": 5})),
+        (
+            "the comparison operator alone",
+            json!({"ComparisonOperator": "LessThanOrEqualToThreshold"}),
+        ),
+        ("the period and statistic", json!({"Period": 900, "Statistic": "Maximum"})),
+        (
+            "the whole metric and every compared value",
+            json!({
+                "Namespace": "AWS/Lambda",
+                "MetricName": "Errors",
+                "Statistic": "Sum",
+                "Period": 60,
+                "EvaluationPeriods": 4,
+                "Threshold": 7.0,
+                "ComparisonOperator": "GreaterThanOrEqualToThreshold",
+            }),
+        ),
+    ];
+
+    for (index, (case, change)) in retunes.iter().enumerate() {
+        let router = emulator();
+        // The settings the check is configured with, which are the ones it must keep.
+        let alarm = format!("frozen-{index}");
+        let original = json!({
+            "Namespace": "MyApp",
+            "MetricName": "Latency",
+            "Statistic": "Average",
+            "Period": 300,
+            "EvaluationPeriods": 2,
+            "Threshold": 10.0,
+            "ComparisonOperator": "GreaterThanThreshold",
+            "Dimensions": [{"Name": "Stage", "Value": "prod"}],
+        });
+        put_metric_alarm(&router, case, &alarm, &original).await;
+        let created =
+            create_health_check(&router, &format!("frozen-reference-{index}"), &alarm_reader(&alarm))
+                .await;
+        let id = health_check_id(&created, case);
+        let copied = reported(&created, case).unwrap_or_else(|| {
+            panic!(
+                "case {case:?}: the create must report the alarm's settings; body {}",
+                created.body
+            )
+        });
+
+        // The alarm is retuned under the health check: a new PutMetricAlarm for the same
+        // alarm name is how a client changes it.
+        let mut retuned = original.clone();
+        for (member, value) in change.as_object().expect("each retune is an object") {
+            retuned[member.as_str()] = value.clone();
+        }
+        put_metric_alarm(&router, case, &alarm, &retuned).await;
+
+        // The copy the health check carries is unchanged, however many readers ask for it.
+        for (reader, reply) in [
+            ("GetHealthCheck", get_health_check(&router, &id).await),
+            ("GetHealthCheck again", get_health_check(&router, &id).await),
+        ] {
+            assert_eq!(
+                reported(&reply, case).as_ref(),
+                Some(&copied),
+                "case {case:?}: {reader} must report the settings the check copied, not the \
+                 alarm's current ones; body {}",
+                reply.body
+            );
+        }
+        let listed = list_health_checks(&router, "").await;
+        assert_eq!(
+            reported(&listed, case).as_ref(),
+            Some(&copied),
+            "case {case:?}: the listing must report the settings the check copied; body {}",
+            listed.body
+        );
+
+        // An update that does NOT name the alarm leaves the copy where it is, even though it
+        // moves the health check's own version on.
+        let untouched = crate::hosted_zone_records::call(
+            &router,
+            "POST",
+            &format!("/2013-04-01/healthcheck/{id}"),
+            "<UpdateHealthCheckRequest xmlns=\"https://route53.amazonaws.com/doc/2013-04-01/\">\
+             <Inverted>true</Inverted></UpdateHealthCheckRequest>",
+        )
+        .await;
+        assert_eq!(
+            untouched.status, 200,
+            "case {case:?}: expected 200 from UpdateHealthCheck, got {} with body {}",
+            untouched.status, untouched.body
+        );
+        assert_eq!(
+            reported(&untouched, case).as_ref(),
+            Some(&copied),
+            "case {case:?}: an update that names no alarm must not re-copy the alarm; body {}",
+            untouched.body
+        );
+
+        // Naming the same alarm again configures the check with it afresh, which is what
+        // takes the alarm's current settings.
+        let renamed = crate::hosted_zone_records::call(
+            &router,
+            "POST",
+            &format!("/2013-04-01/healthcheck/{id}"),
+            &format!(
+                "<UpdateHealthCheckRequest \
+                 xmlns=\"https://route53.amazonaws.com/doc/2013-04-01/\">\
+                 <AlarmIdentifier><Region>{REGION}</Region><Name>{alarm}</Name>\
+                 </AlarmIdentifier></UpdateHealthCheckRequest>"
+            ),
+        )
+        .await;
+        assert_eq!(
+            renamed.status, 200,
+            "case {case:?}: expected 200 from UpdateHealthCheck, got {} with body {}",
+            renamed.status, renamed.body
+        );
+        let after = reported(&renamed, case).unwrap_or_else(|| {
+            panic!(
+                "case {case:?}: the update must report the alarm's settings; body {}",
+                renamed.body
+            )
+        });
+        assert_ne!(
+            after, copied,
+            "case {case:?}: an update naming the alarm must pick up the retuned settings, got \
+             the copied ones; body {}",
+            renamed.body
+        );
+        let read = get_health_check(&router, &id).await;
+        assert_eq!(
+            reported(&read, case).as_ref(),
+            Some(&after),
+            "case {case:?}: GetHealthCheck must report what the update copied; body {}",
+            read.body
+        );
+    }
+}
+
+#[tokio::test]
 async fn every_reported_statistic_and_comparison_is_one_the_model_carries() {
     let router = emulator();
     // The model's own value lists, so an alarm whose statistic or comparison this

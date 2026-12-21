@@ -249,16 +249,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let custom = stored.is_custom();
 
         // "A value of `1` indicates hosted UI (classic) and a version of `2`
-        // indicates managed login" (`ManagedLoginVersion`): those are the only
-        // branding versions there are, so any other value names none.
-        if let Some(version) = input.managed_login_version {
-            if !crate::state::MANAGED_LOGIN_VERSIONS.contains(&version) {
-                return Err(invalid_parameter(format!(
-                    "ManagedLoginVersion must be one of {:?}, not {version}.",
-                    crate::state::MANAGED_LOGIN_VERSIONS
-                )));
-            }
-
+        // indicates managed login" (`ManagedLoginVersion`), and the member is an
+        // unconstrained integer: it SELECTS the branding stack rather than
+        // naming a value to be validated, so an update asking for anything but
+        // managed login leaves the domain on hosted UI (classic)
+        // ([`crate::state::served_managed_login_version`]).
+        let requested_version = input
+            .managed_login_version
+            .map(|version| crate::state::served_managed_login_version(Some(version)));
+        if let Some(version) = requested_version {
             // "Managed login requires that your user pool be configured for any
             // feature plan other than `Lite`" (`ManagedLoginVersion`), so the
             // cheapest plan that includes it is the one above that.
@@ -324,7 +323,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // already has ("Typically, ACM certificates automatically renew and you
         // user pool can continue to use the same ARN").
         let mut changed = false;
-        if let Some(version) = input.managed_login_version {
+        if let Some(version) = requested_version {
             // A branding version the domain already serves asks for nothing to
             // be rolled out, so it leaves the domain `ACTIVE`.
             changed |= stored.managed_login_version != version;

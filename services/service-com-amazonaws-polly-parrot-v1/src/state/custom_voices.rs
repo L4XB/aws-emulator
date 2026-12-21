@@ -193,16 +193,32 @@ pub fn settle_voice_status(voice: &mut StoredCustomVoice, now: SystemTime) {
 /// `Voice$LanguageName` is "human readable name of the language in English", a property
 /// of the LANGUAGE and not of the voice — one language is named the same way by every
 /// voice that speaks it ([`VOICE_CATALOG`]) — so a custom voice reports the name this
-/// service already carries for its language rather than a second spelling of it. Both
-/// seeded lists are read, because a language whose voices this service does not OFFER
-/// ([`super::UNLISTED_VOICES`]) is still a language a custom voice can be created in.
+/// service already carries for its language rather than a second spelling of it. A
+/// language the catalog speaks only as a bilingual voice's additional language is named
+/// by [`ADDITIONAL_LANGUAGE_NAMES`], because no row carries it as its own.
 pub fn language_name(language_code: &str) -> Option<&'static str> {
     VOICE_CATALOG
         .iter()
-        .chain(super::UNLISTED_VOICES.iter())
         .find(|voice| voice.language_code == language_code)
         .map(|voice| voice.language_name)
+        .or_else(|| {
+            ADDITIONAL_LANGUAGE_NAMES
+                .iter()
+                .find(|(code, _)| *code == language_code)
+                .map(|(_, name)| *name)
+        })
 }
+
+/// The English name of each language this service speaks ONLY as a bilingual voice's
+/// additional language (`Voice$AdditionalLanguageCodes`), so no catalog row carries it
+/// as its own `language_name`.
+///
+/// Hindi is such a language: the model's own documentation describes it as the second
+/// language of the Indian English voices ("since Aditi is bilingual and fluent in both
+/// Indian English and Hindi, this parameter would show the code `hi-IN`"), and
+/// `CreateVoice` admits it, so a custom voice created in it reports the name this
+/// service carries for it rather than none.
+const ADDITIONAL_LANGUAGE_NAMES: &[(&str, &str)] = &[("hi-IN", "Hindi")];
 
 /// The `Voice` shape `DescribeVoices` reports for a custom voice.
 ///

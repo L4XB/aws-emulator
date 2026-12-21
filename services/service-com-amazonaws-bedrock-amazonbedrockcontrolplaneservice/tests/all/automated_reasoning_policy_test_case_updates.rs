@@ -275,14 +275,14 @@ async fn a_test_the_store_does_not_hold_is_not_found() {
     }
 
     // A `policyArn` this account holds no policy under: the test hangs off the policy, so
-    // there is no policy to hold it and the answer is the same error class.
-    let unknown_policies: Vec<(&str, String)> = vec![
-        (
-            "a policy id nothing minted",
-            format!("arn:aws:bedrock:{REGION}:{ACCOUNT}:automated-reasoning-policy/00000000000z"),
-        ),
-        ("a version nothing minted", format!("{policy_arn}:1")),
-    ];
+    // there is no policy to hold it and the answer is the same error class. The policy's own
+    // VERSIONED ARN is not such a miss: a test is authored against the policy's draft, so the
+    // update refuses the `:<version>` suffix ahead of the lookup
+    // (`build_workflow_policy_arn_version.rs`).
+    let unknown_policies: Vec<(&str, String)> = vec![(
+        "a policy id nothing minted",
+        format!("arn:aws:bedrock:{REGION}:{ACCOUNT}:automated-reasoning-policy/00000000000z"),
+    )];
     for (case, arn) in &unknown_policies {
         let refused = update_test_case(
             &emu,

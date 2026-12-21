@@ -433,6 +433,26 @@ impl StoredConnector {
         self.status == STATUS_ACTIVE
     }
 
+    /// The challenge passwords this connector may still serve: the records it owns
+    /// ([`Self::challenges`]), but only while it is in the one status that lets a stored
+    /// password authenticate a certificate request ([`Self::is_active`]).
+    ///
+    /// This is the ONE place that composition lives, so the status set a password may be served
+    /// under is stated once for EVERY asker of it — the control plane's read that hands a
+    /// stored password back and the create whose `ClientToken` retry answers with the challenge
+    /// it already minted, which reach it by challenge ARN
+    /// ([`ComAmazonawsPcaconnectorscepPcaconnectorscepState::servable_challenge`]), and the SCEP
+    /// enrolment, which matches a device's password against the set a connector resolved from
+    /// the address it was dialled at may serve. None of them can drift off the others, because
+    /// widening or narrowing that status set is one change here.
+    ///
+    /// `None` — rather than an empty set — is a connector that may serve none of the passwords
+    /// it holds: a record still carrying them while its teardown runs, or one whose creation
+    /// has not landed, hands out nothing and authenticates nothing.
+    pub fn servable_challenges(&self) -> Option<&BTreeMap<String, StoredChallenge>> {
+        self.is_active().then_some(&self.challenges)
+    }
+
     /// True while the connector's teardown is running: it is still reported, but nothing can
     /// be built on it and it is about to disappear.
     pub fn is_deleting(&self) -> bool {
@@ -614,15 +634,17 @@ impl ComAmazonawsPcaconnectorscepPcaconnectorscepState {
 
     /// The challenge `challenge_arn` names while it can still be handed out: the record
     /// [`Self::challenge`] resolves, but only while the connector it hangs off
-    /// ([`Self::owning_connector`]) is in the one status that lets it authenticate a
-    /// certificate request with that password ([`StoredConnector::is_active`]).
+    /// ([`Self::owning_connector`]) may serve the passwords it holds
+    /// ([`StoredConnector::servable_challenges`]).
     ///
-    /// This is the ONE place that composition lives, so the status set a password may be
-    /// served under is stated once: both the read that hands a stored password back and the
-    /// create whose `ClientToken` retry answers with the challenge it already minted ask this
-    /// question here, and neither can drift off the other. `None` therefore covers all of a
-    /// challenge of another Region, one no record is stored for, and one whose connector is
-    /// not serving — each of which leaves the caller with no password to be given.
+    /// The serving status itself is NOT stated here: this accessor is that one composition
+    /// reached by a challenge ARN, so the control-plane callers that address a challenge
+    /// directly — the read that hands a stored password back and the create whose `ClientToken`
+    /// retry answers with the challenge it already minted — ask the same question the SCEP
+    /// enrolment asks of a connector it resolved from the address it was dialled at, and none of
+    /// the three can drift off the others. `None` therefore covers all of a challenge of
+    /// another Region, one no record is stored for, and one whose connector is not serving —
+    /// each of which leaves the caller with no password to be given.
     ///
     /// The record is taken OFF the connector the status was read from, in one lookup, so the
     /// connector that may serve and the connector that owns the challenge are the same record
@@ -632,9 +654,8 @@ impl ComAmazonawsPcaconnectorscepPcaconnectorscepState {
         region: &str,
         challenge_arn: &str,
     ) -> Option<&StoredChallenge> {
-        self.owning_connector(region, challenge_arn)
-            .filter(|connector| connector.is_active())?
-            .challenges
+        self.owning_connector(region, challenge_arn)?
+            .servable_challenges()?
             .get(challenge_arn)
     }
 

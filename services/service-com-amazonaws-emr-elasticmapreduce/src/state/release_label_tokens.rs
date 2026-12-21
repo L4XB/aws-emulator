@@ -100,16 +100,33 @@ pub fn release_label_filter_fingerprint(
 /// does ([`release_label_filter_fingerprint`]).
 const CURSOR_SEPARATOR: char = '/';
 
+/// The alphabet a `NextToken` or a `Marker` of this service is rendered in: base64's URL-safe
+/// one, WITH its padding.
+///
+/// A continuation token is handed back to the caller and sent on to the next call — in a
+/// body, in a query string, in a saved page a client copies — so Amazon EMR renders it in
+/// the alphabet that needs no escaping anywhere: `-` and `_` where the standard alphabet
+/// writes `+` and `/`, and the padding that keeps the value a whole number of base64 quanta.
+/// The CODEC is the maintained base64 implementation this workspace already locks, not a
+/// translation written here.
+///
+/// `pub` so every listing of this service that renders a token renders it the one way — the
+/// sealed release-label token below and the bootstrap-action marker
+/// ([`super::encode_bootstrap_action_marker`]) — rather than each choosing an alphabet.
+pub const PAGE_TOKEN_ALPHABET: ::base64::engine::general_purpose::GeneralPurpose =
+    ::base64::engine::general_purpose::URL_SAFE;
+
 /// The opaque token that resumes a `fingerprint`-filtered listing after the
-/// release label `cursor`, sealed under this store's own secret.
+/// release label `cursor`, sealed under this store's own secret and rendered in the
+/// alphabet every token of this service travels in ([`PAGE_TOKEN_ALPHABET`]).
 pub fn encode_release_label_token(
     key: &::service_common::page_tokens::PageTokenKey,
     fingerprint: &str,
     cursor: &str,
 ) -> String {
-    ::service_common::page_tokens::sealed_page_token(
-        key,
-        &format!("{fingerprint}{CURSOR_SEPARATOR}{cursor}"),
+    ::base64::Engine::encode(
+        &PAGE_TOKEN_ALPHABET,
+        key.seal(&format!("{fingerprint}{CURSOR_SEPARATOR}{cursor}")),
     )
 }
 
@@ -124,8 +141,9 @@ pub fn decode_release_label_token(
     token: &str,
     fingerprint: &str,
 ) -> Result<String, NextTokenFault> {
-    let sealed = ::service_common::page_tokens::sealed_page_cursor(key, token)
-        .ok_or(NextTokenFault::Undecodable)?;
+    let bytes = ::base64::Engine::decode(&PAGE_TOKEN_ALPHABET, token)
+        .map_err(|_not_this_services_token| NextTokenFault::Undecodable)?;
+    let sealed = key.unseal(&bytes).ok_or(NextTokenFault::Undecodable)?;
     sealed
         .strip_prefix(fingerprint)
         .and_then(|rest| rest.strip_prefix(CURSOR_SEPARATOR))
@@ -244,6 +262,99 @@ mod tests {
                 Err(NextTokenFault::Undecodable),
                 "case {case:?}: expected the decryption fault, got {opened:?}"
             );
+        }
+    }
+
+    /// RULE: a continuation token this service hands back — a sealed `NextToken` or a
+    /// listing's `Marker` — is rendered in base64's URL-safe alphabet, padded, so it carries
+    /// nothing a query string, a body or a saved page would have to escape; and it still opens
+    /// to the position it was minted for.
+    ///
+    /// The rows span what the rendering generalises over: WHICH listing minted the token (the
+    /// sealed release-label one and the bootstrap-action marker), the length of the cursor in
+    /// it (so the token falls on each of base64's three padding cases), the filters or the
+    /// cluster it is bound to, and a cursor carrying the characters a release label is written
+    /// with. Every token of a fresh store is asserted too, so the alphabet cannot come from
+    /// one lucky key.
+    #[test]
+    fn a_next_token_is_rendered_in_the_url_safe_alphabet() {
+        /// The characters base64's URL-safe alphabet draws a token from, and its padding.
+        fn is_url_safe_base64(token: &str) -> bool {
+            token
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '=')
+        }
+
+        /// Both halves of the rendering, asserted of one token.
+        fn assert_rendered(case: &str, token: &str) {
+            assert!(
+                is_url_safe_base64(token),
+                "case {case:?}: expected a URL-safe base64 token, got {token:?}"
+            );
+            assert!(
+                token.len().is_multiple_of(4),
+                "case {case:?}: expected a padded token, got {token:?} of {} characters",
+                token.len()
+            );
+        }
+
+        /// One `(Prefix, Application)` filter pair a walk of the listing is made under, as
+        /// the rows below carry one.
+        type Filters = (Option<&'static str>, Option<&'static str>);
+        // (case, the filters the token is minted under, the position it resumes after)
+        let rows: Vec<(&str, Filters, &str)> = vec![
+            ("no filters, a short label", (None, None), "emr-7.0.0"),
+            (
+                "a prefix filter, one character longer",
+                (Some("emr-6"), None),
+                "emr-6.15.0",
+            ),
+            (
+                "an application filter, one character longer again",
+                (None, Some("spark")),
+                "emr-6.15.00",
+            ),
+            (
+                "both filters, over a label with no body at all",
+                (Some("emr-7"), Some("hive")),
+                "",
+            ),
+        ];
+        // Several stores, since the seal is keyed: the alphabet is the rendering's, not one
+        // key's.
+        for store in 0..4 {
+            let key = PageTokenKey::new();
+            for (case, filters, cursor) in &rows {
+                let case = format!("{case} (store {store})");
+                let fingerprint = release_label_filter_fingerprint(filters.0, filters.1);
+                let token = encode_release_label_token(&key, &fingerprint, cursor);
+                assert_rendered(&case, &token);
+                let opened = decode_release_label_token(&key, &token, &fingerprint);
+                assert_eq!(
+                    opened,
+                    Ok((*cursor).to_string()),
+                    "case {case:?}: expected the position the token was minted for, got \
+                     {opened:?}"
+                );
+            }
+        }
+
+        // The other listing that renders a token of its own: the bootstrap-action marker,
+        // over cluster ids of two widths and positions of one, two and three digits, so its
+        // tokens fall on each padding case too.
+        for cluster_id in ["j-ABCDEFGHIJKLM", "j-1A2B3C4D5E6F7G8H9"] {
+            for cursor in [0_usize, 7, 42, 100] {
+                let case = format!("the bootstrap-action marker of {cluster_id} at {cursor}");
+                let marker = crate::state::encode_bootstrap_action_marker(cluster_id, cursor);
+                assert_rendered(&case, &marker);
+                let resumed = crate::state::decode_bootstrap_action_marker(&marker, cluster_id);
+                assert_eq!(
+                    resumed,
+                    Some(cursor),
+                    "case {case:?}: expected the position the marker was minted for, got \
+                     {resumed:?}"
+                );
+            }
         }
     }
 

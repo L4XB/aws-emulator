@@ -54,11 +54,91 @@ pub const FIREWALL_RULE_DOMAIN_SORT_ORDER_ASC: &str = "ASC";
 pub const FIREWALL_RULE_DOMAIN_SORT_ORDER_DESC: &str = "DESC";
 
 /// The word the service uses for what a `ListFirewallRuleDomains` request asks
-/// of the rule it names, inside the sentence a request that names no single rule
-/// is refused with ([`firewall_rule_match_source_not_single`]) — the same shape
-/// as the words the writes of a rule are refused with
-/// ([`FIREWALL_RULE_ACTION_WORD_UPDATE`]).
+/// of the rule it names, inside the sentence that reports a rule a request names
+/// ambiguously — the same shape as the words the writes of a rule are reported
+/// with ([`FIREWALL_RULE_ACTION_WORD_UPDATE`]). A request that names no single
+/// rule at all is refused by the listing's own coded sentence
+/// ([`firewall_rule_domain_selector_required`]).
 pub const FIREWALL_RULE_ACTION_WORD_LIST_DOMAINS: &str = "list the domains of";
+
+/// The Route 53 Resolver service error code `ListFirewallRuleDomains` reports a
+/// request that does not name exactly one of the two members it addresses a rule
+/// by under.
+///
+/// Carried for the reason every RSLVR code of this crate is: the HTTP status
+/// (400) and the exception shape name together do not say which Resolver fault
+/// occurred, and the model states no message text for `ValidationException`, so
+/// the code comes from the recorded refusal of a request that named both.
+pub const RSLVR_CODE_RULE_DOMAIN_SELECTOR: &str = "RSLVR-02213";
+
+/// The `ValidationException` `ListFirewallRuleDomains` answers for a request that
+/// names BOTH of the members it addresses a rule by, or neither.
+///
+/// The rule is addressed by exactly one of them, so the sentence states that
+/// requirement and echoes nothing of the request: it names neither the ids that
+/// were sent nor the rule group they were sent for. Behind the service error code
+/// for the fault ([`RSLVR_CODE_RULE_DOMAIN_SELECTOR`]) and closed with the trace
+/// clause of the request ([`traced_message`]), which is the only part of the body
+/// that is not fixed text.
+pub fn firewall_rule_domain_selector_required(trace_root: &str) -> ValidationException {
+    ValidationException {
+        message: Some(traced_message(
+            rslvr_message(
+                RSLVR_CODE_RULE_DOMAIN_SELECTOR,
+                "Provide exactly one of FirewallThreatProtectionId or FirewallDomainListId",
+            ),
+            trace_root,
+        )),
+    }
+}
+
+/// The `ValidationException` a DNS Firewall write answers for a call that the
+/// managed domain list of an AutoAllowlist rule does not take.
+///
+/// `subject` is WHAT is unsupported, as the sentence names it: the operation
+/// itself where the whole call is unsupported ([`AUTO_ALLOWLIST_IMPORT_SUBJECT`]),
+/// and the `Operation` the request stated where it is one value of that member
+/// ([`auto_allowlist_domain_operation_subject`]). Everything else is fixed text:
+/// the kind of list is named by its rule type and the list the request addressed
+/// is not echoed. Closed with the trace clause of the request
+/// ([`traced_message`]), which is the only part of the body that is not fixed
+/// text.
+pub fn auto_allowlist_list_unsupported(subject: &str, trace_root: &str) -> ValidationException {
+    ValidationException {
+        message: Some(traced_message(
+            format!("{subject} is not supported for AutoAllowlist domain lists."),
+            trace_root,
+        )),
+    }
+}
+
+/// How [`auto_allowlist_list_unsupported`] names the whole `ImportFirewallDomains`
+/// call: the refusal is about the OPERATION, whose only `Operation` value is
+/// `REPLACE`, so the operation is what the sentence states.
+pub const AUTO_ALLOWLIST_IMPORT_SUBJECT: &str = "ImportFirewallDomains";
+
+/// How [`auto_allowlist_list_unsupported`] names one `FirewallDomainUpdateOperation`
+/// the managed list of an AutoAllowlist rule is not written by: the value the
+/// request stated, as the operation it asks for.
+pub fn auto_allowlist_domain_operation_subject(operation: &str) -> String {
+    format!("The {operation} operation")
+}
+
+/// The `ValidationException` `CreateFirewallRule` answers for a second
+/// AutoAllowlist rule in one rule group.
+///
+/// "A rule group can contain one AutoAllowlist rule": the sentence states that
+/// bound and echoes nothing of the request — neither the group it was asked of
+/// nor the rule already holding the place — and is closed with the trace clause
+/// of the request ([`traced_message`]), its only part that is not fixed text.
+pub fn one_auto_allowlist_rule_per_group(trace_root: &str) -> ValidationException {
+    ValidationException {
+        message: Some(traced_message(
+            "Only one auto-allowlist rule is permitted per firewall rule group.".to_string(),
+            trace_root,
+        )),
+    }
+}
 
 /// The name DNS Firewall gives the managed domain list of an AutoAllowlist rule:
 /// "the list is named `AutoAllowlist - ` followed by the rule name, cut to 64
@@ -496,7 +576,7 @@ impl ComAmazonawsRoute53resolverRoute53resolverState {
         })
         .match_source() else {
             return Err(FirewallRuleDomainsFault::Validation(
-                firewall_rule_match_source_not_single(FIREWALL_RULE_ACTION_WORD_LIST_DOMAINS),
+                firewall_rule_domain_selector_required(query.trace_root),
             ));
         };
 

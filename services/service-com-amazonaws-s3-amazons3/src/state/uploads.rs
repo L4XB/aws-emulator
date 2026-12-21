@@ -1938,13 +1938,28 @@ pub enum IntegrityRejection {
         algorithm: String,
     },
     /// A `Content-MD5` that does not Base64-decode to a 128-bit digest.
-    MalformedContentMd5,
+    MalformedContentMd5 {
+        /// The value that header carried, as the request spelled it: the refusal's sentence
+        /// names the header and nothing of its value, so this is the only place it says
+        /// WHICH text could not be read ([`crate::scaffolded::ErrorDetail::ContentMd5`]
+        /// writes it).
+        value: String,
+    },
     /// More than one `x-amz-checksum-*` header on one write: each names a checksum TYPE for
     /// the same bytes, and S3 computes and stores exactly one per object, so a request
     /// carrying several asks for something no stored object can report.
     MultipleChecksumTypes,
     /// A well-formed `Content-MD5` that is not the MD5 of the payload.
-    ContentMd5Mismatch,
+    ContentMd5Mismatch {
+        /// The digest the request DECLARED — the raw bytes its `Content-MD5` decoded to,
+        /// which is what the payload was expected to hash to. The NOTATION the error
+        /// document spells it in is the document's
+        /// ([`crate::scaffolded::ErrorDetail::of_integrity`]), not the store's.
+        expected: Vec<u8>,
+        /// The digest this service COMPUTED over the payload it received, raw, so a caller
+        /// can compare the two and re-send the bytes it hashed.
+        calculated: Vec<u8>,
+    },
     /// A request that NAMED the algorithm its payload is checksummed under and carried no
     /// checksum at all: no `x-amz-checksum-*` header and no trailing one declared.
     ///
@@ -1994,8 +2009,8 @@ impl IntegrityRejection {
             | Self::DeclaredAlgorithmWithoutChecksum
             | Self::UnpublishedChecksumAlgorithm
             | Self::ObjectLockWithoutIntegrityCheck => INVALID_REQUEST_CODE,
-            Self::MalformedContentMd5 => INVALID_DIGEST_CODE,
-            Self::ChecksumMismatch { .. } | Self::ContentMd5Mismatch => BAD_DIGEST_CODE,
+            Self::MalformedContentMd5 { .. } => INVALID_DIGEST_CODE,
+            Self::ChecksumMismatch { .. } | Self::ContentMd5Mismatch { .. } => BAD_DIGEST_CODE,
         }
     }
 
@@ -2021,8 +2036,8 @@ impl std::fmt::Display for IntegrityRejection {
                 f,
                 "The {algorithm} you specified did not match the calculated checksum."
             ),
-            Self::MalformedContentMd5 => write!(f, "{INVALID_DIGEST_MESSAGE}"),
-            Self::ContentMd5Mismatch => write!(f, "{CONTENT_MD5_MISMATCH_MESSAGE}"),
+            Self::MalformedContentMd5 { .. } => write!(f, "{INVALID_DIGEST_MESSAGE}"),
+            Self::ContentMd5Mismatch { .. } => write!(f, "{CONTENT_MD5_MISMATCH_MESSAGE}"),
             Self::MultipleChecksumTypes => write!(f, "{MULTIPLE_CHECKSUM_TYPES_MESSAGE}"),
             Self::DeclaredAlgorithmWithoutChecksum => {
                 write!(f, "{DECLARED_ALGORITHM_WITHOUT_CHECKSUM_MESSAGE}")
@@ -2137,9 +2152,14 @@ pub fn declared_integrity_shape(
         // "The Base64 encoded 128-bit MD5 digest of the data" (`PutObjectRequest$ContentMD5`)
         // — so a value that is not Base64 at all, or is Base64 of anything other than 16
         // bytes, is not a digest the header may carry.
-        let decoded = decoded_digest(declared).ok_or(IntegrityRejection::MalformedContentMd5)?;
+        let decoded = decoded_digest(declared)
+            .ok_or_else(|| IntegrityRejection::MalformedContentMd5 {
+                value: declared.to_string(),
+            })?;
         if decoded.len() != MD5_DIGEST_BYTES {
-            return Err(IntegrityRejection::MalformedContentMd5);
+            return Err(IntegrityRejection::MalformedContentMd5 {
+                value: declared.to_string(),
+            });
         }
     }
     for (algorithm, declared) in checksums.pairs() {
@@ -2158,9 +2178,16 @@ pub fn declared_integrity_digests(
     body: &[u8],
 ) -> Result<(), IntegrityRejection> {
     if let Some(declared) = content_md5 {
-        let decoded = decoded_digest(declared).ok_or(IntegrityRejection::MalformedContentMd5)?;
-        if decoded != Md5::digest(body).as_slice() {
-            return Err(IntegrityRejection::ContentMd5Mismatch);
+        let decoded = decoded_digest(declared)
+            .ok_or_else(|| IntegrityRejection::MalformedContentMd5 {
+                value: declared.to_string(),
+            })?;
+        let computed = Md5::digest(body);
+        if decoded != computed.as_slice() {
+            return Err(IntegrityRejection::ContentMd5Mismatch {
+                expected: decoded,
+                calculated: computed.to_vec(),
+            });
         }
     }
     for (algorithm, declared) in checksums.pairs() {

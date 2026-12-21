@@ -387,7 +387,7 @@ impl Default for ComAmazonawsEc2Amazonec2State {
             // A fresh account has asked no IPAM for a verification token, so none is minted,
             // none is on its way out and no `ClientToken` has minted one.
             ipam_verification_tokens: BTreeMap::new(),
-            ipam_verification_token_delete_at: BTreeMap::new(),
+            ipam_verification_token_create_complete_at: BTreeMap::new(),
             ipam_verification_token_client_tokens: HashMap::new(),
             ipam_pool_create_complete_at: BTreeMap::new(),
             ipam_pool_delete_complete_at: BTreeMap::new(),

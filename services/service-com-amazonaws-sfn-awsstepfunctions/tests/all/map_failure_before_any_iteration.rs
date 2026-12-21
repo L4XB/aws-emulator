@@ -11,17 +11,17 @@
 //!    could not read its items, or could not build the document an iteration is handed,
 //!    records none: nothing was iterated for it, and the execution's own failure is what
 //!    reports it. A state whose ITERATION failed records the event as ever.
-//! 2. **a reference path applied STEP BY STEP to the document it names a place in fails
-//!    with `States.ReferencePathConflict` where one of its steps could not be applied at
-//!    all** — a member of a value that is not an object, an index of a value that is not an
-//!    array — carrying `Unable to apply step "<step>" to input <document>`, while a step
-//!    that names a place the document simply does not carry selects nothing and is the
-//!    service's own `States.Runtime` no-results failure.
+//! 2. **a reference path a state READS is not applied to the document at all**, so a path
+//!    that selects no value — because the document does not carry the place it names, or
+//!    because a step of it reached a value carrying no members — is the service's own
+//!    `States.Runtime` no-results failure, which the state names itself around. (The
+//!    step-conflict failure `States.ReferencePathConflict` belongs to a result being PLACED
+//!    through a reference path, which `reference_path_conflict_is_terminal` spans.)
 //!
 //! The rows span what the rules generalise over: WHERE the failure was raised (the items
-//! source, an iteration's own input template, the iteration itself), the TYPE the
-//! conflicting step was applied to (an array, a string, a number), and how deep in the path
-//! that step sits.
+//! source, an iteration's own input template, the iteration itself), the TYPE a step of the
+//! path was read at (an array, a string, a number, an object that carries no such member),
+//! and how deep in the path that step sits.
 //!
 //! The harness (`Emulator`, `create_machine`, `start_execution`, `describe_execution`,
 //! `string`) is the one `state_machine_lifecycle` builds and the history reader is
@@ -99,36 +99,38 @@ async fn settled(emulator: &Emulator, case: &str, execution: &str) -> Value {
 }
 
 /// A `Map` state records `MapStateFailed` for the failure of its iterations alone, and a
-/// reference-path step that cannot be applied to the document it names a place in is the
-/// language's own reference-path conflict.
+/// reference path it READS that selects no value is the service's own no-results failure.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_map_state_that_iterated_nothing_records_no_failure_of_its_iterations() {
+    /// The diagnosis a path that selected no value reports, which every reading of such a
+    /// path states whatever the document along it looks like.
+    const NO_RESULTS: &str = "Invalid path '$.items' : No results for path: $['items']";
     let rows = [
         Row {
             case: "an items path stepping into the array the input itself is",
             declared: json!({ "ItemsPath": "$.items" }),
             input: json!(["A", "A"]),
-            error: "States.ReferencePathConflict",
-            cause: r#"Unable to apply step "items" to input ["A","A"]"#,
-            names_its_state: false,
+            error: "States.Runtime",
+            cause: NO_RESULTS,
+            names_its_state: true,
             iteration_failed: false,
         },
         Row {
             case: "an items path stepping into a string",
             declared: json!({ "ItemsPath": "$.items" }),
             input: json!("just text"),
-            error: "States.ReferencePathConflict",
-            cause: r#"Unable to apply step "items" to input "just text""#,
-            names_its_state: false,
+            error: "States.Runtime",
+            cause: NO_RESULTS,
+            names_its_state: true,
             iteration_failed: false,
         },
         Row {
             case: "an items path whose SECOND step enters a number",
             declared: json!({ "ItemsPath": "$.batch.items" }),
             input: json!({ "batch": 7 }),
-            error: "States.ReferencePathConflict",
-            cause: r#"Unable to apply step "items" to input 7"#,
-            names_its_state: false,
+            error: "States.Runtime",
+            cause: "Invalid path '$.batch.items' : No results for path: $['batch']['items']",
+            names_its_state: true,
             iteration_failed: false,
         },
         Row {

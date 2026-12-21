@@ -566,6 +566,11 @@ pub fn status_conflict(time_off_id: &str) -> ConflictException {
     }
 }
 
+/// The reason every refusal of a modelled constraint carries, from
+/// `ValidationExceptionReason`'s own value set: the documented member a client branches on
+/// rather than on the message wording.
+pub const REASON_FIELD_VALIDATION_FAILED: &str = "FIELD_VALIDATION_FAILED";
+
 /// The modelled 400 for a member whose value breaks a rule the model states in prose rather
 /// than in a constraint the boundary can refuse.
 ///
@@ -574,7 +579,7 @@ pub fn status_conflict(time_off_id: &str) -> ConflictException {
 pub fn invalid_member(member: &str, reason: &str) -> ValidationException {
     ValidationException {
         message: VALIDATION_MESSAGE.to_string(),
-        reason: Some("FIELD_VALIDATION_FAILED".to_string()),
+        reason: Some(REASON_FIELD_VALIDATION_FAILED.to_string()),
         field_list: Some(vec![ValidationExceptionField {
             name: member.to_string(),
             message: reason.to_string(),

@@ -193,8 +193,8 @@ fn round_trip_rows() -> Vec<AclRow> {
             vec![("x-amz-acl", "public-read".to_string())],
             String::new(),
             vec![
-                user_grant(&owner, PERMISSION_FULL_CONTROL),
                 group_grant(ALL_USERS_GROUP_URI, PERMISSION_READ),
+                user_grant(&owner, PERMISSION_FULL_CONTROL),
             ],
         ),
         (
@@ -202,9 +202,9 @@ fn round_trip_rows() -> Vec<AclRow> {
             vec![("x-amz-acl", "public-read-write".to_string())],
             String::new(),
             vec![
-                user_grant(&owner, PERMISSION_FULL_CONTROL),
                 group_grant(ALL_USERS_GROUP_URI, PERMISSION_READ),
                 group_grant(ALL_USERS_GROUP_URI, PERMISSION_WRITE),
+                user_grant(&owner, PERMISSION_FULL_CONTROL),
             ],
         ),
         (
@@ -212,8 +212,8 @@ fn round_trip_rows() -> Vec<AclRow> {
             vec![("x-amz-acl", "authenticated-read".to_string())],
             String::new(),
             vec![
-                user_grant(&owner, PERMISSION_FULL_CONTROL),
                 group_grant(AUTHENTICATED_USERS_GROUP_URI, PERMISSION_READ),
+                user_grant(&owner, PERMISSION_FULL_CONTROL),
             ],
         ),
         (
@@ -224,8 +224,8 @@ fn round_trip_rows() -> Vec<AclRow> {
             vec![("x-amz-acl", "bucket-owner-read".to_string())],
             String::new(),
             vec![
-                user_grant(&owner, PERMISSION_FULL_CONTROL),
                 user_grant(&owner, PERMISSION_READ),
+                user_grant(&owner, PERMISSION_FULL_CONTROL),
             ],
         ),
         (
@@ -261,15 +261,15 @@ fn round_trip_rows() -> Vec<AclRow> {
             vec![group_grant(ALL_USERS_GROUP_URI, PERMISSION_READ_ACP)],
         ),
         (
-            "two grant headers, applied in the model's member order",
+            "two grant headers, reported in the published permission order",
             vec![
                 ("x-amz-grant-full-control", format!("id=\"{owner}\"")),
                 ("x-amz-grant-read", format!("uri={ALL_USERS_GROUP_URI}")),
             ],
             String::new(),
             vec![
-                user_grant(&owner, PERMISSION_FULL_CONTROL),
                 group_grant(ALL_USERS_GROUP_URI, PERMISSION_READ),
+                user_grant(&owner, PERMISSION_FULL_CONTROL),
             ],
         ),
         (
@@ -301,8 +301,8 @@ fn round_trip_rows() -> Vec<AclRow> {
                 ],
             ),
             vec![
-                user_grant(&owner, PERMISSION_FULL_CONTROL),
                 group_grant(ALL_USERS_GROUP_URI, PERMISSION_READ_ACP),
+                user_grant(&owner, PERMISSION_FULL_CONTROL),
             ],
         ),
         (
@@ -589,8 +589,8 @@ async fn disabling_acls_hides_the_stored_grants_and_enabling_them_again_restores
 
     // The ACL the object carries throughout this test.
     let stored = vec![
-        user_grant(&canonical_user_id(), PERMISSION_FULL_CONTROL),
         group_grant(ALL_USERS_GROUP_URI, PERMISSION_READ),
+        user_grant(&canonical_user_id(), PERMISSION_FULL_CONTROL),
     ];
     let put = put_object_acl(&router, bucket, key, "", &[("x-amz-acl", "public-read")], "").await;
     assert_eq!(
@@ -1207,8 +1207,8 @@ async fn ignoring_public_acls_keeps_the_public_grants_out_of_every_acl_read() {
         );
 
         let with_public = vec![
-            user_grant(&canonical_user_id(), PERMISSION_FULL_CONTROL),
             group_grant(group, PERMISSION_READ),
+            user_grant(&canonical_user_id(), PERMISSION_FULL_CONTROL),
         ];
         let without_public = vec![user_grant(&canonical_user_id(), PERMISSION_FULL_CONTROL)];
 
@@ -1287,8 +1287,8 @@ async fn a_write_that_names_an_acl_stores_it_on_the_object_it_writes() {
             "the canned ACL public-read",
             vec![("x-amz-acl", "public-read".to_string())],
             vec![
-                user_grant(&owner, PERMISSION_FULL_CONTROL),
                 group_grant(ALL_USERS_GROUP_URI, PERMISSION_READ),
+                user_grant(&owner, PERMISSION_FULL_CONTROL),
             ],
         ),
         (
@@ -1300,8 +1300,8 @@ async fn a_write_that_names_an_acl_stores_it_on_the_object_it_writes() {
             "the canned ACL bucket-owner-read",
             vec![("x-amz-acl", "bucket-owner-read".to_string())],
             vec![
-                user_grant(&owner, PERMISSION_FULL_CONTROL),
                 user_grant(&owner, PERMISSION_READ),
+                user_grant(&owner, PERMISSION_FULL_CONTROL),
             ],
         ),
         (
@@ -1422,9 +1422,11 @@ async fn a_write_naming_an_acl_is_refused_the_way_an_acl_write_is() {
     );
 
     // "Buckets that use this setting only accept PUT requests that don't specify an ACL or
-    // PUT requests that specify bucket owner full control ACLs … PUT requests that contain
-    // other ACLs … fail and return a 400 error with the error code
-    // AccessControlListNotSupported" (`PutObjectRequest$ACL`).
+    // PUT requests that specify bucket owner full control ACLs, such as the
+    // bucket-owner-full-control canned ACL or an equivalent form of this ACL expressed in the
+    // XML format … PUT requests that contain other ACLs … fail and return a 400 error with the
+    // error code AccessControlListNotSupported" (`PutObjectRequest$ACL`) — and a write carries
+    // no ACL document at all, so the canned value is the one form such a bucket admits.
     let enforced = "object-acl-write-enforced";
     bucket_holding(&router, enforced, key).await;
     let disabled = put_ownership_controls(&router, enforced, &["BucketOwnerEnforced"]).await;
@@ -1443,9 +1445,10 @@ async fn a_write_naming_an_acl_is_refused_the_way_an_acl_write_is() {
             true,
         ),
         (
-            "a write naming the equivalent grant: the owner's FULL_CONTROL",
+            "a write naming the owner's FULL_CONTROL in an explicit grant header, which is \
+             neither of the two forms that ACL may be named in",
             vec![("x-amz-grant-full-control", format!("id={owner}"))],
-            true,
+            false,
         ),
         (
             "a write naming the private canned ACL",

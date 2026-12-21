@@ -188,6 +188,35 @@ const RUN_INTERRUPT_BUDGET: u64 = 20_000;
 /// load.
 const RUN_HOST_CEILING: Duration = Duration::from_secs(60);
 
+/// How long ONE CALL waits for a script run's answer.
+///
+/// The engine's interrupt handler stops a run that spent [`RUN_INTERRUPT_BUDGET`] or took more
+/// than [`RUN_HOST_CEILING`] of this host, but it can only do so while the engine ASKS it: a
+/// script that keeps the engine inside a primitive that asks nothing is stopped by nothing
+/// inside the run. This is the bound on the CALL, in host code no script can reach — past it the
+/// run has been given up on ([`script_given_up_on`]), its own thread keeps the run slot until it
+/// really ends, and the caller is answered rather than left waiting. The grace above the ceiling
+/// is what lets a run the engine DOES ask report its own bound instead of this one.
+const RUN_HOST_WAIT: Duration = Duration::from_secs(RUN_HOST_CEILING.as_secs() + 5);
+
+/// What a run that was given up on reports: the reason, and no output, status or duration for
+/// work nothing here saw the end of.
+fn script_given_up_on() -> ScriptRun {
+    ScriptRun {
+        stdout: String::new(),
+        stderr: "The script was given up on: none of its answer was read.\n".to_string(),
+        exit_code: 1,
+        elapsed: Duration::ZERO,
+        failed_context: Vec::new(),
+    }
+}
+
+/// What a run whose workspace could not be taken back says on its own error stream: the run
+/// outlived the wait for it and still holds that workspace, so nothing it wrote was stored.
+const WORKSPACE_NOT_TAKEN_BACK: &str =
+    "The session workspace could not be taken back from this run, so the files it wrote were \
+     not stored.\n";
+
 /// The heap one run may use, set on the engine before anything is evaluated.
 const RUN_MEMORY_BYTES: usize = 64 * 1024 * 1024;
 
@@ -212,11 +241,14 @@ const MAX_SCRIPT_BYTES: usize = 1024 * 1024;
 /// size.
 const MAX_TOOL_PATHS: usize = 64;
 
-/// The most bytes one `readFiles` result carries across every block in it. The cap on
-/// the PRODUCT the count bound above cannot give on its own, since one workspace file
-/// may hold [`crate::state::MAX_SESSION_FILE_BYTES`]: a read whose result would pass
-/// this is refused rather than materialised.
-const MAX_READ_RESULT_BYTES: usize = 4 * 1024 * 1024;
+/// The most bytes one `readFiles` result carries across every block in it.
+///
+/// An EMULATOR bound on the RESPONSE, not on the workspace: one file may hold what the service's
+/// own input bound admits ([`crate::state::MAX_SESSION_FILE_BYTES`]) and a call may name
+/// [`MAX_TOOL_PATHS`] of them, so this is the cap on the product neither of those gives — well
+/// above the largest file a tool call stages, and far below what naming many of them would
+/// materialise. A read whose result would pass it is refused rather than materialised.
+const MAX_READ_RESULT_BYTES: usize = 16 * 1024 * 1024;
 
 /// How many scripts this service runs at once. Together with [`RUN_MEMORY_BYTES`] it
 /// bounds what the engine can hold however many calls arrive at once, and it keeps the
@@ -268,6 +300,13 @@ const RESOURCE_BLOB: &str = "blob";
 /// The media type reported for a workspace entry that is a directory rather than a
 /// file, which is how a `listFiles` block tells the two apart.
 const DIRECTORY_MEDIA_TYPE: &str = "inode/directory";
+
+/// What a `listFiles` block says the entry IS, in its `description` ("the description of the
+/// content block"): one word per kind, so a client enumerating a directory can tell a file it
+/// may read from a directory it may descend into.
+const FILE_DESCRIPTION: &str = "File";
+/// See [`FILE_DESCRIPTION`].
+const DIRECTORY_DESCRIPTION: &str = "Directory";
 
 /// Milliseconds in one second, the unit `ToolResultStructuredContent$executionTime`
 /// states a duration in.
@@ -753,7 +792,9 @@ impl<Eng: Send + Sync + 'static> InvokeCodeInterpreter<Eng> {
         let submitted = script.clone();
         // One of the service's run slots, waited for only as long as [`PERMIT_WAIT`]:
         // past that the caller is throttled rather than left queueing behind other
-        // callers' scripts. Held until this run ends, however it ends.
+        // callers' scripts. It is held for the lifetime of the RUN — it travels into the
+        // run's own thread below — so a run this call gave up waiting for still accounts
+        // for the slot it is spending.
         let permit = ::tokio::time::timeout(PERMIT_WAIT, Arc::clone(&self.runs).acquire_owned())
             .await
             .map_err(|_| {
@@ -769,19 +810,42 @@ impl<Eng: Send + Sync + 'static> InvokeCodeInterpreter<Eng> {
             CodeEngine::JavaScript => {
                 // A JavaScript run reaches no filesystem at all: plain QuickJS exposes
                 // none, and this module installs none, so the workspace is untouched.
-                let run =
-                    ::tokio::task::spawn_blocking(move || run_script(&context_scripts, &submitted))
-                        .await
-                        .map_err(|error| {
-                            internal(format!("the script run could not be joined: {error}"))
-                        })?;
+                //
+                // The run SLOT travels into the run's own work rather than being held by
+                // this call: a run this call gives up waiting for is still running, so it
+                // keeps the slot it took until its own work really ends — otherwise an
+                // abandoned run would free a slot while still spending a thread of this
+                // host, and a caller submitting one program after another would be admitted
+                // a fresh slot for each while every earlier one was still running.
+                let spawned = ::tokio::task::spawn_blocking(move || {
+                    let _slot = permit;
+                    run_script(&context_scripts, &submitted)
+                });
+                // And what this CALL may spend waiting for the answer is bounded here, in
+                // host code the script cannot reach. The engine's own interrupt handler
+                // stops a script it is asked during; this is what answers the caller for one
+                // it is not, so a single request can never park this task for ever.
+                let run = match ::tokio::time::timeout(RUN_HOST_WAIT, spawned).await {
+                    Ok(Ok(run)) => run,
+                    Ok(Err(error)) => {
+                        return Err(internal(format!(
+                            "the script run could not be joined: {error}"
+                        )))
+                    }
+                    Err(_given_up_on) => script_given_up_on(),
+                };
                 (run, None)
             }
             CodeEngine::Python => {
                 let filesystem = Arc::new(Mutex::new(sandbox));
                 // The engine spawns the run's own thread and bounds the wait for its
-                // answer itself, so nothing of the run reaches the async worker.
-                let run = crate::state::run_python(&context_scripts, &submitted, &filesystem).await;
+                // answer itself, so nothing of the run reaches the async worker. The run
+                // SLOT travels into that thread for the reason the JavaScript arm states:
+                // it is released when the run's own thread ends, not when this call stops
+                // waiting for it.
+                let run =
+                    crate::state::run_python(&context_scripts, &submitted, &filesystem, permit)
+                        .await;
                 // The workspace the run read and wrote, taken back BY VALUE here — before
                 // any state guard is taken, and without ever waiting: `try_unwrap` answers
                 // at once, with the workspace when this call is its only holder and with
@@ -791,10 +855,18 @@ impl<Eng: Send + Sync + 'static> InvokeCodeInterpreter<Eng> {
                 let written = Arc::try_unwrap(filesystem).ok().map(|held| {
                     held.into_inner().unwrap_or_else(PoisonError::into_inner)
                 });
+                let mut stderr = run.stderr;
+                // A workspace that could not be taken back stores nothing, so the run says
+                // so on its own error stream rather than leaving a caller to read it as a
+                // run whose files were stored — the same way a write the workspace had no
+                // room for is reported.
+                if written.is_none() {
+                    stderr.push_str(WORKSPACE_NOT_TAKEN_BACK);
+                }
                 (
                     ScriptRun {
                         stdout: run.stdout,
-                        stderr: run.stderr,
+                        stderr,
                         exit_code: run.exit_code,
                         elapsed: run.elapsed,
                         failed_context: run.failed_context,
@@ -803,7 +875,6 @@ impl<Eng: Send + Sync + 'static> InvokeCodeInterpreter<Eng> {
                 )
             }
         };
-        drop(permit);
 
         {
             let mut store = state.lock();
@@ -1386,6 +1457,21 @@ const STOP_TASK_TOOL: &str = "stop_task";
 /// See [`STOP_TASK_TOOL`].
 const GET_TASK_TOOL: &str = "get_task";
 
+/// The name the DIRECTORY lookup of `listFiles` states the tool by, which is the snake_case
+/// one the task tools are stated by rather than the wire spelling of the `ToolName` value.
+///
+/// RECORDED, and it is the recording that splits the spelling INSIDE this one tool rather than
+/// anything chosen here. The two refusals of the directory lookup are recorded verbatim —
+/// `Error executing tool list_files: Directory <path> not found` for a path the workspace holds
+/// no directory at, and `Error executing tool list_files: Path <path> is not a directory` for one
+/// it holds a FILE at — while the PATH refusal of the same tool is recorded with the wire
+/// spelling (`Error executing tool readFiles: ...` for the file tools' path traversal, the
+/// recording [`STOP_TASK_TOOL`] cites). The lookup and the path check are decided in different
+/// places, and each states the tool as the place that decided it does; that is also why a
+/// directory the workspace holds nothing under is a FAILURE of this tool and not an empty
+/// listing, which is what the recorded refusals above say about it.
+const LIST_FILES_DIRECTORY_TOOL: &str = "list_files";
+
 /// What one tool invocation did, before it is worded as a `CodeInterpreterResult`.
 ///
 /// Which members the result carries follows from the KIND of tool:
@@ -1699,6 +1785,12 @@ fn read_files(
 
 /// `listFiles`: every workspace entry directly under the directory named, as one
 /// `resource_link` block each.
+///
+/// Each block says WHAT the entry is in its `description` ([`DIRECTORY_DESCRIPTION`],
+/// [`FILE_DESCRIPTION`]), which is how a client enumerating a directory tells a file it can
+/// read from a directory it can descend into without reading either. A path the workspace holds
+/// a file at, and one it holds no directory at, are each reported as a failure of the tool
+/// rather than as an empty listing.
 fn list_files(
     session: &crate::state::CodeInterpreterSessionRecord,
     arguments: &ToolArguments,
@@ -1713,13 +1805,38 @@ fn list_files(
             ))
         }
     };
-    let content: Vec<ContentBlock> = session
-        .list_directory(&directory)
+    let entries = session.list_directory(&directory);
+    // A path the workspace holds a FILE at is no directory to enumerate, and a path nothing
+    // stands under is no directory at all — a directory EXISTS exactly as long as the workspace
+    // holds a file under it, since nothing is stored for a directory of its own. Each is
+    // reported as a failure of the tool rather than as an empty listing, in the sentence the
+    // recording of each carries ([`LIST_FILES_DIRECTORY_TOOL`], where both are quoted). The
+    // workspace ROOT is the one directory that always exists, whatever it holds.
+    if session.files.contains_key(&directory) {
+        return Ok(tool_failed(
+            LIST_FILES_DIRECTORY_TOOL,
+            format!("Path {directory} is not a directory"),
+        ));
+    }
+    if entries.is_empty() && !directory.is_empty() {
+        return Ok(tool_failed(
+            LIST_FILES_DIRECTORY_TOOL,
+            format!("Directory {directory} not found"),
+        ));
+    }
+    let content: Vec<ContentBlock> = entries
         .into_iter()
         .map(|(key, size)| ContentBlock {
             r#type: BLOCK_RESOURCE_LINK.to_string(),
             uri: Some(workspace_uri(&key)),
             name: Some(key.rsplit('/').next().unwrap_or(&key).to_string()),
+            description: Some(
+                match size {
+                    Some(_) => FILE_DESCRIPTION,
+                    None => DIRECTORY_DESCRIPTION,
+                }
+                .to_string(),
+            ),
             mime_type: Some(match size {
                 Some(_) => media_type_of(&key),
                 None => DIRECTORY_MEDIA_TYPE.to_string(),

@@ -95,6 +95,7 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+use crate::state::record_set_protection::zone_holds_protections_message;
 use crate::state::{no_such_hosted_zone, normalize_zone_id, HOSTED_ZONE_NOT_EMPTY_MESSAGE};
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
@@ -205,6 +206,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 message: Some(HOSTED_ZONE_NOT_EMPTY_MESSAGE.to_string()),
             })
             .into());
+        }
+
+        // A PROTECTION is held by the zone too, and it is the interlock against losing a
+        // pinned name: "You can't delete a hosted zone that has protections. To delete the
+        // hosted zone, first delete all of its protections by using
+        // DeleteResourceRecordSetProtections." A protection stands on its own — a zone can
+        // hold one for a name that has no resource record set at all — so a zone that holds
+        // only the default records is still not one this delete may take. Route 53 answers
+        // it as the zone being IN USE, under a code its model declares for no operation
+        // (`crate::scaffolded::UnmodeledRefusal`), which is the code a client branches on.
+        if !zone.protections.is_empty() {
+            return Err(crate::scaffolded::Scaffolded::unmodeled(
+                crate::scaffolded::UnmodeledRefusal::hosted_zone_in_use(
+                    zone_holds_protections_message(&id),
+                ),
+            ));
         }
 
         let caller_reference = zone.caller_reference.clone();

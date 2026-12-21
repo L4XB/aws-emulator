@@ -195,6 +195,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(auth) = &input.auth {
             crate::state::check_user_auth_config(auth)
                 .map_err(ModifyDBProxyError::invalid_parameter_value)?;
+            // The settings a modification REPLACES a proxy's with are held to the same rule
+            // the create holds its own to: one secret is mapped once, so two entries naming
+            // the same secret state the same mapping twice
+            // (`crate::state::names_one_secret_twice`).
+            if crate::state::names_one_secret_twice(auth) {
+                return Err(ModifyDBProxyError::invalid_parameter_combination(
+                    crate::state::DUPLICATE_AUTH_SECRET_ARNS_MESSAGE,
+                ));
+            }
         }
 
         // No store means this service was mounted on an engine it has no state in, so it

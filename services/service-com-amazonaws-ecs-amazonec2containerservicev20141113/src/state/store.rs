@@ -4387,8 +4387,13 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
     /// provider from a cluster if it's not being used by any existing tasks." A provider is
     /// being used by a task two ways, and both keep it:
     ///
-    /// * a task of the cluster is RUNNING on the capacity it stands up, which is a provider
-    ///   the ACCOUNT created over an Auto Scaling group or Amazon ECS Managed Instances. The
+    /// * a task of the cluster the caller has NOT released is RUNNING on the capacity it
+    ///   stands up, which is a provider the ACCOUNT created over an Auto Scaling group or
+    ///   Amazon ECS Managed Instances. A task that has been asked to stop — one whose
+    ///   `desiredStatus` is already `STOPPED` — is on its way out and is already excluded from
+    ///   everything else that counts a cluster's tasks ([`Self::cluster_has_active_tasks`],
+    ///   `Service$runningCount`, `ListTasks`' default filter), so it does not keep the
+    ///   provider either: the caller has released the capacity and is no longer using it. The
     ///   two providers Amazon ECS publishes for every account ([`MANAGED_CAPACITY_PROVIDERS`])
     ///   stand nothing up for the cluster — "The Fargate capacity providers are available to
     ///   all accounts and only need to be associated with a cluster to be used" — so their
@@ -4410,7 +4415,11 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         let placed_on = self
             .tasks
             .values()
-            .filter(|task| task.cluster_name == cluster_name && task.is_active())
+            .filter(|task| {
+                task.cluster_name == cluster_name
+                    && task.desired_status == STATUS_RUNNING
+                    && task.is_active()
+            })
             .filter_map(|task| task.capacity_provider_name.clone())
             .filter(|provider| !MANAGED_CAPACITY_PROVIDERS.contains(&provider.as_str()));
         let wanted_by_services = self

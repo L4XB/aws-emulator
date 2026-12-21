@@ -179,6 +179,32 @@ impl Emulator {
         );
     }
 
+    /// Stage `bytes` at `key` of `bucket` with `content_type` as the object's own type, which
+    /// is what the store reports for it afterwards.
+    async fn given_typed_object(&self, bucket: &str, key: &str, bytes: &[u8], content_type: &str) {
+        let request = http::Request::builder()
+            .method("PUT")
+            .uri(format!(
+                "https://s3.{REGION}.amazonaws.com/{bucket}/{key}"
+            ))
+            .header(
+                "authorization",
+                format!(
+                    "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/{REGION}/s3/aws4_request, \
+                     SignedHeaders=host, Signature=0"
+                ),
+            )
+            .header("content-type", content_type)
+            .body(bytes::Bytes::copy_from_slice(bytes))
+            .expect("a well-formed request");
+        let stored = self.router.dispatch(request).await.status().as_u16();
+        assert_eq!(
+            stored, 200,
+            "seeding s3://{bucket}/{key} as {content_type:?}: expected 200 from PutObject, got \
+             {stored}"
+        );
+    }
+
     /// Attach `document` to `bucket` as its own policy, or remove the policy when `None`.
     async fn set_bucket_policy(&self, bucket: &str, document: Option<&str>) {
         let (answered, _) = match document {
@@ -293,9 +319,10 @@ async fn a_configured_object_must_be_served_and_within_the_ceiling_it_is_loaded_
     let emulator = Emulator::assembled();
     emulator.given_bucket(BUCKET).await;
     // Staged once and named by many rows: a small object, one at each member's ceiling, and one
-    // byte past each ceiling.
+    // byte past each ceiling. Every object a row names as an EXTENSION is staged as the archive
+    // an extension is loaded from, which is what the store then serves it as.
     emulator
-        .given_object(BUCKET, "addons/extension.zip", b"PK\x03\x04")
+        .given_typed_object(BUCKET, "addons/extension.zip", b"PK\x03\x04", "application/zip")
         .await;
     emulator
         .given_object(BUCKET, "policies/recommended.json", b"{}")
@@ -304,17 +331,19 @@ async fn a_configured_object_must_be_served_and_within_the_ceiling_it_is_loaded_
         .given_object(BUCKET, "sized/policy-ceiling", &vec![b'p'; POLICY_CEILING])
         .await;
     emulator
-        .given_object(
+        .given_typed_object(
             BUCKET,
             "sized/policy-ceiling-plus-one",
             &vec![b'p'; POLICY_CEILING + 1],
+            "application/zip",
         )
         .await;
     emulator
-        .given_object(
+        .given_typed_object(
             BUCKET,
             "sized/extension-ceiling",
             &vec![b'e'; EXTENSION_CEILING],
+            "application/zip",
         )
         .await;
     emulator
@@ -325,7 +354,12 @@ async fn a_configured_object_must_be_served_and_within_the_ceiling_it_is_loaded_
         )
         .await;
     emulator
-        .given_object(BUCKET, "guarded/extension.zip", b"PK\x03\x04")
+        .given_typed_object(
+            BUCKET,
+            "guarded/extension.zip",
+            b"PK\x03\x04",
+            "application/zip",
+        )
         .await;
     emulator
         .given_object(BUCKET, "guarded/recommended.json", b"{}")
@@ -545,7 +579,12 @@ async fn a_read_the_object_store_withholds_refuses_the_start() {
     let emulator = Emulator::assembled();
     emulator.given_bucket(BUCKET).await;
     emulator
-        .given_object(BUCKET, "guarded/extension.zip", b"PK\x03\x04")
+        .given_typed_object(
+            BUCKET,
+            "guarded/extension.zip",
+            b"PK\x03\x04",
+            "application/zip",
+        )
         .await;
     emulator
         .given_object(BUCKET, "guarded/recommended.json", b"{}")
@@ -613,6 +652,131 @@ async fn a_read_the_object_store_withholds_refuses_the_start() {
             "case {case:?}: expected HTTP 200 from StartBrowserSession, got {status} with \
              {answered}"
         );
+    }
+}
+
+/// RULE: a browser EXTENSION is loaded from a zip archive, so the object its location names has
+/// to be one the store serves as an archive; one the store states another content type for is
+/// refused with no session created, while a type that states nothing about the content is no
+/// statement that the object is not an archive. An enterprise POLICY file is a document rather
+/// than an archive, so no archive type is required of it.
+///
+/// The rows span what the rule generalises over: the archive type and a spelling a client may
+/// store it under, the type Amazon S3 stores for a write that named none, document types a
+/// caller might stage by mistake, and the member the location stands in.
+#[tokio::test]
+async fn an_extension_is_loaded_only_from_an_object_the_store_serves_as_an_archive() {
+    let emulator = Emulator::assembled();
+    emulator.given_bucket(BUCKET).await;
+
+    // (the key, the content type it is staged with)
+    let staged: [(&str, &str); 5] = [
+        ("typed/archive.zip", "application/zip"),
+        ("typed/compressed.zip", "application/x-zip-compressed"),
+        ("typed/plain.txt", "text/plain"),
+        ("typed/document.json", "application/json"),
+        ("typed/tarball.tgz", "application/gzip"),
+    ];
+    for (key, content_type) in staged {
+        emulator
+            .given_typed_object(BUCKET, key, b"PK\x03\x04", content_type)
+            .await;
+    }
+    // One staged with no content type at all, which object storage stores as its own default.
+    emulator
+        .given_object(BUCKET, "typed/untyped.zip", b"PK\x03\x04")
+        .await;
+
+    let not_a_zip = |key: &str| format!("S3 object is not a zip archive - bucket: {BUCKET}, key: {key}");
+    let extension_member = "extensions.1.member.location.s3";
+
+    // (case, the body the start carries, what it must answer)
+    let rows: Vec<(&str, Value, Expected)> = vec![
+        (
+            "an extension served as the registered archive type",
+            with_extension(location(BUCKET, "typed/archive.zip", None)),
+            Expected::Started,
+        ),
+        (
+            "an extension served as the compressed-zip spelling",
+            with_extension(location(BUCKET, "typed/compressed.zip", None)),
+            Expected::Started,
+        ),
+        (
+            "an extension the store states no type for, which states nothing about its content",
+            with_extension(location(BUCKET, "typed/untyped.zip", None)),
+            Expected::Refused {
+                message: not_a_zip("typed/untyped.zip"),
+                member: extension_member.to_string(),
+            },
+        ),
+        (
+            "an extension served as plain text",
+            with_extension(location(BUCKET, "typed/plain.txt", None)),
+            Expected::Refused {
+                message: not_a_zip("typed/plain.txt"),
+                member: extension_member.to_string(),
+            },
+        ),
+        (
+            "an extension served as a JSON document",
+            with_extension(location(BUCKET, "typed/document.json", None)),
+            Expected::Refused {
+                message: not_a_zip("typed/document.json"),
+                member: extension_member.to_string(),
+            },
+        ),
+        (
+            "an extension served as another archive format",
+            with_extension(location(BUCKET, "typed/tarball.tgz", None)),
+            Expected::Refused {
+                message: not_a_zip("typed/tarball.tgz"),
+                member: extension_member.to_string(),
+            },
+        ),
+        (
+            "a policy file served as a JSON document, which is no archive",
+            with_policy(location(BUCKET, "typed/document.json", None)),
+            Expected::Started,
+        ),
+    ];
+
+    for (case, body, expected) in rows {
+        let before = emulator.session_count().await;
+        let (status, answered) = emulator.start_session(body).await;
+        match expected {
+            Expected::Started => {
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: expected HTTP 200 from StartBrowserSession, got {status} with \
+                     {answered}"
+                );
+            }
+            Expected::Refused { message, member } => {
+                assert_eq!(
+                    status, 400,
+                    "case {case:?}: expected HTTP 400 from StartBrowserSession, got {status} with \
+                     {answered}"
+                );
+                let (code, said) = refusal(&answered);
+                assert_eq!(
+                    (code.as_str(), said.as_str()),
+                    ("ValidationException", message.as_str()),
+                    "case {case:?}: expected ValidationException {message:?}, got {code:?} \
+                     {said:?}"
+                );
+                assert_eq!(
+                    answered["fieldList"][0]["name"].as_str(),
+                    Some(member.as_str()),
+                    "case {case:?}: expected {member:?} in the fieldList, got {answered}"
+                );
+                assert_eq!(
+                    emulator.session_count().await,
+                    before,
+                    "case {case:?}: a refused start must allocate no session"
+                );
+            }
+        }
     }
 }
 

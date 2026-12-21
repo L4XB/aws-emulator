@@ -718,7 +718,9 @@ fn listed_condition_rejection(
                 )
                 .naming(size_detail(
                     size,
-                    crate::scaffolded::SizeBound::Minimum(bounded(minimum)),
+                    crate::scaffolded::SizeBound::Minimum(crate::scaffolded::reported_byte_count(
+                        minimum,
+                    )),
                 )),
             );
         }
@@ -731,7 +733,9 @@ fn listed_condition_rejection(
                 )
                 .naming(size_detail(
                     size,
-                    crate::scaffolded::SizeBound::Maximum(bounded(maximum)),
+                    crate::scaffolded::SizeBound::Maximum(crate::scaffolded::reported_byte_count(
+                        maximum,
+                    )),
                 )),
             );
         }
@@ -768,18 +772,10 @@ fn stated_condition(matcher: &str, field: &str, value: &str) -> String {
 
 /// The members a SIZE refusal of this upload carries beside its sentence: the size the
 /// submitted file has and the bound of the policy's `content-length-range` it was judged
-/// against, which the fixed sentences of those two classes name neither of
-/// ([`crate::scaffolded::ErrorDetail::ProposedSize`]).
+/// against, which the fixed sentences of those two classes name neither of — built through
+/// the one place that pair is built ([`crate::scaffolded::ErrorDetail::proposed_size`]).
 fn size_detail(size: u64, bound: crate::scaffolded::SizeBound) -> crate::scaffolded::ErrorDetail {
-    crate::scaffolded::ErrorDetail::ProposedSize {
-        proposed_size: bounded(size),
-        bound,
-    }
-}
-
-/// `size` as the signed byte count an error document reports, saturated at its ceiling.
-fn bounded(size: u64) -> i64 {
-    i64::try_from(size).unwrap_or(i64::MAX)
+    crate::scaffolded::ErrorDetail::proposed_size(size, bound)
 }
 
 /// Whether the instant `stated` names has already passed at `now`, or `None` when the text

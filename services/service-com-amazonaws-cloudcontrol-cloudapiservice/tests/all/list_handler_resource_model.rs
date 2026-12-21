@@ -46,7 +46,11 @@ const REFUSAL_STATUS: u16 = 400;
 
 /// The message Cloud Control API refuses a listing of `type_name` whose model does not carry
 /// `property` with. The two spaces before the validator's clause are the recorded wording's own.
-fn missing_input(type_name: &str, property: &str) -> String {
+///
+/// The one restatement of that wording this test target holds: the suite that states the rule
+/// over the whole handler catalogue (`super::catalogued_type_registry_records`) reads it from here
+/// rather than writing it again.
+pub(crate) fn missing_input(type_name: &str, property: &str) -> String {
     format!(
         "Missing or invalid ResourceModel property in {type_name} list handler request \
          input.Required property:  (#: required key [{property}] not found)"

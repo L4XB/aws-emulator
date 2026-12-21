@@ -68,10 +68,16 @@ use crate::ops::types::NetworkInterface;
 
 /// How often the task a live job is running as is read.
 ///
-/// One span of this service's own clock ([`JOB_PHASE_MILLIS`]): a job running as a task moves
-/// when the task does, and the task's own transitions are the other service's spans, so this
-/// is how finely this service follows them rather than a duration AWS publishes.
-pub const JOB_TASK_POLL_MILLIS: i64 = JOB_PHASE_MILLIS;
+/// NOT a span of this service's clock: a job running as a task takes no status of its own
+/// between the task's — it moves when the task moves, and every status it is reported in, and
+/// every instant it reports, is the task's. So this is only how finely this service FOLLOWS
+/// the other service's spans, and a cadence as coarse as a span would add a span of this
+/// service's own looking to each of a placed job's moves — wall clock that multiplies by the
+/// jobs a capacity cap serialises into waves. A FIFTH of a span ([`JOB_PHASE_MILLIS`]), so a
+/// job follows its task closely enough that what a client waits through is the task's spans
+/// rather than this service's looking, while one live task still costs a bounded handful of
+/// reads per span.
+pub const JOB_TASK_POLL_MILLIS: i64 = JOB_PHASE_MILLIS / 5;
 
 /// How long a dispatch already in flight is left alone before it is attempted again.
 ///

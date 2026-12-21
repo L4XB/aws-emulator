@@ -195,6 +195,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let name = input.auto_scaling_group_name;
+        // Whether IAM lets this caller refresh THIS group: the action is judged against the
+        // group's own ARN, so the decision is taken here — before anything is read or written —
+        // rather than by the gate that decides the account-wide reads, and under the context the
+        // request's own desired configuration answers, exactly as a create or an update is
+        // decided ([`crate::service::authorization::launch_source_action_refusal`]).
+        if let Some(refusal) = crate::service::authorization::launch_source_action_refusal(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &name,
+            input
+                .desired_configuration
+                .as_ref()
+                .and_then(|desired| desired.launch_template.as_ref()),
+            input
+                .desired_configuration
+                .as_ref()
+                .and_then(|desired| desired.mixed_instances_policy.as_ref()),
+        ) {
+            crate::state::audit(
+                ctx.parts(),
+                "StartInstanceRefresh",
+                &name,
+                "refused: not authorized",
+            );
+            return Err(refusal);
+        }
         // The model documents `Rolling` as the strategy a request that names none
         // asks for.
         let strategy = input
@@ -348,10 +375,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ) {
                 return Err(refusal);
             }
-            // And the caller has to be allowed to LAUNCH from it, exactly as it must when a
-            // group is created or updated: the instances the refresh replaces are launched
-            // from the template the desired configuration names, which is an Amazon EC2
-            // action on an Amazon EC2 resource that IAM judges beside this operation's own
+            // And the caller has to be allowed to USE it, exactly as it must when a group is
+            // created or updated: the instances the refresh replaces are launched from the
+            // template the desired configuration names, so the launch from it and the hand-over
+            // of the role its IAM instance profile names are both actions on other services'
+            // resources that IAM judges beside this operation's own
             // ([`crate::service::authorization::launch_template_refusal`]). Taken once the
             // template has resolved and before any refresh is recorded.
             if let Some(refusal) = crate::service::authorization::launch_template_refusal(
@@ -364,7 +392,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     ctx.parts(),
                     "StartInstanceRefresh",
                     &name,
-                    "refused: not authorized to launch from the launch template",
+                    "refused: not authorized to use the launch template",
                 );
                 return Err(refusal);
             }

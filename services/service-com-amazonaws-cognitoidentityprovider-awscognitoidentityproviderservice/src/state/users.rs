@@ -99,6 +99,15 @@ pub struct User {
     /// at the next sign-in and expires with the pool's policy.
     pub password_permanent: bool,
     pub password_set_at: Option<SystemTime>,
+    /// The password-based sign-ins of this user that have been refused for the
+    /// WRONG password, and the LOCKOUT they earned it
+    /// ([`PasswordAttempts`]): while that lockout holds, every password-based
+    /// sign-in of this user is refused, the correct password included.
+    ///
+    /// Written by every path that verifies this user's password, whichever
+    /// operation and flow presented it. Never rendered: no modelled member
+    /// reports it.
+    pub password_attempts: PasswordAttempts,
     pub status: UserStatus,
     pub enabled: bool,
     pub mfa_options: Vec<MFAOptionType>,
@@ -157,18 +166,34 @@ pub struct User {
     /// a software token and verifying a code from it, so `false` until that
     /// registration succeeds.
     pub software_token_registered: bool,
-    /// The private key of the software token this user is setting up, as the last
-    /// association minted it ([`SoftwareTokenKey`]): "a unique private key that
-    /// Amazon Cognito generates and returns in the API response"
+    /// The private key of the software token this user has VERIFIED, as the
+    /// association that minted it spelled it ([`SoftwareTokenKey`]): "a unique
+    /// private key that Amazon Cognito generates and returns in the API response"
     /// (`AssociateSoftwareToken` in this service's model), and `None` for a user
-    /// no association has minted one for.
+    /// whose authenticator no verification has confirmed.
     ///
-    /// It is the key a presented one-time password is checked against
-    /// ([`User::software_token_step_of`]), which is what registers the
-    /// authenticator, so it is held beside the registration rather than with the
-    /// call that minted it. Never rendered: no modelled member reports a user's
-    /// key, and the one response that carries it is the association's own.
+    /// It is the key a sign-in's `SOFTWARE_TOKEN_MFA` challenge checks a presented
+    /// one-time password against ([`User::software_token_step_of`]), so it is held
+    /// beside the registration rather than with the call that minted it. A key an
+    /// association has only HANDED OUT lives in
+    /// [`User::pending_software_token_key`] until a verification confirms it,
+    /// which is what keeps a second, unverified secret from signing anybody in.
+    /// Never rendered: no modelled member reports a user's key, and the one
+    /// response that carries it is the association's own.
     pub software_token_key: Option<SoftwareTokenKey>,
+    /// The private key of the software token this user is SETTING UP: the one the
+    /// last association minted, while no verification has confirmed it yet.
+    ///
+    /// `AssociateSoftwareToken` "returns a unique generated shared secret key
+    /// code" and `VerifySoftwareToken` is what "registers [the] ... software token
+    /// ... [and] marks the user's software token MFA status as verified" (this
+    /// service's model), so the key an association hands out is not a sign-in
+    /// factor until that verification accepts a code from it: a user that already
+    /// has a verified authenticator keeps signing in with THAT key while a second
+    /// setup is pending, and the pending key takes its place only when it is
+    /// verified ([`ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::register_software_token`]).
+    /// Never rendered, for the same reason as the verified key.
+    pub pending_software_token_key: Option<SoftwareTokenKey>,
     /// The time step of the LAST one-time password this user's software token
     /// SPENT, or `None` while it has spent none.
     ///
@@ -587,7 +612,8 @@ impl User {
             // for the verification it still owes, and a user that has associated
             // nothing for the factor is refused for the delivery configuration
             // ([`MfaPreferenceRejection::for_activation`]).
-            let enrolling = self.software_token_key.is_some();
+            let enrolling = self.software_token_key.is_some()
+                || self.pending_software_token_key.is_some();
             return Err(MfaPreferenceRejection::for_activation(
                 refused.setting,
                 offered,

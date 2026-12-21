@@ -227,17 +227,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // "A value of `1` indicates hosted UI (classic) and a version of `2`
-        // indicates managed login" (`ManagedLoginVersion`): those are the only
-        // branding versions there are, so any other value names none.
-        let managed_login_version = input
-            .managed_login_version
-            .unwrap_or(crate::state::DEFAULT_MANAGED_LOGIN_VERSION);
-        if !crate::state::MANAGED_LOGIN_VERSIONS.contains(&managed_login_version) {
-            return Err(invalid_parameter(format!(
-                "ManagedLoginVersion must be one of {:?}, not {managed_login_version}.",
-                crate::state::MANAGED_LOGIN_VERSIONS
-            )));
-        }
+        // indicates managed login" (`ManagedLoginVersion`), and the member is an
+        // unconstrained integer: it SELECTS the branding stack rather than
+        // naming a value to be validated, so a request asking for anything but
+        // managed login — including a version the member names nothing for —
+        // creates a hosted UI (classic) domain
+        // ([`crate::state::served_managed_login_version`]).
+        let managed_login_version =
+            crate::state::served_managed_login_version(input.managed_login_version);
 
         // A custom domain's certificate is stored and rendered back exactly as
         // the request submitted it. The documented "you must provide an SSL

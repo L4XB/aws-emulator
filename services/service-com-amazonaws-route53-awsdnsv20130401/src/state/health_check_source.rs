@@ -31,8 +31,12 @@ use crate::state::{tags_to_list, ComAmazonawsRoute53Awsdnsv20130401State};
 /// Nothing in the model documents the duration, so the span is this emulator's own: short,
 /// but NEVER zero, so a caller that reads the source straight back still observes the
 /// transient status its request started — and the state errors that status carries, such as
-/// a health check refused because its source is not ready to use yet.
-pub const SOURCE_PROVISIONING: Duration = Duration::from_secs(3);
+/// a health check refused because its source is not ready to use yet, or a delete refused
+/// because the create of the source has not finished. A caller makes several calls while it
+/// is still creating (it reads the source, then acts on it), so the span is the long end of
+/// the few seconds this emulator gives such a transition rather than the short one: a
+/// transient status that closes inside one client's round trips is one no caller can act on.
+pub const SOURCE_PROVISIONING: Duration = Duration::from_secs(5);
 
 /// The status of a source Route 53 has accepted the request to create and has not started
 /// creating (`HealthCheckSourceStatus$CREATE_PENDING`).

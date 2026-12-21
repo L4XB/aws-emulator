@@ -200,13 +200,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // locked, so no call holds two stores at once. Nothing is DECIDED from
         // it until the enrollment gate below has answered: the snapshot is only
         // taken here.
-        // Observing the organization also applies the enabling half of the
-        // stored organization enrollment configurations to it as it stands now,
-        // which is how such a configuration reaches a member account the
-        // organization placed under its target, or that opted in to Compute
-        // Optimizer, after the put (`crate::state::ObservedOrganization`) — so
-        // the accounts this delete leaves enabled are the ones the configuration
-        // affected right up to the moment it was removed.
+        // Observing the organization also applies both halves of the stored
+        // organization enrollment configurations to it as it stands now, which
+        // is how such a configuration reaches a member account the organization
+        // placed under its target, or that opted in to Compute Optimizer, after
+        // the put (`crate::state::ObservedOrganization`) — so the accounts this
+        // delete leaves enabled, and the accounts whose own rule mode the
+        // configuration had taken precedence over, are the ones the
+        // configuration covered right up to the moment it was removed.
         let hierarchy = crate::state::ObservedOrganization::observe(&*self.engine).hierarchy;
 
         // The request as THIS handler reads it, which is what its client token

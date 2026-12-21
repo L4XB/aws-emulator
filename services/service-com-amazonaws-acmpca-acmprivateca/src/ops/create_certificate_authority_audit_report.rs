@@ -237,6 +237,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
+        // The other half of what the destination has to let this service do: a bucket that
+        // SEALS what is written into it with a customer managed KMS key takes the report only
+        // where that key's own key policy lets Private CA mint the data key the object is
+        // sealed with ([`crate::state::report_encryption_withholds_write`] carries the rule and
+        // the encryption context the grant is scoped by). That is the same permission fault of
+        // the DESTINATION as the bucket's own policy withholding the write, so it reads the
+        // same sentence, and the report is neither produced nor reported: the claim is
+        // withdrawn, so nothing is minted, deposited or recorded for the refused call.
+        let sealed_beyond_reach = crate::state::report_encryption_withholds_write(
+            ctx,
+            &region,
+            &deposit.bucket,
+            &deposit.key,
+        )
+        .await;
+        if sealed_beyond_reach {
+            self.withdraw_claim(&arn, &report_id, now);
+            return Err(CreateCertificateAuthorityAuditReportError::validation(
+                crate::state::BUCKET_PERMISSION_ERROR_MESSAGE,
+            ));
+        }
+
         // The report's `S3Key` is the key of an object that is THERE: the deposit is made
         // before the key is answered, so a bucket that will not take it is answered as
         // the failed request it is rather than with a key nothing is at. The bucket was

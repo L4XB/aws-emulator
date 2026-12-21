@@ -16,11 +16,14 @@
 //! * `keyType`, `keyPress` and `keyShortcut` are delivered through the session's
 //!   keyboard.
 //!
-//! An action the session could not perform — a point off its screen, a blank key — is
-//! reported IN BAND, on a 200 whose result carries `BrowserActionStatus` `FAILED` and the
-//! `error` sentence saying why: the ACTION failed, while the request that asked for it was
-//! well formed. The modelled errors below are for the REQUEST: the browser, the session,
-//! and a session that is no longer one an action can be performed on at all.
+//! An action the session could not perform though the request asked for something it CAN be
+//! asked — a blank key naming no key to send — is reported IN BAND, on a 200 whose result
+//! carries `BrowserActionStatus` `FAILED` and the `error` sentence saying why: the ACTION
+//! failed, while the request that asked for it was well formed. The modelled errors below are
+//! for the REQUEST: the browser, the session, a session that is no longer one an action can be
+//! performed on at all, and an action naming a point that is not on the session's screen
+//! ([`crate::state::action_outside_the_viewport`]) — which addresses nothing the session could
+//! receive it at, so none of it is performed.
 //!
 //! A browser is NOT this data plane's resource, so the `browserIdentifier` is resolved
 //! against the component that owns browsers ([`crate::state::resolve_browser`]) before
@@ -166,6 +169,18 @@ fn session_not_active(message: impl Into<String>) -> InvokeBrowserErrorModeled {
     InvokeBrowserErrorModeled::ValidationException(ValidationRefusal::unclassified(message))
 }
 
+/// The modelled 400 for an action the session cannot be asked to perform at all: a point that
+/// is not on its screen.
+///
+/// The body carries `message` alone ([`ValidationRefusal::unclassified`]), for the same reason a
+/// refusal of a stopped session does: every member of the request is well formed on its own, and
+/// what does not hold is a requirement BETWEEN the request and the session it addresses — the
+/// screen those coordinates would have to lie on — so there is no member for `reason` to
+/// classify or for `fieldList` to name.
+fn action_refused(message: impl Into<String>) -> InvokeBrowserErrorModeled {
+    InvokeBrowserErrorModeled::ValidationException(ValidationRefusal::unclassified(message))
+}
+
 /// The modelled 404 for a resource this emulator does not hold.
 fn not_found(message: String) -> InvokeBrowserErrorModeled {
     InvokeBrowserErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
@@ -200,6 +215,11 @@ const SCREENSHOT_NOT_ENCODED: &str = "the session's viewport could not be encode
 
 /// Perform `action` on `session` at `now` and report what it did.
 ///
+/// Every point the action names is already known to lie on the session's screen
+/// ([`crate::state::action_outside_the_viewport`], applied before this runs), so a pointer
+/// action here is one the session RECEIVES; what can still fail is a keyboard action naming no
+/// key.
+///
 /// The member set in the result corresponds to the action that was performed, which is
 /// what makes this one match over the action union rather than a lookup of any kind.
 fn perform(
@@ -209,39 +229,42 @@ fn perform(
 ) -> BrowserActionResult {
     match action {
         BrowserAction::mouseClick(arguments) => {
-            let (status, error) = reported(session.deliver_click(
+            session.deliver_click(
                 arguments.x,
                 arguments.y,
                 arguments.button.as_deref(),
                 arguments.click_count,
                 now,
-            ));
+            );
+            let (status, error) = reported(Ok(()));
             BrowserActionResult::mouseClick(MouseClickResult { status, error })
         }
         BrowserAction::mouseMove(arguments) => {
-            let (status, error) =
-                reported(session.deliver_pointer_move(arguments.x, arguments.y, now));
+            session.deliver_pointer_move(arguments.x, arguments.y, now);
+            let (status, error) = reported(Ok(()));
             BrowserActionResult::mouseMove(MouseMoveResult { status, error })
         }
         BrowserAction::mouseDrag(arguments) => {
-            let (status, error) = reported(session.deliver_drag(
+            session.deliver_drag(
                 (arguments.start_x, arguments.start_y),
                 (arguments.end_x, arguments.end_y),
                 arguments.button.as_deref(),
                 now,
-            ));
+            );
+            let (status, error) = reported(Ok(()));
             BrowserActionResult::mouseDrag(MouseDragResult { status, error })
         }
         BrowserAction::mouseScroll(arguments) => {
             // `deltaX` / `deltaY` are optional and modelled -1000..1000: a wheel turn
             // that names no delta on an axis does not scroll along it.
-            let (status, error) = reported(session.deliver_scroll(
+            session.deliver_scroll(
                 arguments.x,
                 arguments.y,
                 arguments.delta_x.unwrap_or_default(),
                 arguments.delta_y.unwrap_or_default(),
                 now,
-            ));
+            );
+            let (status, error) = reported(Ok(()));
             BrowserActionResult::mouseScroll(MouseScrollResult { status, error })
         }
         BrowserAction::keyType(arguments) => {
@@ -356,6 +379,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &input.session_id,
             ))
             .into());
+        }
+
+        // Every point an action names has to lie on the session's own screen: the viewport is
+        // "the visible area of the web content", so a coordinate outside it addresses nothing
+        // this session can receive an action at. Such a request is REFUSED — no part of the
+        // action is performed, so the pointer stays where the last delivered action left it —
+        // rather than answered as an action that happened. The sentence and the bound live in
+        // `crate::state`, beside the surface they are read against.
+        if let Some(said) =
+            crate::state::action_outside_the_viewport(&input.action, session.surface())
+        {
+            return Err(action_refused(said).into());
         }
 
         let result = perform(session, &input.action, now);

@@ -146,9 +146,11 @@ const WEB_AUTHN: &str = "WEB_AUTHN";
 const PUBLIC_KEY_CREDENTIAL_TYPE: &str = "public-key";
 
 /// The COSE algorithm identifiers a passkey may be minted with, in the relying
-/// party's order of preference: `-7` is ES256 and `-257` is RS256 (IANA "COSE
-/// Algorithms" registry), the two a passkey provider is expected to implement.
-const PUBLIC_KEY_ALGORITHMS: [i64; 2] = [-7, -257];
+/// party's order of preference, read from the one place both halves of the
+/// ceremony read them ([`crate::state::PASSKEY_CREDENTIAL_ALGORITHMS`]): the
+/// options ask for these and the registration that completes them accepts a
+/// credential of these alone.
+use crate::state::PASSKEY_CREDENTIAL_ALGORITHMS;
 
 /// A passkey is a DISCOVERABLE credential — the authenticator holds it, so a
 /// sign-in can start from the passkey rather than from a username — and
@@ -373,7 +375,7 @@ impl CredentialCreation {
                 "displayName": self.display_name,
             },
             "challenge": challenge,
-            "pubKeyCredParams": PUBLIC_KEY_ALGORITHMS
+            "pubKeyCredParams": PASSKEY_CREDENTIAL_ALGORITHMS
                 .iter()
                 .map(|algorithm| {
                     ::serde_json::json!({

@@ -145,10 +145,19 @@ fn collect_principals<'a>(
 /// The tracing modes SNS defines: "By default TracingConfig is set to PassThrough …
 /// If set to Active" (`SetTopicAttributesInput$AttributeName` doc).
 pub const TRACING_CONFIG_ATTRIBUTE: &str = "TracingConfig";
+
+/// The mode a topic nobody configured one for is run under: "By default `TracingConfig` is
+/// set to `PassThrough`, and the topic passes through the tracing header it receives from an
+/// Amazon SNS publisher to its subscriptions" (`SetTopicAttributesInput$AttributeName` doc).
+/// It is the value the topic HOLDS for the attribute, so every topic reports it until its
+/// owner sets the other mode ([`reported_topic_attribute`]).
+pub const TRACING_CONFIG_PASS_THROUGH: &str = "PassThrough";
+
 /// The mode under which the topic RECORDS work of its own: "If set to Active, Amazon SNS will
 /// vend X-Ray segment data" (`SetTopicAttributesInput$AttributeName` doc).
 pub const TRACING_CONFIG_ACTIVE: &str = "Active";
-const TRACING_CONFIG_VALUES: &[&str] = &["PassThrough", TRACING_CONFIG_ACTIVE];
+
+const TRACING_CONFIG_VALUES: &[&str] = &[TRACING_CONFIG_PASS_THROUGH, TRACING_CONFIG_ACTIVE];
 
 /// The signature versions SNS defines: "The signature version corresponds to the
 /// hashing algorithm used while creating the signature … By default SignatureVersion
@@ -238,6 +247,12 @@ pub fn reported_topic_attribute(topic: &TopicRecord, name: &str) -> Option<Strin
     match name {
         DISPLAY_NAME_ATTRIBUTE => Some(String::new()),
         POLICY_ATTRIBUTE => Some(topic.policy_attribute()),
+        // Every topic is run under a tracing mode whether or not anyone set one: "By
+        // default TracingConfig is set to PassThrough"
+        // (`SetTopicAttributesInput$AttributeName` doc), so the read answers that default
+        // rather than nothing and a client indexing the map by the name finds the mode the
+        // topic passes headers through under.
+        TRACING_CONFIG_ATTRIBUTE => Some(TRACING_CONFIG_PASS_THROUGH.to_string()),
         // It applies to FIFO topics alone, so only they report it.
         CONTENT_BASED_DEDUPLICATION_ATTRIBUTE if topic.is_fifo => {
             Some(super::attribute_flag(false))
@@ -557,6 +572,13 @@ fn value_refusal(
 
 /// The sentence an attribute SNS documents for ONE KIND of topic is refused with when
 /// the topic is of the other kind, or `None` when the attribute applies to this topic.
+///
+/// The names scoped to a kind are the ones `SetTopicAttributesInput$AttributeName` groups
+/// under that kind — "the following attribute applies only to FIFO topics" — and NOT a name
+/// the doc lists among the attributes of every topic: a sentence about what the service DOES
+/// with a value on one kind of topic (the X-Ray segments only a standard topic vends) scopes
+/// the behaviour, not the attribute, so every topic takes the name and reports it. Recorded
+/// evidence: `TracingConfig` through `SetTopicAttributes` on a FIFO topic answers `200`.
 ///
 /// An attribute the topic's kind gives no meaning to is not an attribute of THAT topic at
 /// all, so SNS refuses it the way it refuses a name it defines for nothing — which is

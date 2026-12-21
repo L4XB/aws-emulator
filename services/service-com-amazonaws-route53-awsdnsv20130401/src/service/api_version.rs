@@ -149,6 +149,17 @@ pub fn request_predates_modelled() -> bool {
     of_the_request() != MODELLED
 }
 
+/// The XML namespace the request schema of the version the request being served was sent at
+/// declares its elements in.
+///
+/// Every document of this API is in the dated namespace of the version it was sent at — the
+/// `xmlns` a request body carries and the one a schema violation names the elements it
+/// expected with ([`crate::service::xml_schema`]).
+#[must_use]
+pub fn document_namespace() -> String {
+    format!("https://route53.amazonaws.com/doc/{}/", of_the_request())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

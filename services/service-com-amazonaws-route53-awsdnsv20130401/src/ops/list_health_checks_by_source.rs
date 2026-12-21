@@ -82,8 +82,7 @@ use super::types::*;
 
 use crate::state::health_check_source::no_such_health_check_source;
 use crate::state::{
-    monitored_alarm, page_marker::marked_page, served_page_size, StoredHealthCheck,
-    DEFAULT_PAGE_SIZE,
+    page_marker::marked_page, served_page_size, StoredHealthCheck, DEFAULT_PAGE_SIZE,
 };
 
 /// The most health checks one page carries, however many the request asks for.
@@ -215,16 +214,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let page: Vec<StoredHealthCheck> = served.items.into_iter().cloned().collect();
             (page, served.next_marker)
         };
-        // The guard above is released first: the configuration of the CloudWatch alarm an
-        // alarm-reading check monitors comes from CloudWatch's own store, and the two
-        // stores are never locked at once. One read covers the whole page.
-        let configs: Vec<HealthCheckConfig> =
-            page.iter().map(|check| check.config.clone()).collect();
-        let health_checks = page
-            .iter()
-            .zip(monitored_alarm::configurations(&*self.engine, &configs))
-            .map(|(check, monitored)| check.to_health_check(monitored))
-            .collect();
+        // A pure read: the copy of its alarm's settings a health check carries was taken
+        // when the check was configured with that alarm, so reporting a page of them reaches
+        // no other service's store (see [`crate::state::monitored_alarm`]).
+        let health_checks = page.iter().map(|check| check.to_health_check()).collect();
 
         Ok(ListHealthChecksBySourceOutput {
             health_checks,

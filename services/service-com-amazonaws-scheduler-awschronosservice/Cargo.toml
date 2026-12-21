@@ -27,6 +27,12 @@ serde_json = { workspace = true }
 tracing = { workspace = true }
 # URL-safe opaque encoding for the `ListSchedules` page token.
 hex = { workspace = true }
+# The AWS SDK for KMS, driven over that same in-process callback: a write naming a
+# customer managed key has the key service draw the data key the schedule's data is
+# encrypted under, which is the call its key policy, its grants and the caller's own
+# policies decide (`state::kms_key_authorization`). Only the generated client is needed —
+# the emulator supplies the transport.
+aws-sdk-kms = { version = "1", default-features = false }
 # The AWS SDK for IAM, driven over the in-process callback
 # (`OperationContext::callback`): `CreateSchedule`/`UpdateSchedule` verify a
 # target's execution role with `GetRole` before persisting a schedule. Only the

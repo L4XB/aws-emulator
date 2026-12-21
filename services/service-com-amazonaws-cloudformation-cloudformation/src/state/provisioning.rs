@@ -1331,6 +1331,24 @@ pub struct Materialised {
     /// it takes the lock again, which is what `ListHookResults` and `GetHookResult` then
     /// report.
     pub invoked_hooks: Vec<hooks::HookInvocationRecord>,
+    /// How many of this walk's resources failed on a NAME CONFLICT CLOUDFORMATION ITSELF
+    /// established against a resource that was ALREADY THERE when the operation began — a
+    /// physical name another live stack of the account and Region manages
+    /// ([`already_managed_reason`]) — when that is what failed EVERY resource this walk
+    /// failed.
+    ///
+    /// Such a finding is the EXISTENCE check's own ([`super::early_validation`]): the
+    /// pre-deployment stage leaves a name one of the Region's stacks holds to the deployment
+    /// only so the resource's event can name that stack, and the deployment then establishes
+    /// exactly what the stage would have. So the operation counts it among its VALIDATION
+    /// errors and the stack reports it as the summary over them
+    /// ([`Self::validation_failure`]), the way it reports the stage's own.
+    ///
+    /// `0` where the walk failed no resource, where a resource failed for any other reason
+    /// (a refusal the owning service worded about its own namespace, a name this very walk
+    /// had just taken — nothing was already there for the stage to have found), or where
+    /// CloudFormation refused the deployment before asking anybody.
+    pub validation_errors: usize,
 }
 
 /// One resource whose creation an owning service accepted and has not finished, or whose
@@ -2377,6 +2395,10 @@ pub async fn reconcile(
     // that depend on a failed resource are left alone ([`depends_on_a_failure`]), and the
     // stack-level reason names the whole set rather than the first of it.
     let mut failed: Vec<(String, &'static str)> = Vec::new();
+    // ...and those of them whose failure is a name conflict CLOUDFORMATION ITSELF established
+    // against a resource that was already there when the operation began, which is the
+    // EXISTENCE check's own finding ([`Materialised::validation_errors`]).
+    let mut deferred_conflicts: Vec<String> = Vec::new();
     // The physical resources this walk took down BEFORE creating what replaced them, for a
     // type whose replacement cannot hold two resources at once
     // ([`super::template::replacement_deletes_first`]): each is gone already, so the cleanup
@@ -3782,6 +3804,11 @@ pub async fn reconcile(
                 // CloudFormation's, so it records none.
                 if held_by_a_stack.is_some() {
                     record_name_conflict(&mut outcome.transitions, &resource);
+                    // The name was held by a resource that was ALREADY THERE when this
+                    // operation began, so the finding is the EXISTENCE check's own: the
+                    // operation counts it among its validation errors
+                    // ([`Materialised::validation_errors`]).
+                    deferred_conflicts.push(resource.logical_id.clone());
                 }
                 // The create was ISSUED, so the identifier CloudFormation issued it under
                 // stays on the record; what the refusal takes away is one the create's own
@@ -3814,6 +3841,14 @@ pub async fn reconcile(
     // attempted at all.
     if outcome.failure.is_none() {
         outcome.failure = failed_resource_summary(&failed);
+        // ...and whether that failure IS a validation failure: the stage that validates
+        // before provisioning leaves a name one of the Region's stacks holds to the
+        // deployment, so a walk every one of whose failures is such a conflict failed on
+        // the checks that stage runs and nothing else
+        // ([`Materialised::validation_errors`]).
+        if !deferred_conflicts.is_empty() && deferred_conflicts.len() == failed.len() {
+            outcome.validation_errors = deferred_conflicts.len();
+        }
     }
     // Whatever the failure stopped: nothing was created for it, so it is recorded as the
     // declaration left it — except where the stack ALREADY had that resource, which still

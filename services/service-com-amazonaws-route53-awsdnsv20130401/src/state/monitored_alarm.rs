@@ -16,9 +16,18 @@
 //! The alarm belongs to CloudWatch, so its configuration is read out of the
 //! CloudWatch emulator's OWN alarm store through the shared engine — the same
 //! store `PutMetricAlarm` writes and `DescribeAlarms` reads, and the same one the
-//! evaluator reads an alarm's state from. Nothing is copied into this service's
-//! store, so one alarm has one home and a health check cannot report settings the
-//! alarm no longer has.
+//! evaluator reads an alarm's state from.
+//!
+//! What the health check carries is a COPY of those settings, taken when the check
+//! was configured with that alarm: Route 53 copies the alarm's comparison operator,
+//! threshold, evaluation periods, period, statistic, metric name and namespace at
+//! that moment and keeps the copy when the alarm is later retuned, so a health
+//! check's behaviour is stable while an alarm is being changed. Only configuring
+//! the check with the alarm again — an `UpdateHealthCheck` naming it — takes the
+//! alarm's settings as they are then. So this module is read on those two write
+//! paths and the copy it returns is stored ON the health check
+//! ([`super::health_check::StoredHealthCheck::monitored_alarm`]); a READ of a
+//! health check reports the copy and reaches no other service's store at all.
 //!
 //! An alarm this service holds no reading of carries no configuration to report,
 //! which is the absent member: a check of another type, a check whose alarm the
@@ -30,8 +39,6 @@
 //! CloudWatch's own, so an alarm over a metric-math expression, over an extended
 //! statistic, or comparing by an operator this model does not carry has no such
 //! configuration to report.
-
-use std::collections::HashMap;
 
 use ::service_com_amazonaws_cloudwatch_graniteserviceversion20100801 as cloudwatch;
 
@@ -47,7 +54,7 @@ fn modelled(values: &[&str], value: &str) -> bool {
 }
 
 /// The alarm `config` is monitoring, or `None` when it monitors none.
-fn monitored_alarm_name(config: &HealthCheckConfig) -> Option<&str> {
+pub fn monitored_alarm_name(config: &HealthCheckConfig) -> Option<&str> {
     if config.r#type != HEALTH_CHECK_TYPE_CLOUDWATCH_METRIC {
         return None;
     }
@@ -57,54 +64,32 @@ fn monitored_alarm_name(config: &HealthCheckConfig) -> Option<&str> {
         .map(|identifier| identifier.name.as_str())
 }
 
-/// The alarm configuration each of `configs` reports, in the order given.
+/// The settings of the alarm named `alarm_name` as a health check configured with it
+/// copies them, or `None` when the account holds no such alarm — or holds one this API
+/// cannot describe.
 ///
-/// ONE CloudWatch read for the whole batch, so reporting a page of health checks
-/// costs one lock of that store rather than one per health check. Call it with
-/// this service's own store guard already released: the two stores are never
+/// Call it with this service's own store guard already released: the two stores are never
 /// locked at once.
-pub fn configurations<Eng: Send + Sync + 'static>(
+pub fn snapshot_of<Eng: Send + Sync + 'static>(
     engine: &Eng,
-    configs: &[HealthCheckConfig],
-) -> Vec<Option<CloudWatchAlarmConfiguration>> {
-    let absent = || vec![None; configs.len()];
-    let names: Vec<&str> = configs.iter().filter_map(monitored_alarm_name).collect();
-    if names.is_empty() {
-        return absent();
-    }
-    let Some(state) = cloudwatch::state::service_state(engine) else {
-        return absent();
-    };
-    let monitored: HashMap<&str, CloudWatchAlarmConfiguration> = {
-        let store = state.lock();
-        names
-            .into_iter()
-            .filter_map(|name| {
-                let stored = store.alarms.get(name)?;
-                Some((name, alarm_configuration(&stored.alarm)?))
-            })
-            .collect()
-    };
-    configs
-        .iter()
-        .map(|config| {
-            monitored_alarm_name(config).and_then(|name| monitored.get(name).cloned())
-        })
-        .collect()
+    alarm_name: &str,
+) -> Option<CloudWatchAlarmConfiguration> {
+    let state = cloudwatch::state::service_state(engine)?;
+    let store = state.lock();
+    alarm_configuration(&store.alarms.get(alarm_name)?.alarm)
 }
 
-/// The alarm configuration one health check reports.
+/// The copy of its alarm's settings a health check configured with `config` takes, or
+/// `None` when the configuration monitors no alarm this store can describe.
 pub fn configuration<Eng: Send + Sync + 'static>(
     engine: &Eng,
     config: &HealthCheckConfig,
 ) -> Option<CloudWatchAlarmConfiguration> {
-    configurations(engine, ::std::slice::from_ref(config))
-        .pop()
-        .flatten()
+    snapshot_of(engine, monitored_alarm_name(config)?)
 }
 
 /// `alarm` as the `CloudWatchAlarmConfiguration` a health check monitoring it
-/// reports, or `None` when the alarm has no such configuration to report.
+/// copies, or `None` when the alarm has no such configuration to report.
 ///
 /// Every member but `Dimensions` is required, and each is the alarm's own: the
 /// metric it watches (`MetricName` / `Namespace` / `Dimensions`), the `Statistic`

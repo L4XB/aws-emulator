@@ -158,34 +158,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let state_handle = state::require_service_state(&*self.engine)?;
         let mut store = state_handle.lock();
         // The clock first, the way every other state-touching handler in this crate starts: a
-        // token whose own deletion has already settled is GONE and one past its expiration is
-        // already `expired`, so every question below is asked of the state the store is ACTUALLY
-        // in. Those moves were owed at this instant whether or not anybody called.
+        // token whose own creation has settled is already `create-complete` and one past its
+        // expiration is already `expired`, so every question below is asked of the state the
+        // store is ACTUALLY in. Those moves were owed at this instant whether or not anybody
+        // called.
         store.materialize_due_transitions();
 
         // "The token ID" (`$IpamExternalResourceVerificationTokenId`): an id this account holds
-        // no token for is `.NotFound`, in this resource's own wording.
-        let token = store
-            .ipam_verification_tokens
-            .get(token_id)
-            .cloned()
-            .ok_or_else(|| state::invalid_ipam_verification_token_id_not_found(token_id))?;
-
-        // A token a delete has already been asked for has nothing left to delete, so a second
-        // delete is refused rather than restarting the clock on it — in EC2's own wording for a
-        // resource refused SOLELY for the state it is in. The state named is the one the guard
-        // above established, rather than whatever the record happens to carry.
-        if state::ipam_verification_token_is_deleting(&token) {
-            return Err(state::incorrect_state_of(
-                state::IPAM_VERIFICATION_TOKEN_KIND,
+        // no token for is `.NotFound`, in this resource's own wording. A token a delete has
+        // already been accepted for is one of them — the delete takes the row with it
+        // (`crate::state::begin_ipam_verification_token_deletion`), so a second delete of one
+        // token is answered as the missing resource it names rather than as a state conflict
+        // over a retained row, which is what a retrying cleanup loop branches on.
+        if !store.ipam_verification_tokens.contains_key(token_id) {
+            return Err(state::invalid_ipam_verification_token_id_not_found(
                 token_id,
-                state::IPAM_VERIFICATION_TOKEN_STATE_DELETE_IN_PROGRESS,
             ));
         }
 
-        // "The verification token" (`$IpamExternalResourceVerificationToken`): the token as it
-        // was STORED by the move this delete started, so the caller sees what a later reader of
-        // the tokens will see rather than a value built here.
+        // "The verification token" (`$IpamExternalResourceVerificationToken`): the token as the
+        // delete leaves it, so the caller is told which move it started rather than handed a
+        // value built here.
         let view = store
             .begin_ipam_verification_token_deletion(token_id)
             .ok_or_else(|| {

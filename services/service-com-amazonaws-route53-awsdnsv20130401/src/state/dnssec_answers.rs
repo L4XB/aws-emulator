@@ -277,9 +277,99 @@ fn stated_client_subnet(value: &[u8]) -> Option<ClientSubnet> {
     })
 }
 
-/// Where the name starting at `at` in `message` ends.
-fn skip_name(message: &[u8], mut at: usize) -> Option<usize> {
+/// One QUESTION a query states, read off the message's own octets: the name asked
+/// about and the type and class codes as the message carries them.
+///
+/// The codes travel as NUMBERS (RFC 1035 § 4.1.2): a question may name a type the
+/// message crate has no `QTYPE` for, and such a question is still a question the
+/// zone's record sets answer ("an unknown type is carried as its code and its
+/// data", RFC 3597 § 3) — so the code is kept as it was sent rather than resolved
+/// to a name the crate knows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatedQuestion {
+    /// The name asked about, as the labels the question spells.
+    pub name: String,
+    /// `QTYPE`, the type code the question names.
+    pub qtype: u16,
+    /// `QCLASS`, the class code the question names.
+    pub qclass: u16,
+}
+
+/// How many questions one reading of a message's own octets may take out of it.
+///
+/// The count stands in the header (RFC 1035 § 4.1.1's `QDCOUNT`) and is therefore
+/// caller-chosen, so the walk is bounded here rather than by what the header
+/// claims: a query carries one question, and this is far above any message a
+/// resolver sends.
+const MAX_STATED_QUESTIONS: usize = 64;
+
+/// The ID a message carries and the QUESTIONS it states, read off its own octets.
+///
+/// The reading a message the `simple-dns` parser REFUSES is still answered from:
+/// that parser resolves a question's `QTYPE` against the types it models and
+/// rejects the whole message when it names another one, while a name server
+/// answers a question about every type a record set may carry — so the header and
+/// the question section are walked here, by the same walk the OPT record above is
+/// found with, and the answer is composed from what they say.
+///
+/// `None` for a message whose header or question section does not add up, for one
+/// claiming more questions than this reading takes ([`MAX_STATED_QUESTIONS`]), and
+/// for a question whose name is COMPRESSED: a query writes its own question's name
+/// out in full (there is nothing ahead of it to point at), so a pointer there
+/// names nothing this reading can resolve.
+#[must_use]
+pub fn stated_query(message: &[u8]) -> Option<(u16, Vec<StatedQuestion>)> {
+    let header = message.get(..HEADER_OCTETS)?;
+    let id = u16::from_be_bytes([header[0], header[1]]);
+    let asked = usize::from(u16::from_be_bytes([header[4], header[5]]));
+    if asked > MAX_STATED_QUESTIONS {
+        return None;
+    }
+    let mut stated = Vec::with_capacity(asked);
+    let mut at = HEADER_OCTETS;
+    for _ in 0..asked {
+        let (name, after_name) = stated_name(message, at)?;
+        let tail = message.get(after_name..after_name.checked_add(QUESTION_TAIL_OCTETS)?)?;
+        stated.push(StatedQuestion {
+            name,
+            qtype: u16::from_be_bytes([tail[0], tail[1]]),
+            qclass: u16::from_be_bytes([tail[2], tail[3]]),
+        });
+        at = after_name.checked_add(QUESTION_TAIL_OCTETS)?;
+    }
+    Some((id, stated))
+}
+
+/// The NAME starting at `at` in `message`, as the labels it spells, and where it
+/// ends — the reading half of [`skip_name`], for the one name this module reads
+/// rather than steps over.
+fn stated_name(message: &[u8], mut at: usize) -> Option<(String, usize)> {
+    let mut labels: Vec<&str> = Vec::new();
     for _ in 0..MAX_NAME_LABELS {
+        let length = *message.get(at)?;
+        if length & COMPRESSION_MASK == COMPRESSION_MASK {
+            return None;
+        }
+        if length == 0 {
+            // The root alone is the root name; every other name is its labels,
+            // separated by dots.
+            let name = if labels.is_empty() {
+                ".".to_string()
+            } else {
+                labels.join(".")
+            };
+            return Some((name, at.checked_add(1)?));
+        }
+        let from = at.checked_add(1)?;
+        let to = from.checked_add(usize::from(length))?;
+        labels.push(::std::str::from_utf8(message.get(from..to)?).ok()?);
+        at = to;
+    }
+    None
+}
+
+/// Where the name starting at `at` in `message` ends.
+fn skip_name(message: &[u8], mut at: usize) -> Option<usize> {    for _ in 0..MAX_NAME_LABELS {
         let length = *message.get(at)?;
         // A pointer is the whole of the rest of the name, in two octets.
         if length & COMPRESSION_MASK == COMPRESSION_MASK {

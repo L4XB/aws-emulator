@@ -326,12 +326,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let name = input.auto_scaling_group_name.clone();
         let region = crate::state::request_region(ctx.parts());
         // Whether IAM lets this caller update THIS group, decided against the group's own ARN
-        // before anything is read or written ([`crate::service::authorization`]).
-        if let Some(refusal) = crate::service::authorization::group_action_refusal(
+        // before anything is read or written ([`crate::service::authorization`]) — under the
+        // context the request's own launch source answers, exactly as the create is decided
+        // ([`crate::service::authorization::launch_source_action_refusal`]).
+        if let Some(refusal) = crate::service::authorization::launch_source_action_refusal(
             &*self.engine,
             ctx,
             Self::NAME,
             &name,
+            input.launch_template.as_ref(),
+            input.mixed_instances_policy.as_ref(),
         ) {
             crate::state::audit(
                 ctx.parts(),
@@ -536,12 +540,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ) {
             return Err(refusal);
         }
-        // And the caller has to be allowed to LAUNCH from the template it points the group
-        // at, exactly as the create requires of the one it is given: the group's instances
-        // are launched from it, which is an Amazon EC2 action on an Amazon EC2 resource that
-        // IAM judges beside the Auto Scaling action above
-        // ([`crate::service::authorization::launch_template_refusal`]). Taken once the
-        // template has resolved and before anything is written, so the group is left exactly
+        // And the caller has to be allowed to USE the template it points the group at, exactly
+        // as the create requires of the one it is given: the group's instances are launched from
+        // it, so the launch from it and the hand-over of the role its IAM instance profile names
+        // are both actions on other services' resources that IAM judges beside the Auto Scaling
+        // action above ([`crate::service::authorization::launch_template_refusal`]). Taken once
+        // the template has resolved and before anything is written, so the group is left exactly
         // as it was.
         if let Some(refusal) = crate::service::authorization::launch_template_refusal(
             &*self.engine,
@@ -553,7 +557,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ctx.parts(),
                 "UpdateAutoScalingGroup",
                 &name,
-                "refused: not authorized to launch from the launch template",
+                "refused: not authorized to use the launch template",
             );
             return Err(refusal);
         }

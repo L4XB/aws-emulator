@@ -120,6 +120,7 @@ mod tests {
             key_state: key_state.map(str::to_string),
             key_spec: key_spec.map(str::to_string),
             key_usage: None,
+            key_manager: None,
         }
     }
 

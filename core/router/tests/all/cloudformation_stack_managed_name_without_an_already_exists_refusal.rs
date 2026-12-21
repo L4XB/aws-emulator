@@ -9,12 +9,14 @@
 //! type answers a name in use as an ALREADY-EXISTS refusal, which is the one refusal class
 //! CloudFormation replaces with its own sentence naming the holding stack. For a type whose
 //! owning create models no such error, nothing of CloudFormation's could name that stack on the
-//! failed resource, so the operation is stopped at the validation stage instead: the stack's own
-//! `CREATE_FAILED` event carries the aggregate validation summary beside `DetailedStatus`
-//! `VALIDATION_FAILED`, nothing is provisioned (the stack lists no resource and no resource of
-//! it reports an event), and the resource the FIRST stack manages is untouched. Either way the
-//! name conflict itself is reported as the `DescribeEvents` `VALIDATION_ERROR` result naming
-//! `NAME_CONFLICT_VALIDATION`: whichever stage established the collision, a client reading the
+//! failed resource, so the operation is stopped at the validation stage instead: nothing is
+//! provisioned (the stack lists no resource and no resource of it reports an event), and the
+//! resource the FIRST stack manages is untouched. Either way the collision is a finding of
+//! CLOUDFORMATION's own checks about a resource that was already there, so either way the
+//! operation reports it the same two ways: on the stack, as the aggregate validation summary
+//! beside `DetailedStatus` `VALIDATION_FAILED` — the one report a client reading the
+//! rolled-back stack's events has of WHY it was refused — and as the `DescribeEvents`
+//! `VALIDATION_ERROR` result naming `NAME_CONFLICT_VALIDATION`, so a client reading the
 //! operation's validation events learns which declaration asked for a name it cannot have.**
 //!
 //! Two crates have to agree for that to hold for each row — CloudFormation puts the existence
@@ -651,33 +653,35 @@ async fn a_managed_name_is_refused_at_the_stage_the_owning_creates_errors_decide
              {results:?}"
         );
 
-        if row.refused_at_validation {
-            // The stack's own failure event is where the aggregate sentence is reported, beside
-            // the detailed status the model gives a validation failure — so a client reading the
-            // rolled-back stack's events learns WHY it was refused.
-            assert_eq!(
-                on_the_stack.len(),
-                1,
-                "case {case:?}: expected exactly one stack-level {CREATE_FAILED} for the \
-                 refused validation, got {recorded:?}"
-            );
-            let event = on_the_stack[0];
-            assert_eq!(
-                (event.detailed_status.as_str(), event.reason.as_str()),
-                (DETAILED_STATUS_VALIDATION_FAILED, aggregate.as_str()),
-                "case {case:?}: expected the stack's failure event to report \
-                 {DETAILED_STATUS_VALIDATION_FAILED} and {aggregate:?}, got {event:?}"
-            );
-            // ...while the rolled-back stack itself reports no `StackStatusReason`: that
-            // status is one the rollback carried through, so the aggregate sentence is read
-            // off the event above.
-            let settled_reason = opt_element(&settled, "StackStatusReason").unwrap_or_default();
-            assert!(
-                settled_reason.is_empty(),
-                "case {case:?}: expected no reason on the rolled-back stack, got \
-                 {settled_reason:?}"
-            );
+        // ...and, whichever stage established it, the STACK reports that finding as the
+        // aggregate sentence every one of CloudFormation's pre-deployment checks reports,
+        // beside the detailed status the model gives a validation failure — so a client
+        // reading the rolled-back stack's events learns WHY it was refused. The event is
+        // recorded even though the rollback begins at the same instant: no other event of the
+        // stack accounts for a refusal CloudFormation reached itself.
+        assert_eq!(
+            on_the_stack.len(),
+            1,
+            "case {case:?}: expected exactly one stack-level {CREATE_FAILED} for the refused \
+             validation, got {recorded:?}"
+        );
+        let event = on_the_stack[0];
+        assert_eq!(
+            (event.detailed_status.as_str(), event.reason.as_str()),
+            (DETAILED_STATUS_VALIDATION_FAILED, aggregate.as_str()),
+            "case {case:?}: expected the stack's failure event to report \
+             {DETAILED_STATUS_VALIDATION_FAILED} and {aggregate:?}, got {event:?}"
+        );
+        // ...while the rolled-back stack itself reports no `StackStatusReason`: that status is
+        // one the rollback carried through, so the aggregate sentence is read off the event
+        // above.
+        let settled_reason = opt_element(&settled, "StackStatusReason").unwrap_or_default();
+        assert!(
+            settled_reason.is_empty(),
+            "case {case:?}: expected no reason on the rolled-back stack, got {settled_reason:?}"
+        );
 
+        if row.refused_at_validation {
             // ...and the per-error detail is the validation result `DescribeEvents` carries,
             // asserted above for both branches.
 
@@ -704,16 +708,9 @@ async fn a_managed_name_is_refused_at_the_stage_the_owning_creates_errors_decide
             );
         } else {
             // The other branch: the owning service's create models an already-exists refusal,
-            // so the deployment runs and the collision is reported on the failed RESOURCE, in
-            // CloudFormation's own words naming the stack that manages the name. No
-            // pre-deployment validation refused the operation, so the stack has no
-            // CREATE_FAILED event of its own — while the collision CloudFormation established
-            // from its own records is reported as the same validation result, asserted above.
-            assert!(
-                on_the_stack.is_empty(),
-                "case {case:?}: expected no stack-level {CREATE_FAILED} where the deployment \
-                 ran, got {on_the_stack:?}"
-            );
+            // so the deployment runs and the collision is ALSO reported on the failed RESOURCE,
+            // in CloudFormation's own words naming the stack that manages the name — the half
+            // of the diagnosis the aggregate sentence above does not carry.
             let expected_reason = already_exists_in_stack(row.contested, &holding_stack_id);
             let on_the_resource: Vec<&StackEvent> = recorded
                 .iter()

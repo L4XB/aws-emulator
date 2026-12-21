@@ -1845,6 +1845,35 @@ pub const RANGE_IN_COPY_MESSAGE: &str = "RANGE is not supported in Copy!";
 /// `InvalidArgument` document names it when another copy carries it.
 pub const COPY_SOURCE_RANGE_ARGUMENT: &str = "x-amz-copy-source-range";
 
+/// The `<Message>` S3 sends with [`INVALID_ARGUMENT_CODE`] for an `x-amz-copy-source-range`
+/// that does not name a first and a last byte offset of the source at all.
+///
+/// Fixed text stating the one form the member publishes — "the range value must use the form
+/// bytes=first-last, where the first and last are the zero-based byte offsets to copy"
+/// (`UploadPartCopyRequest$CopySourceRange`) — as the recorded response words it, and naming
+/// nothing of the value: the value the request carried travels in the `<ArgumentValue>` of
+/// the same document, beside the `<ArgumentName>` naming this header
+/// ([`COPY_SOURCE_RANGE_ARGUMENT`]).
+///
+/// NOT the sentence a well-formed range the SOURCE does not hold earns
+/// ([`copy_source_range_out_of_bounds_message`]): that one states the size it was judged
+/// against, which is a fact about the object, while this one states the form, which is a fact
+/// about the header.
+pub const COPY_SOURCE_RANGE_FORM_MESSAGE: &str =
+    "The x-amz-copy-source-range value must be of the form bytes=first-last where first and \
+     last are the zero-based offsets of the first and last bytes to copy";
+
+/// The `<Message>` S3 sends with [`INVALID_ARGUMENT_CODE`] for a well-formed
+/// `x-amz-copy-source-range` naming a last byte offset the source object does not have.
+///
+/// The SIZE it was judged against is the one variable part — the source object's own, read
+/// from this emulator's record of it — and is what tells a caller which range it can ask for
+/// instead; the header and the value it carried travel in the `<ArgumentName>` /
+/// `<ArgumentValue>` pair of the same document.
+pub fn copy_source_range_out_of_bounds_message(source_bytes: usize) -> String {
+    format!("Range specified is not valid for source object of size: {source_bytes}")
+}
+
 /// The `<Message>` S3 sends with [`INVALID_ARGUMENT_CODE`] for a copy carrying a COPY HEADER
 /// that operation does not take — the part copy's own `x-amz-copy-source-range` on a
 /// whole-object copy.

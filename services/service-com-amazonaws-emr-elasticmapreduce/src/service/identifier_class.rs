@@ -115,24 +115,12 @@ fn as_sent(value: &str) -> String {
     value.to_string()
 }
 
-/// A persistent-application-UI id quoted as the cluster-prefixed id it derives from: the
-/// minted prefix of that surface replaced by [`crate::state::CLUSTER_ID_PREFIX`], the rest of
-/// the value exactly as the request sent it.
-///
-/// RECORDED behavior: a read refused for an id of the form that surface mints quotes it back
-/// under the cluster prefix (an id sent as `p-…` is quoted as `j-…`), because the surface
-/// judges the id as the cluster id it names. A value carrying no such prefix derives no other
-/// id and is quoted as sent.
+/// A persistent-application-UI id quoted as the cluster-prefixed id it derives from, which is
+/// the one derivation that surface's refusals are worded through
+/// ([`crate::state::persistent_app_ui_id_as_the_id_it_derives_from`]).
 fn as_the_id_it_derives_from(value: &str) -> String {
-    match value.strip_prefix(PERSISTENT_APP_UI_ID_PREFIX) {
-        Some(body) => format!("{}{body}", crate::state::CLUSTER_ID_PREFIX),
-        None => as_sent(value),
-    }
+    crate::state::persistent_app_ui_id_as_the_id_it_derives_from(value)
 }
-
-/// The prefix the persistent-application-UI surface mints its ids with
-/// ([`crate::state::ComAmazonawsEmrElasticmapreduceState::mint_persistent_app_ui_id`]).
-const PERSISTENT_APP_UI_ID_PREFIX: &str = "p-";
 
 /// Every input member of this service that names a resource by its id, and whose surface
 /// words no shape reading of its own.

@@ -46,7 +46,10 @@
 //! `DescribeServices`/`DescribeTasks`, and every alarm and datapoint through CloudWatch's own
 //! `PutMetricAlarm`, `DescribeAlarms`, `DescribeAlarmHistory` and `GetMetricStatistics`. No call
 //! forces a state: `SetAlarmState` is never used. Every wait polls the CONDITION rather than a
-//! span, and nothing asserts on how long a step took.
+//! span, nothing asserts on how long a step took, and a wait for an alarm to report a state is
+//! given a deadline wider than the span that alarm's own configuration needs to reach a verdict
+//! about a count just published ([`alarm_budget`]) — so what the suite reports is what the
+//! emulator did, not where the clock stood when it started.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -55,7 +58,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::ecs_wire::{
     assert_absent, awsvpc_network_configuration, cloudwatch, count, emulator_with_cloudwatch_and_logs,
-    list, ok, poll_until, string,
+    list, ok, poll_until, poll_until_within, string, POLL_BUDGET,
 };
 
 /// The namespace Amazon ECS publishes Container Insights metrics in, the dimensions those metrics
@@ -83,10 +86,13 @@ const INSIGHTS_ENABLED: &str = "enabled";
 /// breaching the threshold" (`PutMetricAlarmInput$TreatMissingData`).
 const TREAT_MISSING_BREACHING: &str = "breaching";
 
-/// The period every alarm is evaluated over, in seconds: the one-minute granularity these series
-/// are stored at ("Setting this to 60 specifies this metric as regular resolution, which
-/// CloudWatch stores at 1-minute resolution", `MetricDatum$StorageResolution`).
-const ALARM_PERIOD: i64 = 60;
+/// The period every alarm below is evaluated over, in seconds: the shortest a metric alarm may be
+/// evaluated on at all ("Valid values are 10, 20, 30, and any multiple of 60",
+/// `PutMetricAlarmInput$Period`), so the span an alarm here needs to reach a verdict about a count
+/// just published — its period beside the look-back it grades ([`verdict_span`]) — is the smallest
+/// a metric alarm has. What the rules generalise over is WHICH series an alarm watches and over
+/// how many periods, not how wide one period is, so the narrowest one still carries every row.
+const ALARM_PERIOD: i64 = 10;
 
 /// The alarm kind a client polling for a metric alarm asks about (`DescribeAlarmsInput$AlarmTypes`,
 /// `DescribeAlarmHistoryInput$AlarmTypes`), and the history item kind that records a state move
@@ -116,12 +122,36 @@ const STAYS_UP: [&str; 3] = ["sh", "-c", "sleep 1800"];
 const TASK_CPU: &str = "256";
 const TASK_MEMORY: &str = "512";
 
-/// How often the negative control looks again, and how many further looks it takes, while
-/// asserting a state NEVER arrives. Together a window several times the spacing the collection
-/// publishes at and the delay an evaluation is owed after a write, so a state the control says is
-/// never reported is one that was never reported rather than one read too early.
+/// How often the negative control looks again, and how long it keeps looking, while asserting a
+/// state NEVER arrives.
+///
+/// The window is the span the alarm it watches needs to reach a verdict about a count just
+/// published ([`verdict_span`]) twice over, so a state the control says is never reported is one
+/// that was never reported rather than one the alarm could not have reported yet.
 const QUIET_POLL: Duration = Duration::from_millis(100);
-const QUIET_LOOKS: usize = 30;
+const QUIET_VERDICT_SPANS: u32 = 2;
+
+/// The span one row's alarm needs to reach a VERDICT about a count published now: a datapoint is
+/// graded only once the period it lands in has closed, and the verdict is taken over the alarm's
+/// `EvaluationPeriods` — "the number of periods over which data is compared to the specified
+/// threshold" — so the alarm speaks about a count no earlier than `Period` x
+/// (`EvaluationPeriods` + 1) after it was published.
+fn verdict_span(row: &Row) -> Duration {
+    let periods = u64::try_from(row.evaluation_periods.saturating_add(1)).unwrap_or(1);
+    let period = u64::try_from(ALARM_PERIOD).unwrap_or(1);
+    Duration::from_secs(period.saturating_mul(periods))
+}
+
+/// How long a wait for one row's alarm to REPORT a state keeps looking before it gives up.
+///
+/// The span that alarm's own configuration needs to reach the verdict ([`verdict_span`]), beside
+/// the suite's generic budget — so the deadline is generous relative to the span the condition
+/// really takes, rather than a race against it: a wait that can expire before the alarm could
+/// possibly have spoken is decided by where the clock happened to stand when the test started
+/// and by how fast the host runs, which is not what any of this is about.
+fn alarm_budget(row: &Row) -> Duration {
+    verdict_span(row) + POLL_BUDGET
+}
 
 /// How wide a window a statistics read asks about, in seconds: far enough back to hold every
 /// collection this suite could have made, and far enough ahead to hold the period the clock is in.
@@ -406,12 +436,13 @@ async fn described(router: &MultiServiceRouter, row: &Row) -> Value {
 /// That alarm once it REPORTS `wanted`, looked for until it does. NOTHING forces the state: the
 /// reads are reads, and what moves the alarm is the evaluation the clock owes it.
 async fn settled_in(router: &MultiServiceRouter, row: &Row, wanted: &str) -> Value {
-    let reported = poll_until(
+    let reported = poll_until_within(
         row.case,
         &format!(
             "the alarm {} over {} {} to reach {wanted} on its own evaluation",
             row.alarm, NAMESPACE, row.metric
         ),
+        alarm_budget(row),
         || described(router, row),
         |alarm| alarm["StateValue"] == json!(wanted),
     )
@@ -823,7 +854,12 @@ async fn an_insights_count_alarm_whose_published_count_keeps_breaching_never_rep
     }
 
     settled_in(&router, row, ALARM_STATE).await;
-    for _ in 0..QUIET_LOOKS {
+    // And it STAYS there: looked at again and again over a window covering the span this alarm
+    // needs to reach a verdict about a count just published, twice over, so a move into `OK`
+    // that the data could have caused would have been reported inside it.
+    let quiet_looks = (u128::from(QUIET_VERDICT_SPANS) * verdict_span(row).as_millis())
+        .div_ceil(QUIET_POLL.as_millis().max(1));
+    for _ in 0..quiet_looks {
         tokio::time::sleep(QUIET_POLL).await;
         let reported = described(&router, row).await;
         assert_ne!(

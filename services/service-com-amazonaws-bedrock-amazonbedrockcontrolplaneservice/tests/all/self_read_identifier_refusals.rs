@@ -411,14 +411,19 @@ fn cases() -> Vec<Case> {
             expect: Expect::Read,
         },
         Case {
-            case: "a well-formed policy ARN at its member's length bound, exported",
+            // RECORDED: the ARN is well formed and inside the member's length, and its
+            // PARTITION is not one this endpoint serves — the one field the expression leaves
+            // unbounded is the partition's suffix, so padding it to the bound is padding that
+            // field. An ARN of a partition this endpoint does not serve names no policy it
+            // could address, so it is refused ahead of the lookup.
+            case: "a well-formed policy ARN at its member's length bound, exported (recorded)",
             method: "GET",
             path: format!(
                 "/automated-reasoning-policies/{}/export",
                 label(&padded_policy_arn(POLICY_ARN_MAX_LENGTH))
             ),
             body: None,
-            expect: Expect::Read,
+            expect: Expect::Sentence(POLICY_ARN_UNREADABLE),
         },
         Case {
             case: "a well-formed job ARN nothing minted, read",

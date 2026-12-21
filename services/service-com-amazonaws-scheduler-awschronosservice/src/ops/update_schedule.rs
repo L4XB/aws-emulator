@@ -221,12 +221,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // request addresses (`crate::state::caller_authorization`). It is charged before
         // anything is validated, looked up or written, so a refused caller changes nothing
         // and learns nothing about what the account holds.
-        if let Some(message) = crate::state::caller_denial(
-            &*self.engine,
-            ctx,
-            Self::NAME,
-            &crate::state::schedule_arn(&region, &group_name, &input.name),
-        ) {
+        // The schedule this request addresses, named as every later reader reports it: the
+        // resource the caller's own authorization is charged on, and the resource the key the
+        // update names would encrypt.
+        let schedule_arn = crate::state::schedule_arn(&region, &group_name, &input.name);
+
+        if let Some(message) =
+            crate::state::caller_denial(&*self.engine, ctx, Self::NAME, &schedule_arn)
+        {
             return Err(crate::scaffolded::Scaffolded::access_denied(message));
         }
 
@@ -394,6 +396,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // held across an await.
         if let Some(message) =
             crate::state::kms_key_violation(ctx, &region, input.kms_key_arn.as_deref()).await
+        {
+            return Err(
+                UpdateScheduleErrorModeled::ValidationException(ValidationException { message })
+                    .into(),
+            );
+        }
+
+        // ...and the key has to admit the cryptographic operation that encryption IS, for
+        // this schedule: the update draws a data key under the encryption context naming the
+        // schedule it addresses, exactly as the create does, so an update moving a schedule
+        // onto a key whose authorities confine it to another schedule is refused before the
+        // stored schedule is touched, with the same sentence the create answers
+        // (`crate::state::kms_key_authorization`).
+        if let Some(message) = crate::state::kms_key_use_violation(
+            &*self.engine,
+            ctx,
+            &region,
+            input.kms_key_arn.as_deref(),
+            &schedule_arn,
+        )
+        .await
         {
             return Err(
                 UpdateScheduleErrorModeled::ValidationException(ValidationException { message })

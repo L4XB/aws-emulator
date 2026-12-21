@@ -404,9 +404,9 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
     /// (`UpdateJobQueue`), or a job that was holding capacity — the vCPUs of its compute
     /// environment ([`compute_capacity`]) or the quantity of a consumable resource
     /// ([`consumable_claims`]) — reaching a terminal status. The placement then falls due as
-    /// the capacity behind the queue decides ([`Self::placement_due_at`]) — counted from `at`,
-    /// the instant the capacity was published, so what a later caller sees does not depend on
-    /// when it called. The twin of [`Self::rearm_resting_service_jobs`] for container jobs.
+    /// the capacity behind the queue decides ([`Self::resting_placement_due_at`]) — counted from
+    /// `at`, the instant the capacity was published, so what a later caller sees does not depend
+    /// on when it called. The twin of [`Self::rearm_resting_service_jobs`] for container jobs.
     ///
     /// A job whose container is already OWED to Amazon ECS as a task is left alone: it is
     /// reported in `RUNNABLE` until that task exists ([`ecs_task`]) but it is not waiting for
@@ -424,7 +424,7 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
             .filter(|id| self.job_is_placeable(id))
             .collect();
         for id in resting {
-            let due = self.placement_due_at(&id, at);
+            let due = self.resting_placement_due_at(&id, at);
             self.set_job_due(&id, due);
         }
     }

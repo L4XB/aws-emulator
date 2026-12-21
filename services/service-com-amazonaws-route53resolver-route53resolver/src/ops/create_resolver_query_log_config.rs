@@ -200,16 +200,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `Name`'s pattern (`^(?!^[0-9]+$)([a-zA-Z0-9\-_' ']+)$`) excludes a name
         // made of digits alone through a negative lookahead the boundary
         // validator's regex engine does not accept, so that part of the rule is
-        // enforced here — with the `InvalidParameterException` this operation
-        // models, which names the rejected member — before the store is locked,
-        // so nothing is written.
+        // enforced here — before the store is locked, so nothing is written. A
+        // name the pattern excludes breaks a MODELLED constraint, so it is
+        // refused as the boundary validator refuses one: the shared
+        // constraint-violation sentence
+        // (`crate::state::name_pattern_violation`) in the `ValidationException`
+        // every constraint refusal of this emulator travels as, which this
+        // operation's own model does not declare.
         if !crate::state::name_satisfies_pattern(&input.name) {
-            return Err(
-                CreateResolverQueryLogConfigErrorModeled::InvalidParameterException(
-                    crate::state::invalid_query_log_config_name(&input.name),
-                )
-                .into(),
-            );
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::state::name_pattern_violation(&input.name),
+            ));
         }
 
         // `DestinationArn` is "the ARN of the resource that you want Resolver to

@@ -15,9 +15,9 @@
 //!   only scopes the pool has a definition of (`ScopeDoesNotExistException`),
 //!   and a `RegionName` names an AWS Region (`InvalidParameterException`);
 //! * a member whose documentation names a feature plan is refused on a pool
-//!   whose CONFIGURED plan is below it (`FeatureUnavailableInTierException`),
-//!   and served on every plan from that floor upwards — and a create that
-//!   configures no plan at all is served on the cheapest plan that includes it;
+//!   whose CONFIGURED plan does not serve it (`FeatureUnavailableInTierException`),
+//!   and served on every plan that does — and a create that configures no plan at
+//!   all is served on the cheapest plan that serves it;
 //! * a refusal persists NOTHING: the resource it was about reads back exactly as
 //!   it was;
 //! * a user import job starts only once the CSV file has been uploaded to the
@@ -746,18 +746,6 @@ fn plan_includes(tier: &str, floor: &str) -> bool {
     rank(tier) >= rank(floor)
 }
 
-/// The plan a `CreateUserPool` that names none is created on when it configures
-/// a feature whose floor is `floor`: the cheapest plan that includes that
-/// feature, which is the documented default when the default already includes
-/// it.
-fn plan_a_create_without_a_plan_lands_on(floor: &'static str) -> &'static str {
-    if plan_includes("ESSENTIALS", floor) {
-        "ESSENTIALS"
-    } else {
-        floor
-    }
-}
-
 /// What a refusal says about a pool configuration whose plan excludes a feature:
 /// the request sets the plan and the feature together, so the features that have
 /// to be off for that plan are what it names.
@@ -772,11 +760,19 @@ fn feature_unavailable_message(tier: &str, feature: &str) -> String {
 }
 
 /// One plan-gated member of a POOL's own configuration: what a `CreateUserPool`
-/// request carries for it, the cheapest plan that includes it, and the feature a
-/// refusal names.
+/// request carries for it, the plans that REFUSE it, the plan a create naming
+/// none lands on, and the feature a refusal names.
 struct GatedPoolMember {
     case: &'static str,
-    floor: &'static str,
+    /// The `UserPoolTierType` values whose plan does not serve this
+    /// configuration, so a request that configures the plan and the member
+    /// together is refused.
+    refused_on: &'static [&'static str],
+    /// The plan a create that names none is served on: the cheapest plan that
+    /// serves this configuration, never below the documented `ESSENTIALS`
+    /// default.
+    without_a_plan: &'static str,
+    /// The feature name in the tail of the refusal message.
     feature: &'static str,
     members: fn() -> Value,
 }
@@ -789,7 +785,8 @@ const GATED_POOL_MEMBERS: [GatedPoolMember; 3] = [
         // `SignInPolicyType`: "To activate this setting, your user pool must be
         // in the Essentials tier or higher."
         case: "a sign-in policy with a passwordless first factor",
-        floor: "ESSENTIALS",
+        refused_on: &["LITE"],
+        without_a_plan: "ESSENTIALS",
         feature: "Choice Based Authentication",
         members: || {
             json!({ "Policies": { "SignInPolicy": { "AllowedFirstAuthFactors": ["PASSWORD", "EMAIL_OTP"] } } })
@@ -799,17 +796,21 @@ const GATED_POOL_MEMBERS: [GatedPoolMember; 3] = [
         // The same member asking for passkeys instead, so the rule is not read
         // off one factor.
         case: "a sign-in policy that admits passkeys",
-        floor: "ESSENTIALS",
+        refused_on: &["LITE"],
+        without_a_plan: "ESSENTIALS",
         feature: "Choice Based Authentication",
         members: || {
             json!({ "Policies": { "SignInPolicy": { "AllowedFirstAuthFactors": ["WEB_AUTHN"] } } })
         },
     },
     GatedPoolMember {
-        // `UserPoolAddOnsType`: "To activate this setting, your user pool must
-        // be on the Plus tier."
+        // Threat protection is the one gated feature a plan FLOOR cannot state:
+        // Amazon Cognito's feature-plan comparison leaves it out of the
+        // Essentials plan alone, while the cheapest and the dearest plan both
+        // carry it.
         case: "threat protection in the enforced mode",
-        floor: "PLUS",
+        refused_on: &["ESSENTIALS"],
+        without_a_plan: "PLUS",
         feature: "Threat Protection",
         members: || json!({ "UserPoolAddOns": { "AdvancedSecurityMode": "ENFORCED" } }),
     },
@@ -846,7 +847,7 @@ async fn a_pool_configuration_its_plan_excludes_is_refused_at_create_and_update(
                     "case {case:?}: a create that names no plan is served, got {status} with \
                      {payload}"
                 );
-                let expected = plan_a_create_without_a_plan_lands_on(row.floor);
+                let expected = row.without_a_plan;
                 assert_eq!(
                     payload["UserPool"]["UserPoolTier"],
                     json!(expected),
@@ -855,7 +856,7 @@ async fn a_pool_configuration_its_plan_excludes_is_refused_at_create_and_update(
                 continue;
             }
 
-            if plan_includes(effective, row.floor) {
+            if !row.refused_on.contains(&effective) {
                 assert_eq!(
                     status, 200,
                     "case {case:?}: the plan includes this configuration, got {status} with \
@@ -923,10 +924,10 @@ async fn a_member_that_activates_nothing_is_served_on_every_plan() {
     let router = router();
 
     // The control that keeps the gate on what the configuration ASKS FOR rather
-    // than on the member being present: threat protection switched off or
-    // logging only ("to log user security information but take no action, set
-    // to AUDIT", `UserPoolAddOnsType`), and a sign-in policy that admits
-    // username and password alone, are served on the cheapest plan.
+    // than on the member being present: threat protection switched off, threat
+    // protection logging only ("to log user security information but take no
+    // action, set to AUDIT", `UserPoolAddOnsType`), and a sign-in policy that
+    // admits username and password alone, are all served on the cheapest plan.
     for (case, members) in [
         (
             "threat protection switched off",

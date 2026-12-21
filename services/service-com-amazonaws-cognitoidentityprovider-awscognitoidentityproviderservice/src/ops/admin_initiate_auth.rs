@@ -910,10 +910,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> AdminInitiateAuth
         // reads it, and read in ONE place for both flows of this operation
         // ([`refuse_unusable_user`]).
         refuse_unusable_user(user)?;
-        // The stored credential, actually checked.
-        if user.password.as_deref() != Some(password) {
-            return Err(incorrect_credentials());
+        let stored_username = user.username.clone();
+        // The stored credential, actually checked, and the attempt COUNTED
+        // against this user: a user whose password attempts are spent is locked
+        // out, and every password-based sign-in of it is refused for that window
+        // whatever password the request carried, through this flow as through the
+        // client-side one
+        // ([`crate::state::ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::judge_password`]).
+        match guard.judge_password(user_pool_id, &stored_username, password, now) {
+            crate::state::PasswordAttempt::Verified => {}
+            crate::state::PasswordAttempt::Incorrect => return Err(incorrect_credentials()),
+            crate::state::PasswordAttempt::LockedOut => return Err(password_attempts_exceeded()),
         }
+        // The stored pool and user are read again: counting the attempt borrowed
+        // the store mutably, and what the sign-in owes is decided from the stored
+        // state as it stands now.
+        let pool = guard
+            .pool(user_pool_id)
+            .ok_or_else(|| user_pool_not_found(user_pool_id))?;
+        let user = pool.user(&stored_username).ok_or_else(user_not_found)?;
         if user.temporary_password_expired(temporary_password_validity, now) {
             return Err(not_authorized(
                 "Temporary password has expired and must be reset by an administrator.",
@@ -1371,6 +1386,13 @@ fn srp_sign_in(
         // credential the exchange would go on to prove, so each is reported for what
         // it is rather than served an exchange that can never complete.
         refuse_unusable_user(user)?;
+        // A locked-out user signs in through NO password flow while its window
+        // holds, so the exchange that would prove its password is not served
+        // either: the claim it leads to could never be accepted
+        // ([`crate::state::PASSWORD_ATTEMPTS_EXCEEDED_MESSAGE`]).
+        if user.password_attempts.exceeded(now) {
+            return Err(password_attempts_exceeded());
+        }
         // The challenge stands for the window this app client gives a challenge of
         // its sign-ins, which is what `AuthSessionValidity` states.
         crate::state::serve_user_srp(
@@ -1569,6 +1591,15 @@ fn trigger_failed(
 /// what an absent user gets when the client hides user existence.
 fn incorrect_credentials() -> AdminInitiateAuthError {
     not_authorized(crate::state::INCORRECT_CREDENTIALS_MESSAGE)
+}
+
+/// The refusal every password-based sign-in of a LOCKED-OUT user earns, for the
+/// window the user's spent password attempts earned it
+/// ([`crate::state::PASSWORD_ATTEMPTS_EXCEEDED_MESSAGE`]): the correct password
+/// included, so the answer is about the user's state rather than about the
+/// credential presented.
+fn password_attempts_exceeded() -> AdminInitiateAuthError {
+    not_authorized(crate::state::PASSWORD_ATTEMPTS_EXCEEDED_MESSAGE)
 }
 
 /// The refusal a step of the custom sequence earns, as that sequence decided it

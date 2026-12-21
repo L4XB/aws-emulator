@@ -199,16 +199,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // How many buckets this page may carry. `MaxDirectoryBuckets` is modelled
         // `range {min 0, max 1000}`, and a value outside it is refused above, so the clamp is
         // what keeps this handler total rather than a second
-        // statement of that bound. A page size of ZERO is a page that carries no bucket,
-        // which is what the analogous listing of this service answers a `max-keys` of zero
-        // with ([`super::list_objects_v2`]): the page reports what it was asked for and the
-        // continuation token says there is more. Absent, the default page is the ceiling the
-        // member itself carries — "when the number is more than the count of buckets that
-        // are owned by an Amazon Web Services account, return all the buckets in response"
-        // (`ListDirectoryBucketsRequest$MaxDirectoryBuckets`), which is what that page does.
+        // statement of that bound. A page size of ZERO bounds no page: "the maximum number of
+        // buckets that you want to return in the response. … When the number is more than the
+        // count of buckets that are owned by an Amazon Web Services account, return all the
+        // buckets in response" (`ListDirectoryBucketsRequest$MaxDirectoryBuckets`) — a maximum
+        // of none is no maximum at all, so such a request is answered the way one naming no
+        // page size is, with the ceiling the member itself carries, rather than with a page
+        // that reports nothing and a cursor to the first bucket.
         let page_limit = match input.max_directory_buckets {
-            Some(requested) => requested.clamp(0, MAX_DIRECTORY_BUCKETS_PER_PAGE) as usize,
-            None => DEFAULT_PAGE_SIZE,
+            Some(requested) if requested > 0 => {
+                requested.clamp(0, MAX_DIRECTORY_BUCKETS_PER_PAGE) as usize
+            }
+            _ => DEFAULT_PAGE_SIZE,
         };
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {

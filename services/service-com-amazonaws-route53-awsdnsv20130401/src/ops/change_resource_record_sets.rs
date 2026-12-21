@@ -205,6 +205,27 @@ const COMPOUND_RECORD_FIELDS: &[(&str, usize, &str)] = &[
     ),
 ];
 
+/// The record types a field of whose data is written in HEXADECIMAL, with how
+/// many fields of the type's syntax stand BEFORE that field and the fault a
+/// value whose field is not hexadecimal is reported as.
+///
+/// The data of a `TLSA` is "<certificate usage> <selector> <matching type>
+/// <certificate association data>", and the association data is the digits of
+/// the octets it matches on — so three fields stand before it and what follows
+/// them is read as hexadecimal ([`hex_field_fault`]).
+///
+/// Only the types this service publishes a hexadecimal-field fault code for are
+/// here, as [`COMPOUND_RECORD_FIELDS`] holds only the types it publishes a
+/// field-count code for: a `DS` digest and an `SSHFP` fingerprint are written in
+/// hexadecimal too, and the vocabulary the service publishes names this fault
+/// for the `TLSA` association data, so a value of those types passes this stage
+/// rather than being refused under a code the service does not publish.
+const HEX_RECORD_FIELDS: &[(&str, usize, &str)] = &[(
+    "TLSA",
+    3,
+    "TLSAInvalidValue (Invalid value for field \"Certificate Association Data\")",
+)];
+
 /// The record types one name is answered from exactly ONE record of.
 ///
 /// A `CNAME` says that its name IS another name, and a name has one canonical
@@ -1016,6 +1037,102 @@ fn geo_proximity_collision(
     ))
 }
 
+/// The most GEOPROXIMITY record sets one name and type may be answered from.
+///
+/// Route 53's documented quota for such a group: "Maximum number of
+/// geoproximity records that you can create for the same name and type: 30."
+/// Each member of the group draws the traffic nearest its own place, so the cap
+/// is on the members that share one name and type — the group one query is
+/// answered by — and not on the zone or on the account.
+///
+/// `pub` so the suite that drives the boundary through the API is held to the
+/// same number this handler refuses at, rather than to a copy of it.
+pub const MAX_GEO_PROXIMITY_RECORDS_PER_GROUP: usize = 30;
+
+/// Why one geoproximity record set may not JOIN the group at its name and type,
+/// if the group is already as large as it may be.
+///
+/// The documented cap ([`MAX_GEO_PROXIMITY_RECORDS_PER_GROUP`]) is on the
+/// geoproximity record sets sharing one name and type, so it is judged over the
+/// state the batch would LEAVE, over the group the change wrote into, exactly as
+/// the collision rules beside it are: a batch that replaces one member with
+/// another is accepted whatever order its changes are written in, while one that
+/// would leave the group over the cap is not.
+///
+/// Reported over the record set that JOINS the group past the cap — the one the
+/// batch writes beside a group already that large, or the later of several the
+/// batch writes at once — so a batch carrying one member too many is refused with
+/// ONE problem rather than one per member. The refusal states the LIMIT that was
+/// exceeded, over the name and type whose group exceeded it, and names no one
+/// member: it is the group that is too large, not any one record set of it.
+fn geo_proximity_group_limit(
+    stored: &BTreeMap<RecordKey, ResourceRecordSet>,
+    staged: &BTreeMap<RecordKey, Option<ResourceRecordSet>>,
+    key: &RecordKey,
+    record: &ResourceRecordSet,
+) -> Option<String> {
+    record.geo_proximity_location.as_ref()?;
+    let ahead = surviving_group(stored, staged, key)
+        .filter(|(member, other)| {
+            *member != key
+                && (!staged.contains_key(*member) || *member < key)
+                && other.geo_proximity_location.is_some()
+        })
+        .count();
+    (ahead >= MAX_GEO_PROXIMITY_RECORDS_PER_GROUP).then(|| {
+        format!(
+            "Exceeded limit on number of geo-proximity RRSets for {}, type {} in this zone.",
+            record.name, record.r#type
+        )
+    })
+}
+
+/// Why one IP-based record set may not stand beside its siblings, if it may not.
+///
+/// An IP-based group maps the address space through ONE collection: each member
+/// "link[s] a resource record set to a CIDR location" by naming a collection and
+/// a location inside it (`CidrRoutingConfig`), and the location a query falls in
+/// is looked up in that collection — so two members of one group naming two
+/// different collections would leave one query with two mappings and no rule to
+/// choose between them. Every member of a group therefore references the same
+/// collection, whichever one it is, the default `*` member included ("`CollectionId`
+/// is still required for default record").
+///
+/// Judged against the state the batch would LEAVE, over the group the change
+/// wrote into, so the outcome does not depend on the order the changes were
+/// written in — a batch that moves a whole group to another collection in one
+/// request is accepted — and reported over the record set that JOINS the group
+/// with another collection.
+fn cidr_collection_conflict(
+    stored: &BTreeMap<RecordKey, ResourceRecordSet>,
+    staged: &BTreeMap<RecordKey, Option<ResourceRecordSet>>,
+    key: &RecordKey,
+    record: &ResourceRecordSet,
+) -> Option<String> {
+    let routing = record.cidr_routing_config.as_ref()?;
+    surviving_group(stored, staged, key).find(|(member, other)| {
+        *member != key
+            && (!staged.contains_key(*member) || *member < key)
+            && other
+                .cidr_routing_config
+                .as_ref()
+                .is_some_and(|other| other.collection_id != routing.collection_id)
+    })?;
+    // The record set is named by the three members that identify it AND by the
+    // mapping it asked to route through — the collection and the location — which
+    // is the pair that could not be applied.
+    Some(format!(
+        "RRSet with DNS name {}, type {}, SetIdentifier {}, and routing to CidrCollectionId={} \
+         CidrLocationId={} cannot be created because a CIDR RRSet with the same name and type \
+         already exists with a different CidrCollectionId.",
+        record.name,
+        record.r#type,
+        set_identifier_of(record).unwrap_or("null"),
+        routing.collection_id,
+        routing.location_name
+    ))
+}
+
 /// The Region a record set directs traffic to that this service does not have,
 /// if it names one.
 ///
@@ -1264,25 +1381,31 @@ fn record_value_problem(rr_type: &str, value: &str) -> Option<String> {
 }
 
 /// The syntax rule `value` breaks when read as record data of `rr_type`, with
-/// the part of the value the rule was ENCOUNTERED WITH — the whole value, or
-/// the one character string of it a per-string rule is about.
+/// the part of the value the rule was ENCOUNTERED WITH — the whole value, the
+/// one character string of it a per-string rule is about, or the one field a
+/// per-field rule is about.
 ///
 /// Judged here are the types whose syntax is decidable from the value alone:
 /// one literal of a documented form — an address (`A`, `AAAA`), a character
-/// string (`TXT`, `SPF`) or a domain name (`CNAME`, `NS`, `PTR`) — or a compound
-/// of fixed fields ([`COMPOUND_RECORD_FIELDS`]). A type whose data this service
-/// publishes no fault code for is left to the record-set rules above it, which
-/// do not depend on its internal syntax.
-fn record_value_fault<'a>(rr_type: &str, value: &'a str) -> Option<(&'static str, &'a str)> {
+/// string (`TXT`, `SPF`) or a domain name (`CNAME`, `NS`, `PTR`) — a compound
+/// of fixed fields ([`COMPOUND_RECORD_FIELDS`]), or a compound one field of
+/// which is written in hexadecimal ([`HEX_RECORD_FIELDS`]). A type whose data
+/// this service publishes no fault code for is left to the record-set rules
+/// above it, which do not depend on its internal syntax.
+fn record_value_fault(rr_type: &str, value: &str) -> Option<(&'static str, String)> {
     if let Some(&(_, fields, not_n_fields)) = COMPOUND_RECORD_FIELDS
         .iter()
         .find(|(compound, _, _)| *compound == rr_type)
     {
         return compound_value_fault(rr_type, fields, not_n_fields, value)
-            .map(|fault| (fault, value));
+            .map(|fault| (fault, value.to_string()));
     }
     if matches!(rr_type, "TXT" | "SPF") {
-        return character_strings_fault(value);
+        return character_strings_fault(value)
+            .map(|(fault, subject)| (fault, subject.to_string()));
+    }
+    if let Some(fault) = hex_field_fault(rr_type, value) {
+        return Some(fault);
     }
     let fault = match rr_type {
         "A" => value
@@ -1299,7 +1422,40 @@ fn record_value_fault<'a>(rr_type: &str, value: &'a str) -> Option<(&'static str
         "CNAME" | "NS" | "PTR" => dns_name_fault(value).map(dns_name_fault_clause),
         _ => None,
     }?;
-    Some((fault, value))
+    Some((fault, value.to_string()))
+}
+
+/// Which rule of a HEXADECIMAL field's form `value` breaks, with the data the
+/// rule was encountered with, if it breaks one.
+///
+/// A field a record type's syntax writes in hexadecimal spells OCTETS — the
+/// certificate association data of a `TLSA` is "the certificate association data
+/// to be matched", carried as the digits of those octets — so the field is read
+/// as hexadecimal digits that may be laid out in groups (the groups spell one
+/// string of octets together, which is how the wire form of such a record is
+/// read, `service_common::dns_record_wire`), and a field that does not spell
+/// octets names no record data of its type at all: a digit outside the
+/// hexadecimal alphabet, or a count of digits that leaves an octet half
+/// written. The refusal quotes the data that was not hexadecimal, which is the
+/// part of the value the caller has to put right.
+///
+/// A value whose hexadecimal field is not there AT ALL is left to the
+/// field-count rules above: this service publishes a field-count fault code for
+/// the compound types it names ([`COMPOUND_RECORD_FIELDS`]) and none for these,
+/// so a short value passes this stage rather than being refused under a code the
+/// service does not publish.
+fn hex_field_fault(rr_type: &str, value: &str) -> Option<(&'static str, String)> {
+    let &(_, after, fault) = HEX_RECORD_FIELDS
+        .iter()
+        .find(|(hex_type, _, _)| *hex_type == rr_type)?;
+    let written: Vec<&str> = value.split_whitespace().collect();
+    let digits: String = written.get(after..).filter(|groups| !groups.is_empty())?.concat();
+    // The maintained decoder is the one reading of a hexadecimal string this
+    // workspace has, and the one the record's wire form is composed through, so a
+    // value this stage accepts is a value the name servers can serve.
+    ::hex::decode(&digits)
+        .is_err()
+        .then_some((fault, format!("Invalid hex string found: {digits}")))
 }
 
 /// Which rule of a COMPOUND type's syntax `value` breaks, if it breaks one.
@@ -2140,9 +2296,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // WHAT EACH MEMBER OF A ROUTING GROUP CLAIMS, which no sibling of it may
         // claim as well, and what it has to SHARE with them: the place a
-        // geoproximity member routes from, the Region a latency member is
-        // measured from, the role a failover member answers in, and the one
-        // cache lifetime a weighted group's answers carry. All of them are
+        // geoproximity member routes from, how many such members one name and
+        // type may be answered from, the collection an IP-based group maps the
+        // address space through, the Region a latency member is measured from,
+        // the role a failover member answers in, and the one cache lifetime a
+        // weighted group's answers carry. All of them are
         // checked per RECORD SET the batch wrote rather than once per group —
         // each one is held against the siblings it would stand beside.
         for (key, record) in staged
@@ -2150,6 +2308,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .filter_map(|(key, pending)| pending.as_ref().map(|record| (key, record)))
         {
             if let Some(problem) = geo_proximity_collision(&zone.records, &staged, key, record) {
+                problems.push(problem);
+            }
+            if let Some(problem) = geo_proximity_group_limit(&zone.records, &staged, key, record) {
+                problems.push(problem);
+            }
+            if let Some(problem) = cidr_collection_conflict(&zone.records, &staged, key, record) {
                 problems.push(problem);
             }
             if let Some(problem) = latency_region_collision(&zone.records, &staged, key, record) {

@@ -309,10 +309,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = ::std::time::Instant::now();
 
         // The INSTANCE is what the image is created from, so it is resolved first — malformed
-        // before unknown, through the crate's one resolution of the single instance an
-        // operation was given, and an instance of another Region is no instance this request
-        // can name.
-        let instance = state::require_instance_record(&store, &region, &input.instance_id)?;
+        // before unknown, through the crate's one resolution of an instance an operation LOOKS UP
+        // rather than DECODES ([`crate::state::require_readable_instance_record`]): a value
+        // outside the two forms EC2 publishes is no instance id at all, and every value inside
+        // one of them — the all-zero placeholder and a long form whose leading digit is above
+        // zero included — is looked up and reported as an instance that does not exist, which is
+        // what this operation's recorded refusal of a 17-hexadecimal-digit id the account never
+        // launched carries. An instance of another Region is no instance this request can name.
+        let instance = state::require_readable_instance_record(&store, &region, &input.instance_id)?;
         let instance_id = instance.instance_id.clone();
         let source_image_id = instance.image_id.clone();
         let instance_state = instance.state;

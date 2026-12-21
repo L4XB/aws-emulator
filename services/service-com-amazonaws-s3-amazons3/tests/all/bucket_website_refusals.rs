@@ -200,13 +200,16 @@ fn redirect_all_rows() -> Vec<Row> {
 }
 
 /// A status code outside the class the member it arrived on may name: each published bound of
-/// the two ranges, one value past each, a code from the other member's class, and a value
-/// that is no number at all.
+/// the two ranges, one value past each, a value INSIDE the bounds the specification defines no
+/// response for, a code from the other member's class, a value that is no number at all, and
+/// an element stating no value.
 fn status_code_rows() -> Vec<Row> {
     let mut rows: Vec<Row> = Vec::new();
     for code in [
         (HTTP_ERROR_CODES.start() - 1).to_string(),
         (HTTP_ERROR_CODES.end() + 1).to_string(),
+        // "418 (Unused)": reserved, inside the class and defined for nothing.
+        "418".to_string(),
         "200".to_string(),
         "301".to_string(),
         "teapot".to_string(),
@@ -225,6 +228,8 @@ fn status_code_rows() -> Vec<Row> {
     for code in [
         (HTTP_REDIRECT_CODES.start() - 1).to_string(),
         (HTTP_REDIRECT_CODES.end() + 1).to_string(),
+        // "306 (Unused)": reserved, inside the class and defined for nothing.
+        "306".to_string(),
         "200".to_string(),
         "404".to_string(),
         "found".to_string(),
@@ -240,6 +245,26 @@ fn status_code_rows() -> Vec<Row> {
             None,
         ));
     }
+    // An element that states NO code states no status: S3 reads it as the zero a status
+    // defaults to and names that zero in the refusal.
+    rows.push((
+        "a routing rule redirecting with an empty HTTP code".to_string(),
+        redirect_code_configuration(""),
+        "InvalidRequest",
+        "The provided HTTP redirect code (0) is not valid. Valid codes are 3XX except 300."
+            .to_string(),
+        None,
+    ));
+    // And a redirect-all container that provides no host name redirects every request
+    // nowhere, which is the one thing it is for.
+    rows.push((
+        "a redirect-all whose host name states nothing".to_string(),
+        "<RedirectAllRequestsTo><HostName></HostName></RedirectAllRequestsTo>".to_string(),
+        "InvalidRequest",
+        "A host name must be provided to redirect all requests (e.g. \"example.com\")."
+            .to_string(),
+        None,
+    ));
     rows
 }
 

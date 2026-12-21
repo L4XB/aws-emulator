@@ -39,13 +39,60 @@ const USER_POOL_TIER_ORDER: [&str; 3] = [
 /// rather than granted.
 #[must_use]
 pub fn user_pool_tier_includes(tier: &str, minimum: &str) -> bool {
-    let rank = |plan: &str| {
+    user_pool_tier_rank(tier) >= user_pool_tier_rank(minimum)
+}
+
+/// Where `plan` sits in [`USER_POOL_TIER_ORDER`]. An unmodelled value ranks as
+/// the cheapest plan, so a gated feature is refused rather than granted for it.
+fn user_pool_tier_rank(plan: &str) -> usize {
+    USER_POOL_TIER_ORDER
+        .iter()
+        .position(|known| *known == plan)
+        .unwrap_or(0)
+}
+
+/// WHICH feature plans serve one plan-gated feature.
+///
+/// Most gated features name a FLOOR — "the Essentials tier or higher"
+/// (`EmailMfaConfigType`) — and are served by that plan and every plan above it.
+/// Threat protection is served by the plans on either side of one that excludes
+/// it, so a floor cannot state which plans serve a feature and this does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FeaturePlans {
+    /// Served by this plan and every plan above it in [`USER_POOL_TIER_ORDER`].
+    From(&'static str),
+    /// Served by every plan but this one.
+    AllBut(&'static str),
+}
+
+impl FeaturePlans {
+    /// Whether a pool on `tier` is served this feature.
+    #[must_use]
+    pub fn serves(self, tier: &str) -> bool {
+        match self {
+            Self::From(minimum) => user_pool_tier_includes(tier, minimum),
+            Self::AllBut(excluded) => tier != excluded,
+        }
+    }
+
+    /// The plan a pool asking for this feature AND for every feature `plan`
+    /// already covers is put on when its own request names none: `plan` itself
+    /// where that serves this feature, and otherwise the cheapest plan above it
+    /// that does.
+    ///
+    /// Never cheaper than `plan`, so the plan a create lands on is never below
+    /// the documented default it starts from.
+    #[must_use]
+    fn cheapest_from(self, plan: &'static str) -> &'static str {
+        if self.serves(plan) {
+            return plan;
+        }
         USER_POOL_TIER_ORDER
-            .iter()
-            .position(|known| *known == plan)
-            .unwrap_or(0)
-    };
-    rank(tier) >= rank(minimum)
+            .into_iter()
+            .skip(user_pool_tier_rank(plan))
+            .find(|candidate| self.serves(candidate))
+            .unwrap_or(plan)
+    }
 }
 
 /// The refusal a feature whose floor is the plan `minimum` owes a pool on
@@ -113,9 +160,19 @@ pub fn managed_login_feature_name(version: i32) -> String {
 pub const CHOICE_BASED_SIGN_IN_FEATURE: &str = "Choice Based Authentication";
 
 /// The feature a tier refusal names for threat protection: `UserPoolAddOnsType`
-/// carries "settings for activation of threat protection" and "to activate this
-/// setting, your user pool must be on the Plus tier" (this service's model).
+/// carries "settings for activation of threat protection" (this service's
+/// model).
 pub const THREAT_PROTECTION_FEATURE: &str = "Threat Protection";
+
+/// The feature plans that serve THREAT PROTECTION.
+///
+/// Amazon Cognito's feature-plan comparison leaves threat protection out of the
+/// Essentials plan alone: the cheapest plan carries it as the pool add-on it has
+/// always been, and the dearest plan carries it too, so a pool on either is
+/// served it and a pool on [`ESSENTIALS_USER_POOL_TIER`] has to have it off. It
+/// is therefore the one gated feature whose plans a floor cannot state
+/// ([`FeaturePlans`]).
+const THREAT_PROTECTION_PLANS: FeaturePlans = FeaturePlans::AllBut(ESSENTIALS_USER_POOL_TIER);
 
 /// The feature name a tier refusal gives for a pre-token-generation trigger of
 /// `version`: the trigger version is part of the feature asked for, since
@@ -210,18 +267,18 @@ pub fn client_feature_plan_refusal(tier: &str, explicit_auth_flows: Option<&[Str
 /// `None` when that plan includes every feature the configuration asks for.
 ///
 /// A member whose own documentation names a feature plan is gated on it, and
-/// each one states its own floor: `SignInPolicyType` ("the Essentials tier or
-/// higher"), `LambdaConfigType.PreTokenGenerationConfig` (token customization,
-/// one of the features `UserPoolTier` "determines the eligibility of the user
-/// pool for") and `UserPoolAddOnsType` ("the Plus tier") are the such members
-/// of a pool's configuration (this service's model). What each member asks FOR
-/// is what the gate reads, not whether the member is present: `UserPoolAddOns`
-/// asks for the gated feature in the mode that acts on traffic
-/// ([`ADVANCED_SECURITY_MODE_ENFORCED`]) and for neither logging-only threat
-/// protection ([`ADVANCED_SECURITY_MODE_OFF`] and `AUDIT`, which "take[s] no
-/// action") nor a `SignInPolicy` naming only [`PASSWORD_AUTH_FACTOR`], which
-/// configures no further factor, nor a pre-token-generation trigger on the base
-/// version ([`configures_token_customization`]).
+/// each one states which plans serve it: `SignInPolicyType` ("the Essentials tier
+/// or higher"), `LambdaConfigType.PreTokenGenerationConfig` (token
+/// customization, one of the features `UserPoolTier` "determines the eligibility
+/// of the user pool for") and `UserPoolAddOnsType` (threat protection, served by
+/// every plan but one, [`THREAT_PROTECTION_PLANS`]) are the such members of a
+/// pool's configuration (this service's model). What each member asks FOR is what
+/// the gate reads, not whether the member is present: `UserPoolAddOns` asks for
+/// threat protection in every mode that runs it and for none in
+/// [`ADVANCED_SECURITY_MODE_OFF`], a `SignInPolicy` naming only
+/// [`PASSWORD_AUTH_FACTOR`] configures no further factor, and a
+/// pre-token-generation trigger on the base version asks for nothing gated
+/// ([`configures_token_customization`]).
 ///
 /// The plan the pool is CONFIGURED on is what decides: an update is judged
 /// against the plan it leaves the pool on, and a create against the plan its own
@@ -236,34 +293,34 @@ pub fn pool_feature_plan_refusal(
     add_ons: Option<&UserPoolAddOnsType>,
     lambda_config: Option<&LambdaConfigType>,
 ) -> Option<String> {
-    pool_configuration_feature_floors(policies, add_ons, lambda_config)
+    pool_configuration_feature_plans(policies, add_ons, lambda_config)
         .into_iter()
-        .find(|(floor, _)| !user_pool_tier_includes(tier, floor))
+        .find(|(plans, _)| !plans.serves(tier))
         .map(|(_, feature)| features_need_disabling_message(tier, &feature))
 }
 
-/// Every plan-gated feature a pool configuration ASKS FOR, each with the plan
-/// floor its own documentation names and the name a refusal reports it under.
+/// Every plan-gated feature a pool configuration ASKS FOR, each with the plans
+/// that serve it ([`FeaturePlans`]) and the name a refusal reports it under.
 ///
 /// The gated members of a pool's configuration are `SignInPolicyType` ("the
 /// Essentials tier or higher"), `LambdaConfigType.PreTokenGenerationConfig`
 /// (token customization, which `UserPoolTier` "determines the eligibility of the
-/// user pool for") and `UserPoolAddOnsType` ("the Plus tier") (this service's
+/// user pool for") and `UserPoolAddOnsType` (threat protection) (this service's
 /// model), and what each asks FOR is what counts — not whether the member is
 /// present. Both the gate ([`pool_feature_plan_refusal`]) and the plan a create
 /// that names none is put on ([`effective_user_pool_tier_for_configuration`])
 /// read this one table, so the plan a pool is given can never exclude a feature
 /// the same configuration is refused for.
 #[must_use]
-fn pool_configuration_feature_floors(
+fn pool_configuration_feature_plans(
     policies: Option<&UserPoolPolicyType>,
     add_ons: Option<&UserPoolAddOnsType>,
     lambda_config: Option<&LambdaConfigType>,
-) -> Vec<(&'static str, String)> {
+) -> Vec<(FeaturePlans, String)> {
     let mut floors = Vec::new();
     if configures_choice_based_sign_in(policies) {
         floors.push((
-            ESSENTIALS_USER_POOL_TIER,
+            FeaturePlans::From(ESSENTIALS_USER_POOL_TIER),
             CHOICE_BASED_SIGN_IN_FEATURE.to_string(),
         ));
     }
@@ -274,13 +331,21 @@ fn pool_configuration_feature_floors(
     // so the version asked for is what the refusal names.
     if let Some(version) = configures_token_customization(lambda_config) {
         floors.push((
-            ESSENTIALS_USER_POOL_TIER,
+            FeaturePlans::From(ESSENTIALS_USER_POOL_TIER),
             token_customization_feature_name(version),
         ));
     }
-    if add_ons.is_some_and(|add_ons| add_ons.advanced_security_mode == ADVANCED_SECURITY_MODE_ENFORCED)
-    {
-        floors.push((PLUS_USER_POOL_TIER, THREAT_PROTECTION_FEATURE.to_string()));
+    // `UserPoolAddOnsType.AdvancedSecurityMode` is "the operating mode of threat
+    // protection" (this service's model), so the feature is ASKED FOR in every
+    // mode that runs it — the mode that acts on traffic
+    // ([`ADVANCED_SECURITY_MODE_ENFORCED`]) and the one that only
+    // "log[s] user security information" (`AUDIT`) alike — and asked for in none
+    // by [`ADVANCED_SECURITY_MODE_OFF`], which runs it not at all.
+    if add_ons.is_some_and(|add_ons| add_ons.advanced_security_mode != ADVANCED_SECURITY_MODE_OFF) {
+        floors.push((
+            THREAT_PROTECTION_PLANS,
+            THREAT_PROTECTION_FEATURE.to_string(),
+        ));
     }
     floors
 }
@@ -316,10 +381,11 @@ pub fn effective_user_pool_tier_for_update(requested: Option<String>, stored: Op
 /// that names none configures no plan: "`UserPoolTier` ... determines the
 /// eligibility of the user pool for features like managed login, access-token
 /// customization, and threat protection" (`CreateUserPool.UserPoolTier` in this
-/// service's model), so the pool is created on the cheapest plan that includes
-/// every feature its configuration asks for — the documented
-/// [`DEFAULT_USER_POOL_TIER`] when it asks for none, and the highest floor among
-/// the features it does ask for otherwise.
+/// service's model), so the pool is created on the cheapest plan that serves
+/// every feature its configuration asks for and is never put below the
+/// documented [`DEFAULT_USER_POOL_TIER`] — which is the plan itself when its
+/// configuration asks for nothing that plan excludes
+/// ([`FeaturePlans::cheapest_from`]).
 #[must_use]
 pub fn effective_user_pool_tier_for_configuration(
     requested: Option<String>,
@@ -330,14 +396,10 @@ pub fn effective_user_pool_tier_for_configuration(
     if let Some(requested) = requested {
         return requested;
     }
-    pool_configuration_feature_floors(policies, add_ons, lambda_config)
+    pool_configuration_feature_plans(policies, add_ons, lambda_config)
         .into_iter()
-        .fold(DEFAULT_USER_POOL_TIER, |plan, (floor, _)| {
-            if user_pool_tier_includes(plan, floor) {
-                plan
-            } else {
-                floor
-            }
+        .fold(DEFAULT_USER_POOL_TIER, |plan, (plans, _)| {
+            plans.cheapest_from(plan)
         })
         .to_string()
 }

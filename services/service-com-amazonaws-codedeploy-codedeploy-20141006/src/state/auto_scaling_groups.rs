@@ -80,6 +80,42 @@ pub fn missing_groups_message<Eng: Send + Sync + 'static>(
     (!missing.is_empty()).then(|| missing_groups_sentence(&missing))
 }
 
+/// The groups of `named` the account HOLDS, as `(name, ARN)` pairs, in the order the
+/// request stated them and each once.
+///
+/// THE ONE resolution of a request's `autoScalingGroups` against the service that owns
+/// them for a caller that needs the groups themselves rather than the refusal: the
+/// permission question asked about the managed hook
+/// ([`super::auto_scaling_hook_permissions`]) names those groups as the resources it
+/// acts on, and the installation of that hook ([`super::managed_launch_hook`]) writes
+/// to exactly the groups the account holds. A name no group answers to resolves to
+/// nothing here and is refused for itself by [`missing_groups_message`].
+///
+/// Call it with the handler's `&*self.engine` and no store of this service locked: it
+/// takes the Auto Scaling store's lock, and the two are never held at once.
+pub fn held_groups<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    named: &[String],
+) -> Vec<(String, String)> {
+    let asked = distinct_names(named);
+    if asked.is_empty() {
+        return Vec::new();
+    }
+    let Some(held) = auto_scaling_state(engine) else {
+        return Vec::new();
+    };
+    let groups = held.lock();
+    asked
+        .into_iter()
+        .filter_map(|name| {
+            groups
+                .groups
+                .get(name)
+                .map(|group| (name.to_string(), group.arn.clone()))
+        })
+        .collect()
+}
+
 /// The sentence a call naming groups the account does not hold is refused with.
 ///
 /// The variable part is the NAMES themselves — what the caller has to fix — and

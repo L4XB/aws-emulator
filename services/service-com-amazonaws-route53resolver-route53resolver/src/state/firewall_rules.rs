@@ -1140,11 +1140,12 @@ impl ComAmazonawsRoute53resolverRoute53resolverState {
         if let Some(config) = auto_allowlist {
             if config.auto_allowlist_firewall_domain_list_id.is_some() {
                 return Err(FirewallRuleCreateRefusal::Validation(ValidationException {
-                    message: Some(
+                    message: Some(traced_message(
                         "AutoAllowlistFirewallDomainListId names the managed domain list DNS \
-                         Firewall creates for the rule and cannot be set on the request"
+                         Firewall creates for the rule and cannot be set on the request."
                             .to_string(),
-                    ),
+                        request.trace_root,
+                    )),
                 }));
             }
             if group.rules.iter().any(|record| {
@@ -1154,12 +1155,9 @@ impl ComAmazonawsRoute53resolverRoute53resolverState {
                     .as_ref()
                     .is_some_and(|rule_type| rule_type.auto_allowlist.is_some())
             }) {
-                return Err(FirewallRuleCreateRefusal::Validation(ValidationException {
-                    message: Some(format!(
-                        "Firewall rule group \"{}\" already contains an AutoAllowlist rule",
-                        request.firewall_rule_group_id
-                    )),
-                }));
+                return Err(FirewallRuleCreateRefusal::Validation(
+                    one_auto_allowlist_rule_per_group(request.trace_root),
+                ));
             }
         }
 

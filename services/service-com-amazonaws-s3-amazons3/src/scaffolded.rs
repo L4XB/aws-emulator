@@ -1149,6 +1149,77 @@ static ADDITIONAL_MESSAGE: Schema = Schema::new_member(
 )
 .with_xml_name("additionalMessage");
 
+/// The `<ExpectedDigest>` of an S3 error document: the digest a refused write DECLARED over
+/// its payload — what the bytes were expected to hash to.
+///
+/// Written before [`CALCULATED_DIGEST`], the digest the service computed over the bytes it
+/// received: the sentence of that class states that the two differ and reports neither, so
+/// the pair is the whole of what a digest-repair retry loop compares. See [`BUCKET_NAME`].
+static EXPECTED_DIGEST: Schema = Schema::new_member(
+    ShapeId::from_static(
+        "smithy.framework#RefusedDigest$expectedDigest",
+        "smithy.framework",
+        "expectedDigest",
+    ),
+    ShapeType::String,
+    "expectedDigest",
+    31,
+)
+.with_xml_name("ExpectedDigest");
+
+/// The `<CalculatedDigest>` of an S3 error document: the digest this service computed over
+/// the payload it received, written after [`EXPECTED_DIGEST`].
+static CALCULATED_DIGEST: Schema = Schema::new_member(
+    ShapeId::from_static(
+        "smithy.framework#RefusedDigest$calculatedDigest",
+        "smithy.framework",
+        "calculatedDigest",
+    ),
+    ShapeType::String,
+    "calculatedDigest",
+    32,
+)
+.with_xml_name("CalculatedDigest");
+
+/// The `<Content-MD5>` of an S3 error document: the value that header carried on a write
+/// whose digest could not be READ at all, as the request spelled it.
+///
+/// Spelled with the hyphen the HTTP header itself carries (recorded response), which is why
+/// the element name is stated here rather than taken from the member name — the same reason
+/// [`ADDITIONAL_MESSAGE`] states its own. The sentence of that class names the header and
+/// nothing of its value, so this member is the only place the refusal says which text was
+/// rejected. See [`BUCKET_NAME`].
+static REFUSED_CONTENT_MD5: Schema = Schema::new_member(
+    ShapeId::from_static(
+        "smithy.framework#RefusedDigest$contentMd5",
+        "smithy.framework",
+        "contentMd5",
+    ),
+    ShapeType::String,
+    "contentMd5",
+    33,
+)
+.with_xml_name("Content-MD5");
+
+/// The `<TargetBucket>` of an S3 error document: the bucket a logging status asked for its
+/// logs to be delivered to, as the submitted document spelled it.
+///
+/// The target is a SECOND bucket beside the one the request addressed ([`BUCKET_NAME`] names
+/// that one), and the sentences of the classes that refuse a status for its target name
+/// neither — so this member is the only place such a refusal says which delivery target the
+/// caller must change.
+static TARGET_BUCKET: Schema = Schema::new_member(
+    ShapeId::from_static(
+        "smithy.framework#RefusedResource$targetBucket",
+        "smithy.framework",
+        "targetBucket",
+    ),
+    ShapeType::String,
+    "targetBucket",
+    34,
+)
+.with_xml_name("TargetBucket");
+
 /// The `<Message>` S3 sends with [`crate::state::NOT_IMPLEMENTED_CODE`] when it is a QUERY
 /// PARAMETER that asked for functionality the service does not implement for the resource
 /// addressed: "NotImplemented — A query parameter you provided implies functionality that is
@@ -1397,6 +1468,26 @@ pub enum ErrorDetail {
     /// classes that bar a read are [`crate::state::ARCHIVED_STORAGE_CLASSES`]), so no refusal
     /// of this service reports one.
     StorageClass(String),
+    /// A write refused because the digest it declared over its payload is not the digest of
+    /// the bytes received, named by the `<ExpectedDigest>` / `<CalculatedDigest>` pair: the
+    /// digest the request declared and the one this service computed. The sentence of that
+    /// class states that the two differ and reports neither, so the pair is the whole of
+    /// what a client compares before re-sending the bytes it hashed.
+    Digest {
+        /// What the payload was declared to hash to.
+        expected: String,
+        /// What it actually hashes to, computed over the bytes received.
+        calculated: String,
+    },
+    /// A write refused because the digest its `Content-MD5` carried could not be READ as a
+    /// digest at all, named by `<Content-MD5>`: the value that header carried, as the
+    /// request spelled it — the only part of such a refusal that says which text was
+    /// rejected, its sentence naming the header alone.
+    ContentMd5(String),
+    /// A logging status refused for the DELIVERY TARGET it names, named by `<TargetBucket>`:
+    /// the bucket the submitted document asked the logs to be delivered to, which is a second
+    /// bucket beside the one the request addressed and the one the caller must change.
+    TargetBucket(String),
 }
 
 /// Which END of a published size range a payload was refused against — see
@@ -1408,6 +1499,18 @@ pub enum SizeBound {
     Minimum(i64),
     /// The ceiling it went over, named by `<MaxSizeAllowed>`.
     Maximum(i64),
+}
+
+/// A byte count as an S3 error document reports one: the signed count its `<ProposedSize>`,
+/// `<MinSizeAllowed>`, `<MaxSizeAllowed>` and `<Size>` members carry, saturated at its
+/// ceiling so a count past that ceiling is still reported as a number rather than wrapping.
+///
+/// The ONE conversion for every size refusal of this service, so the size a payload has and
+/// the bound it was judged against are rendered the same way wherever they are judged — the
+/// annotation payload's own floor and ceiling, the `content-length-range` of a browser-form
+/// upload, and the part floor of a completion.
+pub fn reported_byte_count(size: u64) -> i64 {
+    i64::try_from(size).unwrap_or(i64::MAX)
 }
 
 /// What asked for functionality the service does not implement — see
@@ -1431,6 +1534,19 @@ impl UnimplementedBy {
 }
 
 impl ErrorDetail {
+    /// The members a payload refused for its SIZE against a published bound carries: the size
+    /// the submitted payload has and the bound it broke, which the fixed sentences of those
+    /// classes name neither of.
+    ///
+    /// The ONE place that pair is built, so every payload this service refuses for its size
+    /// reports it alike — see [`reported_byte_count`] for the notation.
+    pub fn proposed_size(size: u64, bound: SizeBound) -> Self {
+        Self::ProposedSize {
+            proposed_size: reported_byte_count(size),
+            bound,
+        }
+    }
+
     /// Write the member — or, for a group, the members — S3's error document carries for this
     /// class, in the order the document carries them in.
     ///
@@ -1556,6 +1672,15 @@ impl ErrorDetail {
             Self::BucketNamespace(bucket) => s.write_string(&BUCKET_NAMESPACE, bucket),
             Self::Detail(detail) => s.write_string(&REFUSED_DETAIL, detail),
             Self::StorageClass(class) => s.write_string(&OBJECT_STORAGE_CLASS, class),
+            Self::Digest {
+                expected,
+                calculated,
+            } => {
+                s.write_string(&EXPECTED_DIGEST, expected)?;
+                s.write_string(&CALCULATED_DIGEST, calculated)
+            }
+            Self::ContentMd5(value) => s.write_string(&REFUSED_CONTENT_MD5, value),
+            Self::TargetBucket(bucket) => s.write_string(&TARGET_BUCKET, bucket),
             Self::Unimplemented(UnimplementedBy::QueryParameter(parameter)) => {
                 s.write_string(&UNIMPLEMENTED_QUERY_PARAMETER, parameter)
             }
@@ -1580,6 +1705,8 @@ impl ErrorDetail {
             | Self::MissingHeader(name)
             | Self::BucketNamespace(name)
             | Self::Detail(name)
+            | Self::ContentMd5(name)
+            | Self::TargetBucket(name)
             | Self::StorageClass(name) => name.clone(),
             Self::Unimplemented(by) => by.name().to_string(),
             Self::UnimplementedHeaderValue { header, .. } => header.clone(),
@@ -1627,9 +1754,73 @@ impl ErrorDetail {
                     format!("{proposed_size} bytes over the {maximum} allowed")
                 }
             },
+            Self::Digest {
+                expected,
+                calculated,
+            } => format!("{expected} declared, {calculated} received"),
+        }
+    }
+
+    /// The members S3's error document carries for one refused request-payload integrity
+    /// value, or `None` for a rejection whose document carries none.
+    ///
+    /// The ONE place that choice is made for this family, so the handlers that compare these
+    /// values themselves and the seam that compares them for every other operation
+    /// ([`crate::service::request_checksum`]) all write the same members for the same
+    /// condition. A mismatch is about the two DIGESTS and a value that is no digest at all is
+    /// about the TEXT the header carried, which is why each carries a different pair of
+    /// members; the conditions about the `x-amz-checksum-*` family and about a request that
+    /// declared a check without a value carry none, their sentences naming the header or the
+    /// algorithm they are about.
+    ///
+    /// `operation` decides only the NOTATION the declared digest is spelled in
+    /// ([`DECLARED_DIGEST_IN_HEX_OPERATIONS`]); the values themselves are the request's own
+    /// and this emulator's own, whichever operation carried them.
+    pub(crate) fn of_integrity(
+        operation: &str,
+        rejection: &crate::state::IntegrityRejection,
+    ) -> Option<Self> {
+        match rejection {
+            crate::state::IntegrityRejection::ContentMd5Mismatch {
+                expected,
+                calculated,
+            } => Some(Self::Digest {
+                expected: if DECLARED_DIGEST_IN_HEX_OPERATIONS.contains(&operation) {
+                    hex::encode(expected)
+                } else {
+                    ::aws_smithy_types::base64::encode(expected)
+                },
+                calculated: ::aws_smithy_types::base64::encode(calculated),
+            }),
+            crate::state::IntegrityRejection::MalformedContentMd5 { value } => {
+                Some(Self::ContentMd5(value.clone()))
+            }
+            // The conditions whose document carries no member of its own, listed rather than
+            // caught, so a condition added to that enum has to be decided here.
+            crate::state::IntegrityRejection::MalformedChecksum { .. }
+            | crate::state::IntegrityRejection::ChecksumMismatch { .. }
+            | crate::state::IntegrityRejection::MultipleChecksumTypes
+            | crate::state::IntegrityRejection::DeclaredAlgorithmWithoutChecksum
+            | crate::state::IntegrityRejection::UnpublishedChecksumAlgorithm
+            | crate::state::IntegrityRejection::ObjectLockWithoutIntegrityCheck => None,
         }
     }
 }
+
+/// The operations whose error document spells the digest a write DECLARED as HEX rather than
+/// as the Base64 its `Content-MD5` carried.
+///
+/// Recorded behaviour, and the one asymmetry S3's digest pair has: the document of a refused
+/// one-shot object write states `<ExpectedDigest>` in the notation that same write's answer
+/// reports the object's digest in — the hex of its `ETag`, which for a one-part write IS this
+/// digest (`crate::state::object_etag`) — while `<CalculatedDigest>` beside it, and BOTH
+/// members on every other write of this service, are the Base64 the header carries ("the
+/// Base64 encoded 128-bit MD5 digest of the data", `PutObjectRequest$ContentMD5`). A
+/// catalogue rather than a reading of the request, because which notation a surface spells a
+/// digest in is a property of the operation and not of the value: no error shape of this
+/// model declares either member, so the model cannot state it
+/// (`smithy_query(query="shape",shape="BadDigest")` reports no such shape at all).
+pub const DECLARED_DIGEST_IN_HEX_OPERATIONS: &[&str] = &["PutObject"];
 
 /// An operation's error channel: either the synthetic scaffold signal, or one of the
 /// operation's own modeled errors.
@@ -1724,6 +1915,33 @@ impl<E> Scaffolded<E> {
     /// [`Scaffolded::naming`] for the annotation an annotation-scoped refusal is about.
     pub fn naming_annotation(self, annotation: &str) -> Self {
         self.naming(ErrorDetail::Annotation(annotation.to_string()))
+    }
+
+    /// [`Scaffolded::naming`] for the bucket a logging status named as the DELIVERY TARGET of
+    /// its logs, where that target is why the status was refused — a second bucket beside the
+    /// one the request addressed, which [`Scaffolded::naming_bucket`] names.
+    pub fn naming_target_bucket(self, target_bucket: &str) -> Self {
+        self.naming(ErrorDetail::TargetBucket(target_bucket.to_string()))
+    }
+
+    /// The refusal every write that declares an integrity value over its own payload answers
+    /// one it cannot accept with: the code, the status and the sentence that rejection
+    /// publishes ([`crate::state::IntegrityRejection`]), plus the members S3's document
+    /// carries for that condition ([`ErrorDetail::of_integrity`]) — the two digests a
+    /// mismatch is about, or the text a `Content-MD5` that is no digest carried.
+    ///
+    /// ONE place, so every operation that judges these headers refuses the same value the
+    /// same way: the three whose model binds the values as input members and compare them in
+    /// their own handlers, and every other operation of the family, whose values the seam in
+    /// front of them compares (`crate::service::request_checksum`). `operation` is the one it
+    /// was addressed at, which decides only how the declared digest is SPELLED
+    /// ([`DECLARED_DIGEST_IN_HEX_OPERATIONS`]).
+    pub fn integrity(operation: &str, rejection: &crate::state::IntegrityRejection) -> Self {
+        let refusal = Self::unmodeled(rejection.code(), rejection.status(), rejection.to_string());
+        match ErrorDetail::of_integrity(operation, rejection) {
+            Some(detail) => refusal.naming(detail),
+            None => refusal,
+        }
     }
 
     /// [`Scaffolded::naming`] for the OBJECT an object-scoped refusal is about, where that is

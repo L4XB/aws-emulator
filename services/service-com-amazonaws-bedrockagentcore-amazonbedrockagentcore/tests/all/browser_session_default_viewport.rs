@@ -266,8 +266,9 @@ async fn the_default_viewport_is_the_screen_a_session_started_without_one_acts_o
     );
 
     // And the same pair bounds the screen a pointer action is delivered on: the last point
-    // inside it is on the screen, and each dimension's first point past it is not — which an
-    // action reports in band, naming the point it was asked for and the screen it has.
+    // inside it is on the screen, and each dimension's first point past it is not — which the
+    // REQUEST is refused for, naming the coordinates it carried and the viewport they have to
+    // lie within.
     let on_screen = invoke(
         case,
         &router,
@@ -287,23 +288,26 @@ async fn the_default_viewport_is_the_screen_a_session_started_without_one_acts_o
         ("one-past-the-default-width", DEFAULT_VIEWPORT_WIDTH, 0),
         ("one-past-the-default-height", 0, DEFAULT_VIEWPORT_HEIGHT),
     ] {
-        let missed = invoke(point_case, &router, &session_id, "mouseClick", json!({"x": x, "y": y}))
-            .await;
+        let (status, answered) = dispatch(
+            &router,
+            "POST",
+            &format!("/browsers/{SYSTEM_BROWSER}/sessions/invoke"),
+            Some(json!({"action": {"mouseClick": {"x": x, "y": y}}})),
+            &[(BROWSER_SESSION_HEADER, session_id.as_str())],
+        )
+        .await;
         assert_eq!(
-            missed.pointer("/status").and_then(Value::as_str),
-            Some("FAILED"),
-            "case {point_case:?}: expected ({x}, {y}) to miss the screen, got {missed}"
+            status, 400,
+            "case {point_case:?}: expected ({x}, {y}) to be refused, got {status} with {answered}"
         );
-        let error = missed
-            .pointer("/error")
-            .and_then(Value::as_str)
-            .unwrap_or_else(|| panic!("case {point_case:?}: a failed action says why, got {missed}"))
-            .to_string();
-        let screen = format!("{DEFAULT_VIEWPORT_WIDTH}x{DEFAULT_VIEWPORT_HEIGHT}");
-        assert!(
-            error.contains(&format!("({x}, {y})")) && error.contains(&screen),
-            "case {point_case:?}: expected the point ({x}, {y}) and the screen {screen} in the \
-             error, got {error:?}"
+        let expected = format!(
+            "Coordinates (x={x}, y={y}) must be within viewport bounds \
+             ({DEFAULT_VIEWPORT_WIDTH}x{DEFAULT_VIEWPORT_HEIGHT})"
+        );
+        assert_eq!(
+            answered.pointer("/message").and_then(Value::as_str),
+            Some(expected.as_str()),
+            "case {point_case:?}: expected {expected:?}, got {answered}"
         );
     }
 }

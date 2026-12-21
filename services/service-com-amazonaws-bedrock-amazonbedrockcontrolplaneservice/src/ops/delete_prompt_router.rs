@@ -149,6 +149,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = crate::state::request_region(ctx.parts());
         let mut store = state.lock();
 
+        // The identifier is READ before it is looked up, exactly as the read of a router
+        // reads it: a `promptRouterArn` whose resource id is neither the `[a-z0-9]{12}` of a
+        // router of the account nor an id of the published catalogue names no router this
+        // service could hold ([`crate::state::unreadable_prompt_router_identifier`]).
+        if let Some(refusal) =
+            crate::state::unreadable_prompt_router_identifier(&input.prompt_router_arn)
+        {
+            return Err(crate::scaffolded::Scaffolded::validation(refusal));
+        }
+
         // The ARN resolves to the router a read of it would report: one this account
         // created, or one Amazon Bedrock publishes in the Region the request addressed.
         let Some(router_type) = store

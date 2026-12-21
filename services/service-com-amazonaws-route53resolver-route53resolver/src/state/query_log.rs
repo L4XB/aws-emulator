@@ -177,17 +177,31 @@ pub fn invalid_query_log_destination(destination_arn: &str) -> InvalidParameterE
     }
 }
 
-/// The `InvalidParameterException` a query-logging write answers for a `Name`
-/// the modelled pattern excludes but the boundary validator cannot refuse; see
-/// [`name_satisfies_pattern`] on why it reaches a handler at all.
-pub fn invalid_query_log_config_name(name: &str) -> InvalidParameterException {
+/// The Route 53 Resolver service error code reported for a member that has to
+/// carry an Amazon Resource Name and carries a value that is not one.
+///
+/// Carried for the same reason as [`RSLVR_CODE_QUERY_LOG_CONFIG_NOT_FOUND`]: the
+/// HTTP status (400) and the exception shape name together do not say which
+/// Resolver fault occurred, so this code comes from the recorded refusal of a
+/// query-logging policy write handed a value that is no ARN.
+pub const RSLVR_CODE_INVALID_RESOURCE_ARN: &str = "RSLVR-01010";
+
+/// The `InvalidParameterException` an operation that addresses a resource by its
+/// ARN answers for a value that is not in ARN form.
+///
+/// The body is ENTIRELY fixed text behind the service error code for the fault
+/// ([`RSLVR_CODE_INVALID_RESOURCE_ARN`]): it echoes neither the value that was
+/// sent nor the member it was sent in, so nothing of the request is reflected
+/// back. The form itself is read through this tree's one reading of an ARN
+/// ([`::service_common::arn::parse`]), so a value refused here is one no service
+/// of the tree reads as an ARN.
+pub fn invalid_resource_arn() -> InvalidParameterException {
     InvalidParameterException {
-        message: format!(
-            "Invalid name \"{name}\": a query logging configuration name must carry at least one \
-             letter, digit, hyphen, underscore, apostrophe or space, and cannot consist of only \
-             digits."
+        message: rslvr_message(
+            RSLVR_CODE_INVALID_RESOURCE_ARN,
+            "The specified Amazon Resource Name (ARN) is invalid",
         ),
-        field_name: Some("Name".to_string()),
+        field_name: None,
     }
 }
 

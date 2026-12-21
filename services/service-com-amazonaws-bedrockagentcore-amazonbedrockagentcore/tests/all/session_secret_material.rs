@@ -464,14 +464,13 @@ async fn a_start_refuses_secret_material_it_cannot_stand_on() {
             None,
         ),
         (
-            // A reference this emulator can read NO material for is the permission-and-existence
-            // question Secrets Manager's own `GetSecretValue` decides, which this reading does
-            // not: there is no material to judge, so the start is served and the session trusts
-            // nothing — the answer the rows below are stated against.
+            // A reference the holding service ANSWERED about and would not serve carries no
+            // material at all, so the session would stand on nothing: the start is refused, in
+            // the clause for a reference that could not be read.
             "a reference no secret answers to",
             Start::CodeInterpreter,
             json!({"certificates": [certificate(&no_such_secret)]}),
-            None,
+            Some((certificate_member(0), unreadable_said(&no_such_secret))),
         ),
         (
             "a browser session on an expired certificate",
@@ -1114,4 +1113,163 @@ async fn command(router: &MultiServiceRouter, case: &str, session: &str, line: &
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_string()
+}
+
+/// Create one secret holding `bytes` as its BINARY value, and answer the ARN Secrets Manager
+/// minted for it. A secret's value is either a string or bytes, and `SecretBinary` is the bytes
+/// side (source: smithy_query query="operation" operation="CreateSecret" on that service's
+/// model).
+async fn given_binary_secret(router: &MultiServiceRouter, name: &str, bytes: &[u8]) -> String {
+    let (status, created) = secrets(
+        router,
+        "CreateSecret",
+        json!({
+            "Name": name,
+            "SecretBinary": aws_smithy_types::base64::encode(bytes),
+            "ClientRequestToken": format!("{name:-<36}"),
+        }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "setup CreateSecret({name:?}) expected 200, got {status} with {created}"
+    );
+    created["ARN"]
+        .as_str()
+        .unwrap_or_else(|| panic!("setup CreateSecret({name:?}) must report an ARN: {created}"))
+        .to_string()
+}
+
+/// RULE: a session stands only on material the holding service SERVED as a string value — a
+/// certificate is installed from a secret's string value, so a secret holding bytes holds no
+/// certificate, and a reference the holding service answers about but will not serve carries no
+/// material at all. Each refuses the start, and no session is created.
+///
+/// The rows span what the rule generalises over: which start operation is called, whether the
+/// secret holds bytes or could not be read at all, what those bytes happen to be (PEM text and
+/// material that is no text), and the position of the offending reference among several.
+#[tokio::test]
+async fn a_start_stands_only_on_material_the_holding_service_served() {
+    let (router, engine) = emulator();
+    let (usable_pem, _) = usable_authority("served-ca");
+
+    // A secret whose BINARY value is the very PEM text a usable string secret would carry: it is
+    // the VALUE's kind that decides, not what the bytes happen to spell.
+    let binary_pem = given_binary_secret(
+        &router,
+        "session-ca-held-as-bytes",
+        usable_pem.as_bytes(),
+    )
+    .await;
+    // And one whose bytes are no text at all.
+    let binary_blob = given_binary_secret(
+        &router,
+        "session-ca-held-as-raw-bytes",
+        &[0x00, 0x01, 0x02, 0xff, 0xfe],
+    )
+    .await;
+    // A reference naming a secret nothing created: the holding service answers that there is no
+    // such secret, which is an answer about the reference the caller supplied.
+    let absent = "arn:aws:secretsmanager:us-east-1:000000000000:secret:session-ca-absent-AbCdEf";
+    let usable = given_secret(&router, "session-ca-served", &usable_pem).await;
+
+    // (case, which start, the body, the refusal it must carry)
+    let cases: Vec<(&str, Start, Value, Refusal)> = vec![
+        (
+            "a browser session on a certificate held as a binary secret value",
+            Start::Browser,
+            json!({"certificates": [certificate(&binary_pem)]}),
+            (certificate_member(0), not_a_certificate_said(&binary_pem)),
+        ),
+        (
+            "a code interpreter session on a certificate held as a binary secret value",
+            Start::CodeInterpreter,
+            json!({"certificates": [certificate(&binary_pem)]}),
+            (certificate_member(0), not_a_certificate_said(&binary_pem)),
+        ),
+        (
+            "a binary secret whose bytes are no text",
+            Start::Browser,
+            json!({"certificates": [certificate(&binary_blob)]}),
+            (certificate_member(0), not_a_certificate_said(&binary_blob)),
+        ),
+        (
+            "a second certificate held as bytes, beside a usable first one",
+            Start::Browser,
+            json!({
+                "certificates": [certificate(&usable), certificate(&binary_pem)],
+            }),
+            (certificate_member(1), not_a_certificate_said(&binary_pem)),
+        ),
+        (
+            "a certificate secret the holding service will not serve",
+            Start::Browser,
+            json!({"certificates": [certificate(absent)]}),
+            (certificate_member(0), unreadable_said(absent)),
+        ),
+        (
+            "the same on the code interpreter plane",
+            Start::CodeInterpreter,
+            json!({"certificates": [certificate(absent)]}),
+            (certificate_member(0), unreadable_said(absent)),
+        ),
+        (
+            "a third certificate the holding service will not serve",
+            Start::Browser,
+            json!({
+                "certificates": [
+                    certificate(&usable),
+                    certificate(&usable),
+                    certificate(absent),
+                ],
+            }),
+            (certificate_member(2), unreadable_said(absent)),
+        ),
+    ];
+
+    for (case, start, body, (member, expected_said)) in cases {
+        let held_before = session_count(&engine);
+        let (status, answer) = match start {
+            Start::Browser => start_browser_session(&router, body).await,
+            Start::CodeInterpreter => start_code_interpreter_session(&router, body).await,
+        };
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400, got {status} with {answer}"
+        );
+        assert_eq!(
+            error_code(&answer),
+            "ValidationException",
+            "case {case:?}: expected the modelled input failure, got {answer}"
+        );
+        let said = message(&answer);
+        assert_eq!(
+            said, expected_said,
+            "case {case:?}: expected {expected_said:?}, got {said:?}"
+        );
+        assert_eq!(
+            answer["fieldList"][0]["name"].as_str(),
+            Some(member.as_str()),
+            "case {case:?}: expected the fieldList to name {member:?}, got {answer}"
+        );
+        assert_eq!(
+            session_count(&engine),
+            held_before,
+            "case {case:?}: a refused start must create no session"
+        );
+    }
+}
+
+/// The whole sentence a start refuses a reference the holding service would not serve with.
+fn unreadable_said(secret: &str) -> String {
+    format!(
+        "{CERTIFICATE_SETUP_REFUSAL}Unable to retrieve certificate from Secrets Manager: \
+         {secret}. Verify that the secret exists and that you have permission to read it."
+    )
+}
+
+/// Which member of the request the certificate at `position` is, as the `fieldList` entry names
+/// it.
+fn certificate_member(position: usize) -> String {
+    format!("certificates[{position}].location.secretsManager.secretArn")
 }

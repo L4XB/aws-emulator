@@ -201,12 +201,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // request addresses (`crate::state::caller_authorization`). It is charged before
         // anything is validated, resolved or persisted, so a refused caller writes nothing
         // and learns nothing about what the account holds.
-        if let Some(message) = crate::state::caller_denial(
-            &*self.engine,
-            ctx,
-            Self::NAME,
-            &crate::state::schedule_arn(&region, &group_name, &input.name),
-        ) {
+        // The schedule this request addresses, named as every later reader reports it: it is
+        // the resource the caller's own authorization is charged on, the resource the key the
+        // write names would encrypt, and the ARN the create answers with.
+        let schedule_arn = crate::state::schedule_arn(&region, &group_name, &input.name);
+
+        if let Some(message) =
+            crate::state::caller_denial(&*self.engine, ctx, Self::NAME, &schedule_arn)
+        {
             return Err(crate::scaffolded::Scaffolded::access_denied(message));
         }
 
@@ -372,6 +374,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // Encrypting the schedule's data under that key is a cryptographic operation on
+        // somebody else's resource, so the write has KMS perform it before it persists
+        // anything: the data key is drawn under the encryption context naming THIS schedule,
+        // which is what a key policy confining a key to one schedule is written against, and a
+        // key whose authorities do not admit the operation for this schedule refuses the
+        // write with nothing stored, with this service's own sentence for a key it cannot use
+        // (`crate::state::kms_key_authorization`). It runs with no guard held, like the
+        // lookups above: it is awaited.
+        if let Some(message) = crate::state::kms_key_use_violation(
+            &*self.engine,
+            ctx,
+            &region,
+            input.kms_key_arn.as_deref(),
+            &schedule_arn,
+        )
+        .await
+        {
+            return Err(
+                CreateScheduleErrorModeled::ValidationException(ValidationException { message })
+                    .into(),
+            );
+        }
+
         let mut store = state.lock();
         store.settle(now);
 
@@ -421,7 +446,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        let arn = crate::state::schedule_arn(&region, &group_name, &input.name);
+        let arn = schedule_arn;
         let mut record = crate::state::ScheduleRecord {
             name: input.name,
             group_name,

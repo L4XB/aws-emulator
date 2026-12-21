@@ -1350,6 +1350,52 @@ pub fn unknown_persistent_app_ui_message(persistent_app_ui_id: &str) -> String {
     )
 }
 
+/// The prefix the persistent-application-UI surface mints its ids with
+/// ([`ComAmazonawsEmrElasticmapreduceState::mint_persistent_app_ui_id`]).
+pub const PERSISTENT_APP_UI_ID_PREFIX: &str = "p-";
+
+/// A `PersistentAppUIId` as the cluster-prefixed id it DERIVES FROM: the prefix that
+/// surface mints replaced by [`CLUSTER_ID_PREFIX`], the rest of the value exactly as the
+/// request sent it.
+///
+/// RECORDED behavior: a refusal of such an id quotes it back under the cluster prefix (an id
+/// sent as `p-…` is quoted as `j-…`), because that surface judges the id as the cluster id it
+/// names. A value carrying no such prefix derives no other id and is quoted as sent.
+pub fn persistent_app_ui_id_as_the_id_it_derives_from(value: &str) -> String {
+    match value.strip_prefix(PERSISTENT_APP_UI_ID_PREFIX) {
+        Some(body) => format!("{CLUSTER_ID_PREFIX}{body}"),
+        None => value.to_string(),
+    }
+}
+
+/// Whether `value` has the FORM the persistent-application-UI surface mints its ids in: the
+/// prefix it mints them with ([`PERSISTENT_APP_UI_ID_PREFIX`]) and a body of the uppercase
+/// base-36 digits it draws them from, of the width it mints
+/// ([`ComAmazonawsEmrElasticmapreduceState::mint_persistent_app_ui_id`]).
+///
+/// A value of another form is no id this surface could have minted, whatever the service
+/// holds, which is why the read that resolves such an id answers for the VALUE rather than
+/// for the resource ([`PRESIGNED_URL_MALFORMED_ID_MESSAGE`]).
+pub fn is_persistent_app_ui_id_shaped(value: &str) -> bool {
+    value
+        .strip_prefix(PERSISTENT_APP_UI_ID_PREFIX)
+        .is_some_and(|body| {
+            body.len() == ID_BODY_WIDTH
+                && body
+                    .bytes()
+                    .all(|digit| digit.is_ascii_digit() || digit.is_ascii_uppercase())
+        })
+}
+
+/// How the presigned-URL read refuses a `PersistentAppUIId` that is no id of the form this
+/// surface mints ([`is_persistent_app_ui_id_shaped`]).
+///
+/// Recorded behavior for the text, in the same fixed form the interface type's own refusal
+/// takes ([`PRESIGNED_URL_NO_SUCH_UI_MESSAGE`]): the backend that serves this surface names
+/// such an id by the profiler it identifies, so the sentence states THAT member and that it is
+/// not valid, and nothing of the request is interpolated into it.
+pub const PRESIGNED_URL_MALFORMED_ID_MESSAGE: &str = "ProfilerId is not valid.";
+
 /// How an instance-group-scoped operation refuses an `InstanceGroupId` it resolves no
 /// group for.
 ///

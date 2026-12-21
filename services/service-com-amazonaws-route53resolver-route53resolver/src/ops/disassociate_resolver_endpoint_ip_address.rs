@@ -162,22 +162,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let requested = &input.ip_address;
 
-        // The request has to say WHICH address to remove: an `IpAddressUpdate` that
-        // carries none of `IpId`, `Ip`, `Ipv6` or `SubnetId` names nothing. Refused
-        // before the store is locked, so nothing is written.
-        if requested.ip_id.is_none()
-            && requested.ip.is_none()
-            && requested.ipv6.is_none()
-            && requested.subnet_id.is_none()
-        {
+        // The request has to say WHICH address to remove: an `IpAddressUpdate`
+        // identifies one by its `IpId`, or by the subnet and the address literal
+        // together, and anything else names no single address of the endpoint
+        // (`crate::state::removal_names_one_ip_address`). Refused before the
+        // store is locked, so nothing is written.
+        if !crate::state::removal_names_one_ip_address(requested) {
             return Err(
-                DisassociateResolverEndpointIpAddressErrorModeled::InvalidParameterException(
-                    InvalidParameterException {
-                        message: "IpAddress must identify the IP address to remove by IpId, \
-                                  Ip, Ipv6 or SubnetId"
-                            .to_string(),
-                        field_name: Some("IpAddress".to_string()),
-                    },
+                DisassociateResolverEndpointIpAddressErrorModeled::InvalidRequestException(
+                    crate::state::endpoint_ip_address_under_specified(),
                 )
                 .into(),
             );
@@ -210,10 +203,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         else {
             return Err(
                 DisassociateResolverEndpointIpAddressErrorModeled::ResourceNotFoundException(
-                    crate::state::endpoint_ip_address_not_found(
-                        &input.resolver_endpoint_id,
-                        &crate::state::describe_requested_ip_address(requested),
-                    ),
+                    crate::state::endpoint_ip_address_not_found(),
                 )
                 .into(),
             );
@@ -252,10 +242,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             None => {
                 return Err(
                     DisassociateResolverEndpointIpAddressErrorModeled::ResourceNotFoundException(
-                        crate::state::endpoint_ip_address_not_found(
-                            &input.resolver_endpoint_id,
-                            &crate::state::describe_requested_ip_address(requested),
-                        ),
+                        crate::state::endpoint_ip_address_not_found(),
                     )
                     .into(),
                 );

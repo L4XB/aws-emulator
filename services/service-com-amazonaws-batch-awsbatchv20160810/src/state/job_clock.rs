@@ -166,3 +166,125 @@ pub fn drive_job_clock<Eng: Send + Sync + 'static>(
     // calls next (`state::set_clock_pump`).
     pumped.lock().set_clock_pump(generation, handle);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Wait until `store`'s pump handle reports that its task has ended, handing the runtime
+    /// back between looks rather than sleeping for a span: the task below finishes at once, so
+    /// this is the CONDITION and never a wall-clock wait.
+    async fn until_the_pump_task_ended(
+        store: &::std::sync::Mutex<ComAmazonawsBatchAwsbatchv20160810State>,
+    ) {
+        loop {
+            if store
+                .lock()
+                .expect("the test store's lock is not poisoned")
+                .clock_pump_task_ended()
+            {
+                return;
+            }
+            ::tokio::task::yield_now().await;
+        }
+    }
+
+    /// RULE: the single clock pump's claim belongs to the task HOLDING it and is never a lease
+    /// on the store — a claim whose task has ended is taken over by the next caller, so every
+    /// transition the clock owes keeps being materialised without any client calling again.
+    #[tokio::test]
+    async fn a_claim_whose_pump_has_ended_is_taken_over_by_the_next_caller() {
+        let store = ::std::sync::Mutex::new(ComAmazonawsBatchAwsbatchv20160810State::default());
+
+        // Nothing has ever pumped this store, so the first caller takes the claim.
+        let first = store
+            .lock()
+            .expect("the test store's lock is not poisoned")
+            .start_clock_pump();
+        assert!(
+            first.is_some(),
+            "case a store nothing has pumped: the first caller must take the claim, got {first:?}"
+        );
+        let first = first.unwrap_or_default();
+
+        // A pump that has taken the claim but not stored its handle yet is one that has only
+        // just been spawned, so the claim is not free.
+        let while_spawning = store
+            .lock()
+            .expect("the test store's lock is not poisoned")
+            .start_clock_pump();
+        assert!(
+            while_spawning.is_none(),
+            "case a pump that has not stored its handle yet: the claim is held, got \
+             {while_spawning:?}"
+        );
+
+        // The same once it HAS stored a handle whose task is still running.
+        let running = ::tokio::spawn(async {
+            ::std::future::pending::<()>().await;
+        });
+        store
+            .lock()
+            .expect("the test store's lock is not poisoned")
+            .set_clock_pump(first, running);
+        let while_running = store
+            .lock()
+            .expect("the test store's lock is not poisoned")
+            .start_clock_pump();
+        assert!(
+            while_running.is_none(),
+            "case a pump whose task is still running: the claim is held, got {while_running:?}"
+        );
+
+        // A task that ENDED without releasing the claim — one aborted, or one whose work
+        // panicked — leaves no pump driving the store, so the next caller takes the claim over
+        // under a generation of its own.
+        let ended = ::tokio::spawn(async {});
+        store
+            .lock()
+            .expect("the test store's lock is not poisoned")
+            .set_clock_pump(first, ended);
+        until_the_pump_task_ended(&store).await;
+        let after_the_end = store
+            .lock()
+            .expect("the test store's lock is not poisoned")
+            .start_clock_pump();
+        assert!(
+            after_the_end.is_some(),
+            "case a pump whose task ended without releasing: the next caller must take the \
+             claim over, got {after_the_end:?}"
+        );
+        let second = after_the_end.unwrap_or_default();
+        assert_ne!(
+            second, first,
+            "case a claim taken over: the new pump holds a generation of its own, got {second} \
+             for the claim {first} it replaced"
+        );
+
+        // A handle the EARLIER claim left behind says nothing about the pump now driving the
+        // store, so the claim taken over above is still held.
+        let while_held = store
+            .lock()
+            .expect("the test store's lock is not poisoned")
+            .start_clock_pump();
+        assert!(
+            while_held.is_none(),
+            "case a claim taken over whose pump has not stored its handle: the claim is held, \
+             got {while_held:?}"
+        );
+
+        // And a pump that released its own claim leaves it free, as it always did.
+        store
+            .lock()
+            .expect("the test store's lock is not poisoned")
+            .release_clock_pump(second);
+        let after_release = store
+            .lock()
+            .expect("the test store's lock is not poisoned")
+            .start_clock_pump();
+        assert!(
+            after_release.is_some(),
+            "case a pump that released its claim: the claim is free, got {after_release:?}"
+        );
+    }
+}

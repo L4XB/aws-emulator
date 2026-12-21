@@ -499,6 +499,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutObjectAcl<Eng>
 fn requested_grants(
     input: &PutObjectAclInput,
 ) -> Result<Vec<crate::state::AclGrant>, PutObjectAclError> {
+    // The DOCUMENT itself is judged first, from the bytes the request carried: a codec reads
+    // an element it does not know by ignoring it, so a document that misspells, misnests or
+    // invents one — or that names a single member of a grant twice — parses to an ACL missing
+    // the grant that element was meant to carry, and what S3 answers such a document is that
+    // the ACL did not validate, not that the ACL it parsed to is wrong
+    // ([`crate::state::acl_document_is_malformed`]). A request whose ACL travels in the
+    // headers carries no document to validate, which that reading answers for.
+    if crate::service::wire::request_document()
+        .as_deref()
+        .is_some_and(crate::state::acl_document_is_malformed)
+    {
+        return Err(crate::scaffolded::Scaffolded::unmodeled(
+            crate::state::MALFORMED_ACL_CODE,
+            ACL_REFUSAL_STATUS,
+            crate::state::MALFORMED_ACL_MESSAGE,
+        ));
+    }
     // The five explicit-grant headers, each with the ONE `Permission` it stands for, in
     // the model's own member order (`smithy_query(query="operation",
     // operation="PutObjectAcl")`: GrantFullControl, GrantRead, GrantReadACP, GrantWrite,

@@ -19,29 +19,21 @@ use crate::ops::types::{Rule, RulesetItem, Threshold};
 /// `CreateRulesetRequest$TargetArn`), so the ARN's resource part is a DataBrew dataset.
 const TARGET_RESOURCE_KIND: &str = "dataset";
 
-/// The service an ARN this service resolves a resource of names.
-const TARGET_SERVICE: &str = "databrew";
-
 /// The name of the DATASET `target_arn` names, or `None` when the value is not the ARN of
 /// a DataBrew dataset at all.
 ///
 /// A ruleset is associated with a dataset by ARN rather than by name, while a dataset is
 /// stored under its NAME (model: `DescribeDataset` takes `Name` as its only identifier),
 /// so an operation that resolves the target reads the name out of the ARN's resource part.
-/// The reading itself is the ONE parse every service in this tree shares
-/// (`service_common::arn`), so this module states only WHOSE ARN and WHICH resource type it
-/// is after: both resource forms AWS writes (`dataset/<name>` and `dataset:<name>`) name
-/// the same dataset, because that is what the shared parse says an ARN is.
-///
-/// The partition, Region and account fields are not matched: a client may address this
-/// emulator's one account in any Region, and the Region an ARN was minted in is not part of
-/// the dataset's identity here.
+/// WHICH resource an ARN addresses is read in ONE place for this service
+/// ([`super::addressed_resource`], itself built on the one parse every service in this tree
+/// shares), so this function states only WHICH kind the target has to be: both resource
+/// forms AWS writes (`dataset/<name>` and `dataset:<name>`) name the same dataset, and the
+/// partition, Region and account fields are not matched, because that is what the shared
+/// reading says an ARN addresses.
 pub fn targeted_dataset_name(target_arn: &str) -> Option<&str> {
-    if !::service_common::arn::is_resource_arn_of(target_arn, TARGET_SERVICE) {
-        return None;
-    }
-    ::service_common::arn::resource_id_of_type(target_arn, TARGET_RESOURCE_KIND)
-        .filter(|name| !name.is_empty())
+    let addressed = super::addressed_resource(target_arn)?;
+    (addressed.kind == super::ResourceKind::Dataset).then_some(addressed.name)
 }
 
 /// The message `CreateRuleset` answers its `ValidationException` with for a `TargetArn`

@@ -1,0 +1,48 @@
+Issue-Severity: HIGH
+Issue-Corpus: simparity-behavioral-aws-v1
+Issue-Corpus-Kind: behavioral
+Issue-Trace-Ids: medialive.second-channel-on-an-attached-input-rejected
+Issue-Shape-Id: com.amazonaws.medialive#MediaLive
+Issue-Finder-Service: com.amazonaws.medialive#MediaLive
+Issue-Trace-Services: com.amazonaws.medialive#MediaLive
+Issue-Commit: 94b85f328a492d75ad73508963f1cd29ddec3a52
+
+# Input-exclusivity sequence on one MediaLive input never settles: refuse-then-delete-then-recreate a channel leaves a bounded poll spinning until the check is killed
+
+> _Note: this issue was identified against the code base at commit `94b85f328a492d75ad73508963f1cd29ddec3a52`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+CreateChannel
+
+## Description
+This bundle has 1 cause.
+
+(The replay report did NOT mark this check as ALREADY FILED or OWNED by any issue, so no open issue carries its replay key. Open issues 20261220T222741Z-medialive-the-attached-input-exclusivity-sequence-never-completes-refuse.md, 20261221T001035Z-medialive-input-exclusivity-sequence-never-converges-refuse-then.md and 20261221T050518Z-medialive-createchannel-input-exclusivity-sequence-never-settles-refuse-then.md describe the same symptom and name the same check in prose, but none of them is bound to it by the suite's ownership key, so the check is re-filed here and bound to it; a fixer should close them together. Open issue 20261103T014723Z-medialive-channel-tombstones-security-group-tags-and-pull.md reports the deleted-channel bookkeeping only from the ListChannels/DescribeChannel side and does not cover a sequence that never terminates.)
+
+Cause 1 of 1 — the create / refuse / delete / release / recreate sequence over a single URL_PULL input never reaches a settled end state, so the check is killed at its budget with no assertion failing and no answered leg.
+AWS: every leg of this sequence is answered promptly and converges. CreateChannel (Smithy: POST /prod/channels, code 201; modeled errors include ConflictException httpError 409, BadRequestException 400, UnprocessableEntityException 422) on an input that a live channel already attaches is refused 409 ConflictException with the message "inputId=<the InputAttachments[].InputId value the request supplied> is already attached" — fixed text "inputId=" and " is already attached", the only variable part being the input id taken from the request — and creates nothing: the refused Name does not appear in ListChannels (GET /prod/channels) and DescribeInput.AttachedChannels still names only the first channel. DeleteChannel (Smithy: DELETE /prod/channels/{ChannelId}, code 200, output member State -> ChannelState) then carries the first channel through DELETING to the terminal DELETED and RELEASES the input: DescribeInput (Smithy: GET /prod/inputs/{InputId}, code 200, member AttachedChannels jsonName attachedChannels of __listOf__string, State -> InputState) reports AttachedChannels [] within a poll or two, after which the identical CreateChannel body that was just refused succeeds with 201 and settles State IDLE. Recorded behavior only for the timings: the recording shows each read answered on its first or second poll; no leg of this sequence is open-ended.
+Emulator: the sequence does not finish. Every poll in the check is bounded (channel settle out of CREATING/UPDATING: 420s deadline at 2s interval; input release to AttachedChannels == []: 120s at 2s; teardown ConflictException retry: 300s at 3s) and the process was still inside one of those loops when the harness killed it at its 60s budget. At least one leg therefore never reaches the state AWS reaches, instead of being answered with either a refusal or a settled value. Hypothesis (neither the model nor the recording states which leg blocks): the post-delete input-release / recreate leg — whether a channel whose DeleteChannel has been accepted still counts as attaching its input, so the identical CreateChannel keeps being refused, or the channel never leaves CREATING/DELETING.
+Why: a client that deletes a channel in order to recreate it on the same input — the normal way an encoder-settings or channel-class change is rolled out — waits indefinitely instead of getting either a 409 ConflictException it can act on or a 201. Control-plane automation (create/replace loops, teardown-then-rebuild scripts, CI fixtures) hangs on a step AWS answers in seconds, and a hang is indistinguishable from a lost request, so a retry can stack a second channel onto the same input.
+Fix: the CreateChannel handler's input-exclusivity check together with the channel delete/tombstone bookkeeping it reads (which channels still count as attaching an input once their delete has been accepted), and the channel/input state machine's progression out of CREATING/DELETING that the teardown's ConflictException retry runs against — every leg must reach a settled state rather than leaving a bounded poll spinning.
+Traces: medialive.second-channel-on-an-attached-input-rejected.
+
+## Evidence
+From the replay of simparity-behavioral-aws-v1 against this checkout, service medialive, verdict mismatch:
+
+- Check medialive.second-channel-on-an-attached-input-rejected: "Error: the check timed out: its process outlived its 60s budget and was killed". No assertion failed and no response was recorded, so the emulator never produced a settled answer for the leg the process was waiting on.
+- Expected: CreateChannel #2 on the already-attached input -> 409 ConflictException "inputId=<input id from the request> is already attached"; the refused Name absent from ListChannels; DescribeInput.AttachedChannels still [<first channel id>]; DeleteChannel on the first channel -> 200 settling State 'DELETED'; DescribeInput -> AttachedChannels []; the identical CreateChannel -> 201 settling State 'IDLE'. Each leg answered within one or two polls, the whole sequence well inside the budget.
+- Actual: the process was still inside one of the check's bounded loops at 60s (channel settle, 420s deadline / 2s interval; input release, 120s / 2s; or the teardown's ConflictException retry, 300s / 3s) and was killed.
+- The budget itself is not the constraint: this run completed 75 of 90 checks, 63 of 75 medialive checks among them (including checks that create, settle, delete and re-describe a channel with the same helpers), and this is the only check in the whole suite that timed out. Every other failing medialive / medialive__mediapackage / medialive__mediapackagev2 check in this run failed inside the check's own ffmpeg staging step (the runner's ffmpeg has no libx264 encoder), not against the emulator.
+
+Model references used: CreateChannel POST /prod/channels code 201 with ConflictException httpError 409, BadRequestException 400 and UnprocessableEntityException 422 modeled; DeleteChannel DELETE /prod/channels/{ChannelId} code 200 returning State (ChannelState); DescribeInput GET /prod/inputs/{InputId} code 200 with AttachedChannels (__listOf__string, jsonName attachedChannels) and State (InputState).
+
+Generated channel/input ids, per-run names, hosts, ports and timestamps in the replay output are per-run fillers, not requirements.
+
+## Steps to Reproduce
+1. Boot the emulator from this checkout and replay the behavioral suite simparity-behavioral-aws-v1; the sequence below is its medialive check second-channel-on-an-attached-input-rejected.
+2. Create an IAM role trusting medialive.amazonaws.com, then POST /prod/inputs with Type URL_PULL and one Source.
+3. POST /prod/channels with ChannelClass SINGLE_PIPELINE, InputAttachments naming that input, one Destination with a single per-pipeline Settings entry and standard HLS EncoderSettings; poll GET /prod/channels/{id} until State is IDLE.
+4. POST /prod/channels again with the identical body and a fresh Name -> expect 409 ConflictException "inputId=<input id> is already attached"; the new Name must be absent from GET /prod/channels and GET /prod/inputs/{input id} must still report AttachedChannels [<first channel id>].
+5. DELETE /prod/channels/{first channel id} -> expect 200 settling State DELETED, then poll GET /prod/inputs/{input id} until AttachedChannels == [] (expected within seconds).
+6. POST /prod/channels with the body refused in step 4 -> expect 201 settling to State IDLE.
+7. Observe instead that the sequence never terminates: the process is still inside one of its bounded polls when the 60s check budget expires and is killed, with no assertion failure and no answered leg to show for it.

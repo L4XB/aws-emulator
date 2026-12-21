@@ -20,27 +20,84 @@ pub const MAX_WEBSITE_ROUTING_RULES: usize = 50;
 /// The lowest and highest HTTP status a `Redirect$HttpRedirectCode` may name.
 ///
 /// "The HTTP redirect code to use on the response" (that member's own documentation): a
-/// response code that redirects is one of the 3xx class other than 300, which asks the
-/// client to choose among representations rather than naming one to follow — the bounds S3's
-/// own refusal of a code outside them states
-/// ([`WebsiteConfigurationRejection::InvalidHttpRedirectCode`]). The
-/// model types the member as a plain string
-/// (`smithy_query(query="shape",shape="HttpRedirectCode")`), so nothing refuses a
-/// non-redirect code before the store does.
-pub const HTTP_REDIRECT_CODES: std::ops::RangeInclusive<u16> = 301..=399;
+/// response code that redirects is one the HTTP specifications define for redirection — 301
+/// through 308 — other than the 300 that asks the client to choose among representations
+/// rather than naming one to follow, which S3's own refusal of a code outside the class states
+/// ([`WebsiteConfigurationRejection::InvalidHttpRedirectCode`]). The model types the member as
+/// a plain string (`smithy_query(query="shape",shape="HttpRedirectCode")`), so nothing refuses
+/// a non-redirect code before the store does.
+///
+/// One value INSIDE those bounds is not a redirect either: [`UNUSED_REDIRECT_CODE`].
+pub const HTTP_REDIRECT_CODES: std::ops::RangeInclusive<u16> = 301..=308;
+
+/// The one status inside [`HTTP_REDIRECT_CODES`] that names no redirect: 306, which the HTTP
+/// specifications record as "(Unused)" (RFC 9110 §15.4.7, *306 (Unused)* — "the 306 status code
+/// was defined in a previous version of this specification, is no longer used, and the code is
+/// reserved"). A response can never carry it, so a redirect stated with it could never be made.
+pub const UNUSED_REDIRECT_CODE: u16 = 306;
+
+/// Every HTTP status code of the 3xx, 4xx and 5xx classes the HTTP specification DEFINES a
+/// response for.
+///
+/// Source: RFC 9110 §15, *Status Codes* — the redirection, client-error and server-error codes
+/// it gives a response to, which is 300 through 308 less the reserved
+/// [`UNUSED_REDIRECT_CODE`], 400 through 417 beside 421, 422 and 426, and 500 through 505. The
+/// two codes it reserves as "(Unused)" are absent, and so is every status defined outside it
+/// (the WebDAV and content-negotiation extensions above 505, the conditional and rate-limit
+/// codes above 426) — a status this specification gives no response to is one S3's website
+/// endpoint can never answer with, so a rule conditioned on one would never be applied and a
+/// redirect stated with one could never be made: such a configuration is refused rather than
+/// recorded.
+///
+/// Ascending, so [`status_code_is_defined`] can read it by binary search, and it is the ONE
+/// catalog both status members of this document are judged against — the redirect code and the
+/// error code the rule is conditioned on — so the two cannot drift apart on which codes exist.
+pub const DEFINED_HTTP_STATUS_CODES: &[u16] = &[
+    // 3xx — redirection, less the reserved 306.
+    300, 301, 302, 303, 304, 305, 307, 308, //
+    // 4xx — client error, less the reserved 418.
+    400, 401, 402, 403, 404, 405, 406, 407, 408, 409, 410, 411, 412, 413, 414, 415, 416, 417,
+    421, 422, 426, //
+    // 5xx — server error.
+    500, 501, 502, 503, 504, 505,
+];
+
+/// Whether `code` is a status the HTTP specification defines a response for
+/// ([`DEFINED_HTTP_STATUS_CODES`]).
+#[must_use]
+pub fn status_code_is_defined(code: u16) -> bool {
+    DEFINED_HTTP_STATUS_CODES.binary_search(&code).is_ok()
+}
 
 /// The lowest and highest HTTP status a `Condition$HttpErrorCodeReturnedEquals` may name.
 ///
 /// "The HTTP error code when the redirect is applied. In the event of an error, if the error
 /// code equals this value, then the specified redirect is applied" (that member's own
-/// documentation): only a response that IS an error can equal it, which is the 4xx and 5xx
-/// classes — the bounds S3's own refusal of a code outside them states
-/// ([`WebsiteConfigurationRejection::InvalidHttpErrorCode`]). The model types the member as
-/// a plain string
-/// (`smithy_query(query="shape",shape="HttpErrorCodeReturnedEquals")`), so a rule
-/// conditioned on a status that is not an error would never be applied by anything and is
-/// refused rather than recorded.
-pub const HTTP_ERROR_CODES: std::ops::RangeInclusive<u16> = 400..=599;
+/// documentation): only a response that IS an error can equal it, which S3's own refusal of a
+/// code outside them states as the 4xx and 5xx classes
+/// ([`WebsiteConfigurationRejection::InvalidHttpErrorCode`]) and which it bounds at the last
+/// server-error status the HTTP specification defines (505, *HTTP Version Not Supported*). The
+/// model types the member as a plain string
+/// (`smithy_query(query="shape",shape="HttpErrorCodeReturnedEquals")`), so nothing refuses such
+/// a value before the store does.
+///
+/// A value inside those bounds that the specification defines no response for is not an error
+/// code either ([`DEFINED_HTTP_STATUS_CODES`]).
+pub const HTTP_ERROR_CODES: std::ops::RangeInclusive<u16> = 400..=505;
+
+/// Whether `code` is one a `Redirect$HttpRedirectCode` may name: a status of the published
+/// class ([`HTTP_REDIRECT_CODES`]) the specification defines a response for.
+#[must_use]
+pub fn is_a_website_redirect_code(code: u16) -> bool {
+    HTTP_REDIRECT_CODES.contains(&code) && status_code_is_defined(code)
+}
+
+/// Whether `code` is one a `Condition$HttpErrorCodeReturnedEquals` may name: a status of the
+/// published class ([`HTTP_ERROR_CODES`]) the specification defines a response for.
+#[must_use]
+pub fn is_a_website_error_code(code: u16) -> bool {
+    HTTP_ERROR_CODES.contains(&code) && status_code_is_defined(code)
+}
 
 /// Where every request to a bucket's website endpoint is redirected, as the
 /// `RedirectAllRequestsTo` container of the configuration named it.
@@ -215,6 +272,12 @@ pub enum WebsiteConfigurationRejection {
     /// another property, so the refusal names the container and the state it was in
     /// ([`PRESENT_ARGUMENT_VALUE`]) rather than the host it named.
     RedirectAllNotExclusive,
+    /// `RedirectAllRequestsTo` naming no host to redirect to: the container's `HostName`
+    /// element carried no text, so the configuration redirects every request nowhere.
+    ///
+    /// Carries nothing of the request: the sentence S3 states for it names the member and
+    /// gives an example of the value it owes, and echoes nothing that was sent.
+    MissingRedirectAllHostName,
     /// A configuration that neither redirects every request nor names an index document:
     /// "the website configuration must provide an index document for the bucket, because
     /// some requests might not be redirected" (`PutBucketWebsite`'s own documentation).
@@ -281,6 +344,7 @@ impl WebsiteConfigurationRejection {
             | Self::EmptyCondition
             | Self::ConflictingKeyReplacement
             | Self::UnsupportedProtocol
+            | Self::MissingRedirectAllHostName
             | Self::InvalidHttpRedirectCode { .. }
             | Self::InvalidHttpErrorCode { .. } => INVALID_REQUEST_CODE,
         }
@@ -366,6 +430,12 @@ impl std::fmt::Display for WebsiteConfigurationRejection {
                 "Invalid protocol, protocol can be http or https. If not defined the \
                  protocol will be selected automatically."
             ),
+            // The sentence S3 publishes for a redirect-all container that provides no host:
+            // entirely fixed text, the example included, so nothing of the request reaches it.
+            Self::MissingRedirectAllHostName => write!(
+                f,
+                "A host name must be provided to redirect all requests (e.g. \"example.com\")."
+            ),
             // The two status-code sentences are the one place a REQUEST value reaches a
             // website refusal's text: S3 states the class the code had to be in and, in
             // parentheses, the code the request sent.
@@ -413,6 +483,14 @@ pub fn validate_website_configuration(
         {
             return Err(WebsiteConfigurationRejection::RedirectAllNotExclusive);
         }
+        // "Name of the host where requests are redirected" (`RedirectAllRequestsTo$HostName`):
+        // a container naming an empty host redirects every request nowhere, which is the one
+        // thing it is for, so it is never recorded — the same rule
+        // [`website_document_rejection`] reads from the document the request carried, in the
+        // same order, kept here because this function, not the wire, is what guards the STORE.
+        if redirect_all.host_name.is_empty() {
+            return Err(WebsiteConfigurationRejection::MissingRedirectAllHostName);
+        }
         check_protocol(&redirect_all.protocol)?;
         return Ok(());
     }
@@ -449,9 +527,9 @@ pub fn validate_website_configuration(
             }
             if let Some(code) = condition.http_error_code_returned_equals.as_deref() {
                 let status = code.parse::<u16>().ok();
-                if !status.is_some_and(|status| HTTP_ERROR_CODES.contains(&status)) {
+                if !status.is_some_and(is_a_website_error_code) {
                     return Err(WebsiteConfigurationRejection::InvalidHttpErrorCode {
-                        code: code.to_string(),
+                        code: refused_status_code(code),
                     });
                 }
             }
@@ -464,9 +542,9 @@ pub fn validate_website_configuration(
         check_protocol(&rule.redirect.protocol)?;
         if let Some(code) = rule.redirect.http_redirect_code.as_deref() {
             let status = code.parse::<u16>().ok();
-            if !status.is_some_and(|status| HTTP_REDIRECT_CODES.contains(&status)) {
+            if !status.is_some_and(is_a_website_redirect_code) {
                 return Err(WebsiteConfigurationRejection::InvalidHttpRedirectCode {
-                    code: code.to_string(),
+                    code: refused_status_code(code),
                 });
             }
         }
@@ -474,6 +552,25 @@ pub fn validate_website_configuration(
 
     Ok(())
 }
+
+/// The value S3's refusal of a status code NAMES, as its sentence states it: the status the
+/// element stated.
+///
+/// An element carrying no text states no status at all, which S3 reads as the zero a status
+/// defaults to and names in the refusal as that zero ([`ABSENT_STATUS_CODE`]) rather than as
+/// the empty text the document carried. Text that states something which is no status — a word,
+/// a number outside the class — is named as the document spelled it, since that text is what
+/// the caller has to change.
+fn refused_status_code(code: &str) -> String {
+    match code.trim().is_empty() {
+        true => ABSENT_STATUS_CODE.to_string(),
+        false => code.to_string(),
+    }
+}
+
+/// The status a status-code element stating NO text states: zero, which is no HTTP status, and
+/// what S3's refusal of such an element names.
+const ABSENT_STATUS_CODE: &str = "0";
 
 /// Refuse a `Protocol` value outside [`PROTOCOL_VALUES`].
 pub(super) fn check_protocol(protocol: &Option<String>) -> Result<(), WebsiteConfigurationRejection> {
@@ -556,7 +653,7 @@ pub const WEBSITE_DOCUMENT_REQUIRED_ELEMENTS: &[(&str, &str)] = &[
 /// than from the configuration parsed out of it, or `None` for a document it refuses nothing
 /// about.
 ///
-/// Three refusals can only be read here, and each is one the REQUEST BOUNDARY would otherwise
+/// Five refusals can only be read here, and each is one the REQUEST BOUNDARY would otherwise
 /// answer before `PutBucketWebsite` ran — in a document that carries a code and a sentence and
 /// no room for the `<ArgumentName>` / `<ArgumentValue>` pair S3 names a refused member by. So
 /// a document this reports a rejection for is withheld from the codec in full
@@ -570,8 +667,13 @@ pub const WEBSITE_DOCUMENT_REQUIRED_ELEMENTS: &[(&str, &str)] = &[
 ///   configuration MISSING the member that element was meant to carry, and refusing that
 ///   configuration would state the absence of a member the caller did spell, under a code
 ///   saying the value was wrong rather than the document;
+/// * a LIST container that names no entry, which restXml spells by leaving the container out
+///   altogether ([`website_document_names_an_empty_list_container`]), so a container naming
+///   none states a list no document the schema admits can state;
 /// * an `ErrorDocument` whose `Key` is EMPTY, which `ObjectKey`'s `length {min 1}` makes a
-///   modelled violation; and
+///   modelled violation;
+/// * a `RedirectAllRequestsTo` whose `HostName` element carries no text, which names no host
+///   to redirect to; and
 /// * a `Protocol` outside the two published schemes, which the modelled `Protocol` enum makes
 ///   one.
 ///
@@ -596,6 +698,20 @@ pub fn website_document_rejection(document: &[u8]) -> Option<WebsiteConfiguratio
         return Some(WebsiteConfigurationRejection::MalformedErrorDocumentKey {
             key: String::new(),
         });
+    }
+    // A LIST container that names no entry: the published schema declares the container for
+    // the entries inside it, so one carrying none states a list restXml spells by leaving the
+    // container out altogether ([`website_document_names_an_empty_list_container`]).
+    if website_document_names_an_empty_list_container(document) {
+        return Some(WebsiteConfigurationRejection::MalformedDocument);
+    }
+    // A redirect-all container whose `HostName` element carries no text names no host to
+    // redirect to, which is the one thing that container is for — so S3 answers the sentence
+    // stating that a host name has to be provided
+    // ([`WebsiteConfigurationRejection::MissingRedirectAllHostName`]) rather than storing a
+    // configuration that cannot redirect.
+    if website_document_names_an_empty_child(document, b"RedirectAllRequestsTo", b"HostName") {
+        return Some(WebsiteConfigurationRejection::MissingRedirectAllHostName);
     }
     website_document_names_unsupported_protocol(document)
         .then_some(WebsiteConfigurationRejection::UnsupportedProtocol)
@@ -725,40 +841,124 @@ pub(super) const PROTOCOL_ELEMENT: &[u8] = b"Protocol";
 /// Whether `document` names an `ErrorDocument` whose `Key` element carries no text — the
 /// empty object key [`website_document_rejection`] reads from the document.
 pub(super) fn website_document_names_empty_error_document_key(document: &[u8]) -> bool {
+    website_document_names_an_empty_child(document, b"ErrorDocument", b"Key")
+}
+
+/// Whether `document` names a LIST container that holds no entry.
+///
+/// The published schema declares a list container for the entries inside it
+/// ([`WEBSITE_DOCUMENT_REPEATABLE_ELEMENTS`] names each container and the child it holds), and
+/// restXml spells a list with no entry by leaving the container out altogether — so a
+/// container that names none states a list no document the schema admits can state, which is
+/// the same fault as a container missing a child the schema requires
+/// ([`DocumentFault::MissingRequiredChild`]).
+///
+/// Read over that table, so a list the model adds to this closure is judged here without this
+/// reader being changed.
+fn website_document_names_an_empty_list_container(document: &[u8]) -> bool {
+    WEBSITE_DOCUMENT_REPEATABLE_ELEMENTS
+        .iter()
+        .any(|(container, child)| {
+            website_document_names_a_childless_container(
+                document,
+                container.as_bytes(),
+                child.as_bytes(),
+            )
+        })
+}
+
+/// Whether `document` names a `container` element that holds no `child` element at all.
+///
+/// The FIRST such container settles it, the way every other reading of this document answers
+/// on the first element that decides the question; a self-closing container holds none either.
+fn website_document_names_a_childless_container(
+    document: &[u8],
+    container: &[u8],
+    child: &[u8],
+) -> bool {
     let mut reader = ::quick_xml::Reader::from_reader(document);
-    // Where in the `ErrorDocument` container the reader is, and whether the `Key` inside it
-    // has carried any text.
+    // Whether the reader is inside the container, and whether that ONE container has named the
+    // child yet.
+    let mut inside = false;
+    let mut childless = false;
+    loop {
+        match reader.read_event() {
+            Ok(::quick_xml::events::Event::Start(start)) => {
+                let name = start.name();
+                if name.as_ref() == container {
+                    inside = true;
+                    // Nothing read yet, so the container is childless until the child opens.
+                    childless = true;
+                } else if inside && name.as_ref() == child {
+                    childless = false;
+                }
+            }
+            Ok(::quick_xml::events::Event::Empty(empty)) => {
+                let name = empty.name();
+                if name.as_ref() == container {
+                    return true;
+                }
+                if inside && name.as_ref() == child {
+                    childless = false;
+                }
+            }
+            Ok(::quick_xml::events::Event::End(end)) => {
+                if end.name().as_ref() == container {
+                    return childless;
+                }
+            }
+            Ok(::quick_xml::events::Event::Eof) | Err(_) => return childless,
+            _ => {}
+        }
+    }
+}
+
+/// Whether `document` names a `child` element inside `container` that carries no text.
+///
+/// The FIRST such container settles it, the way every other reading of this document answers
+/// on the first element that decides the question. An element that opens and closes with
+/// nothing between them, and a self-closing one, both carry no text at all.
+fn website_document_names_an_empty_child(
+    document: &[u8],
+    container: &[u8],
+    child: &[u8],
+) -> bool {
+    let mut reader = ::quick_xml::Reader::from_reader(document);
+    // Where in the container the reader is, and whether the child inside it has carried any
+    // text.
     let mut inside_container = false;
-    let mut inside_key = false;
+    let mut inside_child = false;
     let mut empty = false;
     loop {
         match reader.read_event() {
             Ok(::quick_xml::events::Event::Start(start)) => {
-                match start.name().as_ref() {
-                    b"ErrorDocument" => inside_container = true,
-                    b"Key" if inside_container => {
-                        inside_key = true;
-                        // Nothing read yet, so the key is empty until a text event says
-                        // otherwise.
-                        empty = true;
-                    }
-                    _ => {}
-                }
-            }
-            // A self-closing `<Key/>` carries no text at all.
-            Ok(::quick_xml::events::Event::Empty(start)) => {
-                if inside_container && start.name().as_ref() == b"Key" {
+                let name = start.name();
+                if name.as_ref() == container {
+                    inside_container = true;
+                } else if inside_container && name.as_ref() == child {
+                    inside_child = true;
+                    // Nothing read yet, so the child is empty until a text event says
+                    // otherwise.
                     empty = true;
                 }
             }
-            Ok(::quick_xml::events::Event::Text(text)) if inside_key => {
+            // A self-closing element carries no text at all.
+            Ok(::quick_xml::events::Event::Empty(start)) => {
+                if inside_container && start.name().as_ref() == child {
+                    empty = true;
+                }
+            }
+            Ok(::quick_xml::events::Event::Text(text)) if inside_child => {
                 empty = text.is_empty();
             }
-            Ok(::quick_xml::events::Event::End(end)) => match end.name().as_ref() {
-                b"Key" => inside_key = false,
-                b"ErrorDocument" => return empty,
-                _ => {}
-            },
+            Ok(::quick_xml::events::Event::End(end)) => {
+                let name = end.name();
+                if name.as_ref() == child {
+                    inside_child = false;
+                } else if name.as_ref() == container {
+                    return empty;
+                }
+            }
             Ok(::quick_xml::events::Event::Eof) | Err(_) => return empty,
             _ => {}
         }

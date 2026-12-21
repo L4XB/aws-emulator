@@ -1024,6 +1024,12 @@ async fn an_unknown_filter_key_is_refused_with_the_coded_sentence() {
 /// (`smithy_query(query="operation",operation="ListFirewallConfigs")`: 5..10).
 const FIREWALL_CONFIG_SMALLEST_PAGE: i32 = 5;
 
+/// The sentence a DNS Firewall listing refuses a cursor it never issued with:
+/// fixed text behind DNS Firewall's own service error code for that fault, which
+/// echoes nothing of the token that was sent.
+const FIREWALL_UNISSUED_TOKEN_SENTENCE: &str =
+    "[RSLVR-02009] The NextToken included in the request isn’t valid. Delete it, and try again.";
+
 /// The id of a DNS Firewall resource this suite creates, from the create's
 /// answer.
 async fn created_id(router: &Emulator, operation: &str, request: Value, member: &str) -> String {
@@ -1048,14 +1054,16 @@ async fn minted_cursor(router: &Emulator, operation: &str, request: Value) -> St
 /// the component that OWNS the collection being paged, and never read as "start
 /// from the beginning".
 ///
-/// A listing over this service's OWN records states Resolver's coded
-/// `[RSLVR-00302]` sentence, quoting the token that was sent; the per-VPC
+/// A listing over this service's own DNS FIREWALL records states DNS Firewall's
+/// coded `[RSLVR-02009]` sentence, which is fixed text and quotes nothing of the
+/// token that was sent; the listing over the Resolvers on an Outpost states
+/// Resolver's own `[RSLVR-00302]` sentence, which quotes it; the per-VPC
 /// firewall configuration listing pages the account's Amazon EC2 VPC inventory,
 /// whose cursors that service mints and validates, so it states EC2's
 /// `InvalidParameterValue` sentence inside the clause the relaying SDK layer puts
 /// around a caught service exception — naming who refused, with what status,
 /// under which error code, and the id of that call, which is minted per call.
-/// Both close with the trace clause of the request, and both travel as the
+/// All of them close with the trace clause of the request, and all travel as the
 /// `ValidationException` these listings model, none of them declaring
 /// `InvalidNextTokenException`.
 ///
@@ -1106,30 +1114,45 @@ async fn an_unissued_next_token_is_refused_in_the_words_of_the_collections_owner
     .await;
 
     // Every listing of this service that models `ValidationException` alone,
-    // with the request that reaches its pagination, and whether the collection
-    // it pages is this service's own records or the account's VPC inventory.
-    let listings: Vec<(&str, Value, bool)> = vec![
-        ("ListFirewallDomainLists", json!({}), true),
-        ("ListFirewallRuleGroups", json!({}), true),
-        ("ListFirewallRuleGroupAssociations", json!({}), true),
+    // with the request that reaches its pagination, and the sentence its own
+    // recorded refusal states: DNS Firewall's fixed coded sentence for a
+    // collection of that plane, Resolver's own quoted-token sentence for the
+    // Resolvers on an Outpost, and `None` for the listing that pages the
+    // account's VPC inventory, whose refusal is relayed from that service.
+    let listings: Vec<(&str, Value, Option<&str>)> = vec![
+        (
+            "ListFirewallDomainLists",
+            json!({}),
+            Some(FIREWALL_UNISSUED_TOKEN_SENTENCE),
+        ),
+        (
+            "ListFirewallRuleGroups",
+            json!({}),
+            Some(FIREWALL_UNISSUED_TOKEN_SENTENCE),
+        ),
+        (
+            "ListFirewallRuleGroupAssociations",
+            json!({}),
+            Some(FIREWALL_UNISSUED_TOKEN_SENTENCE),
+        ),
         (
             "ListFirewallRules",
             json!({ "FirewallRuleGroupId": group.clone() }),
-            true,
+            Some(FIREWALL_UNISSUED_TOKEN_SENTENCE),
         ),
         (
             "ListFirewallDomains",
             json!({ "FirewallDomainListId": domain_list.clone() }),
-            true,
+            Some(FIREWALL_UNISSUED_TOKEN_SENTENCE),
         ),
-        ("ListOutpostResolvers", json!({}), true),
-        ("ListFirewallConfigs", json!({}), false),
+        ("ListOutpostResolvers", json!({}), None),
+        ("ListFirewallConfigs", json!({}), None),
     ];
 
     // Every request id the relayed envelope reported, so two relayed refusals
     // never report one id.
     let mut relayed_ids: Vec<String> = Vec::new();
-    for (index, (operation, base, own_records)) in listings.iter().enumerate() {
+    for (index, (operation, base, firewall_sentence)) in listings.iter().enumerate() {
         let foreign = if *operation == "ListFirewallDomainLists" {
             configs_cursor.clone()
         } else {
@@ -1172,31 +1195,47 @@ async fn an_unissued_next_token_is_refused_in_the_words_of_the_collections_owner
                 "case {case:?}/{operation}: the clause must carry the Root the request named, got \
                  {message:?}"
             );
-            if *own_records {
-                let expected = format!(
-                    r#"[{CODE_INVALID_NEXT_TOKEN}] Invalid next token: "{token}", invalid version."#
-                );
-                assert_eq!(
-                    stated, expected,
-                    "case {case:?}/{operation}: the refusal must state this service's coded \
-                     sentence, got {message:?}"
-                );
-            } else {
-                let head = format!(
-                    "Value ( {token} ) for parameter NextToken is invalid. The token is invalid. \
-                     (Service: AmazonEC2; Status Code: 400; Error Code: InvalidParameterValue; \
-                     Request ID: "
-                );
-                let tail = "; Proxy: null)";
-                let request_id = stated
-                    .strip_prefix(&head)
-                    .and_then(|rest| rest.strip_suffix(tail));
-                assert!(
-                    request_id.is_some_and(service_common::query_error_envelope::is_request_id),
-                    "case {case:?}/{operation}: the refusal must relay EC2's sentence as \
-                     {head:?}<request id>{tail:?}, got {message:?}"
-                );
-                relayed_ids.push(request_id.unwrap_or_default().to_string());
+            match firewall_sentence {
+                Some(sentence) => {
+                    assert_eq!(
+                        stated, *sentence,
+                        "case {case:?}/{operation}: the refusal must state DNS Firewall's coded \
+                         sentence, got {message:?}"
+                    );
+                    assert!(
+                        !stated.contains(token.as_str()) || token.is_empty(),
+                        "case {case:?}/{operation}: the refusal must not echo the token, got \
+                         {message:?}"
+                    );
+                }
+                // The Resolvers on an Outpost are this service's own records too,
+                // and their listing's recorded refusal quotes the token behind
+                // Resolver's own code for the fault.
+                None if *operation == "ListOutpostResolvers" => {
+                    assert_eq!(
+                        stated,
+                        quoted_token_sentence(token),
+                        "case {case:?}/{operation}: the refusal must state this service's coded \
+                         sentence, got {message:?}"
+                    );
+                }
+                None => {
+                    let head = format!(
+                        "Value ( {token} ) for parameter NextToken is invalid. The token is \
+                         invalid. (Service: AmazonEC2; Status Code: 400; Error Code: \
+                         InvalidParameterValue; Request ID: "
+                    );
+                    let tail = "; Proxy: null)";
+                    let request_id = stated
+                        .strip_prefix(&head)
+                        .and_then(|rest| rest.strip_suffix(tail));
+                    assert!(
+                        request_id.is_some_and(service_common::query_error_envelope::is_request_id),
+                        "case {case:?}/{operation}: the refusal must relay EC2's sentence as \
+                         {head:?}<request id>{tail:?}, got {message:?}"
+                    );
+                    relayed_ids.push(request_id.unwrap_or_default().to_string());
+                }
             }
         }
 

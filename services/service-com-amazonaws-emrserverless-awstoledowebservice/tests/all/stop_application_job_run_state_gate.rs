@@ -155,7 +155,7 @@ async fn started_application(router: &MultiServiceRouter, case: &str, token: &st
 }
 
 /// Submit one job run and answer the id it was minted.
-async fn submitted_job_run(
+pub(crate) async fn submitted_job_run(
     router: &MultiServiceRouter,
     case: &str,
     application_id: &str,
@@ -183,7 +183,7 @@ async fn submitted_job_run(
 /// Every state is an ordinary value of the model's `JobRunState` enum and the gate has to
 /// judge it like any other. The run is left owing nothing — no state change and no workload —
 /// so the state a row parks it on is the state the gate finds.
-fn park_job_run_on(
+pub(crate) fn park_job_run_on(
     engine: &engine::InMemoryEngine,
     application_id: &str,
     job_run_id: &str,
@@ -205,7 +205,7 @@ fn park_job_run_on(
 }
 
 /// The state one job run reports now, read back over HTTP.
-async fn job_run_state(router: &MultiServiceRouter, application_id: &str, job_run_id: &str) -> String {
+pub(crate) async fn job_run_state(router: &MultiServiceRouter, application_id: &str, job_run_id: &str) -> String {
     get_job_run(router, application_id, job_run_id)
         .await
         .at("/jobRun/state")
@@ -216,7 +216,7 @@ async fn job_run_state(router: &MultiServiceRouter, application_id: &str, job_ru
 
 /// What a stop refused on the precondition answers: the modelled client failure and the
 /// sentence naming exactly `blocking`.
-fn assert_refused(case: &str, answer: &Answer, blocking: &[String]) {
+pub(crate) fn assert_refused(case: &str, answer: &Answer, blocking: &[String]) {
     assert_eq!(
         answer.status, 400,
         "case {case:?}: StopApplication expected 400, got {} with {:?}",

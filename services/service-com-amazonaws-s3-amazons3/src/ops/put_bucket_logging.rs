@@ -264,25 +264,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // the one S3 words on the wire for that code
             // ([`crate::state::INVALID_TARGET_BUCKET_FOR_LOGGING_MESSAGE`]) rather than the
             // error-code list's longer description of the condition. The code is not a shape
-            // in this model, so it goes out through the unmodelled channel.
+            // in this model, so it goes out through the unmodelled channel, naming the target
+            // the document asked for in the `<TargetBucket>` of the same document
+            // ([`crate::scaffolded::ErrorDetail::TargetBucket`]) — the only place that refusal
+            // says which delivery target the caller must change, its sentence naming none.
             let Some(target) = store.bucket(&logging.target_bucket) else {
                 return Err(crate::scaffolded::Scaffolded::unmodeled(
                     crate::state::INVALID_TARGET_BUCKET_FOR_LOGGING_CODE,
                     crate::state::INVALID_TARGET_BUCKET_FOR_LOGGING_STATUS,
                     crate::state::INVALID_TARGET_BUCKET_FOR_LOGGING_MESSAGE,
-                ));
+                )
+                .naming_target_bucket(&logging.target_bucket));
             };
 
             // "All logs are saved to buckets in the same Amazon Web Services Region as the
             // source bucket" (this operation's own documentation): a target in another
             // Region is the cross-location delivery `CrossLocationLoggingProhibited`
-            // refuses.
+            // refuses — a refusal about the TARGET the document named, so it names that
+            // target the same way the one above does.
             if target.region != source_region {
                 return Err(crate::scaffolded::Scaffolded::unmodeled(
                     crate::state::CROSS_LOCATION_LOGGING_PROHIBITED_CODE,
                     crate::state::CROSS_LOCATION_LOGGING_PROHIBITED_STATUS,
                     crate::state::CROSS_LOCATION_LOGGING_PROHIBITED_MESSAGE,
-                ));
+                )
+                .naming_target_bucket(&logging.target_bucket));
             }
 
             // And a target bucket whose Object Ownership setting DISABLES ACLs takes no

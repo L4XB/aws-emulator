@@ -1234,8 +1234,8 @@ struct PublishedAvailability {
 /// Controls whose published deployable-Region set the catalog records, spanning what the
 /// rule generalises over: both implementing surfaces (an AWS Config managed rule and a
 /// Security Hub control), and availability sets of different sizes and membership —
-/// a set narrower than the partition's, a different narrower set, and the partition-wide
-/// one — so no one Region inventory can satisfy the rows.
+/// a set narrower than the partition's, a different narrower set, a third narrower set
+/// again, and the partition-wide one — so no one Region inventory can satisfy the rows.
 const PUBLISHED_AVAILABILITY: &[PublishedAvailability] = &[
     // A control over a feature offered in fewer Regions than the partition, among them
     // Regions that are enabled on request.
@@ -1288,6 +1288,43 @@ const PUBLISHED_AVAILABILITY: &[PublishedAvailability] = &[
             "eu-west-3",
             "il-central-1",
             "me-central-1",
+            "sa-east-1",
+            "us-east-1",
+            "us-east-2",
+            "us-west-1",
+            "us-west-2",
+        ],
+    },
+    // A control over a service offered in a third set again: it carries Regions BOTH rows
+    // above leave out (`af-south-1`, `ap-south-2`, `ap-southeast-4`) and leaves out seven
+    // Regions the partition-wide row below carries, so it is neither a narrower spelling of
+    // the rows above nor a prefix of the one below.
+    PublishedAvailability {
+        designator: "CONFIG.KINESIS.DT.1",
+        identifier: "45du52gha9l59sznumimptmcj",
+        deployable_regions: &[
+            "af-south-1",
+            "ap-east-1",
+            "ap-northeast-1",
+            "ap-northeast-2",
+            "ap-northeast-3",
+            "ap-south-1",
+            "ap-south-2",
+            "ap-southeast-1",
+            "ap-southeast-2",
+            "ap-southeast-3",
+            "ap-southeast-4",
+            "ca-central-1",
+            "eu-central-1",
+            "eu-central-2",
+            "eu-north-1",
+            "eu-south-1",
+            "eu-south-2",
+            "eu-west-1",
+            "eu-west-2",
+            "eu-west-3",
+            "me-central-1",
+            "me-south-1",
             "sa-east-1",
             "us-east-1",
             "us-east-2",

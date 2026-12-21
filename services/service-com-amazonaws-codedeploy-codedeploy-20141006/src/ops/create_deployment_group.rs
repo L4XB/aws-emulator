@@ -470,6 +470,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &*self.engine,
             input.auto_scaling_groups.as_deref().unwrap_or_default(),
         );
+        // And a group that names Auto Scaling groups is one CodeDeploy wires its
+        // MANAGED lifecycle hook onto, as the role the request names: a role that
+        // is not granted the Auto Scaling calls that hook costs could not wire the
+        // group at all, which is the other reading the modelled
+        // `InvalidRoleException` carries
+        // (`smithy_query(query="shape",shape="InvalidRoleException")`). The role's
+        // documents are read here, with this service's store unlocked — the IAM and
+        // Auto Scaling stores are never held with it — and the verdict is APPLIED
+        // below, once the application the request names has been resolved, for the
+        // reason the role verdict is
+        // ([`crate::state::auto_scaling_hook_permissions`]).
+        let hook_permission_refusal =
+            crate::state::auto_scaling_hook_permissions::missing_hook_permission_message(
+                &*self.engine,
+                input.service_role_arn.trim(),
+                input.auto_scaling_groups.as_deref().unwrap_or_default(),
+            );
+        // The Auto Scaling groups the managed hook would be installed on, resolved
+        // against the same owner: the hook lives on the group, so only a group the
+        // account holds takes one. Read here, with this service's store unlocked,
+        // and installed once the write below has landed
+        // ([`crate::state::managed_launch_hook`]).
+        let hookable_groups = crate::state::managed_launch_hook::hookable_groups(
+            &*self.engine,
+            input.auto_scaling_groups.as_deref().unwrap_or_default(),
+        );
+        // The role that hook publishes its notifications under and the Region the
+        // queue it notifies lives in, kept beside the write that stores them.
+        let hook_role_arn = input.service_role_arn.trim().to_string();
+        let hook_region = region.clone();
         // A group's `ecsServices` name resources of ANOTHER service, so each pair
         // is LOADED from the service that owns it before anything is stored: a
         // group that named a cluster or a service the account does not have, or a
@@ -559,6 +589,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         },
                     ),
                 );
+            }
+            // And the managed hook those groups would carry: a role that may not
+            // keep it is refused here, so nothing is stored for a group CodeDeploy
+            // could not wire. Ordered AFTER the resolution above, because a name
+            // the account holds no group for is refused for itself and names no
+            // group a permission could be asked about.
+            if let Some(message) = hook_permission_refusal {
+                return Err(CreateDeploymentGroupErrorModeled::InvalidRoleException(
+                    InvalidRoleException {
+                        message: Some(message),
+                    },
+                ));
             }
             // The deployment the group's style DESCRIBES, now that the
             // application whose compute platform decides which deployments can be
@@ -806,6 +848,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
             let deployment_group_id =
                 crate::state::mint_uuid_from(&mut state.next_id, "deployment-group");
+            // The managed launch hook each of those Auto Scaling groups gets, minted
+            // here — with every refusal already answered — and installed on them
+            // once this write has landed
+            // ([`crate::state::managed_launch_hook`]).
+            let auto_scaling_launch_hooks =
+                crate::state::managed_launch_hook::minted_launch_hooks(
+                    &mut state.next_id,
+                    &deployment_group_name,
+                    &hookable_groups,
+                );
             let compute_platform = application.compute_platform.clone();
             // A request that named no configuration runs under the one its
             // platform and its style default to, stored so every read of the
@@ -830,6 +882,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .on_premises_instance_tag_filters
                     .unwrap_or_default(),
                 auto_scaling_groups: input.auto_scaling_groups.unwrap_or_default(),
+                auto_scaling_launch_hooks: auto_scaling_launch_hooks.clone(),
                 trigger_configurations: input.trigger_configurations.unwrap_or_default(),
                 alarm_configuration: input.alarm_configuration,
                 auto_rollback_configuration,
@@ -866,13 +919,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .deployment_group_order
                 .push(deployment_group_name);
             state.queue_trigger_notifications(verifications);
-            Ok(deployment_group_id)
+            Ok((deployment_group_id, auto_scaling_launch_hooks))
         })
         .ok_or_else(|| {
             crate::scaffolded::Scaffolded::validation(crate::state::STATE_UNAVAILABLE)
         })?;
 
-        let deployment_group_id = outcome?;
+        let (deployment_group_id, installed_hooks) = outcome?;
+        // Installed with this store unlocked: the hook is a resource of Amazon EC2
+        // Auto Scaling, written through that service's own store, so
+        // `DescribeLifecycleHooks` reports the very hook this call installed
+        // ([`crate::state::managed_launch_hook`]).
+        crate::state::managed_launch_hook::install_launch_hooks(
+            &*self.engine,
+            &hook_region,
+            &hook_role_arn,
+            &installed_hooks,
+        );
         // Published with the store unlocked: a publish reaches another service's
         // own handler, which takes that service's lock.
         crate::state::publish_due_announcements(&*self.engine, ctx.callback()).await;

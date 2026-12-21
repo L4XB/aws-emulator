@@ -22,10 +22,40 @@ Issue-Key: controlcatalog|GetControl|2xx->4xx|$.Severity
 Issue-Key: controlcatalog|GetControl|2xx->4xx|status
 Issue-Key: controlcatalog|GetControl|2xx->2xx|$.RegionConfiguration.DeployableRegions[*]
 Issue-Commit: 7745dc02f22ad684d621a02b631e0dd9f7a80494
+Issue-Resolution: PARTIAL — cause 1 is fixed at its bound and representative step (task#5), whose control now resolves with the catalog's own release instant and its own deployable-Region set; cause 1's other steps (task#6-#15, task#17-#20) and cause 2 (task#16) stay still_failing and are re-filed as 20261222T000000Z-controlcatalog-getcontrol-serves-unpublished-arns-and-a-shared-region-set.md
 
 # controlcatalog GetControl serves an incomplete control catalog: unknown-ARN 404s and a fixed region set
 
 > _Note: this issue was identified against the code base at commit `7745dc02f22ad684d621a02b631e0dd9f7a80494`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Resolution
+
+PARTIAL.
+
+Fixed: cause 1 at the step this report is bound to and names as its representative,
+`controlcatalog-catalog-get-control#task#5` (`control/45du52gha9l59sznumimptmcj`). That
+control's published catalog record now carries the instant the catalog publishes as its
+release time and its own deployable-Region set instead of the shared partition-wide list,
+so the step matches the recording end to end; replay reports it `not_among_divergences` and
+the fixture's divergent-step count drops from 16 to 15.
+
+Still failing, re-filed under `issues/things-that-do-not-work/` as
+`20261222T000000Z-controlcatalog-getcontrol-serves-unpublished-arns-and-a-shared-region-set.md`
+so neither is recorded as working:
+
+* cause 1's remaining steps, `task#6`-`task#15` and `task#17`-`task#20`. Each requests a
+  published control ARN (`task#6` is `control/55i15zi1ernedla1x1ymgz3gb`) for which this
+  checkout holds no published record — not the opaque identifier, and not the `Name`,
+  `Description`, `Severity`, `Implementation` or availability the catalog publishes for it.
+  Those values appear in neither this report nor the Smithy model, so the rows are left
+  absent rather than filled with invented catalog content.
+* cause 2, `task#16`. The report does not name the control that step reads — no ARN, no
+  identifier, no designator — and the step sits behind the fourteen refusals above, so the
+  replay's first divergence never reaches it and its recorded list cannot be read from
+  here. The one Region set consistent with every index this report publishes for the step
+  was reconstructed and served, under replay, from every published control in the catalog
+  but the five whose steps already pass; the divergent-step count did not move, so those
+  five indices do not determine the list.
 
 ## Operation
 GetControl

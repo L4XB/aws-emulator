@@ -94,9 +94,9 @@
 use super::types::*;
 
 use crate::state::record_set_protection::{
-    batch_too_long_message, create_entry_problem, ProtectionKey, StoredProtection,
-    MAX_PROTECTIONS_PER_BATCH, MAX_PROTECTIONS_PER_ZONE, MAX_REPORTED_PROTECTION_ERRORS,
-    PROTECTION_ERROR_ALREADY_EXISTS,
+    batch_refusal_message, batch_too_long_message, create_entry_problem, ProtectionKey,
+    StoredProtection, MAX_PROTECTIONS_PER_BATCH, MAX_PROTECTIONS_PER_ZONE,
+    MAX_REPORTED_PROTECTION_ERRORS, PROTECTION_ERROR_ALREADY_EXISTS,
 };
 use crate::state::{canonical_dns_name, no_such_hosted_zone, normalize_zone_id};
 
@@ -235,11 +235,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(
                     CreateResourceRecordSetProtectionsErrorModeled::ProtectionAlreadyExists(
                         ProtectionAlreadyExists {
-                            message: Some(
-                                "A protection already exists for every name and type in the \
-                                 request."
-                                    .to_string(),
-                            ),
+                            // The same sentence the batch refusal beside it carries: both
+                            // report how many of the requested changes failed and leave
+                            // WHICH ones to the `Errors` list.
+                            message: Some(batch_refusal_message(failed)),
                             errors,
                         },
                     )
@@ -249,11 +248,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(
                 CreateResourceRecordSetProtectionsErrorModeled::InvalidResourceRecordSetProtectionBatch(
                     InvalidResourceRecordSetProtectionBatch {
-                        message: Some(format!(
-                            "{failed} of the {} entries in the request couldn't be processed, so \
-                             no protections were created.",
-                            input.protections.len()
-                        )),
+                        message: Some(batch_refusal_message(failed)),
                         errors,
                     },
                 )

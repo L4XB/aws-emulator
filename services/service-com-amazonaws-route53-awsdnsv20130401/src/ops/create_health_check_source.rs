@@ -119,14 +119,17 @@ use crate::state::{apply_tag_changes, resource_location, vpc_id_is_well_formed};
 /// check source with a different configuration with (`HealthCheckSourceAlreadyExists`,
 /// HTTP 409).
 ///
-/// A CONSTANT, naming neither the reference nor the source it already names: the shape's own
-/// documentation states the rule without either, and the source's id is server-generated, so
-/// a refusal quoting it would differ on every run. The source the reference names is in
-/// state, where `ListHealthCheckSources` reads it — which is what the second half of the
-/// sentence tells the caller to do.
-const ALREADY_EXISTS_MESSAGE: &str =
-    "A health check source has already been created with the specified caller reference. To \
-     find the existing health check source, call ListHealthCheckSources.";
+/// ONE variable part, the reference itself: "Route 53 returns this error when you submit a
+/// request that has the same value for `CallerReference` as an existing health check source
+/// and one or more values that differ", so the sentence states the fact about the reference
+/// the request carried. The source that reference already names is in state, where
+/// `ListHealthCheckSources` reads it — its id is server-generated, so no refusal quotes it.
+fn already_exists_message(caller_reference: &str) -> String {
+    format!(
+        "A health check source with the same caller reference {caller_reference} has already \
+         been created"
+    )
+}
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -291,7 +294,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     return Err(
                         CreateHealthCheckSourceErrorModeled::HealthCheckSourceAlreadyExists(
                             HealthCheckSourceAlreadyExists {
-                                message: Some(ALREADY_EXISTS_MESSAGE.to_string()),
+                                message: Some(already_exists_message(&caller_reference)),
                             },
                         )
                         .into(),

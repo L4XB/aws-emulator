@@ -53,7 +53,10 @@ use super::organization_configuration_opt_in_restriction::seed_compute_optimizer
 /// The member account this suite watches, in the modelled `AccountId` form
 /// (`^[0-9]{12}$`) and none of the accounts the seeded organization already
 /// holds: the one whose eligibility arrives late.
-const JOINS_LATER: &str = "666666666666";
+///
+/// `pub(crate)` so the sibling suite about the OTHER half of a configuration
+/// reaching such an account watches the same account through the same fixture.
+pub(crate) const JOINS_LATER: &str = "666666666666";
 
 /// The `AutoEnrollMemberAccounts` of a node a configuration applies to, from
 /// `smithy_query(query="shape",shape="AutoEnrollMemberAccounts")` — spelled out
@@ -189,8 +192,8 @@ fn rows() -> Vec<Row> {
 /// so nothing enables them either — they are the standing control that a
 /// configuration reaches an account through the two facts this suite moves, not
 /// through being under the target alone.
-fn emulator_without_the_joiner() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>, Organization)
-{
+pub(crate) fn emulator_without_the_joiner(
+) -> (MultiServiceRouter, Arc<engine::InMemoryEngine>, Organization) {
     let (router, engine) = emulator_with_engine();
     seed_enrollment(
         &engine,
@@ -206,7 +209,11 @@ fn emulator_without_the_joiner() -> (MultiServiceRouter, Arc<engine::InMemoryEng
 /// Have the organization place `account_id` under `parent_id`, the way
 /// `CreateAccount` or `MoveAccount` would — a write to the store the
 /// Organizations control plane owns, which this service only reads.
-fn join_organization(engine: &Arc<engine::InMemoryEngine>, account_id: &str, parent_id: &str) {
+pub(crate) fn join_organization(
+    engine: &Arc<engine::InMemoryEngine>,
+    account_id: &str,
+    parent_id: &str,
+) {
     let organizations = organizations_state::service_state(&**engine)
         .expect("the engine bears the Organizations store");
     let mut guard = organizations.lock();

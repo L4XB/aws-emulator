@@ -568,6 +568,92 @@ async fn a_hosted_zone_whose_delegation_cannot_be_made_reusable_is_refused() {
 }
 
 #[tokio::test]
+async fn a_private_zone_is_refused_in_the_services_own_fixed_sentence() {
+    // The rule: naming a PRIVATE hosted zone is refused `InvalidArgument` in a sentence that
+    // is FIXED TEXT — the field the request got wrong is the one field it named, so nothing
+    // of the request is interpolated. The rows span the private zones a request can name and
+    // the two spellings of a zone id, so no row's own values can leak into the sentence.
+    let router = router();
+    let rows = [
+        ("a private zone named bare", "private-one.example.com", "vpc-1a2b3c4d", false),
+        (
+            "another private zone named by its prefixed id",
+            "deep.private-two.example.org",
+            "vpc-4c3b2a19",
+            true,
+        ),
+    ];
+
+    for (index, (case, name, vpc, prefixed)) in rows.iter().enumerate() {
+        let created = create_zone(
+            &router,
+            name,
+            &format!("private-reusable-{index}"),
+            &vpc_block(Some(vpc), Some(HOME_REGION)),
+        )
+        .await;
+        assert_eq!(
+            created.status, 201,
+            "case {case:?}: expected 201 from CreateHostedZone, got {} with body {}",
+            created.status, created.body
+        );
+        let zone_id = bare_zone_id(&created);
+        let addressed = if *prefixed {
+            format!("/hostedzone/{zone_id}")
+        } else {
+            zone_id.clone()
+        };
+
+        let refused = create_set(&router, &format!("private-set-{index}"), Some(&addressed)).await;
+        assert_eq!(
+            (refused.status, refused.error_code()),
+            (400, "InvalidArgument"),
+            "case {case:?}: expected 400 InvalidArgument, got {} {:?}; body {}",
+            refused.status,
+            refused.error_code(),
+            refused.body
+        );
+        let got = refused.first("Error/Message").unwrap_or_default();
+        assert_eq!(
+            got, "At least one of the fields specified is not valid.",
+            "case {case:?}: expected the service's fixed sentence, got {got:?}"
+        );
+        assert!(
+            !got.contains(&zone_id) && !got.contains(name),
+            "case {case:?}: the sentence must name nothing of the request, got {got:?}"
+        );
+        // A refused create persists nothing.
+        let count = set_count(&router).await;
+        assert_eq!(
+            count, "0",
+            "case {case:?}: a refused create must persist no delegation set, got Count {count:?}"
+        );
+    }
+
+    // The control: the same request naming a PUBLIC zone is served, with that zone's own
+    // name servers.
+    let public = create_zone(&router, "public-reusable.example.com", "public-reusable", "").await;
+    assert_eq!(
+        public.status, 201,
+        "expected 201 from CreateHostedZone, got {} with body {}",
+        public.status, public.body
+    );
+    let public_id = bare_zone_id(&public);
+    let served = create_set(&router, "public-set", Some(&public_id)).await;
+    assert_eq!(
+        served.status, 201,
+        "a public zone's delegation set can be made reusable, got {} with body {}",
+        served.status, served.body
+    );
+    assert_eq!(
+        served.all("DelegationSet/NameServers/NameServer"),
+        public.all("DelegationSet/NameServers/NameServer"),
+        "the new set must delegate to the zone's own name servers; body {}",
+        served.body
+    );
+}
+
+#[tokio::test]
 async fn an_id_no_set_exists_for_is_refused() {
     let router = router();
     let created = create_set(&router, "the-only-set", None).await;

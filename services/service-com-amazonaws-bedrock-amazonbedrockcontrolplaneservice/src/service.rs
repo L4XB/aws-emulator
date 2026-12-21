@@ -58,7 +58,8 @@
 //!
 //! * [`Gated`], the wrapper every modelled operation is served behind
 //!   (`override_operation`), refuses an ARN of this service's own namespace that names
-//!   ANOTHER region before the modelled walk runs. It is the layer that can: the walk's
+//!   ANOTHER region, or a partition this endpoint does not serve, before the modelled walk
+//!   runs. It is the layer that can: the walk's
 //!   refusal reaches `override_refusal` with the violations ALONE — no request — so the
 //!   region the request addresses is not knowable there. That same wrapper is where IAM's
 //!   authorization decision is taken for every operation ([`authorization`]).
@@ -159,6 +160,33 @@ const CROSS_REGION_ARN_INPUTS: &[(&str, &str)] = &[
     ("CreateModelCopyJob", "sourceModelArn"),
     ("ListModelCopyJobs", "sourceModelArnEquals"),
 ];
+
+/// The operations that word an ARN this endpoint will not serve with a sentence OTHER than
+/// the one every other operation answers ([`crate::state::ARN_INVALID_FOR_SERVICE_REGION`]),
+/// keyed by the operation.
+///
+/// A CATALOG, read off the corpus: `simparity-wire-aws-v1` records the export of a policy
+/// version answering the region sentence for a policy ARN this endpoint cannot serve and the
+/// UPDATE of a policy answering [`crate::state::PROVIDED_ARN_INVALID`] for the same class of
+/// value, so which words a caller reads is a property of the OPERATION rather than of the
+/// member or of the ARN. An operation not listed here answers the sentence the rest of this
+/// service answers.
+const ARN_NOT_SERVED_SENTENCES: &[(&str, &str)] = &[(
+    "UpdateAutomatedReasoningPolicy",
+    crate::state::PROVIDED_ARN_INVALID,
+)];
+
+/// The sentence `operation` words an ARN this endpoint will not serve with
+/// ([`ARN_NOT_SERVED_SENTENCES`]).
+fn arn_not_served_sentence(operation: &str) -> &'static str {
+    ARN_NOT_SERVED_SENTENCES
+        .iter()
+        .find(|(named, _)| *named == operation)
+        .map_or(
+            crate::state::ARN_INVALID_FOR_SERVICE_REGION,
+            |(_, sentence)| *sentence,
+        )
+}
 
 /// The `com-amazonaws-bedrock-amazonbedrockcontrolplaneservice` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
@@ -638,7 +666,39 @@ fn serve<'r, Eng: Send + Sync + 'static>(
             &region,
         );
         if let Some((path, value)) = read.cross_region {
-            return rejection(svc, req, path, value, readings.input_schema);
+            return rejection(
+                svc,
+                req,
+                path,
+                value,
+                readings.input_schema,
+                arn_not_served_sentence(readings.name),
+            );
+        }
+        // The PARTITION half of the same decision, taken in the same layer and for the same
+        // reason: an ARN of a partition this endpoint does not mint ARNs in names no resource
+        // it could address, so it is refused before anything is resolved rather than taken to
+        // the store and reported missing. Which resource types are read this way, and why it
+        // is a catalog, is [`crate::state::PARTITION_READ_RESOURCE_TYPES`]; the region check
+        // above runs FIRST, so an ARN that is foreign in both fields is reported as the
+        // region it names, which is what the corpus records for one.
+        if let Some((path, value)) = read.another_partition {
+            return rejection(
+                svc,
+                req,
+                path,
+                value,
+                readings.input_schema,
+                arn_not_served_sentence(readings.name),
+            );
+        }
+        // The IDENTIFIER this service reads ahead of the member's own modelled constraints: a
+        // value carrying no identifier of the resource the member names is refused with that
+        // family's own sentence here, because the corpus records that answer for a value the
+        // member's own `@length` would otherwise refuse — so the read has to run in front of
+        // the walk ([`crate::state::unreadable_addressed_identifier`]).
+        if let Some((path, value, sentence)) = read.unreadable_identifier {
+            return rejection(svc, req, path, value, readings.input_schema, sentence);
         }
         // IAM's decision, taken before the operation reads or writes anything: the
         // action is this operation's own name under this service's prefix, and the
@@ -710,6 +770,19 @@ struct RequestArns {
     /// model lets carry a bare name beside an ARN addresses the resource itself when a
     /// caller spells the ARN.
     named_resource: Option<String>,
+    /// The first ARN-bearing member whose value is an ARN of a resource type whose PARTITION
+    /// this service reads ([`crate::state::PARTITION_READ_RESOURCE_TYPES`]) naming a partition
+    /// this endpoint does not serve, as its member path and the ARN it carried.
+    ///
+    /// Read at the same member set the region check is read at, and for the same reason: the
+    /// MODEL decides which members carry an ARN, so a description or a tag value that happens
+    /// to contain one is not one of these.
+    another_partition: Option<(String, String)>,
+    /// The first member whose IDENTIFIER this service reads ahead of the member's own modelled
+    /// constraints ([`crate::state::unreadable_addressed_identifier`], keyed by the expression
+    /// the model declares for the shape reached there) and whose value it could not read, as
+    /// its member path, the value it carried and the sentence that family answers.
+    unreadable_identifier: Option<(String, String, &'static str)>,
 }
 
 /// The strings a request carries at an operation's own top-level members, each with the
@@ -756,6 +829,18 @@ fn request_arns(
                     && crate::state::arn_names_another_region(value, region)
             })
             .cloned(),
+        another_partition: leaves
+            .iter()
+            .find(|(member_path, value)| {
+                admits_an_arn(input_schema, member_path)
+                    && crate::state::arn_names_another_partition(value)
+            })
+            .cloned(),
+        unreadable_identifier: leaves.iter().find_map(|(member_path, value)| {
+            let declared = declared_pattern(input_schema, member_path)?;
+            let sentence = crate::state::unreadable_addressed_identifier(declared, value)?;
+            Some((member_path.clone(), value.clone(), sentence))
+        }),
         named_resource: leaves
             .iter()
             .find(|(member_path, value)| {
@@ -931,12 +1016,12 @@ fn declared_pattern(input_schema: &Schema, member_path: &str) -> Option<&'static
         .map(|pattern| pattern.regex)
 }
 
-/// This service's answer to an ARN it refused for naming another region: its own
-/// envelope and the status the framework's refusal channel gives a refused input (400),
-/// with [`VALIDATION_EXCEPTION`] and
-/// [`crate::state::ARN_INVALID_FOR_SERVICE_REGION`] replacing the code and the message
-/// together — a client branches on the code, so one without the other is worse than
-/// neither.
+/// This service's answer to an ARN it refused for naming a region or a partition this
+/// endpoint does not serve: its own envelope and the status the framework's refusal channel
+/// gives a refused input (400), with [`VALIDATION_EXCEPTION`] and `message` replacing the
+/// code and the message together — a client branches on the code, so one without the other is
+/// worse than neither. The words are the ones the OPERATION answers such an ARN with
+/// ([`arn_not_served_sentence`]).
 ///
 /// The violation carried on the channel names the member and the form the model declares
 /// for it, because that is what the channel's structure is; its clause never reaches the
@@ -947,6 +1032,7 @@ fn rejection(
     member_path: String,
     value: String,
     input_schema: &Schema,
+    message: &str,
 ) -> aws_smithy_runtime_api::http::Response {
     let declared = declared_pattern(input_schema, &member_path).unwrap_or_default();
     svc.definition().refusal_response(
@@ -958,7 +1044,7 @@ fn rejection(
         }]),
         Some(Refused {
             code: VALIDATION_EXCEPTION.to_string(),
-            message: crate::state::ARN_INVALID_FOR_SERVICE_REGION.to_string(),
+            message: message.to_string(),
         }),
         req,
     )

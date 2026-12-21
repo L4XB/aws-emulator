@@ -107,11 +107,11 @@ async fn every_pool_configuration_refusal_is_a_400_naming_its_error_shape() {
     )
     .await;
 
-    // A pool on the cheapest feature plan, so one row is refused with the class the model
-    // annotates 403 rather than 404.
-    let lite_pool = pool_id(
+    // A pool on the feature plan that excludes threat protection, so one row is refused
+    // with the class the model annotates 403 rather than 404.
+    let essentials_pool = pool_id(
         &router,
-        &json!({ "PoolName": "pool-configuration-lite", "UserPoolTier": "LITE" }),
+        &json!({ "PoolName": "pool-configuration-essentials", "UserPoolTier": "ESSENTIALS" }),
     )
     .await;
 
@@ -241,8 +241,8 @@ async fn every_pool_configuration_refusal_is_a_400_naming_its_error_shape() {
             case: "UpdateUserPool asking for a feature the pool's plan excludes",
             operation: "UpdateUserPool",
             body: json!({
-                "UserPoolId": &lite_pool,
-                "UserPoolTier": "LITE",
+                "UserPoolId": &essentials_pool,
+                "UserPoolTier": "ESSENTIALS",
                 "UserPoolAddOns": { "AdvancedSecurityMode": "ENFORCED" },
             }),
             class: "FeatureUnavailableInTierException",

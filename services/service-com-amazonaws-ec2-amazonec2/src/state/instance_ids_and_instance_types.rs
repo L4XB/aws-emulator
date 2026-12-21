@@ -958,7 +958,9 @@ pub fn require_instance_record_in_form<'store, E>(
 /// [`require_instance_record_in_form`] under that reading. Which reading an operation takes is
 /// a fact of that operation, recorded by its caller — the split
 /// [`instance_id_reads_as_one`] states for the `InstanceIds` readers, and the one
-/// `ModifyInstanceMaintenanceOptions` is recorded taking — so neither reading is generalised
+/// `ModifyInstanceMaintenanceOptions` and `CreateImage` are recorded taking (`CreateImage`
+/// answers `InvalidInstanceID.NotFound`, "The instance ID '<id>' does not exist", for the
+/// all-zero long-form placeholder) — so neither reading is generalised
 /// to the other's operations.
 pub fn require_readable_instance_record<'store, E>(
     store: &'store ComAmazonawsEc2Amazonec2State,

@@ -36,11 +36,19 @@ pub(crate) const S3_AUTHORIZATION: &str =
      Credential=AKIDTESTTESTTEST/20260101/eu-west-1/s3/aws4_request, \
      SignedHeaders=host, Signature=deadbeef";
 
-/// An emulator holding this service AND S3 over one shared engine.
+/// A SigV4 `Authorization` header in the `kms` scope — the routing signal that picks the KMS
+/// service for a request to the key front door, in the same Region this suite's private CA
+/// calls are signed for.
+pub(crate) const KMS_AUTHORIZATION: &str =
+    "AWS4-HMAC-SHA256 \
+     Credential=AKIDTESTTESTTEST/20260101/eu-west-1/kms/aws4_request, \
+     SignedHeaders=host, Signature=deadbeef";
+
+/// An emulator holding this service, S3 AND KMS over one shared engine.
 ///
-/// `pub(crate)` so a sibling suite that needs BOTH services — the private CA and the object
-/// storage its CRLs are published to — drives the same two-service router rather than
-/// growing a second copy of it.
+/// `pub(crate)` so a sibling suite that needs those services — the private CA, the object
+/// storage its CRLs and audit reports go into, and the keys that storage seals them with —
+/// drives the same router rather than growing a second copy of it.
 pub(crate) struct Emulator {
     router: MultiServiceRouter,
     /// The ONE engine both mounted services read and write, so a suite can drive the entry
@@ -55,6 +63,9 @@ impl Emulator {
         router.set_request_authentication(false);
         router.register_service(EmulatedService::new(Arc::clone(&engine)));
         router.register_service(service_com_amazonaws_s3_amazons3::EmulatedService::new(
+            Arc::clone(&engine),
+        ));
+        router.register_service(service_com_amazonaws_kms_trentservice::EmulatedService::new(
             Arc::clone(&engine),
         ));
         Self { router, engine }
@@ -123,6 +134,29 @@ impl Emulator {
             "case {case:?}: expected {operation} to answer {code}, got {wire_code:?} ({parsed:?})"
         );
         parsed
+    }
+
+    /// One KMS call over its awsJson1_1 wire, reached by `X-Amz-Target: TrentService.<op>`.
+    pub(crate) async fn kms(&self, operation: &str, body: &Value) -> (u16, Value) {
+        let request = http::Request::builder()
+            .method("POST")
+            .uri(format!("https://kms.{REGION}.amazonaws.com/"))
+            .header("content-type", "application/x-amz-json-1.1")
+            .header("host", format!("kms.{REGION}.amazonaws.com"))
+            .header("x-amz-target", format!("TrentService.{operation}"))
+            .header("authorization", KMS_AUTHORIZATION)
+            .body(bytes::Bytes::from(
+                serde_json::to_vec(body).expect("the request body serializes"),
+            ))
+            .expect("the request builds");
+        let response = self.router.dispatch(request).await;
+        let status = response.status().as_u16();
+        let parsed = if response.body().is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(response.body()).unwrap_or(Value::Null)
+        };
+        (status, parsed)
     }
 
     /// One request against the emulator's S3 front door, path-style (the emulator serves

@@ -57,8 +57,10 @@
 //! and nothing here does that — so what it is answered with is the only part of the public
 //! namespace this emulator can read: a name a DNS STANDARD reserves for documentation is answered
 //! out of the one reading of those names this tree holds
-//! (`service_common::public_dns_standard`), a name the public namespace establishes does not
-//! exist ([`::service_common::vpc_private_dns::established_not_to_exist`]) is
+//! (`service_common::public_dns_standard`), a name a PUBLIC hosted zone of this account is
+//! delegated is answered out of that zone's own name server, which a recursion reaches in this
+//! very process (`service_common::authoritative_dns`), a name the public namespace establishes
+//! does not exist ([`::service_common::vpc_private_dns::established_not_to_exist`]) is
 //! [`ResponseCode::NxDomain`], and every other one is a query this resolver could not answer
 //! ([`ResponseCode::ServFail`]).
 //!
@@ -86,6 +88,7 @@ use ::service_com_amazonaws_route53_awsdnsv20130401::ops::types::shared_types::R
 use ::service_com_amazonaws_route53_awsdnsv20130401::state as route53;
 use ::service_com_amazonaws_route53profiles_route53profiles::state as profiles;
 
+use ::service_common::authoritative_dns::{AuthoritativeDnsPlane, Querier};
 use ::service_common::vpc_dns_firewall::FirewallDecision;
 use ::service_common::vpc_private_dns::{
     established_not_to_exist, InVpcQuerySource, LoggedAnswer, LoggedQuery, CLASS_INTERNET,
@@ -410,8 +413,9 @@ impl VpcDnsView {
     /// the name falls in and what that zone holds for it.
     ///
     /// A name NO zone of this VPC holds is one the resolver recurses for, and what a recursion
-    /// comes to here is the only part of the public namespace this emulator can read: a name
-    /// that namespace establishes does not exist
+    /// comes to here is the only part of the public namespace this emulator can read: a name a
+    /// PUBLIC hosted zone of this account is delegated is answered out of that zone's own name
+    /// server ([`Self::recursed`]), a name that namespace establishes does not exist
     /// ([`::service_common::vpc_private_dns::established_not_to_exist`], the one reading of that
     /// question every in-VPC resolver takes) is answered as one that does not, and every other
     /// name is one this resolver could not answer ([`ResponseCode::ServFail`]).
@@ -444,6 +448,7 @@ impl VpcDnsView {
         }
         self.zone_answer(&asked, &record_type)
             .or_else(|| standard_public_answer(&asked, &record_type))
+            .or_else(|| self.recursed(&asked, &record_type))
             .unwrap_or_else(|| Answer {
                 code: if established_not_to_exist(&asked) {
                     ResponseCode::NxDomain
@@ -453,6 +458,83 @@ impl VpcDnsView {
                 authoritative: false,
                 records: Vec::new(),
             })
+    }
+
+    /// What a RECURSION for the canonical name `asked` of `record_type` comes to: what the PUBLIC
+    /// hosted zone of this account the name is DELEGATED to answers about it, which is the one
+    /// part of the public namespace this process can read besides the names a standard fixes.
+    ///
+    /// `None` for a name under no public hosted zone of this account — one a recursion out on the
+    /// network would have followed to somebody else's servers, which nothing here can read — for a
+    /// question about a TYPE the recursion step does not carry (it asks for the name's
+    /// ADDRESSES and the aliases they stand behind, which is what this plane's answers are read
+    /// as), and for a view built with no stores at all.
+    ///
+    /// The recursion itself is the tree's one step for it
+    /// ([`::service_common::authoritative_dns::AuthoritativeDnsPlane::zone_answer`], which follows
+    /// the published delegation and asks a name server of that zone), so this data plane, the
+    /// in-VPC resolver of a running function and the name service of an execution environment
+    /// cannot disagree about what such a name stands for. The answer is NOT authoritative: the
+    /// authority for the name is that zone's, and its RESPONSE CODE is the one the zone stated —
+    /// so a name it holds no record of the asked type at is answered with no record and no error,
+    /// and one it establishes does not exist is answered as one that does not.
+    fn recursed(&self, asked: &str, record_type: &str) -> Option<Answer> {
+        let plane = self.stores.as_ref()?.recursion.as_ref()?;
+        let asks_for_addresses = record_type == TYPE_A || record_type == TYPE_AAAA;
+        if !asks_for_addresses && record_type != TYPE_CNAME {
+            return None;
+        }
+        // Where the client that asked sits is not a fact of this view — a VPC's own DNS carries no
+        // Region of its own — so nothing is stated about it, which is the position every query a
+        // resolver states no origin for is in.
+        // Asked in the spelling a resolver hands a name server — the canonical name without the
+        // root dot this store's own form terminates one with — which is the spelling every other
+        // caller of that step asks in.
+        let answered = plane.zone_answer(asked.trim_end_matches('.'), &Querier::nowhere())?;
+        // The TTL the zone's own answer carried, so a client holds a recursed record for as long
+        // as that zone said to; an answer carrying no record carries no TTL either, and then the
+        // TTL this plane answers a record of its own with stands.
+        let ttl = answered.ttl.map_or(DEFAULT_TTL, i64::from);
+        let mut records: Vec<AnsweredRecord> = Vec::new();
+        let mut owner = asked.to_string();
+        for stands_for in &answered.chain {
+            let target = route53::canonical_dns_name(stands_for);
+            records.push(AnsweredRecord {
+                name: owner,
+                ttl,
+                record_type: TYPE_CNAME.to_string(),
+                value: target.clone(),
+            });
+            owner = target;
+            // A question ABOUT the alias is answered with the alias itself and nothing further:
+            // what a client asking for a `CNAME` is told is the name it stands for.
+            if record_type == TYPE_CNAME {
+                break;
+            }
+        }
+        if asks_for_addresses {
+            for address in answered.addresses {
+                let kind = if address.is_ipv4() { TYPE_A } else { TYPE_AAAA };
+                if kind != record_type {
+                    continue;
+                }
+                records.push(AnsweredRecord {
+                    name: owner.clone(),
+                    ttl,
+                    record_type: kind.to_string(),
+                    value: address.to_string(),
+                });
+            }
+        }
+        Some(Answer {
+            code: match answered.code {
+                ::service_common::dns_record_wire::RESPONSE_NAME_ERROR => ResponseCode::NxDomain,
+                ::service_common::dns_record_wire::RESPONSE_NO_ERROR => ResponseCode::NoError,
+                _unanswered => ResponseCode::ServFail,
+            },
+            authoritative: false,
+            records,
+        })
     }
 
     /// What the PRIVATE HOSTED ZONES of this VPC hold for the canonical name `asked` of
@@ -786,6 +868,12 @@ pub struct StoredVpcDns {
     /// ([`super::query_log_delivery`]).
     pub(crate) logs:
         Option<::engine::ServiceState<logs::ComAmazonawsCloudwatchlogsLogs20140328State>>,
+    /// Where a query for a name NO zone of the VPC holds is RECURSED: the authoritative DNS of
+    /// this account, whose public hosted zones a recursion for such a name reaches
+    /// ([`::service_common::authoritative_dns`]). `None` for an engine that vends no such
+    /// register — then this account publishes no zone anywhere and a recursion establishes
+    /// nothing.
+    recursion: Option<AuthoritativeDnsPlane>,
 }
 
 /// Written by hand rather than derived: the state handles inside carry no `Debug`, and what is
@@ -814,6 +902,7 @@ impl StoredVpcDns {
             profiles: profiles::service_state(engine),
             firewall: super::dns_firewall::StoredFirewall::of(engine),
             logs: logs::service_state(engine),
+            recursion: AuthoritativeDnsPlane::of(engine),
         })
     }
 

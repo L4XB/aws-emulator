@@ -309,14 +309,16 @@ enum Authentication {
 /// for another connector authenticates no enrolment here.
 ///
 /// The connector also has to be SERVING at this instant, which is read from the record under
-/// the same lock the password is read with rather than carried in from an earlier read: a
-/// stored password authenticates a request only while the connector that owns it is in the one
-/// status that lets it serve one, which is the precondition the control plane's reader of the
-/// same password ([`crate::ops::get_challenge_password`]) and the sibling that MINTS one
-/// ([`crate::ops::create_challenge`]) hold a caller to. An enrolment resolves the record twice
-/// — once at the plane's entry and once here, with the connector's private CA read in between
-/// — so a teardown accepted between the two is observed here, and the password it left in the
-/// record for the rest of the teardown window authenticates nothing.
+/// the same lock the password is read with rather than carried in from an earlier read: the set
+/// a connector may serve is the store's own
+/// ([`crate::state::StoredConnector::servable_challenges`]), which is where that status set is
+/// stated for every asker of it — the control plane's reader of the same password
+/// ([`crate::ops::get_challenge_password`]) and the sibling that MINTS one
+/// ([`crate::ops::create_challenge`]) reach it through the same accessor, so neither can answer
+/// the question one way while this path answers it another. An enrolment resolves the record
+/// twice — once at the plane's entry and once here, with the connector's private CA read in
+/// between — so a teardown accepted between the two is observed here, and the password it left
+/// in the record for the rest of the teardown window authenticates nothing.
 fn authenticated<Eng: Send + Sync + 'static>(
     engine: &Eng,
     addressed: &AddressedConnector,
@@ -330,13 +332,13 @@ fn authenticated<Eng: Send + Sync + 'static>(
     // The connector's record, up to date with the clock, exactly as every other reader of it
     // sees it.
     store.settle(now);
-    let Some(connector) = store
+    let Some(challenges) = store
         .connector_addressed(addressed)
-        .filter(|connector| connector.is_active())
+        .and_then(crate::state::StoredConnector::servable_challenges)
     else {
         return Authentication::Refused;
     };
-    let matched = connector.challenges.values().any(|challenge| {
+    let matched = challenges.values().any(|challenge| {
         ::aws_lc_rs::constant_time::verify_slices_are_equal(
             challenge.password.as_bytes(),
             password.as_bytes(),
@@ -807,5 +809,191 @@ mod tests {
             "case \"no store\": expected {:?}, got {answer:?}",
             Authentication::NoStore
         );
+    }
+
+    /// One record the agreement below is asserted over: the status it is in, the access path it
+    /// is published at, and how many challenge passwords it holds.
+    #[derive(Debug, Clone, Copy)]
+    struct AgreementRow {
+        name: &'static str,
+        /// A `ConnectorStatus` value (smithy_query: shape ConnectorStatus — CREATING, ACTIVE,
+        /// DELETING, FAILED).
+        status: &'static str,
+        /// The VPC endpoint the connector is published through, if any.
+        published_through: Option<&'static str>,
+        /// How many challenge passwords the connector holds.
+        challenges: usize,
+    }
+
+    /// The rows: every value of the model's `ConnectorStatus`, both access paths a connector is
+    /// published at, and connectors holding none, one and several passwords — the dimensions the
+    /// shared accessor's answer is composed over.
+    fn agreement_rows() -> Vec<AgreementRow> {
+        vec![
+            AgreementRow {
+                name: "serving public connector, one password",
+                status: state::STATUS_ACTIVE,
+                published_through: None,
+                challenges: 1,
+            },
+            AgreementRow {
+                name: "serving connector behind a VPC endpoint, three passwords",
+                status: state::STATUS_ACTIVE,
+                published_through: Some(VPC_ENDPOINT_ID),
+                challenges: 3,
+            },
+            AgreementRow {
+                name: "serving public connector holding no password at all",
+                status: state::STATUS_ACTIVE,
+                published_through: None,
+                challenges: 0,
+            },
+            AgreementRow {
+                name: "creation not landed yet, two passwords",
+                status: state::STATUS_CREATING,
+                published_through: None,
+                challenges: 2,
+            },
+            AgreementRow {
+                name: "teardown accepted, three passwords still in the record",
+                status: state::STATUS_DELETING,
+                published_through: Some(VPC_ENDPOINT_ID),
+                challenges: 3,
+            },
+            AgreementRow {
+                name: "creation that failed, one password",
+                status: state::STATUS_FAILED,
+                published_through: None,
+                challenges: 1,
+            },
+        ]
+    }
+
+    /// One `GetChallengePassword` call against this service's own front door, signed for
+    /// [`REGION`]: the status it answered and its body as text.
+    async fn get_challenge_password(
+        router: &::smithy_server_runtime::MultiServiceRouter,
+        challenge_arn: &str,
+    ) -> (u16, String) {
+        let request = ::http::Request::builder()
+            .method("GET")
+            .uri(format!(
+                "https://pca-connector-scep.{REGION}.amazonaws.com/challengePasswords/{}",
+                // The ARN travels in a non-greedy `@httpLabel`, so the `:` and `/` it carries
+                // reach the wire percent-encoded over the unreserved characters, the way an AWS
+                // SDK encodes one — which is the encoding the shared crate already implements.
+                ::service_common::sigv4_sent_bytes::query_encoded(challenge_arn)
+            ))
+            .header(
+                "authorization",
+                format!(
+                    "AWS4-HMAC-SHA256 \
+                     Credential=AKIDTEST/20260101/{REGION}/pca-connector-scep/aws4_request, \
+                     SignedHeaders=host, Signature=abc"
+                ),
+            )
+            .body(::bytes::Bytes::new())
+            .expect("build request");
+        let response = router.dispatch(request).await;
+        let status = response.status().as_u16();
+        let body = String::from_utf8_lossy(&response.into_body()).to_string();
+        (status, body)
+    }
+
+    /// The enrolment and the control plane serve ONE challenge set.
+    ///
+    /// The rule: the passwords a connector may serve are the records it holds while it is in the
+    /// one status that lets a stored password authenticate a certificate request, and that
+    /// composition is a single property of the stored connector
+    /// (`state::StoredConnector::servable_challenges`) rather than a precondition each asker
+    /// composes for itself. So for every row, the enrolment's password check authenticates a
+    /// stored password exactly when the control plane's reader hands that same password back,
+    /// and a password nothing minted — together with a challenge ARN no record is stored for —
+    /// is refused by both whatever status the connector is in.
+    #[tokio::test]
+    async fn the_enrolment_and_the_control_plane_serve_one_challenge_set() {
+        for row in agreement_rows() {
+            let name = row.name;
+            let now = SystemTime::now();
+            let engine = ::std::sync::Arc::new(::engine::InMemoryEngine::new());
+            let mut router = ::smithy_server_runtime::MultiServiceRouter::new();
+            // Signature verification is the emulator's own concern; this case is about which
+            // challenge set each asker reads.
+            router.set_request_authentication(false);
+            router.register_service(crate::EmulatedService::new(::std::sync::Arc::clone(&engine)));
+
+            let connector_id = state::new_uuid();
+            let connector = stored_connector(
+                &connector_id,
+                row.status,
+                row.published_through,
+                row.challenges,
+                now,
+            );
+            let connector_arn = connector.arn.clone();
+            let stored: Vec<(String, String)> = connector
+                .challenges
+                .values()
+                .map(|challenge| (challenge.arn.clone(), challenge.password.clone()))
+                .collect();
+            {
+                let shared = state::service_state(&*engine).expect("this service's own store");
+                let mut store = shared.lock();
+                store.connectors.insert(connector_arn.clone(), connector);
+            }
+            let addressed = AddressedConnector {
+                region: REGION.to_string(),
+                connector_id: connector_id.clone(),
+                access_path: access_path(row.published_through),
+            };
+            // A connector may serve the passwords it holds in exactly one status; in any other
+            // it may serve none of them.
+            let serving = row.status == state::STATUS_ACTIVE;
+
+            for (challenge_arn, password) in &stored {
+                let enrolment = authenticated(&*engine, &addressed, password, now);
+                let (status, body) = get_challenge_password(&router, challenge_arn).await;
+                assert_eq!(
+                    enrolment == Authentication::Authenticated,
+                    status == 200,
+                    "case {name:?}: the enrolment answered {enrolment:?} while the reader \
+                     answered {status} for the same stored password",
+                );
+                assert_eq!(
+                    enrolment == Authentication::Authenticated,
+                    serving,
+                    "case {name:?}: a {} connector must {} its stored password, got \
+                     {enrolment:?}",
+                    row.status,
+                    if serving { "serve" } else { "withhold" },
+                );
+                // Compared rather than rendered: a challenge password is `@sensitive`, so a
+                // failing row says whether the body carried it and never what it was.
+                assert_eq!(
+                    body.contains(password.as_str()),
+                    serving,
+                    "case {name:?}: the reader must {} the password, got {status}",
+                    if serving { "hand back" } else { "withhold" },
+                );
+            }
+
+            // A password nothing minted, and a challenge ARN of this very connector that no
+            // record is stored for, are refused by both askers in every status — the set a
+            // connector may serve holds only what it really holds.
+            let unminted = authenticated(&*engine, &addressed, UNMINTED_PASSWORD, now);
+            assert_eq!(
+                unminted,
+                Authentication::Refused,
+                "case {name:?}: a password nothing minted authenticates nothing, got \
+                 {unminted:?}",
+            );
+            let absent = state::challenge_arn(&connector_arn, &state::new_uuid());
+            let (status, body) = get_challenge_password(&router, &absent).await;
+            assert_eq!(
+                status, 404,
+                "case {name:?}: a challenge no record is stored for must answer 404, got \
+                 {status} / {body:?}",
+            );
+        }
     }
 }

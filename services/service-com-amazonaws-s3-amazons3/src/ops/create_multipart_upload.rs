@@ -478,6 +478,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(refusal);
         }
 
+        // And the two headers have to arrive TOGETHER: the type states how the finished
+        // object's checksum is composed out of its parts' ("the checksum type that is used to
+        // calculate the object’s checksum value",
+        // `CreateMultipartUploadRequest$ChecksumType`), so it states the composition of a
+        // checksum the initiation named no algorithm to compute — nothing at all. S3 refuses
+        // such a request with the sentence naming the header it needs beside it, under the
+        // code it answers a parameter that is not valid for the request with
+        // ([`crate::state::INVALID_REQUEST_CODE`], HTTP 400), and nothing is recorded.
+        if input.checksum_type.is_some() && input.checksum_algorithm.is_none() {
+            return Err(crate::scaffolded::Scaffolded::unmodeled(
+                crate::state::INVALID_REQUEST_CODE,
+                crate::state::INVALID_REQUEST_STATUS,
+                CHECKSUM_TYPE_WITHOUT_ALGORITHM_MESSAGE,
+            ));
+        }
+
         // The `ChecksumType` this upload is SETTLED with, decided here — at the one request
         // that settles it — from the algorithm the initiation named and the type it asked
         // for ([`crate::state::settle_multipart_checksum_type`]). An initiation naming a
@@ -1256,3 +1272,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// (`CreateMultipartUpload`'s own documentation), which is also the action a refusal of this
 /// call names.
 const PUT_OBJECT_ACTION: &str = "s3:PutObject";
+
+/// The `<Message>` S3 refuses an initiation that states a checksum TYPE and no checksum
+/// ALGORITHM with: fixed text naming the two headers, with nothing of the request in it.
+const CHECKSUM_TYPE_WITHOUT_ALGORITHM_MESSAGE: &str =
+    "The x-amz-checksum-type header can only be used with the x-amz-checksum-algorithm header.";

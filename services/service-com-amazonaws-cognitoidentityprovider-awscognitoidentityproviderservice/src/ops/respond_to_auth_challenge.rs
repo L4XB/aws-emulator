@@ -1744,6 +1744,12 @@ fn srp_refused(refusal: crate::state::UserSrpRefusal) -> RespondToAuthChallengeE
         crate::state::UserSrpRefusal::ClaimNotVerified => {
             not_authorized(crate::state::INCORRECT_CREDENTIALS_MESSAGE)
         }
+        // A locked-out user is refused for the state the user is IN rather than
+        // for the claim presented, so the refusal carries that class's own
+        // sentence ([`crate::state::PASSWORD_ATTEMPTS_EXCEEDED_MESSAGE`]).
+        crate::state::UserSrpRefusal::PasswordAttemptsExceeded => {
+            not_authorized(crate::state::PASSWORD_ATTEMPTS_EXCEEDED_MESSAGE)
+        }
     }
 }
 
@@ -1792,6 +1798,20 @@ fn choice_refused(refusal: crate::state::ChoiceRefusal) -> RespondToAuthChalleng
         crate::state::ChoiceRefusal::NotAnAvailableChallenge => invalid_parameter(
             crate::state::SELECTED_CHALLENGE_UNAVAILABLE_MESSAGE.to_string(),
         ),
+        // A session of an app client that no longer enables the choice-based flow
+        // asks for a flow that client is not configured for, which is the refusal
+        // this API words a withheld flow with: `InvalidParameterException`
+        // carrying the sentence measured for that flow
+        // ([`crate::state::choice_flow_not_enabled_message`]).
+        crate::state::ChoiceRefusal::FlowNotEnabled => {
+            invalid_parameter(crate::state::choice_flow_not_enabled_message())
+        }
+        // A locked-out user is refused for the state the user is IN rather than
+        // for the credential presented, so the refusal carries that class's own
+        // sentence ([`crate::state::PASSWORD_ATTEMPTS_EXCEEDED_MESSAGE`]).
+        crate::state::ChoiceRefusal::PasswordAttemptsExceeded => {
+            not_authorized(crate::state::PASSWORD_ATTEMPTS_EXCEEDED_MESSAGE)
+        }
         crate::state::ChoiceRefusal::InvalidPublicValue => {
             invalid_parameter(crate::state::INVALID_SRP_A_MESSAGE.to_string())
         }

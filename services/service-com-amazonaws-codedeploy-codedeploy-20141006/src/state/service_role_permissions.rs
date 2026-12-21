@@ -36,9 +36,11 @@
 //!    policy attached to it), read through IAM's own `principal_policies` accessor
 //!    so this service sees exactly what `CreateRole`/`PutRolePolicy` wrote, plus
 //!    the permissions boundary that caps them;
-//! 3. **the decision** — [`::service_common::iam_authorization`], the tree's ONE
-//!    evaluation of policy documents against `(action, resource)`, so this service
-//!    and every other one handed the same documents decide alike.
+//! 3. **the decision** — [`super::service_role::first_ungranted_call`], this
+//!    crate's ONE reading of what the documents in force on a service role allow,
+//!    over [`::service_common::iam_authorization`], the tree's ONE evaluation of
+//!    policy documents against `(action, resource)`, so this service and every
+//!    other one handed the same documents decide alike.
 //!
 //! The order matters: the role is consulted BEFORE the alias is written and before
 //! the alarms are polled, so a deployment the role does not authorize changes
@@ -58,8 +60,6 @@
 //!
 //! Like [`super::alarm_gate`], it runs with THIS store unlocked while the IAM store
 //! is locked: the two are never held at once.
-
-use ::service_common::iam_authorization::{self as iam, Decision};
 
 use crate::ops::types::ErrorInformation;
 
@@ -275,40 +275,19 @@ fn alarm_arn(region: &str, alarm_name: &str) -> String {
 /// Which service the role of `preflight` does not authorize a call on, or `None`
 /// when nothing of the kind can be shown (see the module docs for the cases that
 /// show nothing).
+///
+/// The reading of the role's documents is the crate's one reading of them
+/// ([`super::service_role::first_ungranted_call`]); what is this module's is WHICH
+/// calls are asked about and which service the refused one belongs to.
 fn denial(preflight: &Preflight, iam: &IamState) -> Option<Denial> {
-    let role_arn = preflight.role_arn.as_str();
-    // A role this account does not hold shows nothing: it may belong to another
-    // account, or to a client that never told this emulator about it.
-    iam.roles.values().find(|role| role.arn == role_arn)?;
-    // The documents in force on the role. The collection is bounded by IAM's own
-    // quotas on how many policies one role carries, so this walk is bounded by the
-    // store rather than by a number of its own.
-    let policies = iam.principal_policies(role_arn)?;
-    // An attachment whose document this emulator does not hold could be the very
-    // one that carries the grant, and a role carrying no readable document at all
-    // says nothing this emulator can evaluate.
-    if !policies.uncarried.is_empty() || policies.documents.is_empty() {
-        return None;
-    }
-    // Read once, asked for each call: n calls cost n statement walks rather than n
-    // parses.
-    let prepared = iam::prepare_documents(&policies.documents);
-    let boundary = iam
-        .permissions_boundary_document(role_arn)
-        .map(|document| iam::PreparedDocument::read(&document));
-    preflight.calls.iter().find_map(|call| {
-        let request = iam::Request::new(call.action, &call.resource, &[]);
-        let granted = iam::identity_decision_prepared(&prepared, &request) == Decision::Allowed
-            // The ceiling attached to the role caps what its own policies grant, so
-            // a call the boundary does not allow is withheld however widely the
-            // role is granted it.
-            && boundary.as_ref().is_none_or(|boundary| {
-                iam::identity_decision_prepared(::std::slice::from_ref(boundary), &request)
-                    == Decision::Allowed
-            });
-        (!granted).then_some(Denial {
-            service: call.service,
-        })
+    let calls: Vec<(&str, &str)> = preflight
+        .calls
+        .iter()
+        .map(|call| (call.action, call.resource.as_str()))
+        .collect();
+    let refused = super::service_role::first_ungranted_call(iam, &preflight.role_arn, &calls)?;
+    preflight.calls.get(refused).map(|call| Denial {
+        service: call.service,
     })
 }
 

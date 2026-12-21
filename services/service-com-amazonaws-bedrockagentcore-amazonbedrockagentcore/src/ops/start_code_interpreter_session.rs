@@ -252,6 +252,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // How many certificates one session may be started with is a SERVICE quota above the
+        // modelled bound of the list, so it is applied here rather than by the request walk
+        // ([`crate::state::MAX_SESSION_CERTIFICATES`]): a start naming more creates no session.
+        // The count is the request's own member, so the refusal classifies that member, exactly
+        // as the sibling browser start words the same rule.
+        if let Err(said) =
+            crate::state::certificates_within_the_quota(input.certificates.as_deref())
+        {
+            return Err(
+                StartCodeInterpreterSessionErrorModeled::ValidationException(
+                    ValidationException {
+                        message: said.clone(),
+                        reason: crate::service::validation::FIELD_VALIDATION_FAILED.to_string(),
+                        field_list: Some(vec![ValidationExceptionField {
+                            name: crate::state::CERTIFICATES_MEMBER.to_string(),
+                            message: said,
+                        }]),
+                    },
+                )
+                .into(),
+            );
+        }
+
         // The session is about to be created around material the caller keeps ELSEWHERE: the
         // certificates it asks to have installed live in Secrets Manager secrets, so the
         // material each one holds is read out of the service that holds it and checked before

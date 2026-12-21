@@ -304,9 +304,15 @@ pub const SOFTWARE_TOKEN_MFA_NOT_CONFIGURED_MESSAGE: &str =
 
 impl User {
     /// The time step whose one-time password `user_code` is, for the
-    /// authenticator this user associated a private key for as of `at`, and
-    /// `None` for a code that key emits in no step of the window — a user that
-    /// has associated no key emits none at all.
+    /// authenticator this user has VERIFIED a private key for as of `at`, and
+    /// `None` for a code that key emits in no step of the window.
+    ///
+    /// A user that has verified no key emits none at all, and so does a key an
+    /// association has only handed out
+    /// ([`User::pending_software_token_key`]): "a unique generated shared secret
+    /// code" becomes a sign-in factor once `VerifySoftwareToken` "marks the user's
+    /// software token MFA status as verified" (this service's model), so a code
+    /// from an unverified secret authenticates nobody.
     pub fn software_token_step_of(&self, user_code: &str, at: SystemTime) -> Option<u64> {
         self.software_token_key
             .as_ref()
@@ -342,6 +348,7 @@ impl User {
     pub fn holds_software_token(&self) -> bool {
         self.software_token_registered
             || self.software_token_key.is_some()
+            || self.pending_software_token_key.is_some()
             || self
                 .mfa_setting_list
                 .iter()
@@ -377,6 +384,7 @@ impl User {
         }
         self.software_token_registered = false;
         self.software_token_key = None;
+        self.pending_software_token_key = None;
         self.software_token_spent_step = None;
         self.software_token_enrolment_step = None;
         self.mfa_setting_list
@@ -498,9 +506,15 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
     /// one begins the setup "with a unique private key that Amazon Cognito
     /// generates and returns in the API response" (`AssociateSoftwareToken` in
     /// this service's model), so the key a presented code is checked against is
-    /// the one the LAST association handed out. The registration the user already
-    /// holds, if any, is untouched: a restarted setup is registered by verifying a
-    /// code from the new key, not by associating it.
+    /// the one the LAST association handed out.
+    ///
+    /// The key is handed out as PENDING ([`User::pending_software_token_key`]):
+    /// it is `VerifySoftwareToken` that "marks the user's software token MFA
+    /// status as verified" (this service's model), so a key an association has
+    /// only issued authenticates no sign-in yet. Whatever the user already holds
+    /// is therefore untouched — a verified key stays in force, with the steps it
+    /// has spent — and a restarted setup takes effect by VERIFYING the new key,
+    /// not by associating it.
     pub fn associate_software_token(
         &mut self,
         caller: &SoftwareTokenCaller,
@@ -511,15 +525,7 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
             .and_then(|pool| pool.user_mut(&caller.username))
         {
             Some(user) => {
-                user.software_token_key = Some(SoftwareTokenKey::spelled(secret_code));
-                // The key the one-time passwords are read from is a NEW one, so
-                // no step of it has been spent yet: what the user's previous key
-                // spent is not spent on this one
-                // ([`User::software_token_spent_step`]), and neither is the step
-                // a registration of that key was proved with
-                // ([`User::software_token_enrolment_step`]).
-                user.software_token_spent_step = None;
-                user.software_token_enrolment_step = None;
+                user.pending_software_token_key = Some(SoftwareTokenKey::spelled(secret_code));
                 true
             }
             None => false,
@@ -568,12 +574,29 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
         else {
             return SoftwareTokenRegistration::UserGone;
         };
-        if user.software_token_key.is_none() {
+        // The key this verification is OF: the one the last association handed
+        // out, and — for a user no association is pending for — the key already in
+        // force, which a verification confirms again.
+        let Some(verified) = user
+            .pending_software_token_key
+            .as_ref()
+            .or(user.software_token_key.as_ref())
+            .cloned()
+        else {
             return SoftwareTokenRegistration::NotAssociated;
-        }
-        let Some(step) = user.software_token_step_of(user_code, now) else {
+        };
+        let Some(step) = verified.emitting_step(user_code, now) else {
             return SoftwareTokenRegistration::CodeMismatch;
         };
+        // The code CONFIRMED the key, so it is the key in force from here: a key
+        // the association only issued becomes the one a sign-in's challenge checks
+        // against ([`User::software_token_key`]), and the steps the key it
+        // replaces had spent belong to a key nothing reads from any more
+        // ([`User::software_token_spent_step`]).
+        if user.pending_software_token_key.is_some() {
+            user.software_token_key = user.pending_software_token_key.take();
+            user.software_token_spent_step = None;
+        }
         // The registration ACCEPTED this password, so until the factor it
         // registered is in service its step authenticates no sign-in
         // ([`User::software_token_enrolment_step`]).

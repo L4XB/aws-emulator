@@ -865,11 +865,39 @@ async fn the_file_tools_round_trip_the_session_workspace() {
         json!({"directoryPath": "nothing/here"}),
     )
     .await;
-    let empty = result_event("list-a-directory-with-nothing-in-it", &empty);
+    let empty = result_event("list-a-directory-the-workspace-does-not-hold", &empty);
+    assert!(
+        is_error(&empty),
+        "a directory the workspace holds nothing under is no directory to list, got {empty}"
+    );
+    // The recorded refusal of this lookup, verbatim — see `LIST_FILES_DIRECTORY_TOOL` in
+    // `src/ops/invoke_code_interpreter.rs` for the spelling it states the tool by.
     assert_eq!(
-        empty.get("content").and_then(Value::as_array).map(Vec::len),
-        Some(0),
-        "a directory holding nothing lists nothing, got {empty}"
+        text_of(&empty),
+        "Error executing tool list_files: Directory nothing/here not found",
+        "the refusal names the directory the call asked about, got {:?}",
+        text_of(&empty)
+    );
+
+    // And a path the workspace holds a FILE at is no directory to enumerate either, which the
+    // refusal says in its own words.
+    let on_a_file = invoke(
+        &router,
+        Some(&session),
+        "listFiles",
+        json!({"directoryPath": "notes.txt"}),
+    )
+    .await;
+    let on_a_file = result_event("list-a-path-that-names-a-file", &on_a_file);
+    assert!(
+        is_error(&on_a_file),
+        "a file is no directory to list, got {on_a_file}"
+    );
+    assert_eq!(
+        text_of(&on_a_file),
+        "Error executing tool list_files: Path notes.txt is not a directory",
+        "the refusal says the path names a file, got {:?}",
+        text_of(&on_a_file)
     );
 
     // `removeFiles` takes several paths at once, and what it removed is gone.
@@ -1059,20 +1087,20 @@ async fn a_read_result_larger_than_one_result_carries_is_refused() {
     let (router, _engine) = emulator();
     let session = start_session(&router, json!({})).await;
 
-    // Four files of 1.5 MB each: any one of them is readable, and all four together are
-    // past the 4 MB one result carries.
+    // Four files of 5 MiB each: any one of them is readable, and all four together are
+    // past the 16 MiB one result carries.
     let paths: Vec<String> = (0..4).map(|index| format!("big{index}.txt")).collect();
     for path in &paths {
         let written = invoke(
             &router,
             Some(&session),
             "writeFiles",
-            json!({"content": [{"path": path, "text": "y".repeat(1_500_000)}]}),
+            json!({"content": [{"path": path, "text": "y".repeat(5 * 1024 * 1024)}]}),
         )
         .await;
         assert!(
             !is_error(&result_event("write-a-large-file", &written)),
-            "the workspace must take a 1.5 MB file"
+            "the workspace must take a 5 MiB file"
         );
     }
 
@@ -1085,7 +1113,7 @@ async fn a_read_result_larger_than_one_result_carries_is_refused() {
     .await;
     assert!(
         !is_error(&result_event("read-one-large-file", &one)),
-        "one 1.5 MB file is within what a result carries"
+        "one 5 MiB file is within what a result carries"
     );
 
     let all = invoke(&router, Some(&session), "readFiles", json!({"paths": paths})).await;
@@ -1106,13 +1134,40 @@ async fn a_read_result_larger_than_one_result_carries_is_refused() {
 /// exactly as it was.
 #[tokio::test]
 async fn a_write_the_workspace_has_no_room_for_stores_nothing() {
+    use agentcore::state::{SessionFile, MAX_SESSION_FILE_BYTES};
+
     let (router, engine) = emulator();
     let session = start_session(&router, json!({})).await;
 
-    // The workspace holds at most 8 MiB across every file in it, so six 1.5 MB files in
-    // one call is past it while any one of them fits.
-    let blocks: Vec<Value> = (0..6)
-        .map(|index| json!({"path": format!("b{index}.txt"), "text": "z".repeat(1_500_000)}))
+    /// Put one file of `bytes` zero bytes in the session's workspace, directly in the store the
+    /// handlers share: what the rule is asserted on is the BATCH, which goes through real HTTP,
+    /// so the workspace is brought near its ceiling without driving the whole ceiling over the
+    /// wire. This is the test reaching into that store, not an emulator behaviour.
+    fn seed_workspace(engine: &engine::InMemoryEngine, session_id: &str, bytes: usize) {
+        let state = agentcore::state::service_state(engine).expect("the service state");
+        let mut store = state.lock();
+        let session = store
+            .code_interpreters
+            .get_mut(SYSTEM_INTERPRETER)
+            .and_then(|held| held.sessions.get_mut(session_id))
+            .expect("the session that was just started");
+        session.files.insert(
+            "seeded.bin".to_string(),
+            SessionFile {
+                bytes: vec![0u8; bytes],
+                written_at: std::time::SystemTime::now(),
+            },
+        );
+    }
+
+    // One mebibyte short of what the workspace holds across every file in it.
+    let room = 1024 * 1024;
+    seed_workspace(&engine, &session, MAX_SESSION_FILE_BYTES - room);
+
+    // Two blocks of a mebibyte each: either one alone fits in the room that is left, the two
+    // together do not, and the batch is weighed as a whole.
+    let blocks: Vec<Value> = (0..2)
+        .map(|index| json!({"path": format!("b{index}.txt"), "text": "z".repeat(room)}))
         .collect();
     let refused = invoke(
         &router,
@@ -1126,37 +1181,54 @@ async fn a_write_the_workspace_has_no_room_for_stores_nothing() {
         is_error(&refused),
         "a batch the workspace cannot hold is an error, got {refused}"
     );
+    assert!(
+        text_of(&refused).contains(&MAX_SESSION_FILE_BYTES.to_string()),
+        "the refusal must name the ceiling it met, got {:?}",
+        text_of(&refused)
+    );
     assert_eq!(
         workspace_files(&engine, &session),
-        0,
+        1,
         "a refused batch must leave the workspace as it was"
     );
 
-    // The same files written one call at a time land until the ceiling is reached, and
-    // the call that meets it stores nothing either.
-    let mut stored = 0;
-    for index in 0..6 {
-        let call = invoke(
-            &router,
-            Some(&session),
-            "writeFiles",
-            json!({"content": [{"path": format!("b{index}.txt"), "text": "z".repeat(1_500_000)}]}),
-        )
-        .await;
-        let result = result_event("one-file-at-a-time", &call);
-        if !is_error(&result) {
-            stored += 1;
-        }
-        assert_eq!(
-            workspace_files(&engine, &session),
-            stored,
-            "case {index}: the workspace holds exactly the files that were accepted"
-        );
-    }
+    // The room that is left takes one of those blocks on its own, so what refused the batch was
+    // the ceiling and not the write.
+    let stored = invoke(
+        &router,
+        Some(&session),
+        "writeFiles",
+        json!({"content": [{"path": "b0.txt", "text": "z".repeat(room)}]}),
+    )
+    .await;
+    let stored = result_event("one-file-into-the-room-that-is-left", &stored);
     assert!(
-        (1..6).contains(&stored),
-        "some files must have been accepted and the ceiling must have stopped the rest, got \
-         {stored}"
+        !is_error(&stored),
+        "the room that is left must take one file, got {stored}"
+    );
+    assert_eq!(
+        workspace_files(&engine, &session),
+        2,
+        "the accepted write must be in the workspace"
+    );
+
+    // And with the workspace now exactly full, a further byte is refused and stores nothing.
+    let full = invoke(
+        &router,
+        Some(&session),
+        "writeFiles",
+        json!({"content": [{"path": "one-more.txt", "text": "z"}]}),
+    )
+    .await;
+    let full = result_event("a-byte-past-the-full-workspace", &full);
+    assert!(
+        is_error(&full),
+        "a write past the ceiling is an error, got {full}"
+    );
+    assert_eq!(
+        workspace_files(&engine, &session),
+        2,
+        "a refused write must store nothing"
     );
 }
 

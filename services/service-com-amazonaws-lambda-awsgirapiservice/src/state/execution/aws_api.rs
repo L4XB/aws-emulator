@@ -2099,6 +2099,11 @@ pub struct AwsAccess {
     /// The GENERATION of the AWS SDK the runtime this run happens in bundles, which decides
     /// which WIRE a call of it travels on ([`BundledSdk`]).
     sdk: BundledSdk,
+    /// What the QUEUE POLLS of this run may spend of THIS HOST's clock between them
+    /// ([`::service_common::guest_queue_polls`]), where the caller that stood the run up holds
+    /// it to one. `None` for a run held to none, whose receives ask the queue for exactly the
+    /// wait the program wrote.
+    queue_polls: Option<::std::sync::Arc<::service_common::guest_queue_polls::GuestPollBudget>>,
 }
 
 impl AwsAccess {
@@ -2123,7 +2128,23 @@ impl AwsAccess {
             egress: None,
             session_sql: None,
             sdk: BundledSdk::default(),
+            queue_polls: None,
         })
+    }
+
+    /// The same access, with the queue polls of this run drawing their wait from `budget`
+    /// ([`::service_common::guest_queue_polls`]): a worker's loop then cannot hold the call that
+    /// performs it for the sum of the waits its passes asked for.
+    ///
+    /// A seam built without one polls for exactly as long as each pass asked, which is what a
+    /// run nobody holds to an allowance does.
+    #[must_use]
+    pub fn polling_within(
+        mut self,
+        budget: Option<::std::sync::Arc<::service_common::guest_queue_polls::GuestPollBudget>>,
+    ) -> Self {
+        self.queue_polls = budget;
+        self
     }
 
     /// The same access, for a run whose runtime bundles the AWS SDK generation `sdk` — which is
@@ -2431,6 +2452,20 @@ impl AwsAccess {
         }) {
             return Ok(refusal_answered(&refused));
         }
+        // The WAIT a receive asks the queue for, held to what the polls of this run may spend
+        // of this host's clock between them: the program runs inside this very call, so a loop
+        // of passes waited out in full would hold it for their sum
+        // ([`::service_common::guest_queue_polls`]). Every other call travels with exactly the
+        // document the program wrote.
+        let held = self.queue_polls.as_ref().and_then(|budget| {
+            ::service_common::guest_queue_polls::held_wait(
+                api.signing_name,
+                &operation,
+                body,
+                budget,
+            )
+        });
+        let body = held.as_deref().unwrap_or(body);
         let body = as_the_client_sends(api, &operation, body);
         match ::tokio::time::timeout(
             within,

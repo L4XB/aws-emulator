@@ -258,11 +258,17 @@ impl BrowserSessionRecord {
     /// A session as the call that starts it leaves it: the configuration that call asked
     /// for, created at `created_at`, with the streams that call materialised on
     /// `endpoint_host`, nothing stopped and nothing changed since.
+    ///
+    /// `tool_certificates` are the ones the BROWSER this session runs on carries
+    /// ([`super::browser_tool_certificates`]): they are installed in every session of that
+    /// tool, so the session holds them ahead of the ones its own start asked for
+    /// ([`super::session_certificates`]).
     pub fn started(
         seq: u64,
         created_at: SystemTime,
         input: &StartBrowserSessionInput,
         endpoint_host: &str,
+        tool_certificates: &[Certificate],
     ) -> Self {
         let session_id = mint_browser_session_id(seq);
         Self {
@@ -283,7 +289,10 @@ impl BrowserSessionRecord {
             enterprise_policies: input.enterprise_policies.clone(),
             profile_configuration: input.profile_configuration.clone(),
             proxy_configuration: input.proxy_configuration.clone(),
-            certificates: input.certificates.clone(),
+            certificates: super::session_certificates(
+                tool_certificates,
+                input.certificates.as_deref(),
+            ),
             filesystem_configurations: input.filesystem_configurations.clone(),
             // Nothing has changed this session yet, so the last instant it changed is
             // the instant it came into being.

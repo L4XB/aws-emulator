@@ -158,6 +158,11 @@ pub mod opaque_page_token;
 /// spells no block at all is refused with.
 pub mod cidr_prefix;
 
+/// Where the client that asked sits in the address space, which is what an IP-based (CIDR)
+/// routing group is answered by: the location whose blocks hold the query's client subnet,
+/// and the default member a query no location covers falls to.
+pub mod cidr_routing;
+
 /// The FORM of a Route 53 name server's host name: which names claim that namespace, and
 /// which of them Route 53 publishes.
 pub mod name_server_form;

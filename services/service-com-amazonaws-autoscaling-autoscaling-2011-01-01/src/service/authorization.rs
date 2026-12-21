@@ -59,12 +59,27 @@
 //! principal carries, under `aws:PrincipalTag/<key>` ([`PRINCIPAL_TAG_PREFIX`]) — so a grant
 //! that pairs the two, as a tag-scoped policy does, is decided here exactly as IAM decides it.
 //!
+//! A REQUEST publishes condition keys of its own beside those, which are facts about the members
+//! it carries rather than about anything stored: an Auto Scaling action that configures a group's
+//! launch source is decided under whether the request PINS the launch-template version its
+//! instances launch from ([`LAUNCH_TEMPLATE_VERSION_SPECIFIED`], published by
+//! [`launch_source_action_refusal`]), so a grant scoped to pinned versions covers exactly the
+//! requests that state one.
+//!
 //! A request can also ask for an action of ANOTHER service, which IAM judges beside the Auto
-//! Scaling one: a group configured to launch from a launch template launches its instances
-//! from that template, so pointing a group at one asks for a launch from it as well
-//! ([`launch_template_refusal`], judged as [`RUN_INSTANCES_ACTION`] against the template's
-//! own ARN). Such a decision rests on the same caller, the same documents and the same
-//! evaluation as the service's own action; only the action name and the resource differ.
+//! Scaling one, on the same caller, the same documents and the same evaluation; only the action
+//! name and the resource differ. A group configured to launch from a launch template launches
+//! its instances from that template, so pointing a group at one asks for everything launching
+//! from it would do ([`launch_template_refusal`]):
+//!
+//! * the LAUNCH, judged as [`RUN_INSTANCES_ACTION`] against the template's own ARN;
+//! * the HAND-OVER of the role the version's `IamInstanceProfile` names, judged as
+//!   [`PASS_ROLE_ACTION`] against that role's own ARN, because an instance launched from such a
+//!   version runs AS that role.
+//!
+//! Either one withheld refuses the request in the name of the TEMPLATE
+//! ([`UNAUTHORIZED_LAUNCH_TEMPLATE_PREFIX`]), which is the sentence a recorded refusal of each
+//! carries: what the caller reads tells neither authority apart.
 //!
 //! ## The callers this gate does not bound
 //!
@@ -244,7 +259,7 @@ struct Addressed {
     context: Vec<(String, String)>,
     /// The condition keys the decision can answer for whether or not a value is carried. See
     /// [`RESOURCE_TAG_KEYS`].
-    published: &'static [&'static str],
+    published: Vec<&'static str>,
 }
 
 impl Addressed {
@@ -254,7 +269,7 @@ impl Addressed {
         Self {
             resource,
             context: Vec::new(),
-            published: &[],
+            published: Vec::new(),
         }
     }
 
@@ -275,8 +290,25 @@ impl Addressed {
                     )
                 })
                 .collect(),
-            published: RESOURCE_TAG_KEYS,
+            published: RESOURCE_TAG_KEYS.to_vec(),
         }
+    }
+
+    /// The same resource, with one condition key the REQUEST ITSELF answers added to the
+    /// context the decision about it is taken under.
+    ///
+    /// The key is PUBLISHED whether or not the request carries a value for it — the decision
+    /// can answer it either way, because what it reports is a fact about the request's own
+    /// members — so a clause over it is decided rather than left undecided: `None` is the
+    /// request stating nothing the key could hold, which is the absence IAM's own rules for an
+    /// absent key then settle (see [`RESOURCE_TAG_KEYS`] for the same distinction over a
+    /// resource's tags).
+    fn answering(mut self, key: &'static str, value: Option<String>) -> Self {
+        self.published.push(key);
+        if let Some(value) = value {
+            self.context.push((key.to_string(), value));
+        }
+        self
     }
 }
 
@@ -359,18 +391,22 @@ fn authorize_action_on<Eng: Send + Sync + 'static>(
 /// for that action ("Resource types defined by Amazon EC2": `launch-template`).
 pub const RUN_INSTANCES_ACTION: &str = "ec2:RunInstances";
 
-/// The fixed text Amazon EC2 Auto Scaling refuses a caller that may not launch from the
-/// launch template a request names with. What follows it is the launch template the refusal is
-/// about, which is the only part taken from the request
+/// The fixed text Amazon EC2 Auto Scaling refuses a caller that may not USE the launch template
+/// a request names with. What follows it is the launch template the refusal is about, which is
+/// the only part taken from the request
 /// ([`unauthorized_launch_template_message`]).
 ///
 /// The refusal is about the TEMPLATE rather than about the policy statement that withheld the
 /// grant, so this is the sentence whichever of IAM's rules withheld it — an explicit deny and
-/// a missing allow are refused alike, and nothing of the caller's policies is quoted back.
+/// a missing allow are refused alike, and nothing of the caller's policies is quoted back. It is
+/// also the sentence whichever of the authorities using the template needs was withheld: a
+/// recorded refusal of a caller that may not hand over the role the version's instance profile
+/// names carries this same text, naming the template, rather than IAM's own `iam:PassRole`
+/// sentence.
 const UNAUTHORIZED_LAUNCH_TEMPLATE_PREFIX: &str = "You are not authorized to use launch template: ";
 
-/// The refusal naming the launch template `launch_template_id` the caller may not launch from:
-/// the id Amazon EC2 holds that template under, which is how Amazon EC2 identifies a launch
+/// The refusal naming the launch template `launch_template_id` the caller may not use: the
+/// id Amazon EC2 holds that template under, which is how Amazon EC2 identifies a launch
 /// template and what every read of a group pointed at one reports.
 #[must_use]
 pub fn unauthorized_launch_template_message(launch_template_id: &str) -> String {
@@ -389,15 +425,31 @@ fn launch_template_resource(region: &str, launch_template_id: &str) -> String {
 }
 
 /// This service's [`ACCESS_DENIED`] refusal of a request that would point a group at a launch
-/// template the caller may not launch from, or `None` when the IAM policies in force permit
-/// the launch from every template it names.
+/// template the caller may not USE, or `None` when the IAM policies in force permit every
+/// template it names.
 ///
-/// The decision is the SAME evaluation every action of a request takes
-/// ([`authorize_action_on`]), over [`RUN_INSTANCES_ACTION`] and the ARN of ONE launch template
-/// ([`launch_template_resource`]) — so a policy that grants the launch on one template does
-/// not grant it on another — and it is taken for each template the request names
-/// ([`crate::state::ec2_instances::launch_template_ids`]), in the order the request names
-/// them: the refusal is about the first template the caller may not launch from.
+/// Using a launch template asks IAM for everything launching an instance from it would do, and
+/// a caller that may not do one of them may not use the template:
+///
+/// * the LAUNCH itself, judged as [`RUN_INSTANCES_ACTION`] against the ARN of that launch
+///   template ([`launch_template_resource`]) — so a policy that grants the launch on one
+///   template does not grant it on another. It is a fact about the TEMPLATE, so it is decided
+///   once per template however many of its versions a request names;
+/// * the HAND-OVER of the role the version's `IamInstanceProfile` names, judged as
+///   [`PASS_ROLE_ACTION`] against that role's own ARN
+///   ([`crate::state::iam_instance_profiles::launch_template_passed_roles`]) — an instance
+///   launched from such a version runs AS that role, which is a role of the caller's this
+///   request hands to Amazon EC2. It is a fact about the VERSION, since each version carries its
+///   own launch parameters.
+///
+/// Each decision is the SAME evaluation every action of a request takes
+/// ([`authorize_action_on`]), and they are taken for each launch-template version the request
+/// names, in the order the request names them: the refusal is about the first template the
+/// caller may not use, and it names THAT TEMPLATE and nothing else
+/// ([`UNAUTHORIZED_LAUNCH_TEMPLATE_PREFIX`]) — the recorded refusal of a request whose caller
+/// may not hand the version's instance-profile role over carries that same sentence, so neither
+/// which authority was withheld nor which of IAM's rules withheld it is told apart in what the
+/// caller reads, and IAM's own `iam:PassRole` sentence is not what this service answers.
 ///
 /// Taken by the handler that configures the group's launch source, once that source has
 /// resolved — the id judged names a template the account HOLDS — and before anything is
@@ -409,23 +461,120 @@ pub fn launch_template_refusal<Eng: Send + Sync + 'static, E>(
     mixed_instances_policy: Option<&crate::ops::types::MixedInstancesPolicy>,
 ) -> Option<crate::scaffolded::Scaffolded<E>> {
     let region = crate::state::request_region(ctx.parts());
-    let refused = crate::state::ec2_instances::launch_template_ids(
+    // Whether the launch from each template judged so far was permitted, so a request naming
+    // several versions of ONE template takes that template's decision once.
+    let mut launches: Vec<(String, bool)> = Vec::new();
+    for (held, passed_roles) in crate::state::iam_instance_profiles::launch_template_passed_roles(
         engine,
         launch_template,
         mixed_instances_policy,
-    )
-    .into_iter()
-    .find(|launch_template_id| {
-        // The tags of a launch template are Amazon EC2's own records rather than this
-        // service's, so no value of that resource's condition keys is read here.
-        let addressed =
-            Addressed::untagged(launch_template_resource(&region, launch_template_id));
-        authorize_action_on(engine, ctx, RUN_INSTANCES_ACTION, &addressed).is_err()
-    })?;
+    ) {
+        let launch_permitted = match launches
+            .iter()
+            .find(|(launch_template_id, _)| *launch_template_id == held.launch_template_id)
+        {
+            Some((_, permitted)) => *permitted,
+            None => {
+                // The tags of a launch template are Amazon EC2's own records rather than this
+                // service's, so no value of that resource's condition keys is read here.
+                let template = Addressed::untagged(launch_template_resource(
+                    &region,
+                    &held.launch_template_id,
+                ));
+                let permitted =
+                    authorize_action_on(engine, ctx, RUN_INSTANCES_ACTION, &template).is_ok();
+                launches.push((held.launch_template_id.clone(), permitted));
+                permitted
+            }
+        };
+        let hands_over_a_withheld_role = passed_roles.iter().any(|role_arn| {
+            // The hand-over's own condition key: the service the role is handed to, which is
+            // Amazon EC2 — an instance assumes the role through the instance profile, so the
+            // principal it is handed to is the one such a role has to trust
+            // ([`INSTANCE_PROFILE_PRINCIPAL`]). The tags of a role are IAM's own records rather
+            // than this service's, so no value of those keys is read here.
+            let role = Addressed::untagged(role_arn.clone()).answering(
+                PASSED_TO_SERVICE_KEY,
+                Some(INSTANCE_PROFILE_PRINCIPAL.to_string()),
+            );
+            authorize_action_on(engine, ctx, PASS_ROLE_ACTION, &role).is_err()
+        });
+        if !launch_permitted || hands_over_a_withheld_role {
+            return Some(crate::scaffolded::Scaffolded::access_denied(
+                unauthorized_launch_template_message(&held.launch_template_id),
+            ));
+        }
+    }
+    None
+}
+
+/// The IAM action that hands one of the account's roles to a service, as the IAM Service
+/// Authorization Reference names it — granted on the ROLE being handed over, and what a request
+/// pointing a group at a launch template carrying an `IamInstanceProfile` asks for beside the
+/// launch ([`launch_template_refusal`]).
+pub const PASS_ROLE_ACTION: &str = "iam:PassRole";
+
+/// The condition key naming the SERVICE a role is being handed to — the one AWS publishes for
+/// [`PASS_ROLE_ACTION`], so a grant can be scoped to the services the account means a role to be
+/// usable by.
+///
+/// Published by the decision that answers it, because the service a launch template's instance
+/// profile hands its role to is known in full: a clause over it is then decided rather than left
+/// undecided, which is what lets a grant scoped to the Amazon EC2 principal cover the hand-over
+/// and one scoped to another service's not.
+const PASSED_TO_SERVICE_KEY: &str = "iam:PassedToService";
+
+/// The service principal the role behind a launch template's `IamInstanceProfile` is handed to:
+/// an instance assumes that role through the profile, so Amazon EC2 is the service that acts as
+/// it — the principal the service that OWNS instance profiles states a role must trust for that
+/// to happen, read from there rather than spelled again here.
+const INSTANCE_PROFILE_PRINCIPAL: &str =
+    ::service_com_amazonaws_ec2_amazonec2::state::INSTANCE_PROFILE_PRINCIPAL;
+
+/// This service's [`ACCESS_DENIED`] refusal of `operation` on the Auto Scaling group
+/// `group_name` for a request that CONFIGURES the group's launch source, or `None` when the IAM
+/// policies in force permit it.
+///
+/// The same decision [`group_action_refusal`] takes, under the condition keys the request's own
+/// launch source answers beside the ones the group answers: a policy may scope an Auto Scaling
+/// action to requests that pin the launch-template VERSION the group launches from
+/// ([`LAUNCH_TEMPLATE_VERSION_SPECIFIED`]), which is a fact about the request's members rather
+/// than about the group, so it is published here by the operations whose request carries a
+/// launch source and nowhere else.
+pub fn launch_source_action_refusal<Eng: Send + Sync + 'static, E>(
+    engine: &Eng,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    operation: &str,
+    group_name: &str,
+    launch_template: Option<&crate::ops::types::LaunchTemplateSpecification>,
+    mixed_instances_policy: Option<&crate::ops::types::MixedInstancesPolicy>,
+) -> Option<crate::scaffolded::Scaffolded<E>> {
+    let region = crate::state::request_region(ctx.parts());
+    let addressed = addressed_group(engine, &region, group_name).answering(
+        LAUNCH_TEMPLATE_VERSION_SPECIFIED,
+        crate::state::ec2_instances::launch_template_version_specified(
+            launch_template,
+            mixed_instances_policy,
+        )
+        .map(|specified| specified.to_string()),
+    );
+    let refusal = authorize_on_resource(engine, ctx, operation, &addressed).err()?;
     Some(crate::scaffolded::Scaffolded::access_denied(
-        unauthorized_launch_template_message(&refused),
+        refusal.message(),
     ))
 }
+
+/// The condition key Amazon EC2 Auto Scaling publishes about the launch-template VERSION a
+/// request names: whether the request states a particular version of every launch template it
+/// points the group at, rather than floating on `$Latest` or `$Default`
+/// ([`crate::state::ec2_instances::launch_template_version_specified`]).
+///
+/// A boolean key, compared under IAM's `Bool` operator, named in this service's own condition-key
+/// namespace ("Condition keys for Amazon EC2 Auto Scaling", IAM Service Authorization Reference,
+/// whose namespace is this service's `arnNamespace` — the same [`ACTION_PREFIX`] its actions
+/// carry). It is the key a policy that insists a group be pinned to a reviewed launch-template
+/// version is written over, so a request naming an alias instead is not covered by that grant.
+const LAUNCH_TEMPLATE_VERSION_SPECIFIED: &str = "autoscaling:LaunchTemplateVersionSpecified";
 
 /// Whether IAM lets this request perform the action of `operation` — the operation's own
 /// name, which is the routing key the request named.
@@ -485,7 +634,7 @@ fn decide(
     let mut context = caller.principal_tag_conditions();
     context.extend(addressed.context.iter().cloned());
     let mut published = caller.published_condition_keys();
-    published.extend_from_slice(addressed.published);
+    published.extend_from_slice(&addressed.published);
     // The principal spellings travel with the request because that is what a statement's
     // `Principal` element would be matched against; an identity-based document states no
     // such element, so the decision below rests on the action, the resource and the condition

@@ -168,6 +168,10 @@ pub enum UserSrpRefusal {
     /// belongs to another app client or another user, or the user holds no
     /// password at all.
     ClaimNotVerified,
+    /// Every password-based sign-in of the user the challenge was served for is
+    /// refused for the window its spent password attempts earned it
+    /// ([`PASSWORD_ATTEMPTS_EXCEEDED_MESSAGE`]).
+    PasswordAttemptsExceeded,
 }
 
 /// What a sign-in that has PROVED the user's password still owes
@@ -370,13 +374,15 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
     /// and the instant the response carries, so a signature computed from any
     /// other password does not verify.
     ///
-    /// A PURE check: a refused claim writes nothing and leaves the challenge
+    /// A PURE check of the CLAIM: a refused claim leaves the challenge
     /// outstanding, exactly as a refused one-time password does
     /// ([`Self::answer_mfa_challenge`]), and an accepted one leaves the exchange
     /// standing for the response that ANSWERS the challenge to spend with it
     /// ([`Self::end_user_srp_exchange`]) — so a sign-in whose claim verified but
     /// which the stored user's own state refuses can be presented again once
-    /// that state allows it.
+    /// that state allows it. What it DOES write is the password attempt itself:
+    /// the claim proves the user's password, so it is counted against that user
+    /// like a password presented directly ([`Self::judge_password_proof`]).
     pub fn answer_password_verifier(
         &mut self,
         client_id: &str,
@@ -423,20 +429,31 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
         let password = user
             .password
             .as_deref()
-            .ok_or(UserSrpRefusal::ClaimNotVerified)?;
-        if !claim_verifies(
-            pool.srp_pool_name(),
-            password,
+            .ok_or(UserSrpRefusal::ClaimNotVerified)?
+            .to_string();
+        let stored_username = user.username.clone();
+        let pool_name = pool.srp_pool_name().to_string();
+        let proved = claim_verifies(
+            &pool_name,
+            &password,
             &exchange,
             &secret_block,
             &timestamp,
             &signature,
-        ) {
-            return Err(UserSrpRefusal::ClaimNotVerified);
+        );
+        // The claim is a PASSWORD proof, so it is counted against this user like
+        // one: a user whose password attempts are spent is locked out of every
+        // password-based sign-in for that window, and a claim that does not verify
+        // spends one of them
+        // ([`Self::judge_password_proof`]).
+        match self.judge_password_proof(&exchange.user_pool_id, &stored_username, proved, now) {
+            PasswordAttempt::Verified => {}
+            PasswordAttempt::Incorrect => return Err(UserSrpRefusal::ClaimNotVerified),
+            PasswordAttempt::LockedOut => return Err(UserSrpRefusal::PasswordAttemptsExceeded),
         }
         Ok(AnsweredUserSrp {
             user_pool_id: exchange.user_pool_id.clone(),
-            username: user.username.clone(),
+            username: stored_username,
             secret_block,
         })
     }

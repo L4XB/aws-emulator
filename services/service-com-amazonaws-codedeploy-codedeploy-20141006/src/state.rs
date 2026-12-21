@@ -16,7 +16,7 @@
 //! EventBridge bus ([`deployment_state_change_events`]), which the caller then
 //! publishes with this store unlocked ([`publish_due_announcements`]).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -120,6 +120,16 @@ pub mod blue_green_configuration_gate;
 /// account's own Amazon EC2 Auto Scaling records: the one place a named group is
 /// asked whether the account holds it.
 pub mod auto_scaling_groups;
+
+/// Whether the service role a deployment group names may keep the MANAGED
+/// lifecycle hook CodeDeploy puts on each of those Auto Scaling groups: the one
+/// place a call that wires a group to them asks what that role may do in Amazon EC2
+/// Auto Scaling.
+pub mod auto_scaling_hook_permissions;
+
+/// The managed LAUNCH HOOK CodeDeploy keeps on each of those Auto Scaling groups:
+/// the one place that hook is named, installed and removed.
+pub mod managed_launch_hook;
 
 /// The Amazon EC2 Auto Scaling processes a deployment group asks CodeDeploy to
 /// suspend while it deploys: the one place a process name is judged, and the one
@@ -1777,6 +1787,14 @@ pub struct DeploymentGroup {
     pub ec2_tag_filters: Vec<EC2TagFilter>,
     pub on_premises_instance_tag_filters: Vec<TagFilter>,
     pub auto_scaling_groups: Vec<String>,
+    /// The managed launch hook CodeDeploy installed on each of those Auto Scaling
+    /// groups, keyed by the Auto Scaling group's name: the name a read of this
+    /// group reports under `AutoScalingGroup$hook`, and the hook the call that
+    /// unwires the group removes from that group
+    /// ([`managed_launch_hook`]). A group the account did not hold when the
+    /// deployment group was wired carries no entry, because there was no group to
+    /// install a hook on.
+    pub auto_scaling_launch_hooks: BTreeMap<String, String>,
     pub trigger_configurations: Vec<TriggerConfig>,
     pub alarm_configuration: Option<AlarmConfiguration>,
     pub auto_rollback_configuration: Option<AutoRollbackConfiguration>,
@@ -4324,6 +4342,19 @@ pub fn deployment_group_info(
                 .iter()
                 .map(|name| crate::ops::types::AutoScalingGroup {
                     name: Some(name.clone()),
+                    // The launch hook CodeDeploy installed on that Auto Scaling
+                    // group, reported for the group it was installed on and absent
+                    // for one that carries none ([`managed_launch_hook`]). The
+                    // hooks are keyed by the name the OWNER holds the group under,
+                    // which is the stated name without the surrounding space a
+                    // request may have sent
+                    // ([`auto_scaling_groups::held_groups`]), while the stored list
+                    // echoes the request as it was sent — so the lookup reads the
+                    // same key the install wrote.
+                    hook: group
+                        .auto_scaling_launch_hooks
+                        .get(name.trim())
+                        .cloned(),
                     ..Default::default()
                 })
                 .collect(),

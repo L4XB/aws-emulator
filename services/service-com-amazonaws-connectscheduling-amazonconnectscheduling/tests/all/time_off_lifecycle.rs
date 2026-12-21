@@ -113,11 +113,36 @@ impl Emulator {
                 Arc::clone(&engine),
             ),
         );
-        Self {
+        let emulator = Self {
             router,
             engine,
             akid: akid.to_string(),
-        }
+        };
+        // Every operation of this service is served only for an Amazon Connect instance the
+        // ACCOUNT holds, so the instances these rows address are ones the account holds.
+        emulator.given_connect_instance(INSTANCE);
+        emulator.given_connect_instance(OTHER_INSTANCE);
+        emulator
+    }
+
+    /// Give the account the Connect instance `instance`, in Amazon Connect's own instance
+    /// registry inside this emulator's engine — the registry every operation of this service
+    /// resolves its `InstanceId` against.
+    ///
+    /// The record is written through the registration seam the Connect crate exposes rather
+    /// than created over `CreateInstance`, because that call mints the id it stores and these
+    /// rows name their own instances; it is the record that call writes, already past the
+    /// clock-owed activation instant. Registering an id the registry already holds leaves the
+    /// stored record alone, so the step is cheap to repeat.
+    fn given_connect_instance(&self, instance: &str) {
+        assert!(
+            ::service_com_amazonaws_connect_amazonconnectservice::state::register_instance(
+                &*self.engine,
+                REGION,
+                instance,
+            ),
+            "instance {instance:?}: Amazon Connect's registry took no record"
+        );
     }
 
     /// Call `path` with `method` and an optional JSON body, and answer the status and the
@@ -1479,6 +1504,7 @@ async fn the_store_files_state_under_no_more_instances_than_its_bound() {
     let mut held = Vec::new();
     for index in 0..MAX_INSTANCES_HELD {
         let instance = synthetic_instance(index);
+        emulator.given_connect_instance(&instance);
         let time_off_id = emulator.create_ok(&instance, USER, &request).await;
         held.push((instance, time_off_id));
     }
@@ -1495,6 +1521,7 @@ async fn the_store_files_state_under_no_more_instances_than_its_bound() {
     // One instance past it is taken in, and the store drops the one written longest ago
     // rather than growing.
     let overflow = synthetic_instance(MAX_INSTANCES_HELD);
+    emulator.given_connect_instance(&overflow);
     let overflow_id = emulator.create_ok(&overflow, USER, &request).await;
     assert_eq!(
         emulator.status_of(&overflow, USER, &overflow_id).await,

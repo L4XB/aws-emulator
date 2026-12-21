@@ -1217,42 +1217,74 @@ pub fn resolver_endpoint_not_found(resolver_endpoint_id: &str) -> ResourceNotFou
 /// [`RESOURCE_TYPE_RESOLVER_ENDPOINT`].
 pub const RESOURCE_TYPE_ENDPOINT_IP_ADDRESS: &str = "IpAddressResponse";
 
+/// The Route 53 Resolver service error code reported when a request names an IP
+/// address the Resolver endpoint does not hold.
+///
+/// Carried for the same reason as [`RSLVR_CODE_ENDPOINT_NOT_FOUND`]: the HTTP
+/// status (400) and the exception shape name together do not say which Resolver
+/// fault occurred, and the model states no message text, so this code comes from
+/// the recorded refusal of a removal naming an address the endpoint never held.
+pub const RSLVR_CODE_ENDPOINT_IP_NOT_FOUND: &str = "RSLVR-00504";
+
 /// The `ResourceNotFoundException` an endpoint IP-address operation answers for
 /// an address the named endpoint does not hold.
 ///
-/// Built here so `AssociateResolverEndpointIpAddress`,
-/// `DisassociateResolverEndpointIpAddress` and `UpdateResolverEndpoint` cannot
-/// drift apart. `address` is how the message names the address that was asked
-/// for, from [`describe_requested_ip_address`].
-pub fn endpoint_ip_address_not_found(
-    resolver_endpoint_id: &str,
-    address: &str,
-) -> ResourceNotFoundException {
+/// Built here so `DisassociateResolverEndpointIpAddress` and
+/// `UpdateResolverEndpoint` cannot drift apart. The sentence is ENTIRELY fixed
+/// text behind the service error code for the fault
+/// ([`RSLVR_CODE_ENDPOINT_IP_NOT_FOUND`]): it names neither the endpoint it was
+/// asked of nor the address that was asked for, so however a request pointed at
+/// the address — by its `IpId`, by the address literal, or by the subnet that
+/// would hold it — the one body comes back, and nothing of the request is
+/// reflected into it. The modelled `ResourceType` says which resource was
+/// missing.
+pub fn endpoint_ip_address_not_found() -> ResourceNotFoundException {
     ResourceNotFoundException {
-        message: Some(format!(
-            "Resolver endpoint '{resolver_endpoint_id}' has no IP address {address}"
+        message: Some(rslvr_message(
+            RSLVR_CODE_ENDPOINT_IP_NOT_FOUND,
+            "The IP Address does not exist",
         )),
         resource_type: Some(RESOURCE_TYPE_ENDPOINT_IP_ADDRESS.to_string()),
     }
 }
 
-/// How a message names the IP address an `IpAddressUpdate` pointed at: its
-/// `IpId` when the request carried one ("Only when removing an IP address from
-/// a Resolver endpoint: The ID of the IP address that you want to remove"),
-/// otherwise the address literal, otherwise the subnet that holds it.
-pub fn describe_requested_ip_address(requested: &IpAddressUpdate) -> String {
-    if let Some(ip_id) = &requested.ip_id {
-        return format!("with ID '{ip_id}'");
-    }
-    if let Some(ip) = &requested.ip {
-        return format!("'{ip}'");
-    }
-    if let Some(ipv6) = &requested.ipv6 {
-        return format!("'{ipv6}'");
-    }
-    match &requested.subnet_id {
-        Some(subnet_id) => format!("in subnet '{subnet_id}'"),
-        None => "to remove".to_string(),
+/// The Route 53 Resolver service error code reported when a removal does not say
+/// WHICH IP address of the endpoint it means.
+///
+/// Carried for the same reason as [`RSLVR_CODE_ENDPOINT_IP_NOT_FOUND`]: it comes
+/// from the recorded refusal of a removal whose `IpAddress` named a subnet alone.
+pub const RSLVR_CODE_ENDPOINT_IP_UNDER_SPECIFIED: &str = "RSLVR-00503";
+
+/// Whether an `IpAddressUpdate` says WHICH address of the endpoint a removal
+/// means: its `IpId` identifies one on its own ("Only when removing an IP address
+/// from a Resolver endpoint: The ID of the IP address that you want to remove"),
+/// and otherwise the subnet and the address literal identify one together.
+///
+/// A subnet alone names a subnet, which may hold more than one of the endpoint's
+/// addresses, and an address literal alone names an address without the subnet it
+/// sits in — neither identifies the address to remove, which is what
+/// [`endpoint_ip_address_under_specified`] is the refusal for.
+pub fn removal_names_one_ip_address(requested: &IpAddressUpdate) -> bool {
+    requested.ip_id.is_some()
+        || (requested.subnet_id.is_some()
+            && (requested.ip.is_some() || requested.ipv6.is_some()))
+}
+
+/// The `InvalidRequestException` `DisassociateResolverEndpointIpAddress` answers
+/// for an `IpAddress` that does not identify one address of the endpoint
+/// ([`removal_names_one_ip_address`]).
+///
+/// The sentence states the two ways a removal may name the address, behind the
+/// service error code for the fault
+/// ([`RSLVR_CODE_ENDPOINT_IP_UNDER_SPECIFIED`]), and echoes nothing of the
+/// request — neither the endpoint nor whatever halves of an address it did carry.
+pub fn endpoint_ip_address_under_specified() -> InvalidRequestException {
+    InvalidRequestException {
+        message: Some(rslvr_message(
+            RSLVR_CODE_ENDPOINT_IP_UNDER_SPECIFIED,
+            "Need to specify either the IP ID or both subnet and IP address in order to remove IP \
+             address",
+        )),
     }
 }
 
@@ -1334,6 +1366,33 @@ pub fn outpost_not_found(outpost_arn: &str) -> ValidationException {
         message: Some(rslvr_message(
             RSLVR_CODE_OUTPOST_NOT_FOUND,
             &format!(r#"Cannot find the Outpost with Arn "{outpost_arn}""#),
+        )),
+    }
+}
+
+/// The Route 53 Resolver service error code reported when a Resolver endpoint is
+/// asked for on an Outpost the account has created no Resolver on.
+///
+/// Carried for the same reason as [`RSLVR_CODE_OUTPOST_NOT_FOUND`]: the HTTP
+/// status (400) and the exception shape name together do not say which Resolver
+/// fault occurred, so this code comes from the recorded refusal of such a create.
+pub const RSLVR_CODE_OUTPOST_RESOLVER_REQUIRED: &str = "RSLVR-00424";
+
+/// The `InvalidRequestException` `CreateResolverEndpoint` answers for an
+/// `OutpostArn` the account has created no Resolver on.
+///
+/// A Resolver endpoint in an Outpost runs on the Resolver the account created
+/// there ([`ComAmazonawsRoute53resolverRoute53resolverState::holds_outpost_resolver_on`]),
+/// so the endpoint cannot be placed before that Resolver exists. The sentence
+/// states what has to be created first, behind the service error code for the
+/// fault ([`RSLVR_CODE_OUTPOST_RESOLVER_REQUIRED`]), and echoes nothing of the
+/// request — the Outpost it named is not reported back.
+pub fn outpost_resolver_required() -> InvalidRequestException {
+    InvalidRequestException {
+        message: Some(rslvr_message(
+            RSLVR_CODE_OUTPOST_RESOLVER_REQUIRED,
+            "In order to create a Resolver endpoint in an Outpost, you must first create an \
+             Outpost Resolver",
         )),
     }
 }
@@ -3649,6 +3708,19 @@ impl ComAmazonawsRoute53resolverRoute53resolverState {
     /// answers `ServiceQuotaExceededException` and writes nothing.
     pub fn can_store_another_outpost_resolver(&self) -> bool {
         self.outpost_resolvers.len() < MAX_STORED_OUTPOST_RESOLVERS
+    }
+
+    /// Whether this account has created a Resolver on the Outpost `outpost_arn`
+    /// names.
+    ///
+    /// A Resolver ENDPOINT in an Outpost runs on the Resolver the account created
+    /// there, so this is what `CreateResolverEndpoint` asks before placing one
+    /// ([`outpost_resolver_required`]): an Outpost the account created no Resolver
+    /// on holds nothing for the endpoint to run on.
+    pub fn holds_outpost_resolver_on(&self, outpost_arn: &str) -> bool {
+        self.outpost_resolvers
+            .values()
+            .any(|record| record.outpost_arn == outpost_arn)
     }
 
     /// Whether one more firewall domain list may be stored, i.e. the store is

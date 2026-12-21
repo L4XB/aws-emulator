@@ -43,6 +43,65 @@ pub fn iam_state<Eng: Send + Sync + 'static>(
     ::service_com_amazonaws_iam_awsidentitymanagementv20100508::state::service_state(engine)
 }
 
+/// The FIRST call of `calls` the role `role_arn` is not granted, as its index, or
+/// `None` when the role is granted every one of them — and `None` whenever this
+/// emulator can show nothing about the role at all.
+///
+/// Each call is an `(action, resource)` pair, read in the order given, so the caller
+/// decides which one a role missing several is answered for.
+///
+/// THE ONE reading of "may this service role make this call" for every question this
+/// crate asks of a deployment group's role: the calls a DEPLOYMENT makes on another
+/// service ([`crate::state::service_role_permissions`]) and the Amazon EC2 Auto
+/// Scaling lifecycle-hook calls the managed hook costs
+/// ([`crate::state::auto_scaling_hook_permissions`]). What the role may do is the
+/// identity-based documents the IAM store holds for it — its inline policies and the
+/// default version of each managed policy attached to it, read through IAM's own
+/// `principal_policies` accessor so this service sees exactly what
+/// `CreateRole`/`PutRolePolicy` wrote — capped by the permissions boundary attached
+/// to it, and the decision itself is [`::service_common::iam_authorization`], the
+/// tree's ONE evaluation of policy documents against `(action, resource)`.
+///
+/// Nothing is refused on evidence this emulator does not have, which is why every
+/// one of these answers `None`: a `role_arn` the store holds no role for (it may
+/// belong to another account), a role carrying no policy document this emulator can
+/// read, and a role carrying an attachment whose document this account does not hold
+/// — an AWS-managed policy might be the very one that carries the grant. What the
+/// documents DO state is decided in IAM's own order: an explicit `Deny` refuses, a
+/// grant allows, and documents that state nothing about the call withhold it.
+///
+/// The documents are read once and asked for each call, so n calls cost n statement
+/// walks rather than n parses. Call it with the IAM store locked and no other store
+/// held.
+pub fn first_ungranted_call(store: &IamState, role_arn: &str, calls: &[(&str, &str)]) -> Option<usize> {
+    use ::service_common::iam_authorization::{self as policy, Decision};
+
+    store.roles.values().find(|role| role.arn == role_arn)?;
+    // The collection is bounded by IAM's own quotas on how many policies one role
+    // carries, so this walk is bounded by the store rather than by a number of its
+    // own.
+    let policies = store.principal_policies(role_arn)?;
+    if !policies.uncarried.is_empty() || policies.documents.is_empty() {
+        return None;
+    }
+    let prepared = policy::prepare_documents(&policies.documents);
+    let boundary = store
+        .permissions_boundary_document(role_arn)
+        .map(|document| policy::PreparedDocument::read(&document));
+    calls.iter().position(|(action, resource)| {
+        let request = policy::Request::new(action, resource, &[]);
+        let granted = policy::identity_decision_prepared(&prepared, &request) == Decision::Allowed
+            // The ceiling attached to the role caps what its own policies grant, so
+            // a call the boundary does not allow is withheld however widely the role
+            // is granted it.
+            && boundary.as_ref().is_none_or(|boundary| {
+                policy::identity_decision_prepared(::std::slice::from_ref(boundary), &request)
+                    == Decision::Allowed
+            });
+        !granted
+    })
+}
+
 /// `None` when this emulator has no reason to think CodeDeploy could not assume
 /// `role_arn`; otherwise the `InvalidRoleException` message that refuses the call.
 ///

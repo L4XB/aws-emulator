@@ -1689,7 +1689,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // decided by the WALK, where the deployment's changes are made and before it takes
             // down anything it supersedes — so they arrive here as its own failure
             // ([`crate::state::exports::ExportPublication`] records why that is the stage).
-            let failure = materialised.failure;
+            // Whether the deployment's failure IS a failure of the checks CloudFormation runs
+            // before provisioning: a name conflict it established against its own record of
+            // which stack holds which name is the EXISTENCE check's finding, about a resource
+            // that was already there when this update began, so the stack reports it as the
+            // summary over the operation's validation errors — the same report that stage's
+            // own finding gets
+            // ([`crate::state::provisioning::Materialised::validation_failure`]).
+            let failed_in_the_walk = materialised.validation_failure();
+            let refused_by_validation = refused_by_validation || failed_in_the_walk.is_some();
+            let failure = failed_in_the_walk.or(materialised.failure);
             // Whether CloudFormation itself reached that failure before asking any owning
             // service for anything — a dynamic reference the deployment could not resolve —
             // which decides which report carries it

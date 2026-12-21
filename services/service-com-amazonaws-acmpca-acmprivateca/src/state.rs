@@ -15,13 +15,16 @@
 //! ([`certificate_chain`]) and the further requirements the import documents for it
 //! ([`import_requirements`]), the audit reports a CA produces over the certificates it
 //! has issued ([`audit_reports`]), what an Amazon S3 bucket has to let this service do before
-//! it writes into it ([`bucket_permissions`]), the CloudWatch series a CA publishes about the
+//! it writes into it ([`bucket_permissions`]) and whether the key that bucket seals what it
+//! takes with lets this service write it ([`audit_report_encryption`]), the CloudWatch series
+//! a CA publishes about the
 //! certificates it issues ([`issuance_metrics`]), the replicas a multi-Region CA has in
 //! other Regions ([`multi_region`]) and the Amazon Web Services resources a
 //! service-affiliated CA is associated with ([`service_affiliation`]), the issuance a
 //! certificate manager asks the CA for ([`managed_issuance`]) and what the CA does for a
 //! registration authority enrolling a device on its behalf ([`managed_enrolment`]).
 
+mod audit_report_encryption;
 mod audit_reports;
 pub mod authorization;
 mod bucket_permissions;
@@ -40,6 +43,7 @@ mod service_affiliation;
 mod paging;
 pub use paging::*;
 
+pub use audit_report_encryption::*;
 pub use audit_reports::*;
 pub use bucket_permissions::*;
 pub use certificate_chain::*;

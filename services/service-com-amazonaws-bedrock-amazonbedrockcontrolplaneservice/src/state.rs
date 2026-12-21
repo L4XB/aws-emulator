@@ -342,6 +342,12 @@ pub use job_identifiers::*;
 mod self_read_identifiers;
 pub use self_read_identifiers::*;
 
+/// What this service reads an identifier a request ADDRESSES a resource by as, before it
+/// consults the store: the forms each family's own ids take, and the fixed sentence a value
+/// this endpoint could not resolve to a resource is refused with.
+mod addressed_identifiers;
+pub use addressed_identifiers::*;
+
 /// The Automated Reasoning policy family: its quotas, statuses, spans, refusal sentences
 /// and stored records.
 mod automated_reasoning_policies;

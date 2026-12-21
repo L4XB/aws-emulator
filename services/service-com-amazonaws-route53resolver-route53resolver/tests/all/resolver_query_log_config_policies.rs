@@ -490,8 +490,8 @@ async fn an_arn_naming_no_configuration_is_refused() {
 
     // Rows differ in how the ARN misses a stored configuration: a
     // configuration id that was never minted, another resource type, another
-    // region, another account, and the configuration's own id instead of its
-    // ARN.
+    // region and another account. A value that is not an ARN at all is a
+    // different fault and is asserted after this table.
     let cases: Vec<(&str, String)> = vec![
         (
             "a configuration id nothing was created under",
@@ -506,7 +506,6 @@ async fn an_arn_naming_no_configuration_is_refused() {
         ),
         ("another region", live_arn.replace(REGION, "eu-west-1")),
         ("another account", live_arn.replace(ACCOUNT, OTHER_ACCOUNT)),
-        ("the configuration id, not its ARN", live_id.clone()),
     ];
 
     let policy = policy_document(json!([share_statement(
@@ -550,6 +549,32 @@ async fn an_arn_naming_no_configuration_is_refused() {
         // answers the same denial a configuration with no policy answers.
         expect_read_denied(&router, case, &arn).await;
     }
+
+    // The configuration's own id is no ARN at all, which the write answers as the
+    // invalid parameter it is — before any lookup, so a malformed value and a
+    // well-formed ARN of an absent configuration stay distinguishable (the whole
+    // rule is spanned in [`super::fixed_refusal_sentences`]). The read still
+    // discloses nothing.
+    let (status, refusal) = call(
+        &router,
+        "PutResolverQueryLogConfigPolicy",
+        json!({ "Arn": live_id.clone(), "ResolverQueryLogConfigPolicy": policy }),
+    )
+    .await;
+    assert_eq!(
+        status, 400,
+        "a value that is no ARN must be refused, got {status}: {refusal}"
+    );
+    assert!(
+        error_type(&refusal).contains("InvalidParameterException"),
+        "a value that is no ARN must answer InvalidParameterException, got {refusal}"
+    );
+    assert_eq!(
+        string_member(&refusal, "Message"),
+        "[RSLVR-01010] The specified Amazon Resource Name (ARN) is invalid.",
+        "the refusal must state the invalid-ARN fault, got {refusal}"
+    );
+    expect_read_denied(&router, "the configuration id, not its ARN", &live_id).await;
 
     // The configuration that does exist is untouched by every refusal above: it
     // still carries no policy at all.

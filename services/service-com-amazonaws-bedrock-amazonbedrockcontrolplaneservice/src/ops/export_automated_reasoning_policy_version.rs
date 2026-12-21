@@ -145,7 +145,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
+        let region = crate::state::request_region(ctx.parts());
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(
                 ExportAutomatedReasoningPolicyVersionErrorModeled::InternalServerException(
@@ -160,6 +160,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
         let store = state.lock();
+
+        // The ARN is READ before it is resolved: a `policyArn` naming a region other than the
+        // one this request addresses names no policy this endpoint can export, so it is
+        // refused as the ARN it is rather than taken to the store and reported missing — the
+        // sentence this service answers for an ARN it will not take
+        // ([`crate::state::ARN_INVALID_FOR_SERVICE_REGION`]), which is also what an ARN of a
+        // partition this endpoint does not serve draws one layer earlier (`crate::service`).
+        if crate::state::policy_arn_names_another_region(&input.policy_arn, &region) {
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::state::ARN_INVALID_FOR_SERVICE_REGION,
+            ));
+        }
 
         // The ARN is matched as the caller spelled it, so an ARN of another region names no
         // policy this account holds; the `:<version>` suffix the shape admits selects a

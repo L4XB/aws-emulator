@@ -21760,6 +21760,7 @@ dependencies = [
  "aws-emulator-smithy-schema-server",
  "aws-emulator-smithy-server-runtime",
  "aws-sdk-dynamodbstreams",
+ "aws-sdk-ecs",
  "aws-sdk-eventbridge",
  "aws-sdk-firehose",
  "aws-sdk-kinesis",

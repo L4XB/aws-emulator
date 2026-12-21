@@ -179,6 +179,7 @@ mod bisect;
 mod called_service;
 mod dead_letter;
 mod enrichment;
+mod ecs_target;
 mod firehose_target;
 mod event_bus;
 mod execution_log;
@@ -1545,8 +1546,15 @@ async fn deliver_records(
     // batch, so the role is asked about it once for the batch — and only when there is an
     // event to deliver, because a batch the enrichment emptied makes no target call at all.
     if !events.is_empty() {
-        if let Some(detail) = record.refusal(decided.target.delivery_action(), &decided.target_arn)
-        {
+        let refusal = match &decided.target {
+            Target::Ecs(task) => ecs_target::authorize(
+                callback, clients, record, &decided.target_arn, task,
+            )
+            .await
+            .err(),
+            _ => record.refusal(decided.target.delivery_action(), &decided.target_arn),
+        };
+        if let Some(detail) = refusal {
             return Err(FailedAttempt::withheld(Stage::Target, detail));
         }
     }
@@ -3576,6 +3584,10 @@ async fn deliver_batch(
             // synchronous run answers the workflow's own output.
             state_machine::start(callback, clients, machine, payloads, records).await
         }
+        Target::Ecs(task) => {
+            ecs_target::launch(callback, clients, target_arn, task, payloads).await?;
+            Ok(::service_common::batch_item_failures::BatchReport::WholeBatchProcessed)
+        }
         Target::Firehose(stream) => {
             firehose_target::put(callback, stream, target_arn, payloads, records).await
         }
@@ -3918,6 +3930,8 @@ enum Target {
     /// call, each under the partition key its `KinesisStreamParameters` configure
     /// ([`kinesis_target`]).
     Stream(kinesis_target::Stream),
+    /// An ECS cluster places the requested revision with event-specific overrides.
+    Ecs(Box<ecs_target::Task>),
     /// Firehose receives one record per rendered event via PutRecordBatch.
     Firehose(firehose_target::Stream),
 }
@@ -3933,6 +3947,7 @@ impl Target {
             Self::Function { .. } => INVOKE_FUNCTION_ACTION,
             Self::StateMachine(machine) => machine.delivery_action(),
             Self::Stream(_) => kinesis_target::PUT_RECORDS_ACTION,
+            Self::Ecs(_) => ecs_target::ACTION,
             Self::Firehose(_) => firehose_target::ACTION,
         }
     }
@@ -4140,6 +4155,8 @@ fn resolve_run(pipe: &PipeRecord) -> Result<RunningPipe, String> {
         .and_then(|parameters| parameters.input_template.clone())
         .filter(|template| !template.is_empty());
     let target = resolve_target(&pipe.target, target_parameters)?;
+    // RunTask is a single-event API. Never acknowledge one event on behalf of another.
+    let batch_size = if matches!(target, Target::Ecs(_)) { 1 } else { batch_size };
 
     Ok(RunningPipe {
         pipe_arn: pipe.arn.clone(),
@@ -4242,6 +4259,7 @@ fn resolve_target(
                 parameters.and_then(|p| p.step_function_state_machine_parameters.as_ref()),
             )))
         }
+        ("ecs", "cluster") => ecs_target::resolve(&parsed, parameters).map(Target::Ecs),
         (FIREHOSE_NAMESPACE, "deliverystream") => {
             firehose_target::resolve(&parsed).map(Target::Firehose)
         }
@@ -4254,7 +4272,7 @@ fn resolve_target(
         )),
         (vendor, _) => Err(format!(
             "its Target names a {vendor} resource, and only an Amazon SQS queue, an Amazon SNS \
-             topic, an EventBridge event bus, a Kinesis data stream, a Firehose delivery stream, a Lambda function or a \
+             topic, an EventBridge event bus, a Kinesis data stream, a Firehose delivery stream, an ECS cluster, a Lambda function or a \
              Step Functions state machine target is delivered to by this emulator"
         )),
     }
@@ -4499,6 +4517,7 @@ struct Clients {
     sqs: Option<(String, ::aws_sdk_sqs::Client)>,
     sns: Option<(String, ::aws_sdk_sns::Client)>,
     eventbridge: Option<(String, ::aws_sdk_eventbridge::Client)>,
+    ecs: Option<(String, ::aws_sdk_ecs::Client)>,
     lambda: Option<(String, ::aws_sdk_lambda::Client)>,
     sfn: Option<(String, ::aws_sdk_sfn::Client)>,
     dynamodbstreams: Option<(String, ::aws_sdk_dynamodbstreams::Client)>,
@@ -4640,6 +4659,7 @@ impl Clients {
     callback_client!(sns, aws_sdk_sns, "sns");
     // EventBridge publishes its endpoint and signs under `events`.
     callback_client!(eventbridge, aws_sdk_eventbridge, "events");
+    callback_client!(ecs, aws_sdk_ecs, "ecs");
     callback_client!(lambda, aws_sdk_lambda, "lambda");
     // Step Functions publishes its endpoint and signs under `states`.
     callback_client!(sfn, aws_sdk_sfn, "states");

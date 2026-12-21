@@ -54,6 +54,8 @@ aws-sdk-dynamodbstreams = { version = "1", default-features = false }
 # `StartingPosition` names, `GetRecords` for the records themselves, and
 # `DescribeStreamSummary` for whether the stream a pipe names is there at all.
 aws-sdk-kinesis = { version = "1", default-features = false }
+# ECS task placement through the poller's signed in-process client.
+aws-sdk-ecs = { version = "1", default-features = false }
 # Data Firehose target via the shared in-process client.
 aws-sdk-firehose = { version = "1", default-features = false }
 # The KMS surface the customer managed key a pipe's `KmsKeyIdentifier` names is resolved

@@ -501,6 +501,11 @@ pub(crate) fn install_environment_identity(
     environment: &::std::collections::BTreeMap<String, String>,
     architecture: &str,
 ) -> ::rustpython_vm::PyResult<()> {
+    // Frozen modules choose OS-specific imports via sys.platform. Match uname
+    // before handler imports so urllib.request uses its Linux implementation
+    // even on macOS, where the embedding interpreter would look for _scproxy.
+    vm.import("sys", 0)?
+        .set_attr("platform", vm.ctx.new_str("linux"), vm)?;
     let system = vm.import("posix", 0)?;
     let named = environment
         .get(ENVIRONMENT_NAME_VARIABLE)

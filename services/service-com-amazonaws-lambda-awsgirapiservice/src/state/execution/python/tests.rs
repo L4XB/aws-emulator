@@ -1642,8 +1642,10 @@ fn the_standard_library_a_run_presents_is_a_complete_one() {
         "urllib.request",
         "importlib.metadata",
     ];
-    let source = "def handler(event, context):\n    \
-                          read = {}\n    \
+    let source = "import sys, os\n\
+                      platform_at_import = sys.platform\n\
+                      def handler(event, context):\n    \
+                          read = {'platform': platform_at_import, 'system': os.uname().sysname}\n    \
                           for name in event['modules']:\n        \
                               try:\n            \
                                   __import__(name)\n            \
@@ -1666,6 +1668,8 @@ fn the_standard_library_a_run_presents_is_a_complete_one() {
         whole,
     );
     let answered = returned(&finished, "the standard library");
+    assert_eq!(answered["platform"], "linux");
+    assert_eq!(answered["system"], "Linux");
     for module in modules {
         assert_eq!(
             answered.get(module).and_then(::serde_json::Value::as_str),

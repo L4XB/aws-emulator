@@ -4639,6 +4639,8 @@ pub struct ComAmazonawsEcsAmazonec2containerservicev20141113State {
     /// stands for a record that was dropped, so nothing grows this that did not first hold a
     /// task.
     pub unreleased_task_interfaces: BTreeSet<String>,
+    /// (task ARN, attachment ID) pairs currently being provisioned outside the ECS lock.
+    pub(crate) allocating_task_interfaces: BTreeSet<(String, String)>,
     /// `taskArn` -> the load-balancer registrations Amazon ECS has ALREADY made for that
     /// task's placement ([`PlacedRegistration`], one entry per binding it was placed under).
     ///

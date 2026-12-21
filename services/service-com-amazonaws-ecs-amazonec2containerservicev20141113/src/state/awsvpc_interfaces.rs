@@ -101,43 +101,51 @@ pub fn settle_task_interfaces<Eng: Send + Sync + 'static>(engine: &Eng) {
     let Some(state) = service_state(engine) else {
         return;
     };
+    let Some(ec2_state) = ec2::service_state(engine) else {
+        return;
+    };
+    // A RunTask request and the background clock can settle the same task.
+    // Claim each attachment under the ECS lock before dropping it to call EC2.
     let (pending, released) = {
-        let store = state.lock();
-        (
-            store.interfaces_awaiting_allocation(),
-            store.interfaces_awaiting_release(),
-        )
+        let mut store = state.lock();
+        let mut pending = store.interfaces_awaiting_allocation();
+        pending.retain(|p| store.claim_interface(p));
+        (pending, store.interfaces_awaiting_release())
     };
     if pending.is_empty() && released.is_empty() {
         return;
     }
-    let Some(ec2_state) = ec2::service_state(engine) else {
-        return;
-    };
-    let allocated: Vec<(PendingInterface, AllocatedInterface)> = {
+    let attempts: Vec<_> = {
         let mut ec2_store = ec2_state.lock();
-        // The interfaces of tasks that have stopped go first, so the addresses they held are
-        // back in their subnets before this pass takes one for a task that is starting.
         for network_interface_id in &released {
             ec2_store.remove_network_interface(network_interface_id);
         }
         pending
             .into_iter()
-            .filter_map(|wanted| {
-                allocate_interface(&mut ec2_store, &wanted)
-                    .map(|allocated| (wanted, allocated))
+            .map(|wanted| {
+                let allocation = allocate_interface(&mut ec2_store, &wanted);
+                (wanted, allocation)
             })
             .collect()
     };
-    if allocated.is_empty() && released.is_empty() {
-        return;
+    let mut abandoned = Vec::new();
+    {
+        let mut store = state.lock();
+        for (wanted, allocation) in attempts {
+            if let Some(id) = store.finish_interface(wanted, allocation) {
+                abandoned.push(id);
+            }
+        }
+        for network_interface_id in &released {
+            store.record_released_interface(network_interface_id);
+        }
     }
-    let mut store = state.lock();
-    for (wanted, interface) in allocated {
-        store.record_allocated_interface(&wanted.task_arn, &wanted.attachment_id, interface);
-    }
-    for network_interface_id in &released {
-        store.record_released_interface(network_interface_id);
+    // A concurrent stop or task deletion can make the allocation obsolete.
+    if !abandoned.is_empty() {
+        let mut ec2_store = ec2_state.lock();
+        for id in abandoned {
+            ec2_store.remove_network_interface(&id);
+        }
     }
 }
 
@@ -287,8 +295,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                     // on its way out ([`INTERFACE_DETACH_LIFECYCLE`]), so nothing is owed
                     // one for it.
                     .filter(|attachment| {
-                        attachment.status != ATTACHMENT_STATUS_DELETED
-                            && !attachment.is_detaching()
+                        attachment.status != ATTACHMENT_STATUS_DELETED && !attachment.is_detaching()
                     })
                     .filter_map(move |attachment| {
                         Some(PendingInterface {
@@ -298,9 +305,9 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                             security_groups: configuration
                                 .and_then(|configuration| configuration.security_groups.clone())
                                 .unwrap_or_default(),
-                            assigns_public_ip: configuration
-                                .and_then(|configuration| configuration.assign_public_ip.as_deref())
-                                == Some(ASSIGN_PUBLIC_IP_ENABLED_VALUE),
+                            assigns_public_ip: configuration.and_then(|configuration| {
+                                configuration.assign_public_ip.as_deref()
+                            }) == Some(ASSIGN_PUBLIC_IP_ENABLED_VALUE),
                             region: region.clone(),
                         })
                     })
@@ -367,6 +374,24 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         self.unreleased_task_interfaces.extend(owed);
     }
 
+    fn claim_interface(&mut self, pending: &PendingInterface) -> bool {
+        self.allocating_task_interfaces
+            .insert((pending.task_arn.clone(), pending.attachment_id.clone()))
+    }
+
+    /// Return the EC2 interface to release if its task disappeared while the ECS
+    /// lock was dropped. Failed allocations also release their claim for retry.
+    fn finish_interface(
+        &mut self,
+        pending: PendingInterface,
+        allocation: Option<AllocatedInterface>,
+    ) -> Option<String> {
+        let key = (pending.task_arn, pending.attachment_id);
+        self.allocating_task_interfaces.remove(&key);
+        let interface = allocation?;
+        self.record_allocated_interface(&key.0, &key.1, interface)
+    }
+
     /// Record the interface Amazon VPC created for one attachment, and report it on that
     /// attachment when the interface is already in place.
     ///
@@ -379,21 +404,28 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         task_arn: &str,
         attachment_id: &str,
         interface: AllocatedInterface,
-    ) {
+    ) -> Option<String> {
         let Some(task) = self.tasks.get_mut(task_arn) else {
-            return;
+            return Some(interface.network_interface_id);
         };
         let Some(attachment) = task
             .attachments
             .iter_mut()
             .find(|attachment| attachment.id == attachment_id)
         else {
-            return;
+            return Some(interface.network_interface_id);
         };
+        if attachment.allocated.is_some()
+            || attachment.status == ATTACHMENT_STATUS_DELETED
+            || attachment.is_detaching()
+        {
+            return Some(interface.network_interface_id);
+        }
         attachment.allocated = Some(interface);
         if attachment.is_attached() {
             attachment.report_allocated_interface();
         }
+        None
     }
 
     /// Record that the interface `network_interface_id` has been deleted in Amazon VPC, so
@@ -405,12 +437,57 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         self.unreleased_task_interfaces.remove(network_interface_id);
         for task in self.tasks.values_mut() {
             for attachment in &mut task.attachments {
-                if attachment.allocated.as_ref().is_some_and(|allocated| {
-                    allocated.network_interface_id == network_interface_id
-                }) {
+                if attachment
+                    .allocated
+                    .as_ref()
+                    .is_some_and(|allocated| allocated.network_interface_id == network_interface_id)
+                {
                     attachment.interface_released = true;
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod assignment_tests {
+    use super::*;
+
+    fn pending(id: &str) -> PendingInterface {
+        PendingInterface {
+            task_arn: "task-a".into(),
+            attachment_id: id.into(),
+            subnet_id: "subnet-a".into(),
+            security_groups: vec![],
+            assigns_public_ip: false,
+            region: "us-east-1".into(),
+        }
+    }
+
+    #[test]
+    fn clock_and_placement_cannot_allocate_the_same_interface_twice() {
+        let mut store = ComAmazonawsEcsAmazonec2containerservicev20141113State::default();
+        assert!(store.claim_interface(&pending("first")));
+        assert!(!store.claim_interface(&pending("first")));
+        assert!(store.claim_interface(&pending("other")));
+        assert!(store.finish_interface(pending("first"), None).is_none());
+        assert!(store.claim_interface(&pending("first")));
+        assert!(!store.claim_interface(&pending("other")));
+    }
+
+    #[test]
+    fn forgotten_task_returns_its_new_interface_for_immediate_release() {
+        let mut store = ComAmazonawsEcsAmazonec2containerservicev20141113State::default();
+        let request = pending("gone");
+        assert!(store.claim_interface(&request));
+        let network = AllocatedInterface {
+            network_interface_id: "eni-unused".into(),
+            mac_address: String::new(),
+            private_dns_name: String::new(),
+            private_ipv4_address: "10.0.0.4".into(),
+        };
+        let release = store.finish_interface(request, Some(network));
+        assert_eq!(release.as_deref(), Some("eni-unused"));
+        assert!(store.allocating_task_interfaces.is_empty());
     }
 }

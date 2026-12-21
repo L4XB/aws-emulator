@@ -21,6 +21,7 @@ mod dashboard_snapshot_jobs;
 mod dashboards;
 mod data_source_kind;
 mod external_login;
+mod folder_grants;
 mod folder_members;
 mod group_members;
 /// The impl block in this module adds the account's identity-store reading to the state
@@ -44,6 +45,7 @@ pub use dashboard_snapshot_jobs::*;
 pub use dashboards::*;
 pub use data_source_kind::*;
 pub use external_login::*;
+pub(crate) use folder_grants::GrantReadError;
 pub use folder_members::*;
 pub use group_members::*;
 pub use refusals::*;

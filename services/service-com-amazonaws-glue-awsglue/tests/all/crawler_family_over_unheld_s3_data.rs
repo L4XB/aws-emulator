@@ -488,3 +488,72 @@ async fn the_familys_own_refusals_are_answered_over_such_a_crawler() {
         "the stored crawler must be untouched by the refusals, got {present}"
     );
 }
+
+/// The workflow graph must report this run's own crawl even after a later manual
+/// start. A job that fails must leave the success gate closed.
+#[tokio::test]
+async fn conditional_crawl_follows_only_a_successful_job() {
+    use crate::workflow_conditional_trigger_gates::make_owed_transitions_due;
+    use aws_sdk_s3::primitives::ByteStream;
+
+    for succeeds in [true, false] {
+        let (router, engine, role) = emulator_with_a_role().await;
+        let script = if succeeds { "print(42)" } else { "raise ValueError('bad input')" };
+        for (key, body) in [("job.py", script), ("records/item.json", "{\"station\":42}\n")] {
+            s3_client(&router).put_object().bucket(HELD_BUCKET).key(key)
+                .body(ByteStream::from(body.as_bytes().to_vec())).send().await.unwrap();
+        }
+        let targets = json!({"S3Targets": [{"Path": format!("s3://{HELD_BUCKET}/records/")}]});
+        ok(&router, "CreateCrawler", &crawler_body("refresh", &role, &targets)).await;
+        ok(&router, "CreateJob", &json!({
+            "Name": "produce", "Role": role,
+            "Command": {"Name": "glueetl", "ScriptLocation": format!("s3://{HELD_BUCKET}/job.py")}
+        })).await;
+        ok(&router, "CreateWorkflow", &json!({"Name": "updates"})).await;
+        ok(&router, "CreateTrigger", &json!({
+            "Name": "entry", "WorkflowName": "updates", "Type": "ON_DEMAND",
+            "Actions": [{"JobName": "produce"}]
+        })).await;
+        ok(&router, "CreateTrigger", &json!({
+            "Name": "after-job", "WorkflowName": "updates", "Type": "CONDITIONAL",
+            "StartOnCreation": true, "Actions": [{"CrawlerName": "refresh"}],
+            "Predicate": {"Logical": "AND", "Conditions": [
+                {"JobName": "produce", "State": "SUCCEEDED", "LogicalOperator": "EQUALS"}
+            ]}
+        })).await;
+        let started = ok(&router, "StartWorkflowRun", &json!({"Name": "updates"})).await;
+        let args = json!({"Name": "updates", "RunId": started["RunId"], "IncludeGraph": true});
+        let mut run = Value::Null;
+        for _ in 0..1800 {
+            make_owed_transitions_due(&engine);
+            set_due_instant(&engine, already_past());
+            run = ok(&router, "GetWorkflowRun", &args).await["Run"].clone();
+            if run["Status"] == "COMPLETED" { break; }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert_eq!(run["Status"], "COMPLETED", "{run}");
+        let stats = &run["Statistics"];
+        assert_eq!(stats["TotalActions"], if succeeds { 2 } else { 1 }, "{run}");
+        assert_eq!(stats["SucceededActions"], if succeeds { 2 } else { 0 }, "{run}");
+        assert_eq!(stats["FailedActions"], if succeeds { 0 } else { 1 }, "{run}");
+        assert_eq!(listed_crawls(&router, "refresh").await.len(), usize::from(succeeds));
+        let tables = ok(&router, "GetTables", &json!({"DatabaseName": DATABASE})).await;
+        assert_eq!(tables["TableList"].as_array().unwrap().len(), usize::from(succeeds));
+        let node = run["Graph"]["Nodes"].as_array().unwrap().iter()
+            .find(|v| v["Type"] == "CRAWLER").unwrap();
+        let crawls = &node["CrawlerDetails"]["Crawls"];
+        if succeeds {
+            assert_eq!(crawls.as_array().unwrap().len(), 1);
+            assert_eq!(crawls[0]["State"], "SUCCEEDED");
+            assert!(crawls[0]["CompletedOn"].is_number());
+        } else {
+            assert!(crawls.is_null());
+        }
+        ok(&router, "StartCrawler", &json!({"Name": "refresh"})).await;
+        set_due_instant(&engine, already_past());
+        let again = ok(&router, "GetWorkflowRun", &args).await;
+        assert_eq!(again["Run"]["Graph"], run["Graph"]);
+        assert_eq!(again["Run"]["Statistics"], run["Statistics"]);
+        assert_eq!(listed_crawls(&router, "refresh").await.len(), 1 + usize::from(succeeds));
+    }
+}

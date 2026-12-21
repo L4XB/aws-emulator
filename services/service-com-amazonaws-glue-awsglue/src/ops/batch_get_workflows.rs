@@ -190,6 +190,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             named.into_iter().collect()
         };
         crate::state::perform_owed_job_runs(&*self.engine, ctx, &region, &action_jobs).await;
+        crate::state::perform_workflow_crawls(
+            &self.engine, ctx, &state, &region, &input.names,
+        ).await;
 
         // "Specifies whether to include a graph when returning the workflow resource
         // metadata": one `IncludeGraph` governs the whole batch, and a request that named

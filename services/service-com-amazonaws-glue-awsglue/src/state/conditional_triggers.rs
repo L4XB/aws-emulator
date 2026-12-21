@@ -132,6 +132,9 @@ impl ComAmazonawsGlueAwsglueState {
                     .and_then(|workflow| workflow.run_mut(&run_id))
                 {
                     run.record_trigger_firing(&gate.name, actions);
+                    run.action_crawls.extend(gate.actions.iter()
+                        .filter_map(|a| a.crawler_name.as_deref())
+                        .map(|name| super::workflow_crawls::WorkflowCrawl::pending(region, name)));
                 }
                 // "The actions initiated by this trigger": initiated exactly as a firing a
                 // caller or the event ingress causes initiates them, so each action naming a

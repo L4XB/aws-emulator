@@ -346,6 +346,8 @@ mod tagged_resources;
 mod triggers;
 mod usage_profile_limits;
 mod workflow_runs;
+mod workflow_crawls;
+pub(crate) use workflow_crawls::perform_workflow_crawls;
 mod workflows;
 
 pub use blueprint_layout::*;
@@ -3046,7 +3048,11 @@ impl ComAmazonawsGlueAwsglueState {
                 }
             }
         }
-        graph.build()
+        let mut graph = graph.build();
+        if let Some(run) = run {
+            self.project_crawls(region, run, &mut graph);
+        }
+        graph
     }
 
     /// The runs of the workflow run `run` that belong to the graph node for the component
@@ -3128,6 +3134,9 @@ impl ComAmazonawsGlueAwsglueState {
             };
             *counted = counted.saturating_add(1);
         }
+        for action in &run.action_crawls {
+            action.count(self, &mut statistics);
+        }
         statistics
     }
 
@@ -3189,6 +3198,7 @@ impl ComAmazonawsGlueAwsglueState {
         workflow_name: &str,
         now: SystemTime,
     ) {
+        self.settle_due_crawls(now);
         self.settle_due_action_job_runs(region, workflow_name, now);
         // A CONDITIONAL trigger of this workflow is the GATE between one stage of a run and
         // the next: it "fires when its predicate is satisfied", and the states that predicate
@@ -3253,6 +3263,11 @@ impl ComAmazonawsGlueAwsglueState {
                         })
                 })
                 .max();
+            let latest = if run.action_crawls.iter().any(|a| a.in_flight(self)) {
+                latest.max(now.checked_add(JOB_RUN_SETTLES_AFTER))
+            } else {
+                latest
+            };
             if let Some(latest) = latest {
                 awaited.insert(run.id.clone(), latest);
             }
@@ -3712,9 +3727,8 @@ impl ComAmazonawsGlueAwsglueState {
     /// being refused. An action naming a job this Region no longer holds begins no run for
     /// the same reason.
     ///
-    /// An action's `CrawlerName` initiates a CRAWL, which is the crawl lifecycle
-    /// `StartCrawler` owns and which this crate does not hold yet ([`CrawlerEntry`] records
-    /// no crawl), so such an action begins nothing here.
+    /// Conditional crawler actions are claimed on their own workflow run and
+    /// dispatched outside the store lock by `perform_workflow_crawls`.
     pub fn initiate_trigger_actions(
         &mut self,
         region: &str,

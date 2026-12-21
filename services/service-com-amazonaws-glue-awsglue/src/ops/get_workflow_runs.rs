@@ -229,6 +229,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             store.action_job_run_job_names(&input.name)
         };
         crate::state::perform_owed_job_runs(&*self.engine, ctx, &region, &action_jobs).await;
+        crate::state::perform_workflow_crawls(
+            &self.engine, ctx, &state, &region, std::slice::from_ref(&input.name),
+        ).await;
         let mut store = state.lock();
         // The positions this listing's tokens are issued against, taken off the store before
         // the records this read reports are borrowed from it (a clone of `PageTokens` shares

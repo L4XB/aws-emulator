@@ -193,6 +193,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             store.action_job_run_job_names(&input.name)
         };
         crate::state::perform_owed_job_runs(&*self.engine, ctx, &region, &action_jobs).await;
+        crate::state::perform_workflow_crawls(
+            &self.engine, ctx, &state, &region, std::slice::from_ref(&input.name),
+        ).await;
         let mut store = state.lock();
         // A batch of events this workflow's EVENT trigger was holding fires on its own once
         // its window has run out, and the run that firing begins is "the information about

@@ -146,6 +146,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        self.begin(input, ctx).await.map(|_| StartCrawlerOutput {})
+    }
+}
+
+impl<Eng: Send + Sync + 'static> StartCrawler<Eng> {
+    /// Return the identity issued by the same transaction that starts the crawl.
+    pub(crate) async fn begin(
+        &self,
+        input: StartCrawlerInput,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
+    ) -> Result<String, StartCrawlerError> {
         let Some(state) = crate::state::service_state(&*self.engine) else {
             // This operation models no server fault, so an unreachable store is reported
             // as the operation's own timeout error, the same way `GetCrawler` reports it.
@@ -251,6 +262,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ),
         };
         let status = record.status.clone();
+        let crawl_id = record.crawl_id.clone();
         // The crawler leaves the state with no run in it, and the clock owes it its way
         // back; what the crawl found is written, and what it did published, when that falls
         // due.
@@ -272,7 +284,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             "started a Glue crawl"
         );
 
-        Ok(StartCrawlerOutput {})
+        Ok(crawl_id)
     }
 }
 

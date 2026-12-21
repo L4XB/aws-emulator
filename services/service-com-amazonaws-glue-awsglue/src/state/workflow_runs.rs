@@ -149,6 +149,8 @@ pub struct WorkflowRunEntry {
     /// reports about it, is read out of the job definition the run belongs to, so a read of
     /// this workflow run reports what the clock has since made of each of its actions.
     pub action_job_runs: Vec<ActionJobRun>,
+    /// Conditional crawl actions, each linked to its own execution.
+    pub(super) action_crawls: Vec<super::workflow_crawls::WorkflowCrawl>,
     /// The names of the triggers that have already FIRED inside this run.
     ///
     /// A run begins at ONE trigger and then passes through the gates of its workflow as the
@@ -204,12 +206,6 @@ impl WorkflowRunEntry {
             // so the status the clock owes a run nobody stops is the one a run whose actions
             // have run their course comes to rest in; what each action came to is reported
             // by the run's statistics rather than by its status.
-            //
-            // An action naming a CRAWLER initiates no execution here — this crate records no
-            // crawl — and nothing claims one ran: no counter of the run's statistics moves
-            // for it ([`ComAmazonawsGlueAwsglueState::workflow_run_statistics`]) and the
-            // crawl node of the graph reports no crawls, so a reader sees the action counted
-            // among the run's total and no outcome asserted for it.
             settles_to: WORKFLOW_RUN_STATUS_COMPLETED.to_string(),
             // Nothing has gone wrong yet: a run carries an error message only once it has.
             error_message: None,
@@ -217,6 +213,7 @@ impl WorkflowRunEntry {
             // The actions are initiated by the call that began this run, which records what
             // they began ([`ComAmazonawsGlueAwsglueState::record_workflow_run_job_runs`]).
             action_job_runs: Vec::new(),
+            action_crawls: Vec::new(),
             // A run has passed through no gate of its workflow yet: it has only just begun at
             // its entry point.
             fired_triggers: BTreeSet::new(),
@@ -405,10 +402,7 @@ impl WorkflowGraphBuilder {
                 job_details: (node_type == NODE_TYPE_JOB).then(|| JobNodeDetails {
                     job_runs: (!job_runs.is_empty()).then(|| job_runs.to_vec()),
                 }),
-                // "A list of crawls represented by the crawl node"
-                // (`CrawlerNodeDetails$Crawls`): nothing here records a crawl of a crawler
-                // ([`CrawlerEntry`] holds none), so there is no crawl of this workflow to
-                // report inside a crawl node's details.
+                // The store fills the node with this run's crawls after deduplication.
                 crawler_details: (node_type == NODE_TYPE_CRAWLER)
                     .then_some(CrawlerNodeDetails { crawls: None }),
             });

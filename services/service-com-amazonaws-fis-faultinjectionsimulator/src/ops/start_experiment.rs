@@ -385,12 +385,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> StartExperiment<E
         // The question is asked about the actions this run CARRIES OUT and no others: an
         // action the experiment options skip is never run under the role, so nothing the
         // role may not do can be attributed to it. Under `actionsMode: skip-all` that is
-        // every action, so no permission failure is possible at all. A role the account's
-        // IAM store shows nothing about leaves the run to go ahead, which is why a run is
-        // only failed for a role whose documents were read.
+        // every action, so no permission failure is possible at all. An explicit EC2
+        // stop must have a readable grant before any guests may change state.
         let plan = crate::state::plan_run(&template, actions_mode, resources);
         let permission_failure = acting_documents.into_iter().find_map(|(role_arn, documents)| {
-            documents.and_then(|documents| {
+            let explicit_stop = plan.carried_out.values().any(|a| {
+                a.action_id.as_deref() == Some(crate::state::STOP_INSTANCES)
+                    && a.targets.iter().flat_map(|m| m.values()).any(|name| {
+                        template.targets.get(name).and_then(|t| t.resource_arns.as_ref())
+                            .is_some_and(|arns| !arns.is_empty())
+                    })
+            });
+            documents.or_else(|| explicit_stop.then(Vec::new)).and_then(|documents| {
                 crate::state::action_permissions::permission_failure(
                     &role_arn,
                     &plan.carried_out,

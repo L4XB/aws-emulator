@@ -122,18 +122,22 @@ fn waits_for<'a>(
 /// `aws:fis:inject-api-*` family, `aws:ebs:pause-volume-io`,
 /// `aws:network:disrupt-connectivity`, … — so the parameter is read by its documented
 /// meaning rather than for one action id. An action whose effect is a single API call
-/// (`aws:ec2:reboot-instances`) takes no `duration` and so names no span; a parameter that
-/// is some other span (`aws:ec2:stop-instances`' `startInstancesAfterDuration`) is not
-/// this one and is not read as it.
+/// (`aws:ec2:reboot-instances`) takes no `duration` and so names no span. Stopping and
+/// starting instances is a pair of operations separated by the requested delay.
 ///
 /// A value that is not an ISO 8601 duration contributes nothing rather than a made-up
 /// span: the documented range [`action_duration`] applies when a template is admitted is
 /// not re-applied here, because a stored action has already been judged by it.
 pub fn action_span(action: &ExperimentTemplateAction) -> Duration {
+    let parameter = if action.action_id.as_deref() == Some(STOP_INSTANCES) {
+        RESTART_DELAY
+    } else {
+        DURATION_PARAMETER
+    };
     action
         .parameters
         .as_ref()
-        .and_then(|parameters| parameters.get(DURATION_PARAMETER))
+        .and_then(|parameters| parameters.get(parameter))
         .and_then(|duration| iso8601_span(duration))
         .unwrap_or(Duration::ZERO)
 }

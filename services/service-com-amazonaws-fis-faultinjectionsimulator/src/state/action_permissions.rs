@@ -238,6 +238,55 @@ pub fn permission_failure(
             FIS_ACTION_ID_CONDITION_KEY.to_string(),
             action_id.to_string(),
         )];
+        if action_id == super::STOP_INSTANCES {
+            // Every addressed instance needs an independent grant. A decision for
+            // the first ARN must never authorise another instance in the same list.
+            let mut required = vec!["ec2:StopInstances", "ec2:DescribeInstances"];
+            if action
+                .parameters
+                .as_ref()
+                .is_some_and(|p| p.contains_key(super::RESTART_DELAY))
+            {
+                required.push("ec2:StartInstances");
+            }
+            for permission in required {
+                let allowed = |resource: &str, budget: &mut usize| {
+                    role_may_perform(
+                        &documents,
+                        permission,
+                        &[resource.to_string()],
+                        &context,
+                        budget,
+                    ) == Some(true)
+                };
+                let granted = if permission == "ec2:DescribeInstances" {
+                    allowed(NO_RESOURCE, &mut budget)
+                } else {
+                    // Evaluate the explicit target set directly. The generic
+                    // resource list above may have been truncated to fit its budget.
+                    let mut names = action.targets.iter().flat_map(|m| m.values()).peekable();
+                    names.peek().is_some()
+                        && names.all(|name| {
+                            targets
+                                .get(name)
+                                .and_then(|t| t.resource_arns.as_ref())
+                                .is_some_and(|arns| {
+                                    !arns.is_empty()
+                                        && arns.iter().all(|arn| {
+                                            ::service_common::arn::is_resource_arn_of(arn, "ec2")
+                                                && allowed(arn, &mut budget)
+                                        })
+                                })
+                        })
+                };
+                if !granted {
+                    return Some(ExperimentFailure::insufficient_privileges(
+                        role_arn, name, action_id, permission,
+                    ));
+                }
+            }
+            continue;
+        }
         for grants in entry.permissions {
             match role_may_perform_any(&documents, grants, &resources, &context, &mut budget) {
                 // Nothing was shown against this call, or the budget ran out before

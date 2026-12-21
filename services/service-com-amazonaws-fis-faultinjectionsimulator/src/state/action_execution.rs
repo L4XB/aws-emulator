@@ -27,7 +27,8 @@
 //! * an action whose whole documented effect is an API call this emulator can perform on
 //!   the service that OWNS the targeted resource: `aws:ec2:reboot-instances`, "reboot the
 //!   specified EC2 instances", which is carried out on the EC2 store of this same engine
-//!   ([`ActionEffect::RebootInstances`]).
+//!   ([`ActionEffect::RebootInstances`]);
+//! * a stop and an optional delayed restart of the exact EC2 guests stopped by this action.
 //!
 //! Every other published action acts on a resource or a control this emulator does not
 //! hold, so NOTHING is carried out for one ([`ActionEffect`] is `None` and no effect is ever
@@ -62,6 +63,9 @@ use crate::ops::types::{
     ExperimentAction, ExperimentActionState, ExperimentTarget, ExperimentTemplateAction,
     ResolvedTarget,
 };
+
+pub const STOP_INSTANCES: &str = "aws:ec2:stop-instances";
+pub const RESTART_DELAY: &str = "startInstancesAfterDuration";
 
 /// The published action id whose effect is a reboot of the EC2 instances its target
 /// resolved to: "Reboot the specified EC2 instances", as this service's own action catalog
@@ -158,6 +162,16 @@ pub enum ActionEffect {
     /// Reboot the EC2 instances these ids name — the effect of
     /// [`ACTION_ID_EC2_REBOOT_INSTANCES`], on the instances the action's target resolved to.
     RebootInstances(Vec<String>),
+    /// Both ends share receipts. A pre-stopped guest never acquires one.
+    StopInstances {
+        arns: Vec<String>,
+        moved: std::sync::Arc<std::sync::OnceLock<Vec<String>>>,
+        resume: bool,
+    },
+    StartInstances {
+        moved: std::sync::Arc<std::sync::OnceLock<Vec<String>>>,
+        stopped_at: SystemTime,
+    },
 }
 
 /// One action of a run, as the run carries it out.
@@ -185,6 +199,48 @@ pub struct ActionRun {
 }
 
 impl ActionRun {
+    fn take_due_effects(&mut self, out: &mut Vec<(ActionEffect, SystemTime)>) {
+        if self.effect_carried_out || self.status == ActionRunStatus::Pending {
+            return;
+        }
+        if matches!(
+            self.status,
+            ActionRunStatus::Cancelled | ActionRunStatus::Stopped
+        ) {
+            self.effect_carried_out = true;
+            return;
+        }
+        let first = matches!(self.effect, Some(ActionEffect::StopInstances { .. }));
+        if let Some(ActionEffect::StopInstances {
+            moved,
+            resume: true,
+            ..
+        }) = &self.effect
+        {
+            let restart = ActionEffect::StartInstances {
+                moved: moved.clone(),
+                stopped_at: self.start_due,
+            };
+            // Both phases may be due on the first observation of a completed run.
+            if let Some(stop) = self.effect.replace(restart) {
+                out.push((stop, self.start_due));
+            }
+        }
+        if let Some(ActionEffect::StartInstances { moved, .. }) = &self.effect {
+            // A concurrent observer might still hold the first batch. Keep its
+            // restart pending until that observer has committed the stop receipt.
+            if self.status != ActionRunStatus::Completed || (!first && moved.get().is_none()) {
+                return;
+            }
+            if let Some(effect) = self.effect.clone() {
+                out.push((effect, self.end_due));
+            }
+        } else if let Some(effect) = self.effect.clone() {
+            out.push((effect, self.start_due));
+        }
+        self.effect_carried_out = true;
+    }
+
     /// The `ExperimentActionState` this action reports.
     ///
     /// The reason of an action the run CARRIED OUT ([`ACTION_WAS_COMPLETED`]) and of one a
@@ -310,9 +366,19 @@ pub fn action_effect(
     resolved: &[ResolvedTarget],
 ) -> Option<ActionEffect> {
     match action.action_id.as_deref()? {
-        ACTION_ID_EC2_REBOOT_INSTANCES => Some(ActionEffect::RebootInstances(
-            action_instance_ids(action, targets, resolved),
-        )),
+        STOP_INSTANCES => Some(ActionEffect::StopInstances {
+            arns: action_target_arns(
+                action.targets.as_ref(),
+                targets,
+                resolved,
+                RESOURCE_TYPE_EC2_INSTANCE,
+            ),
+            moved: Default::default(),
+            resume: !action_span(action).is_zero(),
+        }),
+        ACTION_ID_EC2_REBOOT_INSTANCES => Some(ActionEffect::RebootInstances(action_instance_ids(
+            action, targets, resolved,
+        ))),
         _ => None,
     }
 }
@@ -497,17 +563,11 @@ impl super::ComAmazonawsFisFaultinjectionsimulatorState {
     /// [`MAX_EXPERIMENTS`](super::MAX_EXPERIMENTS), and over each experiment's actions, which
     /// are bounded by [`MAX_ACTIONS_PER_TEMPLATE`](super::MAX_ACTIONS_PER_TEMPLATE): every
     /// operation that settles already walks or indexes that same map.
-    pub fn take_pending_action_effects(&mut self) -> Vec<ActionEffect> {
+    pub fn take_pending_action_effects(&mut self) -> Vec<(ActionEffect, SystemTime)> {
         let mut effects = Vec::new();
         for record in self.experiments.values_mut() {
             for run in record.action_runs.values_mut() {
-                if run.effect_carried_out || run.status == ActionRunStatus::Pending {
-                    continue;
-                }
-                run.effect_carried_out = true;
-                if let Some(effect) = run.effect.clone() {
-                    effects.push(effect);
-                }
+                run.take_due_effects(&mut effects);
             }
         }
         effects
@@ -526,7 +586,7 @@ impl super::ComAmazonawsFisFaultinjectionsimulatorState {
 /// and a target ARN is not a claim that the resource behind it exists.
 pub fn carry_out_action_effects<Eng: Send + Sync + 'static>(
     engine: &Eng,
-    effects: &[ActionEffect],
+    effects: &[(ActionEffect, SystemTime)],
     now: SystemTime,
 ) {
     if effects.is_empty() {
@@ -542,8 +602,74 @@ pub fn carry_out_action_effects<Eng: Send + Sync + 'static>(
         return;
     };
     let mut store = store.lock();
-    for effect in effects {
+    for (effect, due) in effects {
         match effect {
+            ActionEffect::StopInstances { arns, moved, .. } => {
+                store.materialize_due_transitions();
+                let mut stopped = Vec::new();
+                for arn in arns {
+                    let Some(id) = ::service_common::arn::resource_id_of_type(arn, "instance")
+                    else {
+                        continue;
+                    };
+                    let Some(instance) = store.instances.get(id) else {
+                        continue;
+                    };
+                    let local = ::engine::emulator_arn(
+                        "ec2",
+                        ec2::instance_region(instance),
+                        &format!("instance/{id}"),
+                    );
+                    if *arn != local
+                        || instance.detail.disable_api_stop
+                        || instance.state != ec2::InstanceStateName::Running
+                    {
+                        continue;
+                    }
+                    if matches!(
+                        store.begin_instance_stop_for(
+                            id,
+                            *due,
+                            ec2::INSTANCE_STATE_REASON_USER_INITIATED_SHUTDOWN,
+                            ec2::INSTANCE_STATE_REASON_MESSAGE_USER_INITIATED_SHUTDOWN,
+                        ),
+                        Some((_, true))
+                    ) {
+                        // A late first read must account for the already elapsed shutdown.
+                        if let Some(instance) = store.instances.get_mut(id) {
+                            instance.pending_transition =
+                                Some(ec2::PendingTransition::starting_at(
+                                    ec2::InstanceStateName::Stopped,
+                                    *due,
+                                ));
+                        }
+                        stopped.push(id.to_owned());
+                    }
+                }
+                let _ = moved.set(stopped);
+            }
+            ActionEffect::StartInstances { moved, stopped_at } => {
+                store.materialize_due_transitions();
+                let reason = ec2::user_initiated_reason(*stopped_at);
+                for id in moved.get().into_iter().flatten() {
+                    let Some(instance) = store.instances.get_mut(id) else {
+                        continue;
+                    };
+                    if instance.state != ec2::InstanceStateName::Stopped
+                        || instance.state_transition_reason.as_ref() != Some(&reason)
+                    {
+                        continue;
+                    }
+                    instance.state = ec2::InstanceStateName::Pending;
+                    instance.pending_transition = Some(ec2::PendingTransition::starting_at(
+                        ec2::InstanceStateName::Running,
+                        *due,
+                    ));
+                    instance.boot_due = due.checked_add(ec2::TRANSITION_DELAY);
+                    instance.state_transition_reason = None;
+                    instance.state_reason = None;
+                }
+            }
             ActionEffect::RebootInstances(instance_ids) => {
                 for instance_id in instance_ids {
                     if !store.reboot_instance_guest(instance_id, now) {

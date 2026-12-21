@@ -322,6 +322,16 @@ pub(super) fn action_parameters_refusal(
             )));
         }
     }
+    if action_id == STOP_INSTANCES {
+        if let Some(value) = action.parameters.as_ref()?.get(RESTART_DELAY) {
+            if action_duration(value).is_err() {
+                return Some(invalid_input(format!(
+                    "actions.{name}.parameters.'{RESTART_DELAY}' must be an ISO 8601 duration between 1 and 720 minutes."
+                )));
+            }
+        }
+        return None;
+    }
     // A `duration` an action's published contract DECLARES is "the duration of the action,
     // in ISO 8601 format", and the range the FIS actions reference publishes for such a
     // parameter is 1 to 720 minutes: a value outside it names a span no experiment of this

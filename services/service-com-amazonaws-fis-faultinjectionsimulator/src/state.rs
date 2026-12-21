@@ -4265,7 +4265,8 @@ pub fn empty_target_names(
 ///
 /// FIS starts an action as soon as every action its `startAfter` names has finished, so a
 /// run lasts as long as the longest path through that graph ([`critical_path`]), which is
-/// then compressed onto the emulator's run clock ([`run_span`]). An experiment that is
+/// compressed onto the emulator's run clock ([`run_span`]) except when a delayed EC2
+/// restart needs to stay on the guest's elapsed clock. An experiment that is
 /// started RUNS: it is observable in `running` for that span and then reaches the terminal
 /// status its actions earned.
 ///
@@ -4285,10 +4286,16 @@ pub fn run_plan(
 ) -> (Duration, ExperimentOutcome) {
     match failure {
         Some(failure) => (TRANSITION_DELAY, ExperimentOutcome::Failed(failure)),
-        None => (
-            run_span(critical_path(actions)),
-            ExperimentOutcome::Completed,
-        ),
+        None => {
+            // EC2 is observed on its own clock. Keep both services on elapsed time
+            // when a timed recovery participates in an action dependency chain.
+            let span = critical_path(actions);
+            let timed = actions.values().any(|a| {
+                a.action_id.as_deref() == Some(STOP_INSTANCES) && !action_span(a).is_zero()
+            });
+            let elapsed = if timed { span } else { run_span(span) };
+            (elapsed, ExperimentOutcome::Completed)
+        }
     }
 }
 

@@ -334,6 +334,79 @@ fn key_use_refusal<Eng: Send + Sync + 'static>(
     .map(|sentence| asked.worded(sentence))
 }
 
+/// Resolve the rule's key and check both uses as the replication role. The
+/// destination uses its own regional S3 endpoint and object context, never
+/// the uploading principal or the source bucket's ARN. The caller has
+/// already released S3. Resolve the IAM identity before locking KMS.
+pub(super) fn replica_encryption<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    role: &str,
+    source: EncryptedObject<'_>,
+    source_region: &str,
+    destination: &super::replication::ReplicationTarget,
+    region: &str,
+    bucket_key: bool,
+) -> Option<super::ObjectEncryption> {
+    let caller = kms_store::authorization::role_caller(engine, role);
+    let kms = kms_store::service_state(engine)?;
+    let store = kms.lock();
+    let source_id = source.encryption.kms_key_id.as_deref()?;
+    let kms_store::KeyRef::Found(original) = store.resolve(source_region, source_id) else {
+        return None;
+    };
+    let allowed =
+        |key: &kms_store::Cmk, region: &str, action: &str, object: EncryptedObject<'_>| {
+            key.region == region
+                && key.is_usable()
+                && wrong_kind_of_key(key, action).is_none()
+                && (key.key_manager == kms_store::KEY_MANAGER_AWS
+                    || kms_store::authorization::authorize_use(
+                        &caller,
+                        &store,
+                        region,
+                        key,
+                        kms_store::authorization::RequestedUse::through_service(
+                            action,
+                            &via_service(region),
+                        ),
+                        Some(&encryption_context(&object)),
+                        None,
+                    )
+                    .is_ok())
+        };
+    if !allowed(original, source_region, DECRYPT_OPERATION, source) {
+        return None;
+    }
+    let reference =
+        if destination.use_source_multi_region_key && original.multi_region_topology.is_some() {
+            kms_store::key_arn(region, &original.key_id)
+        } else {
+            destination.replica_kms_key_id.clone()?
+        };
+    let kms_store::KeyRef::Found(target) = store.resolve(region, &reference) else {
+        return None;
+    };
+    if target.key_manager != kms_store::KEY_MANAGER_CUSTOMER {
+        return None;
+    }
+    let encryption = super::ObjectEncryption {
+        kms_key_id: Some(target.arn.clone()),
+        bucket_key_enabled: bucket_key.then_some(true),
+        ..source.encryption.clone()
+    };
+    let replica = EncryptedObject {
+        bucket: &destination.bucket,
+        key: source.key,
+        encryption: &encryption,
+    };
+    if !allowed(target, region, ENCRYPT_OPERATION, replica)
+        || (bucket_key && !allowed(target, region, DECRYPT_OPERATION, replica))
+    {
+        return None;
+    }
+    Some(encryption)
+}
+
 /// The wire error code S3 answers a WRITE whose SSE-KMS key reference KMS holds no key for,
 /// and the status it carries.
 ///

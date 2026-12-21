@@ -931,7 +931,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutObject<Eng> {
         // role that Amazon S3 assumes when replicating objects"
         // (`ReplicationConfiguration$Role`), and whether IAM lets it is asked of IAM rather
         // than taken on trust.
-        let replication_role =
+        let mut replication_role =
             crate::state::replication::role_access(&*self.engine, ctx, &input.bucket, &input.key)
                 .await;
 
@@ -1057,6 +1057,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutObject<Eng> {
             ));
         }
 
+        replication_role.prepare_keys(
+            &*self.engine,
+            &input.bucket,
+            &input.key,
+            &tags,
+            &stored_under,
+        );
         let mut store = state.lock();
         // The bucket decides the encryption of a write that named none of it: "Amazon S3
         // encrypts data with server-side encryption by using Amazon S3 managed keys

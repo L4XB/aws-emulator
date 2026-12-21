@@ -373,7 +373,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let replication_role =
             crate::state::replication::role_access(&*self.engine, ctx, &input.bucket, &input.key)
                 .await;
-        let output = self.store(input, ctx, &correlation, &replication_role)?;
+        let output = self.store(input, ctx, &correlation, replication_role)?;
         // Recorded LAST, so the response carries the pair the notifications already named
         // this call by.
         correlation.answer();
@@ -392,7 +392,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyObject<Eng> {
         input: CopyObjectInput,
         ctx: &smithy_server_runtime::OperationContext<'_>,
         correlation: &crate::state::request_ids::RequestCorrelation,
-        replication_role: &crate::state::replication::RoleAccess,
+        mut replication_role: crate::state::replication::RoleAccess,
     ) -> Result<CopyObjectOutput, CopyObjectError> {
         let Some(state) = crate::state::service_state(&*self.engine) else {
             // Without the store neither the source can be read nor the copy recorded, and
@@ -1465,9 +1465,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyObject<Eng> {
             (etag, checksum)
         });
 
-        // Taken again for the write, now that the cross-service decision above is made.
-        let mut store = state.lock();
-
         // The tag set the destination object is stored with: the one this copy STATED, judged
         // against the published object limits before anything was read ([`stated_tags`]), or —
         // for a copy whose directive does not replace it — the SOURCE object's own, carried
@@ -1476,6 +1473,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyObject<Eng> {
             true => stated_tags,
             false => source_object.tags.clone(),
         };
+        replication_role.prepare_keys(&*self.engine, &input.bucket, &input.key, &tags, &encryption);
+        // Taken again for the write after all cross-service decisions.
+        let mut store = state.lock();
 
         // A copy into a DIRECTORY bucket may write no tags at all: "for directory buckets in a
         // `CopyObject` operation, only the empty tag-set is supported. Any requests that
@@ -1715,7 +1715,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyObject<Eng> {
 
         // The replication the DESTINATION bucket's own configuration owes for the version
         // this copy stored — the same seam `PutObject` replicates its write through.
-        let _ = store.replicate_write(&input.bucket, &input.key, replication_role);
+        let _ = store.replicate_write(&input.bucket, &input.key, &replication_role);
 
         // The object event this copy produced, and the notifications the destination
         // bucket's configuration owes for it — the same seam `PutObject` publishes its

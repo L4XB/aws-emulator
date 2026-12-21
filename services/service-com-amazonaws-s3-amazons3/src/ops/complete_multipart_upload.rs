@@ -357,7 +357,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input,
             ctx,
             &correlation,
-            &replication_role,
+            replication_role,
             carried_a_document,
         )?;
         // Recorded LAST, so the response carries the pair the notifications already named
@@ -382,7 +382,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CompleteMultipart
         input: CompleteMultipartUploadInput,
         ctx: &smithy_server_runtime::OperationContext<'_>,
         correlation: &crate::state::request_ids::RequestCorrelation,
-        replication_role: &crate::state::replication::RoleAccess,
+        mut replication_role: crate::state::replication::RoleAccess,
         carried_a_document: bool,
     ) -> Result<CompleteMultipartUploadOutput, CompleteMultipartUploadError> {
         // A completion needs nothing from the request beyond its deserialized input: the
@@ -575,9 +575,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CompleteMultipart
                 .bucket(&input.bucket)
                 .and_then(|bucket| bucket.multipart_upload(&input.upload_id))
                 .filter(|upload| upload.key == input.key)
-                .map(|upload| upload.encryption.clone())
+                .map(|upload| (upload.encryption.clone(), upload.tags.clone()))
         };
-        if let Some(relay) = upload_encryption.as_ref().and_then(|encryption| {
+        if let Some(relay) = upload_encryption.as_ref().and_then(|(encryption, _)| {
             crate::state::sse_kms::write_key_relay(
                 &*self.engine,
                 &crate::state::request_region(ctx.parts()),
@@ -591,6 +591,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CompleteMultipart
             ));
         }
 
+        if let Some((encryption, tags)) = upload_encryption {
+            replication_role.prepare_keys(
+                &*self.engine,
+                &input.bucket,
+                &input.key,
+                &tags,
+                &encryption,
+            );
+        }
         let store = state.lock();
         let Some(bucket_record) = store.bucket(&input.bucket) else {
             return Err(CompleteMultipartUploadErrorModeled::NoSuchBucket(NoSuchBucket {}).into());
@@ -1150,7 +1159,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CompleteMultipart
         // The replication the bucket's own configuration owes for the version this
         // completion stored — the same seam `PutObject` replicates its write through, so an
         // object assembled from parts is replicated exactly like one written whole.
-        let _ = store.replicate_write(&input.bucket, &input.key, replication_role);
+        let _ = store.replicate_write(&input.bucket, &input.key, &replication_role);
 
         // The object event this completion produced, and the notifications the bucket's
         // configuration owes for it — the same seam `PutObject` publishes its write

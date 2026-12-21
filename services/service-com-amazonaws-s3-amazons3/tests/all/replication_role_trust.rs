@@ -75,6 +75,9 @@ impl Emulator {
             Arc::clone(&engine),
         ));
         router.register_service(
+            service_com_amazonaws_kms_trentservice::EmulatedService::new(Arc::clone(&engine)),
+        );
+        router.register_service(
             service_com_amazonaws_iam_awsidentitymanagementv20100508::EmulatedService::new(engine),
         );
         Self { router }
@@ -82,7 +85,18 @@ impl Emulator {
 
     /// One S3 request, addressed path-style to the Regional endpoint.
     async fn s3(&self, method: &str, uri: &str, headers: &[(&str, &str)], body: &[u8]) -> Answer {
-        let host = format!("s3.{REGION}.amazonaws.com");
+        self.s3_in(REGION, method, uri, headers, body).await
+    }
+
+    async fn s3_in(
+        &self,
+        region: &str,
+        method: &str,
+        uri: &str,
+        headers: &[(&str, &str)],
+        body: &[u8],
+    ) -> Answer {
+        let host = format!("s3.{region}.amazonaws.com");
         let mut builder = http::Request::builder()
             .method(method)
             .uri(format!("https://{host}{uri}"))
@@ -90,7 +104,7 @@ impl Emulator {
             .header(
                 "authorization",
                 format!(
-                    "AWS4-HMAC-SHA256 Credential=emulator-test-key/20260101/{REGION}/s3/\
+                    "AWS4-HMAC-SHA256 Credential=emulator-test-key/20260101/{region}/s3/\
                      aws4_request, SignedHeaders=host, Signature=0000"
                 ),
             );
@@ -254,7 +268,185 @@ impl Emulator {
     /// `DELETE /<bucket>/<key>` — `DeleteObject` of the key, which lays a delete marker on a
     /// versioned bucket.
     async fn delete_object(&self, bucket: &str, key: &str) -> Answer {
-        self.s3("DELETE", &format!("/{bucket}/{key}"), &[], b"").await
+        self.s3("DELETE", &format!("/{bucket}/{key}"), &[], b"")
+            .await
+    }
+}
+
+/// Keep the opt-in matrix independent of authorization failures. Both the
+/// destination key and the role are actual objects on this router.
+pub(super) async fn selection_fixture(case: &str) -> (MultiServiceRouter, String) {
+    let emulator = Emulator::new();
+    let (_, arn) = super::kms_key_references::created_key(&emulator.router, case).await;
+    emulator.create_role(case, &s3_trust()).await;
+    let document = policy(&format!(
+        r#"{{"Effect":"Allow","Action":"s3:*","Resource":"*"}},{{"Effect":"Allow","Action":"kms:Encrypt","Resource":"{arn}"}}"#
+    ));
+    emulator.put_role_policy(case, "selection", &document).await;
+    (emulator.router, arn)
+}
+
+/// Make the regional keys, trust, permissions, source and replica observable
+/// independently. Failed replications must leave the original upload intact.
+#[tokio::test]
+async fn replication_uses_the_replica_key_and_the_regional_role_grants() {
+    use super::kms_key_references::{created_key, kms_in_region};
+    use serde_json::json;
+    const WEST: &str = "us-west-2";
+    const KEY: &str = "x-amz-server-side-encryption-aws-kms-key-id";
+    let emulator = Emulator::new();
+    let e = &emulator;
+    e.versioned_bucket("kms", PERMISSION_SOURCE).await;
+    let dst = format!("/{PERMISSION_DESTINATION}");
+    let created = e.s3_in(WEST, "PUT", &dst, &[],
+        b"<CreateBucketConfiguration><LocationConstraint>us-west-2</LocationConstraint></CreateBucketConfiguration>").await;
+    assert_eq!(created.status, 200, "{}", text(&created));
+    let versioned = e
+        .s3_in(
+            WEST,
+            "PUT",
+            &format!("{dst}?versioning"),
+            &[],
+            b"<VersioningConfiguration><Status>Enabled</Status></VersioningConfiguration>",
+        )
+        .await;
+    assert_eq!(versioned.status, 200, "{}", text(&versioned));
+    e.create_role("kms", &s3_trust()).await;
+    let (_, source) = created_key(&e.router, "east").await;
+    let (status, data) = kms_in_region(&e.router, WEST, "CreateKey", &json!({})).await;
+    assert_eq!(status, 200, "{data}");
+    let target = data["KeyMetadata"]["Arn"].as_str().unwrap();
+    let alias = "alias/reports";
+    let (status, data) = kms_in_region(
+        &e.router,
+        WEST,
+        "CreateAlias",
+        &json!({"AliasName":alias,"TargetKeyId":target}),
+    )
+    .await;
+    assert_eq!(status, 200, "{data}");
+    let alias_arn = format!(
+        "arn:aws:kms:{WEST}:{}:{alias}",
+        engine::emulator_account_id()
+    );
+    let mut cases = Vec::new();
+    for (name, destination, decrypt, encrypt, from, to, success) in [
+        ("ok", target, &source, target, REGION, WEST, true),
+        (
+            "alias",
+            alias_arn.as_str(),
+            &source,
+            target,
+            REGION,
+            WEST,
+            true,
+        ),
+        ("read", target, &source, target, WEST, WEST, false),
+        ("write", target, &source, target, REGION, REGION, false),
+        (
+            "no-decrypt",
+            target,
+            &alias_arn,
+            target,
+            REGION,
+            WEST,
+            false,
+        ),
+        (
+            "no-encrypt",
+            target,
+            &source,
+            source.as_str(),
+            REGION,
+            WEST,
+            false,
+        ),
+        (
+            "wrong-region",
+            source.as_str(),
+            &source,
+            source.as_str(),
+            REGION,
+            WEST,
+            false,
+        ),
+        ("disabled", target, &source, target, REGION, WEST, false),
+    ] {
+        if name == "disabled" {
+            let (status, data) =
+                kms_in_region(&e.router, WEST, "DisableKey", &json!({"KeyId":target})).await;
+            assert_eq!(status, 200, "{data}");
+        }
+        let grant = |action: &str, key: &str, region: &str| {
+            json!({
+                "Effect":"Allow", "Action":action, "Resource":key,
+                "Condition":{"StringEquals":{"kms:ViaService":format!("s3.{region}.amazonaws.com")}}
+            })
+        };
+        let extra = format!(
+            "{},{}",
+            grant("kms:Decrypt", decrypt, from),
+            grant("kms:Encrypt", encrypt, to)
+        );
+        e.put_role_policy(name, "scoped", &granting_policy_with(&extra))
+            .await;
+        let xml = format!(
+            "<ReplicationConfiguration><Role>{}</Role><Rule><ID>reports</ID><Status>Enabled</Status>\
+            <SourceSelectionCriteria><SseKmsEncryptedObjects><Status>Enabled</Status></SseKmsEncryptedObjects>\
+            </SourceSelectionCriteria><Destination><Bucket>arn:aws:s3:::{PERMISSION_DESTINATION}</Bucket>\
+            <EncryptionConfiguration><ReplicaKmsKeyID>{destination}</ReplicaKmsKeyID></EncryptionConfiguration>\
+            </Destination></Rule></ReplicationConfiguration>", role_arn());
+        let configured = e
+            .s3(
+                "PUT",
+                &format!("/{PERMISSION_SOURCE}?replication"),
+                &[],
+                xml.as_bytes(),
+            )
+            .await;
+        assert_eq!(configured.status, 200, "{name}: {}", text(&configured));
+        let headers = [
+            ("x-amz-server-side-encryption", "aws:kms"),
+            (KEY, source.as_str()),
+        ];
+        let put = e
+            .s3(
+                "PUT",
+                &format!("/{PERMISSION_SOURCE}/{name}"),
+                &headers,
+                name.as_bytes(),
+            )
+            .await;
+        assert_eq!(put.status, 200, "{name}: {}", text(&put));
+        let copy = e
+            .s3_in(WEST, "GET", &format!("{dst}/{name}"), &[], b"")
+            .await;
+        assert_eq!(
+            copy.status,
+            if success { 200 } else { 404 },
+            "{name}: {}",
+            text(&copy)
+        );
+        if success {
+            assert_eq!(text(&copy), name);
+            assert_eq!(copy.header(KEY).as_deref(), Some(target), "{name}");
+            assert_eq!(
+                copy.header("x-amz-replication-status").as_deref(),
+                Some("REPLICA")
+            );
+        }
+        cases.push((name, success));
+    }
+    for (name, success) in cases {
+        let status = settled_replication_status(e, name, name).await;
+        assert_eq!(
+            status,
+            if success { "COMPLETED" } else { "FAILED" },
+            "{name}"
+        );
+        let original = e.get_object(PERMISSION_SOURCE, name).await;
+        assert_eq!(text(&original), name);
+        assert_eq!(original.header(KEY).as_deref(), Some(source.as_str()));
     }
 }
 

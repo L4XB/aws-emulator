@@ -60,12 +60,6 @@ const ENCRYPTION_HEADER: &str = "x-amz-server-side-encryption";
 /// (`PutObjectRequest$ObjectLockLegalHoldStatus`).
 const LEGAL_HOLD_HEADER: &str = "x-amz-object-lock-legal-hold";
 
-/// A KMS key ARN a rule names as the key its replicas are sealed under: the opt-in needs one
-/// ("`ReplicaKmsKeyID` … for the destination bucket",
-/// `EncryptionConfiguration$ReplicaKmsKeyID`).
-const REPLICA_KEY: &str =
-    "arn:aws:kms:us-east-1:000000000000:key/1234abcd-12ab-34cd-56ef-1234567890ab";
-
 /// A bucket with versioning enabled — the state a replication configuration requires of both
 /// ends of a replication.
 async fn versioned_bucket(router: &MultiServiceRouter, name: &str) {
@@ -128,14 +122,14 @@ async fn put_replication(
 
 /// The `<SourceSelectionCriteria>` that opts in to the objects stored under SSE-KMS, and the
 /// `<EncryptionConfiguration>` its destination then owes.
-fn kms_opt_in(status: &str) -> (String, String) {
+fn kms_opt_in(status: &str, replica_key: &str) -> (String, String) {
     (
         format!(
             "<SourceSelectionCriteria><SseKmsEncryptedObjects><Status>{status}</Status>\
              </SseKmsEncryptedObjects></SourceSelectionCriteria>"
         ),
         format!(
-            "<EncryptionConfiguration><ReplicaKmsKeyID>{REPLICA_KEY}</ReplicaKmsKeyID>\
+            "<EncryptionConfiguration><ReplicaKmsKeyID>{replica_key}</ReplicaKmsKeyID>\
              </EncryptionConfiguration>"
         ),
     )
@@ -216,13 +210,13 @@ async fn an_sse_kms_object_is_replicated_only_where_the_rule_opts_in() {
 
     for (index, row) in rows.iter().enumerate() {
         let case = row.case;
-        let router = router();
+        let (router, replica_key) = super::replication_role_trust::selection_fixture(case).await;
         let source = format!("crr-kms-source-{index}");
         let destination = format!("crr-kms-destination-{index}");
         versioned_bucket(&router, &source).await;
         versioned_bucket(&router, &destination).await;
         let (members, destination_members) = match row.opts_in {
-            Some(status) => kms_opt_in(status),
+            Some(status) => kms_opt_in(status, &replica_key),
             None => (String::new(), String::new()),
         };
         put_replication(

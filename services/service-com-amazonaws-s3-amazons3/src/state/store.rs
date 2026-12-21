@@ -1183,8 +1183,15 @@ impl ComAmazonawsS3Amazons3State {
                 every_copy_made = false;
                 break;
             }
+            let Some(encryption) =
+                access.replica_encryption(self, bucket, key, &source_version.encryption, &target)
+            else {
+                every_copy_made = false;
+                continue;
+            };
             let replica = replication::replica_of(
                 &source_version,
+                encryption,
                 target.storage_class.as_deref(),
                 SystemTime::now(),
                 self.bucket(&target.bucket)

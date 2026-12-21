@@ -84,6 +84,8 @@ pub const REPLICATION_SERVICE_PRINCIPAL: &str = "s3.amazonaws.com";
 /// destinations are carried rather than collapsed into one verdict.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RoleAccess {
+    role: Option<String>,
+    keys: Option<Box<KeyAccess>>,
     /// Whether the replication is withheld WHOLE: IAM holds the role the configuration names
     /// and its trust policy does not admit [`REPLICATION_SERVICE_PRINCIPAL`], so S3 cannot
     /// assume it, or the role's own permissions DENY it the read of the source's versions — in
@@ -139,6 +141,145 @@ impl RoleAccess {
     #[must_use]
     pub fn may_replicate_delete(&self, bucket: &str) -> bool {
         !self.withheld && !self.unmarkable.iter().any(|held| held == bucket)
+    }
+}
+
+/// The conditions under which KMS approved an individual destination.
+/// These are compared again under the write lock so a changed rule, bucket
+/// setting, or source default cannot reuse a decision about another key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AuthorizedReplica {
+    target: ReplicationTarget,
+    region: String,
+    bucket_key: bool,
+    encryption: super::ObjectEncryption,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct KeyAccess {
+    bucket: String,
+    key: String,
+    region: String,
+    encryption: super::ObjectEncryption,
+    replicas: Vec<AuthorizedReplica>,
+}
+
+fn uses_bucket_key(bucket: &super::Bucket, encryption: &super::ObjectEncryption) -> bool {
+    encryption.sse_algorithm.as_deref() == Some("aws:kms")
+        && bucket.default_object_encryption().bucket_key_enabled == Some(true)
+}
+
+impl RoleAccess {
+    /// Select only matching rules with the same priority order as the write.
+    /// Drop the S3 guard before reaching IAM or KMS. Denials affect only the
+    /// corresponding copy, never the source upload.
+    pub(crate) fn prepare_keys<Eng: Send + Sync + 'static>(
+        &mut self,
+        engine: &Eng,
+        bucket: &str,
+        key: &str,
+        tags: &[ResourceTag],
+        encryption: &super::ObjectEncryption,
+    ) {
+        self.keys = None;
+        if !encryption.uses_kms() {
+            return;
+        }
+        let (Some(role), Some(state)) = (self.role.as_deref(), super::service_state(engine)) else {
+            return;
+        };
+        let (region, targets) = {
+            let store = state.lock();
+            let Some(source) = store.bucket(bucket) else {
+                return;
+            };
+            if source
+                .replication()
+                .is_none_or(|config| config.role != role)
+            {
+                return;
+            }
+            let targets = destinations(&store, bucket, key, tags, true)
+                .into_iter()
+                .take(super::MAX_REPLICATION_DESTINATIONS_PER_WRITE)
+                .filter(|target| self.may_replicate_object(&target.bucket))
+                .filter_map(|target| {
+                    let dest = store.bucket(&target.bucket)?;
+                    Some((
+                        target,
+                        dest.region.clone(),
+                        uses_bucket_key(dest, encryption),
+                    ))
+                })
+                .collect::<Vec<_>>();
+            (source.region.clone(), targets)
+        };
+        let source = super::sse_kms::EncryptedObject {
+            bucket,
+            key,
+            encryption,
+        };
+        let replicas = targets
+            .into_iter()
+            .filter_map(|(target, dest_region, bucket_key)| {
+                let encryption = super::sse_kms::replica_encryption(
+                    engine,
+                    role,
+                    source,
+                    &region,
+                    &target,
+                    &dest_region,
+                    bucket_key,
+                )?;
+                Some(AuthorizedReplica {
+                    target,
+                    region: dest_region,
+                    bucket_key,
+                    encryption,
+                })
+            })
+            .collect();
+        self.keys = Some(Box::new(KeyAccess {
+            bucket: bucket.into(),
+            key: key.into(),
+            region,
+            encryption: encryption.clone(),
+            replicas,
+        }));
+    }
+
+    /// Issue no copy if any input to the KMS decision changed.
+    pub(super) fn replica_encryption(
+        &self,
+        store: &ComAmazonawsS3Amazons3State,
+        bucket: &str,
+        key: &str,
+        encryption: &super::ObjectEncryption,
+        target: &ReplicationTarget,
+    ) -> Option<super::ObjectEncryption> {
+        if !encryption.uses_kms() {
+            return Some(encryption.clone());
+        }
+        let checked = self.keys.as_ref()?;
+        let src = store.bucket(bucket)?;
+        if checked.bucket != bucket
+            || checked.key != key
+            || checked.region != src.region
+            || self.role.as_deref()? != src.replication()?.role
+            || checked.encryption != *encryption
+        {
+            return None;
+        }
+        let dest = store.bucket(&target.bucket)?;
+        checked
+            .replicas
+            .iter()
+            .find(|approved| {
+                &approved.target == target
+                    && approved.region == dest.region
+                    && approved.bucket_key == uses_bucket_key(dest, encryption)
+            })
+            .map(|approved| approved.encryption.clone())
     }
 }
 
@@ -297,7 +438,10 @@ impl RoleScope {
         {
             return RoleAccess::withheld();
         }
-        let mut access = RoleAccess::unrestricted();
+        let mut access = RoleAccess {
+            role: Some(role.to_owned()),
+            ..RoleAccess::unrestricted()
+        };
         // Rule selection still uses the original tags. Replicating those
         // tags separately requires the source version's tagging permission.
         let read_tags = !withheld(
@@ -520,6 +664,10 @@ pub fn written_in_earlier_schema(rule: &ReplicationRule) -> bool {
 /// is stored under, and whether that rule replicates delete markers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReplicationTarget {
+    /// Key reference supplied by the winning rule, independent of bucket defaults.
+    pub replica_kms_key_id: Option<String>,
+    /// Prefer the regional counterpart for a multi-Region source key.
+    pub use_source_multi_region_key: bool,
     /// The name of the destination bucket the rule's `Destination$Bucket` ARN names.
     pub bucket: String,
     /// `Destination$StorageClass` — "the storage class to use when replicating objects …
@@ -578,7 +726,12 @@ pub fn destinations(
         let Some(bucket) = destination_bucket(&rule.destination.bucket) else {
             continue;
         };
+        let encryption = rule.destination.encryption_configuration.as_ref();
         let target = ReplicationTarget {
+            replica_kms_key_id: encryption.and_then(|e| e.replica_kms_key_id.clone()),
+            use_source_multi_region_key: encryption
+                .and_then(|e| e.use_source_multi_region_key.as_ref())
+                .is_some_and(|setting| setting.status == RULE_ENABLED),
             bucket: bucket.to_string(),
             storage_class: rule.destination.storage_class.clone(),
             delete_markers: replicates_delete_markers(rule),
@@ -603,8 +756,8 @@ pub fn destinations(
 ///
 /// "The object in the destination bucket is a replica"
 /// (`HeadObjectOutput$ReplicationStatus`) — and a replica is byte-identical to its source,
-/// which is why nothing here is recomputed: the entity tag, the checksum, the encryption
-/// configuration, the metadata and the tag set are the source version's own. The storage
+/// so its checksum and metadata carry over. The caller supplies the authorized
+/// encryption configuration for this destination and the tag decision. The storage
 /// class is the rule's where it names one and the source's where it does not
 /// (`Destination$StorageClass`).
 ///
@@ -620,12 +773,14 @@ pub fn destinations(
 /// its annotations) are not copied: they belong to the version they were placed on.
 pub fn replica_of(
     source_version: &Object,
+    encryption: super::ObjectEncryption,
     storage_class: Option<&str>,
     at: std::time::SystemTime,
     object_lock_enabled: bool,
     copy_tags: bool,
 ) -> Object {
     Object {
+        encryption,
         replication: Some(ObjectReplication::replica(at)),
         tags: if copy_tags { source_version.tags.clone() } else { Vec::new() },
         storage_class: storage_class

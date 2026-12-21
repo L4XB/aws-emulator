@@ -364,6 +364,7 @@ pub fn pipeline_definition_step_names(definition: &str) -> Vec<String> {
 /// the run needs to know which branch a step belongs to before it performs anything.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PipelineStepDeclaration {
+    pub depends_on: Vec<String>,
     pub name: String,
     pub display_name: Option<String>,
     pub description: Option<String>,
@@ -413,6 +414,7 @@ pub fn pipeline_definition_step_declarations_of(
         .steps
         .iter()
         .map(|step| PipelineStepDeclaration {
+            depends_on: step.depends_on.iter().map(|name| (*name).to_string()).collect(),
             name: step.name.to_string(),
             display_name: step.display_name.map(str::to_string),
             description: step.description.map(str::to_string),

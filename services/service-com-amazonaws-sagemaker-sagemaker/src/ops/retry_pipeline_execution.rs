@@ -422,12 +422,16 @@ fn retry_run(
     // leaves such a run.
     let dispatch = match &role_failure_reason {
         Some(_) => crate::state::PipelineStepDispatch::nothing_dispatched(to_perform.len()),
-        None => crate::state::dispatch_pipeline_steps(
+        None => crate::state::dispatch_after(
             &to_perform,
             &parameter_values,
             execution_arn,
             &region,
             now,
+            &execution.steps.iter()
+                .filter(|run| run.status == crate::state::STEP_STATUS_SUCCEEDED)
+                .cloned()
+                .collect::<Vec<_>>(),
         ),
     };
     execution.role_failure_reason = role_failure_reason;

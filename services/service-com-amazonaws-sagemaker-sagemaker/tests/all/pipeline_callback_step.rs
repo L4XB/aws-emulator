@@ -1576,3 +1576,112 @@ async fn a_fail_step_ends_the_run_with_the_resolved_message() {
         );
     }
 }
+
+/// A join is declared first on purpose. Its two upstream workers are independent.
+#[tokio::test]
+async fn callback_join_waits_for_both_reports_and_never_promotes_a_rejection() {
+    for approve in [false, true] {
+        let emulator = Emulator::new();
+        let role = given_role(&emulator, "joinrole").await;
+        let left = emulator.given_queue("left").await;
+        let right = emulator.given_queue("right").await;
+        let target = emulator.given_queue("target").await;
+        let mut join = callback_step("Publish", &target, json!({"stage": "publish"}));
+        join["DependsOn"] = json!(["Left", "Right"]);
+        let execution = emulator.given_run("joinpipe", &role, json!([
+            join, callback_step("Left", &left, json!({})), callback_step("Right", &right, json!({}))
+        ])).await;
+        assert_eq!(emulator.steps(&execution).await.len(), 2);
+        assert!(emulator.messages(&target).await.is_empty());
+        for (index, queue) in [&right, &left].into_iter().enumerate() {
+            let messages = emulator.messages(queue).await;
+            assert_eq!(messages.len(), 1);
+            let body: Value = serde_json::from_str(&messages[0]).expect("worker message");
+            let mut answer = json!({
+                "CallbackToken": str_field(&body, "token"),
+                "ClientRequestToken": token(&format!("report{index}")),
+            });
+            if index == 1 && !approve {
+                answer["FailureReason"] = json!("review rejected");
+                emulator.sagemaker_ok("SendPipelineExecutionStepFailure", &answer).await;
+            } else {
+                for _ in 0..2 {
+                    emulator.sagemaker_ok("SendPipelineExecutionStepSuccess", &answer).await;
+                }
+            }
+            if index == 0 {
+                assert!(emulator.messages(&target).await.is_empty());
+                assert_eq!(emulator.steps(&execution).await.len(), 2);
+            }
+        }
+        let released = emulator.messages(&target).await;
+        assert_eq!(released.len(), usize::from(approve));
+        let steps = emulator.steps(&execution).await;
+        assert_eq!(steps.len(), 2 + usize::from(approve));
+        if approve {
+            let body: Value = serde_json::from_str(&released[0]).expect("join message");
+            assert_eq!(body["arguments"]["stage"], "publish");
+            assert_eq!(body["pipelineExecutionArn"], execution);
+            assert_eq!(
+                str_field(&emulator.execution(&execution).await, "PipelineExecutionStatus"),
+                "Executing"
+            );
+        }
+    }
+}
+
+/// A retry retains the successful upstream worker. A stop never releases new work.
+#[tokio::test]
+async fn callback_dependencies_survive_retries_and_respect_stops() {
+    for stopping in [false, true] {
+        let emulator = Emulator::new();
+        let role = given_role(&emulator, "reviewrole").await;
+        let first = emulator.given_queue("incoming").await;
+        let next = emulator.given_queue("outgoing").await;
+        let mut dependent = callback_step("Second", &next, json!({}));
+        dependent["DependsOn"] = json!(["First"]);
+        let execution = emulator.given_run("reviewpipe", &role, json!([
+            callback_step("First", &first, json!({})), dependent
+        ])).await;
+        let first_body: Value = serde_json::from_str(&emulator.messages(&first).await[0]).unwrap();
+        assert!(emulator.messages(&next).await.is_empty());
+        if stopping {
+            emulator.sagemaker_ok("StopPipelineExecution", &json!({
+                "PipelineExecutionArn": execution,
+                "ClientRequestToken": token("stopreview")
+            })).await;
+        }
+        emulator.sagemaker_ok("SendPipelineExecutionStepSuccess", &json!({
+            "CallbackToken": str_field(&first_body, "token"),
+            "ClientRequestToken": token("firstdone")
+        })).await;
+        if stopping {
+            emulator.settled_execution("stop", &execution).await;
+            assert!(emulator.messages(&next).await.is_empty());
+            continue;
+        }
+        let second_body: Value = serde_json::from_str(&emulator.messages(&next).await[0]).unwrap();
+        emulator.sagemaker_ok("SendPipelineExecutionStepFailure", &json!({
+            "CallbackToken": str_field(&second_body, "token"),
+            "FailureReason": "review declined",
+            "ClientRequestToken": token("decline")
+        })).await;
+        let failed = emulator.settled_execution("decline", &execution).await;
+        assert_eq!(str_field(&failed, "PipelineExecutionStatus"), "Failed");
+        emulator.sagemaker_ok("RetryPipelineExecution", &json!({
+            "PipelineExecutionArn": execution,
+            "ClientRequestToken": token("retryreview")
+        })).await;
+        assert!(emulator.messages(&first).await.is_empty());
+        let again = emulator.messages(&next).await;
+        assert_eq!(again.len(), 1);
+        let retry_body: Value = serde_json::from_str(&again[0]).unwrap();
+        assert_ne!(retry_body["token"], second_body["token"]);
+        emulator.sagemaker_ok("SendPipelineExecutionStepSuccess", &json!({
+            "CallbackToken": str_field(&retry_body, "token"),
+            "ClientRequestToken": token("complete")
+        })).await;
+        let done = emulator.settled_execution("retry", &execution).await;
+        assert_eq!(str_field(&done, "PipelineExecutionStatus"), "Succeeded");
+    }
+}

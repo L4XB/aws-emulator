@@ -500,8 +500,10 @@ async fn a_vault_still_creating_cannot_receive_a_backup() {
         "case \"create\": expected 200, got {status} {created:?}"
     );
 
+    // Isolate readiness from retention by using the lower inclusive edge.
     let job = json!({
         "BackupVaultName": name,
+        "Lifecycle": {"DeleteAfterDays": 7},
         "ResourceArn": format!("arn:aws:dynamodb:{REGION}:{ACCOUNT}:table/orders"),
         "IamRoleArn": format!("arn:aws:iam::{ACCOUNT}:role/service-role/AWSBackupDefaultServiceRole"),
     })
@@ -529,4 +531,30 @@ async fn a_vault_still_creating_cannot_receive_a_backup() {
         (200, Some(1)),
         "case \"after the accepted job\": expected one stored recovery point, got {status} {described:?}"
     );
+}
+
+/// A ready vault with a finite ceiling still cannot admit a non-expiring point.
+#[tokio::test]
+async fn an_available_air_gapped_vault_refuses_unbounded_retention() {
+    let name = "retention-destination-vault";
+    let router = router();
+    let bounds = r#"{"MinRetentionDays":7,"MaxRetentionDays":365}"#;
+    assert_eq!(create_air_gapped(&router, name, bounds).await.0, 200);
+    sleep(PAST_SETTLE);
+    let request = json!({
+        "BackupVaultName": name,
+        "ResourceArn": format!("arn:aws:dynamodb:{REGION}:{ACCOUNT}:table/orders"),
+        "IamRoleArn": format!("arn:aws:iam::{ACCOUNT}:role/service-role/AWSBackupDefaultServiceRole"),
+    });
+    let (status, response) = start_job(&router, &request.to_string()).await;
+    assert_eq!(status, 200);
+    let id = string_at(&response, "BackupJobId");
+    sleep(PAST_SETTLE);
+    let (status, job) = call(&router, "GET", &format!("/backup-jobs/{id}"), None).await;
+    assert_eq!(status, 200);
+    assert_eq!(job["State"], "FAILED");
+    assert_eq!(job["MessageCategory"], "RETENTION_POLICY");
+    let (status, vault) = call(&router, "GET", &format!("/backup-vaults/{name}"), None).await;
+    assert_eq!(status, 200);
+    assert_eq!(vault["NumberOfRecoveryPoints"], 0);
 }

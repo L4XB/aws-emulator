@@ -17,7 +17,7 @@
 //! step of the run's budget, and what a call computes is a value of the record in hand —
 //! stored, when a stage defines a field from it, through that same budget.
 
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr};
 
 use super::{Budget, Expr, Record, Value, JSON_PARSE};
 use crate::state::insights::{format_timestamp, parse_timestamp};
@@ -100,18 +100,20 @@ pub(super) fn call(
     let number = |index: usize| value(index).number();
     match name {
         // ---- General ----
-        // "isPresent — Returns true if the field exists." The FIELD's presence is the
-        // question, so a field the record carries empty text for is present.
+        // "isPresent — Returns true if the field exists." What the test asks is whether the
+        // record carries a VALUE for the field: a field whose value is null, and one whose
+        // value is empty, carries none, so neither reads as present ([`carries_a_value`]).
         "ispresent" => Value::Bool(match args.first() {
-            Some(Expr::Field(field)) => record.get(field).is_some(),
-            Some(other) => !matches!(super::evaluate(other, record, budget), Value::Null),
+            Some(expr) => carries_a_value(&super::evaluate(expr, record, budget).rendered()),
             None => false,
         }),
-        // "coalesce — Returns the first non-null value from the list."
+        // "coalesce — Returns the first non-null value from the list": a NULL value is passed
+        // over whether the record carries nothing for the field or carries a null under it
+        // ([`is_null`]), so the value answered is one the list really holds.
         "coalesce" => args
             .iter()
             .map(|expr| super::evaluate(expr, record, budget))
-            .find(|value| !matches!(value, Value::Null))
+            .find(|value| !is_null(value))
             .unwrap_or(Value::Null),
         // "parses a JSON string into an addressable structure": the structure is the value,
         // written back as the JSON it is, and text that is no JSON parses to nothing. The
@@ -253,7 +255,8 @@ pub(super) fn call(
         // "toMillis — Converts the timestamp found in the named field into a number
         // representing the milliseconds since the Unix epoch" — the reading
         // [`format_timestamp`] is undone by, so the number is the event's own instant to the
-        // millisecond.
+        // millisecond. A field that is no TIMESTAMP holds no instant to convert
+        // ([`instant_of`]), so the call answers nothing for it.
         "tomillis" => instant_of(&value(0))
             .map_or(Value::Null, |millis| Value::Number(millis as f64)),
         // ---- IP addresses ----
@@ -268,6 +271,17 @@ pub(super) fn call(
         "isipinsubnet" => Value::Bool(in_subnet(&text(0), &text(1), None)),
         "isipv4insubnet" => Value::Bool(in_subnet(&text(0), &text(1), Some(Version::V4))),
         "isipv6insubnet" => Value::Bool(in_subnet(&text(0), &text(1), Some(Version::V6))),
+        // ---- Groupings ----
+        // `bin(<period>)` and `span(<field>, <period>)` name the whole multiple of the period an
+        // instant falls in. A `stats` command groups its records by that bucket
+        // ([`crate::state::insights::pipeline`]); read over ONE record — in a projection, say —
+        // the bucket is the record's own value, which is the instant a `datefloor` of the same
+        // period answers for that event.
+        name if super::GROUPING_FUNCTIONS.contains(&name) => super::span_arguments(args)
+            .and_then(|(field, width)| super::span_bucket(record, &field, width))
+            .map(format_timestamp)
+            .filter(|rendered| !rendered.is_empty())
+            .map_or(Value::Null, Value::Text),
         // A call this grammar does not define never reaches here: the parse refuses one
         // ([`super::is_known_function`]). An aggregate reaches here only outside a `stats`
         // stage, where there is no group to compute it over.
@@ -276,6 +290,24 @@ pub(super) fn call(
             Value::Null
         }
     }
+}
+
+/// How a NULL value reads as the text a record's field carries: a record's fields are text, so
+/// a structured message's null member is carried as the text JSON writes it
+/// ([`crate::state::insights::discovery::rendered_json`]).
+const NULL_TEXT: &str = "null";
+
+/// Whether `value` is a null: nothing at all, or a null a record carries under a field
+/// ([`NULL_TEXT`]).
+fn is_null(value: &Value) -> bool {
+    matches!(value, Value::Null) || value.rendered() == NULL_TEXT
+}
+
+/// Whether `text` is a value a record CARRIES for a field: empty text is no value, and neither
+/// is a null ([`NULL_TEXT`]) — a field holding one of those has nothing under it, however the
+/// message that named the field wrote it.
+fn carries_a_value(text: &str) -> bool {
+    !text.is_empty() && text != NULL_TEXT
 }
 
 /// Whether a value this many bytes long is one a run may compute at all: the ceiling every
@@ -400,8 +432,9 @@ fn truncated(timestamp: &Value, period: &Value, rounding: Rounding) -> Value {
     let floor = instant.checked_sub(past);
     let at = match rounding {
         Rounding::Down => floor,
-        // An instant standing ON a multiple is already at the one at or after it.
-        Rounding::Up if past == 0 => floor,
+        // "Rounds up the value … to the given period and then truncates": the period is added
+        // and the sum truncated, so the answer is the multiple AFTER the instant — an instant
+        // standing on a multiple is answered with the next one rather than with itself.
         Rounding::Up => floor.and_then(|floor| floor.checked_add(period)),
     };
     at.map(format_timestamp)
@@ -410,13 +443,14 @@ fn truncated(timestamp: &Value, period: &Value, rounding: Rounding) -> Value {
 }
 
 /// The instant `value` stands at, in epoch milliseconds: the instant its text is the rendering
-/// of ([`parse_timestamp`]) — which is the form a result carries `@timestamp` in — or the
-/// epoch milliseconds it is written as, for a field holding an instant as a number.
+/// of ([`parse_timestamp`]), which is the form a result carries a timestamp in.
+///
+/// A value that is no timestamp holds NO instant — a count, a number of milliseconds, text that
+/// is no instant at all — so a function reading a timestamp answers nothing for it: epoch
+/// milliseconds become a timestamp through `fromMillis`, which is the conversion the language
+/// defines for them, and not by being read as one.
 fn instant_of(value: &Value) -> Option<i64> {
-    if matches!(value, Value::Null) {
-        return None;
-    }
-    parse_timestamp(&value.rendered()).or_else(|| value.number().and_then(epoch_millis))
+    parse_timestamp(&value.rendered())
 }
 
 /// The epoch milliseconds `number` names, when it names an instant at all: a number that is no
@@ -437,11 +471,45 @@ enum Version {
     V6,
 }
 
-/// The IP address `text` is written as, read by the standard library's own parser — so what
-/// counts as well formed is what the address formats admit and nothing else.
+/// The IP address `text` is written as, and `None` for text that writes none.
+///
+/// The notation is the whole of what decides it: the text is read AS IT STANDS, so text carrying
+/// anything around the address — white space at either end included — writes no address. What
+/// the standard library's own parser admits is well formed, and so is a dotted quad whose octets
+/// carry leading zeros ([`dotted_quad`]), which that parser refuses.
 fn address_of(text: &str) -> Option<IpAddr> {
-    text.trim().parse::<IpAddr>().ok()
+    text.parse::<IpAddr>()
+        .ok()
+        .or_else(|| dotted_quad(text).map(IpAddr::V4))
 }
+
+/// The IPv4 address `text` writes as a dotted quad whose octets may carry LEADING ZEROS: four
+/// decimal numbers separated by dots, each of them a number of the octet range however many
+/// zeros are written in front of it.
+///
+/// A leading zero does not change the octet it names, so the width of an octet is what bounds
+/// the notation ([`MAX_OCTET_DIGITS`]): the dotted quad is four numbers written in decimal, and
+/// text carrying anything else — a sign, a hexadecimal digit, a part no number at all, more or
+/// fewer than four parts — writes no address.
+fn dotted_quad(text: &str) -> Option<Ipv4Addr> {
+    let mut octets = [0u8; 4];
+    let mut parts = text.split('.');
+    for octet in &mut octets {
+        let part = parts.next()?;
+        if part.is_empty()
+            || part.len() > MAX_OCTET_DIGITS
+            || !part.bytes().all(|byte| byte.is_ascii_digit())
+        {
+            return None;
+        }
+        *octet = u8::try_from(part.parse::<u16>().ok()?).ok()?;
+    }
+    parts.next().is_none().then(|| Ipv4Addr::from(octets))
+}
+
+/// How many digits an octet of a dotted quad is written in at most: the widest octet of the
+/// range is three digits long, so a leading zero stands in front of a one- or two-digit one.
+const MAX_OCTET_DIGITS: usize = 3;
 
 /// Whether `address` is an address of `version` — of either version, for a test that names
 /// none — inside the subnet `subnet` names in CIDR notation.

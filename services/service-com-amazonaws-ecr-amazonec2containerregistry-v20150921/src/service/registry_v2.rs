@@ -67,6 +67,16 @@ use super::*;
 /// state as the control plane's own layer upload sequence.
 mod blob_push;
 
+/// The other half of that push, in `service/registry_v2/manifest_push.rs`: the manifest a
+/// `docker push` PUTs once every blob it references is in the repository, served from the
+/// same image state as the control plane's `PutImage`.
+mod manifest_push;
+
+/// This service's store, as the registry plane holds it. Declared here rather than in each
+/// half of the push, so both halves name one store.
+type Store =
+    ::engine::ServiceState<crate::state::ComAmazonawsEcrAmazonec2containerregistryV20150921State>;
+
 /// The path space the Docker Registry v2 API is served under — the `/v2/` prefix that API
 /// defines its whole surface beneath.
 pub(super) const REGISTRY_V2_PATH_PREFIX: &str = "/v2";
@@ -134,10 +144,12 @@ const METHOD_SEPARATOR: &str = ", ";
 /// client at.
 fn served_methods(target: &RegistryV2Target) -> &'static str {
     match target {
-        RegistryV2Target::Version
-        | RegistryV2Target::Manifest { .. }
-        | RegistryV2Target::Blob { .. }
-        | RegistryV2Target::Unserved => REGISTRY_READ_METHODS,
+        RegistryV2Target::Version | RegistryV2Target::Blob { .. } | RegistryV2Target::Unserved => {
+            REGISTRY_READ_METHODS
+        }
+        // A manifest is READ by a pull and WRITTEN by the push that completes one, which is
+        // the request that creates an image in this registry.
+        RegistryV2Target::Manifest { .. } => manifest_push::MANIFEST_METHODS,
         RegistryV2Target::BlobUploads { .. } => blob_push::UPLOADS_METHODS,
         RegistryV2Target::BlobUploadSession { .. } => blob_push::SESSION_METHODS,
     }
@@ -426,17 +438,25 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
                 reference,
             } => {
                 let (region, name) = addressed_repository(region, repository_name);
-                self.serve_manifest(
-                    &state,
-                    req,
-                    &AddressedRepository {
-                        region: &region,
-                        name: &name,
-                    },
-                    reference,
-                    &principal_arn,
-                    now,
-                )
+                let addressed = AddressedRepository {
+                    region: &region,
+                    name: &name,
+                };
+                // A `PUT` of a manifest is the last request of a `docker push`: it is what
+                // creates the image in this registry, and the reads below are what a pull
+                // then answers from.
+                if req.method() == "PUT" {
+                    return manifest_push::put_manifest(
+                        &self.engine,
+                        &state,
+                        req,
+                        &addressed,
+                        repository_name,
+                        reference,
+                        now,
+                    );
+                }
+                self.serve_manifest(&state, req, &addressed, reference, &principal_arn, now)
             }
             RegistryV2Target::Blob {
                 repository_name,
@@ -857,5 +877,98 @@ fn registry_headers(response: &mut RtResponse) {
     response
         .headers_mut()
         .insert(API_VERSION_HEADER, API_VERSION);
+}
+
+/// The body of a refusal that found this registry holding as much as it may hold at once —
+/// in-flight uploads ([`crate::state::MAX_LAYER_UPLOADS`]), repositories, images or tags.
+const TOO_MANY_REQUESTS_MESSAGE: &str = "too many requests";
+
+/// One answer of this plane that carries no content: the status, the registry API version
+/// header every answer states, and a length of zero.
+fn empty_registry_response(status_code: u16) -> RtResponse {
+    let mut response = RtResponse::new(status(status_code), SdkBody::empty());
+    registry_headers(&mut response);
+    set_header(&mut response, "content-length", "0");
+    response
+}
+
+/// Put `value` on `response` as the header `name`.
+///
+/// The FALLIBLE insert, never the panicking one: a response of this plane carries values
+/// built from what a request named — a repository path, a session id, a digest — and a value
+/// the HTTP layer will not take is left OFF the response, so no request can turn a header
+/// into an unwound task. The name is a constant of this plane.
+fn set_header(response: &mut RtResponse, name: &'static str, value: impl Into<String>) {
+    if response
+        .headers_mut()
+        .try_insert(name, value.into())
+        .is_err()
+    {
+        ::tracing::debug!(
+            header = name,
+            "a registry response header was not a value the HTTP layer takes, and was left \
+             off the response"
+        );
+    }
+}
+
+/// The refusal of a push whose body this server could not read back.
+///
+/// The router buffers every request before dispatch, so a body it cannot hand back is a
+/// failure of this server rather than a caller's malformed push.
+fn unreadable_push() -> RtResponse {
+    registry_error(500, "UNKNOWN", "the pushed content could not be read")
+}
+
+/// Create the repository a push addresses from the `CREATE_ON_PUSH` repository creation
+/// template covering its name, and answer the refusal the push earns instead — `None` when
+/// there is none to answer, whether the repository was created or no such template covers
+/// the name.
+///
+/// "Repositories created by Amazon ECR on your behalf" is what a creation template is for
+/// (`crate::state::creation_template`), and a push to a name this registry holds no
+/// repository of is one of the scenarios it names: the blob upload, the manifest that
+/// completes the push and the control plane's `InitiateLayerUpload` are all that one push, so
+/// they create the repository the same way and from the same template. A name no such
+/// template covers stays the "no such repository" the caller is answered with afterwards.
+///
+/// `operation` names the leg of the push that reached here, for the audit record a creation
+/// this registry makes on the account's behalf leaves.
+fn created_on_push(
+    store: &mut crate::state::ComAmazonawsEcrAmazonec2containerregistryV20150921State,
+    repository: &AddressedRepository<'_>,
+    operation: &'static str,
+) -> Option<RtResponse> {
+    use crate::state::creation_template::{create_from_template, TemplatedCreation, CREATE_ON_PUSH};
+
+    match create_from_template(
+        store,
+        repository.region,
+        repository.name,
+        CREATE_ON_PUSH,
+        ::std::time::SystemTime::now(),
+    ) {
+        TemplatedCreation::Created => {
+            ::tracing::info!(
+                target: "emulator::audit",
+                audit = true,
+                operation = operation,
+                outcome = "repository created from a creation template",
+                registry_id = %crate::state::registry_id(),
+                region = %repository.region,
+                "repository created on push"
+            );
+            None
+        }
+        // A repository this registry has no room for is no repository: the push is refused
+        // for the capacity it met, which is the registry API's own answer to a push this
+        // registry cannot take right now.
+        TemplatedCreation::AtCapacity => Some(registry_error(
+            429,
+            "TOOMANYREQUESTS",
+            TOO_MANY_REQUESTS_MESSAGE,
+        )),
+        TemplatedCreation::NotCovered => None,
+    }
 }
 

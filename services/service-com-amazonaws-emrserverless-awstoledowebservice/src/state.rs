@@ -2759,17 +2759,21 @@ pub fn tagged_resource_not_found() -> ResourceNotFoundException {
 
 /// What a `ValidationException` says when an ACCESS-GRANT read — an operation that mints
 /// a URL or an authentication token for a resource inside an application, rather than
-/// reporting that resource — is given a job-run id that is not of this service's id form
-/// at all ([`is_resource_id_form`]).
+/// reporting that resource — is given a job-run reference it cannot resolve.
 ///
-/// Such an id addresses no job run of any application, so the fault is in the request
-/// rather than in a resource that went missing: this service answers that class as input
-/// validation (HTTP 400), with the sentence for the identifier's resource class as fixed
-/// text terminated by a period, and with no part of the request inside it. Recorded on the
-/// job-run dashboard path, which words the malformed id this way instead of echoing it as
-/// the resource reports and the attempts listing do ([`INVALID_ID_LEAD`]). An id that IS of
-/// the form and names no run is [`JOB_RUN_NOT_FOUND_MESSAGE`] and its 404, on this path as
-/// on the reports.
+/// Such a read mints the grant FOR the run the request names, so a reference naming no
+/// stored run leaves nothing to mint one for: the fault is in the request rather than in a
+/// resource that went missing, and this service answers that class as input validation
+/// (HTTP 400), with the sentence for the identifier's resource class as fixed text
+/// terminated by a period, and with no part of the request inside it. Recorded on the
+/// job-run dashboard path, which words an unresolvable reference this way instead of
+/// echoing the id as the resource reports and the attempts listing do
+/// ([`INVALID_ID_LEAD`]) and instead of the not-found class those reports and the cancel
+/// state for the same condition ([`JOB_RUN_NOT_FOUND_MESSAGE`]) — the other access-grant
+/// read answers a session reference it cannot resolve the same way
+/// ([`SESSION_ID_INVALID_MESSAGE`]). An ATTEMPT naming no attempt of a run that DOES
+/// exist keeps the recorded not-found refusal of that attempt
+/// ([`JOB_RUN_ATTEMPT_NOT_FOUND_MESSAGE`]).
 pub const JOB_RUN_ID_INVALID_MESSAGE: &str = "Job Run with given ID doesn't exist.";
 
 /// The same, for a session id naming no session reachable through the access-grant read

@@ -221,6 +221,7 @@ fn a_table_cell_holding_no_words_is_bounded_by_the_cells_around_it() {
             state::FeatureSet {
                 forms: false,
                 tables: true,
+                layout: false,
             },
         );
         let mut cells: Vec<&Block> = blocks

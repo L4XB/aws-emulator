@@ -207,11 +207,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Reporting only: the evaluation is a lookup in stored state, so asking for
         // it leaves the pull request as the next caller would have found it.
         let store = state.lock();
+        // An id no pull request was ever minted as is worded differently from one the
+        // store can no longer serve, so whether this account minted it is read before
+        // the lookup.
+        let id_was_minted = store.pull_request_was_minted(pull_request_id);
         let pull_request = store.pull_request(pull_request_id).ok_or_else(|| {
             EvaluatePullRequestApprovalRulesErrorModeled::PullRequestDoesNotExistException(
                 PullRequestDoesNotExistException {
                     message: Some(crate::state::pull_request_does_not_exist_message(
                         &input.pull_request_id,
+                        id_was_minted,
                     )),
                 },
             )

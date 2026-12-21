@@ -159,6 +159,7 @@ use crate::state::{
     Snapshot, SnapshotIdRefusal,
     SnapshotStatus, StartSnapshotAnswer, StartSnapshotIdempotencyRecord, StoredTag,
     CLIENT_TOKEN_CONFLICT_MESSAGE, DEFAULT_SNAPSHOT_TIMEOUT_MINUTES,
+    ENCRYPT_FALSE_WITH_KMS_KEY_ARN_MESSAGE,
     MAX_STORED_BLOCKS_PER_SNAPSHOT, MAX_STORED_BLOCKS_TOTAL, MAX_STORED_SNAPSHOTS,
     whole_seconds, MAX_TAGS_PER_SNAPSHOT, MAX_VOLUME_SIZE_GIB,
     PARENT_SNAPSHOT_ID_AND_ENCRYPT_MESSAGE, SNAPSHOT_BLOCK_SIZE_BYTES,
@@ -285,6 +286,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(validation(
                 "INVALID_PARAMETER_VALUE",
                 PARENT_SNAPSHOT_ID_AND_ENCRYPT_MESSAGE.to_string(),
+            ));
+        }
+
+        // `Encrypted` beside `KmsKeyArn`: "The Amazon Resource Name (ARN) of the Key
+        // Management Service (KMS) key to be used to ENCRYPT the snapshot"
+        // (`StartSnapshotRequest$KmsKeyArn`), so naming a key is asking for the snapshot to
+        // be encrypted under it, while `Encrypted: false` asks for a snapshot that is not
+        // encrypted at all. The two state opposite intents about the one snapshot, so the
+        // request is refused rather than one of the two being quietly dropped — a caller that
+        // asked for no encryption must never be handed an encrypted snapshot, nor the other
+        // way round. Judged on the value `Encrypted` CARRIES (only `false` contradicts a key;
+        // a request that omits `Encrypted` states nothing to contradict and a key encrypts
+        // the snapshot), and ahead of everything this call reads or mints, so the
+        // contradiction is reported before a snapshot exists. The refusal's sentence is fixed
+        // text naming the two members, stated once in `crate::state`.
+        if input.encrypted == Some(false) && input.kms_key_arn.is_some() {
+            return Err(validation(
+                "INVALID_PARAMETER_VALUE",
+                ENCRYPT_FALSE_WITH_KMS_KEY_ARN_MESSAGE.to_string(),
             ));
         }
 

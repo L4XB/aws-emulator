@@ -37,15 +37,19 @@
 //!
 //! ## What a derived record carries
 //!
-//! NO LANGUAGE MODEL RUNS IN THIS EMULATOR, and nothing here pretends otherwise. What AWS
-//! stores in a derived record is a model's reading of a conversation, so the content served
-//! here SAYS that no model ran (the one wording of that notice, the Bedrock Runtime plane's
-//! own [`EMULATED_COMPLETION_FLOOR`]) and then carries the conversation the extraction read,
-//! as a transcript of the stored turns. It is never prose synthesised to look like a model's
-//! reading, and a client reading a record can always tell that no inference happened.
-//! Everything AROUND the content is real and computed from what was accepted: the strategy
-//! that asked for the extraction, the namespace its template resolved to, the instant of the
-//! source content and the expiry that strategy configures.
+//! A derived record holds what the conversation STATED: the statements its messages make,
+//! which in a conversation are the turns the actor itself contributed ([`stated_facts`]), in
+//! the order the container accepted them. An agent's own replies are the agent speaking rather
+//! than anything the actor stated, so they are not what a long-term record holds, and a unit
+//! of work whose messages state nothing derives no record at all — there is nothing to
+//! remember.
+//!
+//! NO LANGUAGE MODEL RUNS IN THIS EMULATOR, and nothing here pretends otherwise: the content
+//! is the statements as they were submitted, computed from the stored turns and their roles,
+//! never prose synthesised to look like a model's reading of them. Everything AROUND the
+//! content is real and computed from what was accepted too: the strategy that asked for the
+//! extraction, the namespace its template resolved to, the instant of the source content and
+//! the expiry that strategy configures.
 //!
 //! A payload item that is not a conversational turn (a JSON document, a blob) composes no
 //! message, so a record carrying only those derives nothing — the same reading
@@ -63,7 +67,6 @@ use std::collections::HashMap;
 use std::time::{Duration, SystemTime};
 
 use ::service_com_amazonaws_bedrockagentcorecontrol_amazonbedrockagentcorecontrol as control_plane;
-use ::service_com_amazonaws_bedrockruntime_amazonbedrockfrontendservice::state::EMULATED_COMPLETION_FLOOR;
 
 use super::{
     extraction_job_id, mint_memory_record_id, normalize_memory_id, normalized_namespace,
@@ -112,6 +115,44 @@ pub struct ExtractionStrategy {
     pub namespace_templates: Vec<String>,
     /// The record expiry the strategy configures, in days, when it configures one.
     pub record_expiry_duration_days: Option<i32>,
+}
+
+/// Whether the memory container `memory_id` names holds a LONG-TERM memory strategy at all:
+/// the precondition a submission of content for extraction keeps.
+///
+/// Every strategy kind this plane's model declares extracts long-term memory records, so a
+/// container holding one has somewhere for extracted content to go and a container holding
+/// none has not. A strategy is counted whatever status it reports — a strategy the clock is
+/// still provisioning is one the container HAS, so a client that adds a strategy and submits
+/// content immediately is not refused for the span of its provisioning — while a strategy a
+/// mutation has removed is not ([`control_plane::state::MemoryRecord::live_strategies`]).
+///
+/// A READ of the control plane's store, taken and released BEFORE this service's own store,
+/// the lock order every reader of another plane's store in this crate keeps. `false` for a
+/// container the account does not hold, whose deletion has already been accepted, or when the
+/// shared engine does not carry that plane's store: none of those has a strategy either.
+#[must_use]
+pub fn memory_holds_a_strategy<Eng: Send + Sync + 'static>(engine: &Eng, memory_id: &str) -> bool {
+    let Some(control) = control_plane::state::service_state(engine) else {
+        return false;
+    };
+    let store = control.lock();
+    let Some(memory) = store.memories.get(&normalize_memory_id(memory_id)) else {
+        return false;
+    };
+    !memory.is_deleting() && memory.live_strategies().next().is_some()
+}
+
+/// How this service refuses a submission of content to a container that holds no memory
+/// strategy: one clause naming the container the request addressed and what it has no
+/// strategy for.
+///
+/// The content a submission carries is read by long-term extraction and by nothing else, so a
+/// container with no strategy has nowhere to put it. The identifier is the one the request
+/// spelled and is the sentence's only variable part.
+#[must_use]
+pub fn ingestion_without_a_strategy(memory_id: &str) -> String {
+    format!("Memory {memory_id} has no memory strategy for long-term extraction")
 }
 
 /// The strategies the memory container `memory_id` names has extraction running under, read
@@ -237,17 +278,29 @@ fn truncated(text: String) -> String {
     text
 }
 
-/// The content one derived record carries: the notice that no model ran, then the
-/// `messages` turns of `conversation` the extraction read.
+/// `Role`'s value for the turns the ACTOR contributed, which are the statements a long-term
+/// record holds (source: smithy_query query="shape" shape="Role", values ASSISTANT | USER |
+/// TOOL | OTHER).
+const ROLE_USER: &str = "USER";
+
+/// The STATEMENTS a conversation makes, as the extraction of it reads them: the text of each
+/// turn the actor itself contributed, in payload order.
 ///
-/// AWS stores a model's reading of the conversation here, which this emulator cannot run, so
-/// the record states that and carries the transcript it was derived from rather than prose
-/// composed to look like such a reading.
-fn derived_content(conversation: &str, messages: usize) -> String {
-    truncated(format!(
-        "{EMULATED_COMPLETION_FLOOR} This long-term memory record carries the {messages} \
-         message(s) its extraction read rather than a model's reading of them.\n{conversation}"
-    ))
+/// A turn of any other role is the agent, a tool or the environment speaking rather than
+/// anything the actor stated, so it states no fact for a long-term record to hold; a turn
+/// whose text is blank states none either. A conversation that states nothing yields an empty
+/// list, from which no record is derived.
+fn stated_facts<'a>(turns: impl Iterator<Item = (&'a str, &'a str)>) -> Vec<String> {
+    turns
+        .filter(|(role, said)| *role == ROLE_USER && !said.trim().is_empty())
+        .map(|(_, said)| said.to_string())
+        .collect()
+}
+
+/// The content one derived record carries: the `statements` its extraction read, one per
+/// line, in the order the container accepted them, cut to what the member can hold.
+fn derived_content(statements: &[String]) -> String {
+    truncated(statements.join("\n"))
 }
 
 impl super::StoredEvent {
@@ -255,13 +308,26 @@ impl super::StoredEvent {
     /// ([`conversation_text`]).
     #[must_use]
     pub fn extraction_text(&self) -> String {
-        conversation_text(self.payload.iter().filter_map(|item| match item {
+        conversation_text(self.conversational_turns())
+    }
+
+    /// The statements this event's conversation makes ([`stated_facts`]), which are what a
+    /// record derived from it holds.
+    #[must_use]
+    pub fn extraction_statements(&self) -> Vec<String> {
+        stated_facts(self.conversational_turns())
+    }
+
+    /// This event's conversational turns, each as its role and what was said, in payload
+    /// order; a payload item that is not a turn composes no message.
+    fn conversational_turns(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.payload.iter().filter_map(|item| match item {
             PayloadType::Conversational(turn) => {
                 let Content::Text(said) = &turn.content;
                 Some((turn.role.as_str(), said.as_str()))
             }
             PayloadType::Blob(_) | PayloadType::Json(_) => None,
-        }))
+        })
     }
 }
 
@@ -270,17 +336,29 @@ impl super::IngestedContent {
     /// reads, exactly as an event's are.
     #[must_use]
     pub fn extraction_text(&self) -> String {
-        conversation_text(self.payload.iter().filter_map(|item| match item {
+        conversation_text(self.conversational_turns())
+    }
+
+    /// The statements this content's conversation makes, exactly as an event's are read.
+    #[must_use]
+    pub fn extraction_statements(&self) -> Vec<String> {
+        stated_facts(self.conversational_turns())
+    }
+
+    /// This content's conversational turns, each as its role and what was said, in payload
+    /// order.
+    fn conversational_turns(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.payload.iter().filter_map(|item| match item {
             IngestPayloadType::Conversational(turn) => {
                 let Content::Text(said) = &turn.content;
                 Some((turn.role.as_str(), said.as_str()))
             }
             IngestPayloadType::Json(_) => None,
-        }))
+        })
     }
 }
 
-/// One record of a session that extraction reads: the messages it carries as text, with the
+/// One record of a session that extraction reads: the statements its messages make, with the
 /// instant, the order and the namespace values extraction reads them under.
 #[derive(Debug, Clone)]
 struct ExtractedSource {
@@ -293,11 +371,9 @@ struct ExtractedSource {
     seq: u64,
     /// The namespace variable values the accepting request supplied.
     variables: HashMap<String, String>,
-    /// How many conversational turns the record carries, as
-    /// [`super::StoredEvent::extraction_messages`] counts the messages of one.
-    messages: usize,
-    /// The conversation the messages carry.
-    text: String,
+    /// The statements that conversation makes ([`stated_facts`]), which are what a record
+    /// derived from it holds.
+    statements: Vec<String>,
 }
 
 /// One unit of extraction work that is ready to be extracted: the messages of one session
@@ -395,8 +471,7 @@ impl ComAmazonawsBedrockagentcoreAmazonbedrockagentcoreState {
                         timestamp: event.event_timestamp,
                         seq: event.seq,
                         variables: namespace_variables(event.extraction_config.as_ref()),
-                        messages: event.extraction_messages().len(),
-                        text,
+                        statements: event.extraction_statements(),
                     });
                 }
                 for ingested in &session.ingestions {
@@ -413,8 +488,7 @@ impl ComAmazonawsBedrockagentcoreAmazonbedrockagentcoreState {
                         timestamp: ingested.content_timestamp,
                         seq: ingested.seq,
                         variables: namespace_variables(ingested.extraction_config.as_ref()),
-                        messages: ingested.extraction_messages().len(),
-                        text,
+                        statements: ingested.extraction_statements(),
                     });
                 }
                 sources.sort_by_key(|source| source.seq);
@@ -463,23 +537,16 @@ impl ComAmazonawsBedrockagentcoreAmazonbedrockagentcoreState {
             due.through_seq,
         )?;
         let created_at = crate::state::reported_instant(now);
-        // The conversation the unit's messages carry, in the order the container accepted
-        // them, and the namespace values the requests that accepted them supplied — the
-        // later value of a variable is the one extraction substitutes, as the latest
-        // configuration of the session.
-        let conversation = due
+        // The statements the unit's messages make, in the order the container accepted them,
+        // and the namespace values the requests that accepted them supplied — the later value
+        // of a variable is the one extraction substitutes, as the latest configuration of the
+        // session.
+        let statements: Vec<String> = due
             .sources
             .iter()
-            .map(|source| source.text.as_str())
-            .collect::<Vec<&str>>()
-            .join("\n");
-        let text = derived_content(
-            &conversation,
-            due.sources
-                .iter()
-                .map(|source| source.messages)
-                .sum::<usize>(),
-        );
+            .flat_map(|source| source.statements.iter().cloned())
+            .collect();
+        let text = derived_content(&statements);
         let mut variables: HashMap<String, String> = HashMap::new();
         for source in &due.sources {
             variables.extend(
@@ -491,6 +558,12 @@ impl ComAmazonawsBedrockagentcoreAmazonbedrockagentcoreState {
         }
         let latest_timestamp = latest.timestamp;
         let mut derived: Vec<StoredMemoryRecord> = Vec::new();
+        // A unit whose messages state nothing — a conversation of the agent's own replies
+        // alone, say — has nothing for a long-term record to hold, so none is derived. The
+        // watermark above is written either way: the messages were read.
+        if text.is_empty() {
+            return Some(watermark);
+        }
         for strategy in strategies {
             for template in &strategy.namespace_templates {
                 let Some(namespace) = resolved_namespace(

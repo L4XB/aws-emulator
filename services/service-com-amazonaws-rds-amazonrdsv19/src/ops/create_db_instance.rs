@@ -460,40 +460,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ),
         )
         .map_err(CreateDBInstanceError::invalid_parameter_combination)?;
-        // `DBName` carries a DIFFERENT rule per engine — "the meaning of this parameter
-        // differs according to the database engine you use" — so the value is held to the
-        // constraint list the engine the request names publishes: the initial database's name
-        // rule, the Oracle System ID's bound, or the SQL Server lines' "Not applicable. Must
-        // be null" ([`crate::state::check_db_name`], the one check every door that takes an
-        // initial database name for the engine the REQUEST names reads). It is held AFTER the
-        // engine itself has resolved, because the engine is what settles which rule applies,
-        // and before anything is stored — so a create AWS would never have accepted leaves
-        // neither an instance nor a database behind.
+        // One half of the `DBName` rule is a fact of the VALUE ITSELF and is answered here,
+        // ahead of everything the request's parameters say together: a name carrying a
+        // character the class its engine's line publishes excludes is no name of that engine's
+        // whatever else the request asks for
+        // ([`crate::state::check_db_name_characters`]). The rest of the rule — the length
+        // bound, the leading letter, the reserved System IDs — is held below, after the storage
+        // the volume would be created with has been settled.
         if let Some(db_name) = &input.db_name {
-            crate::state::check_db_name(&input.engine, db_name)
+            crate::state::check_db_name_characters(&input.engine, db_name)
                 .map_err(CreateDBInstanceError::invalid_parameter_value)?;
         }
-        // And each `EnableCloudwatchLogsExports` entry names a log the engine the request
-        // names actually writes: the member publishes "the following values are valid for
-        // each DB engine", so a type outside that engine's list names a log there is nothing
-        // to export from ([`crate::state::check_instance_log_exports`]). Refused here, for
-        // the same reason and at the same point as the name above, so no instance comes up
-        // exporting a log its engine does not write and no log group is provisioned for one.
-        // The refusal names the VERSION the instance would run, which is the version the
-        // request resolves to ([`crate::ops::describe_db_engine_versions::resolve_version`],
-        // the same resolution the record stores further down).
-        if let Some(values) = &input.enable_cloudwatch_logs_exports {
-            let resolved = crate::ops::describe_db_engine_versions::resolve_version(
-                &input.engine,
-                input.engine_version.as_deref(),
-            )
-            .ok()
-            .flatten()
-            .map(|entry| entry.engine_version.to_string())
-            .or_else(|| input.engine_version.clone());
-            crate::state::check_instance_log_exports(&input.engine, resolved.as_deref(), values)
-                .map_err(CreateDBInstanceError::invalid_parameter_combination)?;
-        }
+        // The STORAGE the volume would be created with is settled before the initial
+        // database's name is held to its form: the two are answered in that order, so a
+        // request that is wrong in both is refused for the storage it asked for and the name
+        // never decides the response.
+        //
         // `AllocatedStorage` is bounded by the STORAGE TYPE the volume is created on, not by
         // the engine alone: the member publishes one size range per (engine, storage type)
         // pair, and the pair the request asks for is what the volume ends up being
@@ -540,6 +522,68 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .map_err(CreateDBInstanceError::invalid_parameter_value)?;
         }
+        if let Some(allocated_storage) = input.allocated_storage {
+            // A size the (engine, storage type) pair does not take is a fault of the
+            // PARAMETERS TOGETHER — the engine, the storage type and the size are each
+            // acceptable on their own — so it carries the combination code Amazon RDS answers
+            // such a request with, the same code `ModifyDBInstance` already answers the same
+            // rule under.
+            crate::ops::describe_orderable_db_instance_options::check_requested_allocated_storage(
+                &input.engine,
+                input.storage_type.as_deref(),
+                &requested_storage_type,
+                allocated_storage,
+            )
+            .map_err(CreateDBInstanceError::invalid_parameter_combination)?;
+            // `MaxAllocatedStorage` is the ceiling Amazon RDS autoscales the instance's storage
+            // TO, so it has to leave room above the allocation the instance is created with:
+            // the published headroom, the same rule `ModifyDBInstance`, the read replica and
+            // the restores hold the pair to
+            // ([`crate::state::storage_autoscaling::check_max_allocated_storage`]). A threshold
+            // under it is refused before anything is stored, so no instance comes up with an
+            // autoscaling ceiling Amazon RDS could not scale into.
+            if let Some(ceiling) = input.max_allocated_storage {
+                crate::state::storage_autoscaling::check_max_allocated_storage(
+                    allocated_storage,
+                    ceiling,
+                )
+                .map_err(CreateDBInstanceError::invalid_parameter_combination)?;
+            }
+        }
+        // `DBName` carries a DIFFERENT rule per engine — "the meaning of this parameter
+        // differs according to the database engine you use" — so the value is held to the
+        // constraint list the engine the request names publishes: the initial database's name
+        // rule, the Oracle System ID's bound, or the SQL Server lines' "Not applicable. Must
+        // be null" ([`crate::state::check_db_name`], the one check every door that takes an
+        // initial database name for the engine the REQUEST names reads). It is held AFTER the
+        // engine itself has resolved, because the engine is what settles which rule applies,
+        // and before anything is stored — so a create AWS would never have accepted leaves
+        // neither an instance nor a database behind.
+        if let Some(db_name) = &input.db_name {
+            crate::state::check_db_name(&input.engine, db_name)
+                .map_err(CreateDBInstanceError::invalid_parameter_value)?;
+        }
+        // And each `EnableCloudwatchLogsExports` entry names a log the engine the request
+        // names actually writes: the member publishes "the following values are valid for
+        // each DB engine", so a type outside that engine's list names a log there is nothing
+        // to export from ([`crate::state::check_instance_log_exports`]). Refused here, for
+        // the same reason and at the same point as the name above, so no instance comes up
+        // exporting a log its engine does not write and no log group is provisioned for one.
+        // The refusal names the VERSION the instance would run, which is the version the
+        // request resolves to ([`crate::ops::describe_db_engine_versions::resolve_version`],
+        // the same resolution the record stores further down).
+        if let Some(values) = &input.enable_cloudwatch_logs_exports {
+            let resolved = crate::ops::describe_db_engine_versions::resolve_version(
+                &input.engine,
+                input.engine_version.as_deref(),
+            )
+            .ok()
+            .flatten()
+            .map(|entry| entry.engine_version.to_string())
+            .or_else(|| input.engine_version.clone());
+            crate::state::check_instance_log_exports(&input.engine, resolved.as_deref(), values)
+                .map_err(CreateDBInstanceError::invalid_parameter_combination)?;
+        }
         // `DBSecurityGroups` is the EC2-Classic association the member was introduced for,
         // and every DB instance this operation creates is placed IN a VPC: it sits in the DB
         // subnet group the request named, in the group of the DB cluster it joins, or in the
@@ -559,29 +603,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(CreateDBInstanceError::invalid_parameter_combination(
                 crate::state::DB_SECURITY_GROUPS_NOT_SUPPORTED_IN_VPC_MESSAGE,
             ));
-        }
-        if let Some(allocated_storage) = input.allocated_storage {
-            crate::ops::describe_orderable_db_instance_options::check_requested_allocated_storage(
-                &input.engine,
-                input.storage_type.as_deref(),
-                &requested_storage_type,
-                allocated_storage,
-            )
-            .map_err(CreateDBInstanceError::invalid_parameter_value)?;
-            // `MaxAllocatedStorage` is the ceiling Amazon RDS autoscales the instance's storage
-            // TO, so it has to leave room above the allocation the instance is created with:
-            // the published headroom, the same rule `ModifyDBInstance`, the read replica and
-            // the restores hold the pair to
-            // ([`crate::state::storage_autoscaling::check_max_allocated_storage`]). A threshold
-            // under it is refused before anything is stored, so no instance comes up with an
-            // autoscaling ceiling Amazon RDS could not scale into.
-            if let Some(ceiling) = input.max_allocated_storage {
-                crate::state::storage_autoscaling::check_max_allocated_storage(
-                    allocated_storage,
-                    ceiling,
-                )
-                .map_err(CreateDBInstanceError::invalid_parameter_combination)?;
-            }
         }
         // `MasterUsername` carries the same documented constraints wherever it is taken —
         // the LENGTH its member publishes for the engine the account is created on, "first

@@ -7,7 +7,8 @@
 //! template, so the wording a client reads does not depend on which operation it
 //! called. These templates cover the resources this crate holds:
 //!
-//! * a resource addressed by an ARN (a data source, a data set, a theme, a dashboard or
+//! * a resource addressed by an ARN (a data source, a data set, a theme, a custom
+//!   permissions profile, a dashboard or
 //!   one of its versions) is named by
 //!   that ARN — `"<Kind> <arn> already exists"` for a conflict and
 //!   `"<Kind> <arn> is not found"` for a miss, neither ending in a period; a folder,
@@ -46,7 +47,7 @@
 
 use std::fmt::Write as _;
 
-use super::{data_set_arn, data_source_arn, dashboard_arn, dashboard_version_arn, folder_arn, ingestion_arn, theme_arn, RESERVED_TAG_PREFIXES};
+use super::{custom_permissions_arn, data_set_arn, data_source_arn, dashboard_arn, dashboard_version_arn, folder_arn, ingestion_arn, theme_arn, RESERVED_TAG_PREFIXES};
 
 /// The resource kind a folder refusal names.
 const FOLDER: &str = "Folder";
@@ -70,6 +71,10 @@ const DATA_SOURCE: &str = "DataSource";
 /// The resource kind a data-set refusal names — one word, as the service's own
 /// `DataSet` shape spells it, not the two words its documentation prose uses.
 const DATA_SET: &str = "DataSet";
+
+/// The resource kind a custom-permissions refusal names, as the service's own
+/// `CustomPermissions` shape spells it.
+const CUSTOM_PERMISSIONS: &str = "CustomPermissions";
 
 /// `"<kind> <arn> already exists"`: the conflict a create hits when the id it names
 /// is already taken by a resource of that kind.
@@ -147,6 +152,33 @@ pub fn theme_not_found_message(region: &str, aws_account_id: &str, theme_id: &st
 /// data set's permissions, or addresses a refresh schedule through it.
 pub fn data_set_not_found_message(region: &str, aws_account_id: &str, data_set_id: &str) -> String {
     arn_not_found_message(DATA_SET, &data_set_arn(region, aws_account_id, data_set_id))
+}
+
+/// The conflict `CreateCustomPermissions` reports for a profile name the account
+/// already holds.
+pub fn custom_permissions_exists_message(
+    region: &str,
+    aws_account_id: &str,
+    custom_permissions_name: &str,
+) -> String {
+    arn_exists_message(
+        CUSTOM_PERMISSIONS,
+        &custom_permissions_arn(region, aws_account_id, custom_permissions_name),
+    )
+}
+
+/// The miss a custom-permissions operation reports for a `CustomPermissionsName` the
+/// account holds no profile under — the same text whether the call reads the profile,
+/// updates it or deletes it.
+pub fn custom_permissions_not_found_message(
+    region: &str,
+    aws_account_id: &str,
+    custom_permissions_name: &str,
+) -> String {
+    arn_not_found_message(
+        CUSTOM_PERMISSIONS,
+        &custom_permissions_arn(region, aws_account_id, custom_permissions_name),
+    )
 }
 
 /// The conflict `CreateDashboard` reports for a `DashboardId` the account already holds.

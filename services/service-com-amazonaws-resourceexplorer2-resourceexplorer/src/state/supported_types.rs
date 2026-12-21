@@ -29,7 +29,14 @@
 //! `appconfig:application` and `appconfig:application/configurationprofile`, and
 //! `appsync:apis` and `appsync:apis/channelNamespace` are each two entries with their own
 //! `CFNResourceTypes`: a client that enumerates the catalogue to validate a resource-type
-//! filter has to find the child there as well as the parent.
+//! filter has to find the child there as well as the parent. The path is the ARN's and not a
+//! guess from the type's name, so a keyspace's table is `cassandra:keyspace/table` and that
+//! table's stream `cassandra:keyspace/table/stream`, never `cassandra:table`; and because
+//! membership is per identifier, a child may be published where its parent is NOT
+//! (`cleanrooms:membership/privacybudgettemplate` is a row and `cleanrooms:membership` is
+//! not). Where the ARN abbreviates the type segment the identifier abbreviates it too, so a
+//! SIP media application is `chime:sma` and a Voice Connector `chime:vc` rather than the words
+//! their CloudFormation identifiers spell.
 //!
 //! Membership is the published SET and nothing else: a row belongs here exactly when the
 //! service publishes that identifier, so a type it does not index carries no row even when
@@ -56,7 +63,9 @@
 //! `cloudfront:cache-policy`, `config:config-rule`, `connect:instance`,
 //! `connect:instance/queue`, `connect:instance/rule` and `connect:instance/task-template`.
 //! Membership is the published set in BOTH directions, so a row whose identifier the answer
-//! does not carry is dropped from here exactly as a missing one is added. A row whose type
+//! does not carry is dropped from here exactly as a missing one is added — which is why a
+//! namespace the service has stopped indexing carries no row at all, however many resources
+//! CloudFormation still models for it. A row whose type
 //! CloudFormation models no resource for carries an EMPTY `cfn_resource_types`, which the
 //! operation publishes as an absent `CFNResourceTypes` member rather than as an empty list.
 //!
@@ -185,31 +194,12 @@ pub const CATALOGUE: &[CatalogueEntry] = &[
         "appconfig:extensionassociation",
         &["AWS::AppConfig::ExtensionAssociation"],
     ),
-    entry("appflow:connectorprofile", &["AWS::AppFlow::ConnectorProfile"]),
     entry("appflow:flow", &["AWS::AppFlow::Flow"]),
     // `application-signals` is its own service namespace, and `appl` sorts after `appf` and
-    // before `appm`, so its row falls between the AppFlow and App Mesh blocks.
+    // before `appr`, so its row falls between the AppFlow and App Runner blocks.
     entry(
         "application-signals:slo",
         &["AWS::ApplicationSignals::ServiceLevelObjective"],
-    ),
-    entry("appmesh:mesh", &["AWS::AppMesh::Mesh"]),
-    entry(
-        "appmesh:mesh/virtualGateway",
-        &["AWS::AppMesh::VirtualGateway"],
-    ),
-    // A gateway route lives under the virtual gateway it routes for, and a route under the
-    // virtual router it belongs to: both are published in their own right.
-    entry(
-        "appmesh:mesh/virtualGateway/gatewayRoute",
-        &["AWS::AppMesh::GatewayRoute"],
-    ),
-    entry("appmesh:mesh/virtualNode", &["AWS::AppMesh::VirtualNode"]),
-    entry("appmesh:mesh/virtualRouter", &["AWS::AppMesh::VirtualRouter"]),
-    entry("appmesh:mesh/virtualRouter/route", &["AWS::AppMesh::Route"]),
-    entry(
-        "appmesh:mesh/virtualService",
-        &["AWS::AppMesh::VirtualService"],
     ),
     entry(
         "apprunner:autoscalingconfiguration",
@@ -218,10 +208,6 @@ pub const CATALOGUE: &[CatalogueEntry] = &[
     // A connection to a source-code provider is indexed, and CloudFormation models no
     // resource for one.
     entry("apprunner:connection", &[]),
-    entry(
-        "apprunner:observabilityconfiguration",
-        &["AWS::AppRunner::ObservabilityConfiguration"],
-    ),
     entry("apprunner:service", &["AWS::AppRunner::Service"]),
     entry("apprunner:vpcconnector", &["AWS::AppRunner::VpcConnector"]),
     entry("appstream:app-block", &["AWS::AppStream::AppBlock"]),
@@ -241,15 +227,10 @@ pub const CATALOGUE: &[CatalogueEntry] = &[
         &["AWS::AppSync::ChannelNamespace"],
     ),
     entry("aps:rulegroupsnamespace", &["AWS::APS::RuleGroupsNamespace"]),
-    entry("aps:scraper", &["AWS::APS::Scraper"]),
     entry("aps:workspace", &["AWS::APS::Workspace"]),
     entry(
         "arc-zonal-shift:autoshift-observer-notification-status",
         &["AWS::ARCZonalShift::AutoshiftObserverNotificationStatus"],
-    ),
-    entry(
-        "athena:capacity-reservation",
-        &["AWS::Athena::CapacityReservation"],
     ),
     entry("athena:datacatalog", &["AWS::Athena::DataCatalog"]),
     entry("athena:workgroup", &["AWS::Athena::WorkGroup"]),
@@ -258,14 +239,9 @@ pub const CATALOGUE: &[CatalogueEntry] = &[
         "autoscaling:autoScalingGroup",
         &["AWS::AutoScaling::AutoScalingGroup"],
     ),
-    entry(
-        "autoscaling:launchConfiguration",
-        &["AWS::AutoScaling::LaunchConfiguration"],
-    ),
     // `b2bi` starts with a digit, which sorts ahead of every letter, so its rows open the
     // `b` block rather than following `backup`.
     entry("b2bi:capability", &["AWS::B2BI::Capability"]),
-    entry("b2bi:partnership", &["AWS::B2BI::Partnership"]),
     entry("b2bi:profile", &["AWS::B2BI::Profile"]),
     entry("b2bi:transformer", &["AWS::B2BI::Transformer"]),
     // `backup-gateway` is its own service namespace, and `-` sorts before `:`, so its rows
@@ -284,18 +260,7 @@ pub const CATALOGUE: &[CatalogueEntry] = &[
             "AWS::Backup::BackupVault",
         ],
     ),
-    // A recovery point lives in the vault that holds it, so it is published under that whole
-    // path beside the vault's own row.
-    entry(
-        "backup:backup-vault/recovery-point",
-        &["AWS::Backup::RecoveryPoint"],
-    ),
-    entry("backup:framework", &["AWS::Backup::Framework"]),
     entry("backup:report-plan", &["AWS::Backup::ReportPlan"]),
-    entry(
-        "backup:restore-testing-plan",
-        &["AWS::Backup::RestoreTestingPlan"],
-    ),
     entry(
         "batch:compute-environment",
         &["AWS::Batch::ComputeEnvironment"],
@@ -335,26 +300,49 @@ pub const CATALOGUE: &[CatalogueEntry] = &[
     // beside the budget's own row.
     entry("budgets:budget/action", &["AWS::Budgets::BudgetsAction"]),
     entry("cassandra:keyspace", &["AWS::Cassandra::Keyspace"]),
-    entry("cassandra:table", &["AWS::Cassandra::Table"]),
-    // A keyspace's user-defined type is published in its own right beside the keyspace and
-    // the table.
-    entry("cassandra:type", &["AWS::Cassandra::Type"]),
+    // A table lives in the keyspace that holds it, a stream on the table it tracks and a
+    // user-defined type in the keyspace that declares it, so each is published under the
+    // whole path its ARN spells rather than directly under the service.
+    entry("cassandra:keyspace/table", &["AWS::Cassandra::Table"]),
+    entry(
+        "cassandra:keyspace/table/stream",
+        &["AWS::Cassandra::Stream"],
+    ),
     entry("ce:anomalymonitor", &["AWS::CE::AnomalyMonitor"]),
     entry("ce:anomalysubscription", &["AWS::CE::AnomalySubscription"]),
-    entry("ce:costcategory", &["AWS::CE::CostCategory"]),
     entry("chime:app-instance", &["AWS::Chime::AppInstance"]),
     // A bot and a user are both addressed under the app instance that holds them.
     entry("chime:app-instance/bot", &["AWS::Chime::AppInstanceBot"]),
     entry("chime:app-instance/user", &["AWS::Chime::AppInstanceUser"]),
-    // CloudFormation models no resource for a media-insights pipeline configuration, so this
-    // row carries no CloudFormation identifier at all.
-    entry("chime:media-insights-pipeline-configuration", &[]),
+    entry(
+        "chime:media-insights-pipeline-configuration",
+        &["AWS::Chime::MediaInsightsPipelineConfiguration"],
+    ),
+    entry(
+        "chime:media-pipeline-kinesis-video-stream-pool",
+        &["AWS::Chime::MediaPipelineKinesisVideoStreamPool"],
+    ),
+    // A SIP media application and a Voice Connector are published under the abbreviated type
+    // segment their ARNs use, not under the words the CloudFormation identifier spells.
+    entry("chime:sma", &["AWS::Chime::SipMediaApplication"]),
+    entry("chime:vc", &["AWS::Chime::VoiceConnector"]),
+    // `cleanrooms-ml` is its own service namespace, and `-` sorts before `:`, so its row is
+    // published ahead of every `cleanrooms:` row.
+    entry(
+        "cleanrooms-ml:training-dataset",
+        &["AWS::CleanRoomsML::TrainingDataset"],
+    ),
     entry("cleanrooms:collaboration", &["AWS::CleanRooms::Collaboration"]),
     entry(
         "cleanrooms:configuredtable",
         &["AWS::CleanRooms::ConfiguredTable"],
     ),
-    entry("cleanrooms:membership", &["AWS::CleanRooms::Membership"]),
+    // Everything a collaboration member owns is addressed under the membership that holds it,
+    // so each of those types is published under that whole path beside the membership's row.
+    entry(
+        "cleanrooms:membership/privacybudgettemplate",
+        &["AWS::CleanRooms::PrivacyBudgetTemplate"],
+    ),
     entry("cloud9:environment", &["AWS::Cloud9::EnvironmentEC2"]),
     entry("cloudformation:stack", &["AWS::CloudFormation::Stack"]),
     entry("cloudformation:stackset", &["AWS::CloudFormation::StackSet"]),
@@ -1561,6 +1549,110 @@ pub const CATALOGUE: &[CatalogueEntry] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A supported type is published under the WHOLE path its ARN spells, carries exactly the
+    /// CloudFormation identifiers the service registers for it, and the catalogue's membership
+    /// is the published set in both directions — a row for every identifier the service
+    /// publishes and for no other.
+    ///
+    /// The rows span the forms the rule generalises over rather than the identifiers one
+    /// divergence named: a child one segment under its parent, a child two segments down whose
+    /// parent is itself a child, a child published where its PARENT is not, an abbreviated type
+    /// segment, a type covering two CloudFormation identifiers, and a CloudFormation service
+    /// name that differs from the Resource Explorer namespace — including rows no issue cited
+    /// (`dms:subgrp`, `kendra:index/faq`, `backup:backup-vault`).
+    #[test]
+    fn a_published_type_is_its_whole_arn_path_with_every_cloudformation_identifier() {
+        // (the published identifier, every CloudFormation identifier registered for that type)
+        let published: &[(&str, &[&str])] = &[
+            ("cassandra:keyspace", &["AWS::Cassandra::Keyspace"]),
+            ("cassandra:keyspace/table", &["AWS::Cassandra::Table"]),
+            (
+                "cassandra:keyspace/table/stream",
+                &["AWS::Cassandra::Stream"],
+            ),
+            (
+                "chime:media-insights-pipeline-configuration",
+                &["AWS::Chime::MediaInsightsPipelineConfiguration"],
+            ),
+            (
+                "chime:media-pipeline-kinesis-video-stream-pool",
+                &["AWS::Chime::MediaPipelineKinesisVideoStreamPool"],
+            ),
+            ("chime:sma", &["AWS::Chime::SipMediaApplication"]),
+            ("chime:vc", &["AWS::Chime::VoiceConnector"]),
+            (
+                "cleanrooms-ml:training-dataset",
+                &["AWS::CleanRoomsML::TrainingDataset"],
+            ),
+            (
+                "cleanrooms:membership/privacybudgettemplate",
+                &["AWS::CleanRooms::PrivacyBudgetTemplate"],
+            ),
+            // The same forms on rows no divergence named.
+            ("kendra:index/faq", &["AWS::Kendra::Faq"]),
+            ("dms:subgrp", &["AWS::DMS::ReplicationSubnetGroup"]),
+            (
+                "backup:backup-vault",
+                &[
+                    "AWS::Backup::LogicallyAirGappedBackupVault",
+                    "AWS::Backup::BackupVault",
+                ],
+            ),
+        ];
+        for (resource_type, cfn_resource_types) in published {
+            let case = resource_type;
+            let rows: Vec<&CatalogueEntry> = CATALOGUE
+                .iter()
+                .filter(|row| row.resource_type == *resource_type)
+                .collect();
+            assert_eq!(
+                rows.len(),
+                1,
+                "case {case:?}: expected this supported type to be published exactly once, got \
+                 {} rows",
+                rows.len()
+            );
+            assert_eq!(
+                rows[0].cfn_resource_types, *cfn_resource_types,
+                "case {case:?}: expected every CloudFormation identifier registered for this \
+                 type, got {:?}",
+                rows[0].cfn_resource_types
+            );
+        }
+
+        // The other direction of the same rule: an identifier the service's own answer does not
+        // carry has NO row, whatever CloudFormation models for it — the flat spelling of a type
+        // published under its whole ARN path, and types of namespaces whose other rows are
+        // published.
+        for absent in [
+            "cassandra:table",
+            "cassandra:type",
+            "ce:costcategory",
+            "cleanrooms:membership",
+            "appflow:connectorprofile",
+            "appmesh:mesh",
+            "appmesh:mesh/virtualNode",
+            "apprunner:observabilityconfiguration",
+            "aps:scraper",
+            "athena:capacity-reservation",
+            "autoscaling:launchConfiguration",
+            "b2bi:partnership",
+            "backup:backup-vault/recovery-point",
+            "backup:framework",
+            "backup:restore-testing-plan",
+        ] {
+            let case = absent;
+            assert!(
+                !CATALOGUE.iter().any(|row| row.resource_type == absent),
+                "case {case:?}: expected no row for an identifier the service does not publish, \
+                 got one at index {:?}",
+                CATALOGUE
+                    .iter()
+                    .position(|row| row.resource_type == absent)
+            );
+        }
+    }
 
     /// The published order is part of the answer: ascending by `ResourceType`, each
     /// identifier listed once.

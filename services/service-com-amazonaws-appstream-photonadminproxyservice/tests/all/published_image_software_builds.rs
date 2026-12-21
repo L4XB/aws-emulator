@@ -16,9 +16,10 @@
 //!   image of one publication running the same operating system reports that one build,
 //!   and the Windows builds of a publication are none of its Linux builds;
 //! * an application an image publishes reports each property the model gives a member of
-//!   its own in THAT member, and `Application$Metadata` — "additional attributes that
-//!   describe the application" — carries only attributes beside those members, so no name
-//!   the modelled `ApplicationAttribute` enumeration states is an entry of it;
+//!   its own in THAT member, and what the image publishes about it BESIDE those members —
+//!   the directory it runs in — travels in `Application$Metadata`, "additional attributes
+//!   that describe the application", keyed by the attribute names the model states and
+//!   carrying an entry only for an attribute the image publishes a value for;
 //! * an application's launch path is the path its executable is installed to in the
 //!   instance: the directory it was installed in followed by that executable, so the
 //!   launchers of one installed suite share the directory their paths open with.
@@ -38,10 +39,12 @@ const WINDOWS_PLATFORM_PREFIX: &str = "WINDOWS";
 
 /// The attribute names the modelled `ApplicationAttribute` enumeration states
 /// (`APPLICATION_ATTRIBUTE_VALUES` in `src/ops/types/shared_types.rs`,
-/// `smithy_query(query="shape", shape="ApplicationAttribute")`): the members
-/// `UpdateApplication.AttributesToDelete` clears, each a member of `Application` in its own
-/// right.
-const MODELLED_ATTRIBUTES: &[&str] = &["LAUNCH_PARAMETERS", "WORKING_DIRECTORY"];
+/// `smithy_query(query="shape", shape="ApplicationAttribute")`): the attributes
+/// `UpdateApplication.AttributesToDelete` clears, which are the names an application's
+/// `Metadata` map is keyed by — the directory it runs in, and the arguments it is launched
+/// with.
+const WORKING_DIRECTORY_ATTRIBUTE: &str = "WORKING_DIRECTORY";
+const LAUNCH_PARAMETERS_ATTRIBUTE: &str = "LAUNCH_PARAMETERS";
 
 /// How many version components NVIDIA publishes a GRID driver build with, per operating
 /// system: the member's `@pattern ^[0-9]+(\.[0-9]+){1,2}$` admits two or three
@@ -167,13 +170,13 @@ async fn a_publication_installs_one_driver_build_per_operating_system() {
 }
 
 #[tokio::test]
-async fn a_published_application_reports_its_members_rather_than_metadata_entries() {
+async fn a_published_application_states_its_attributes_in_the_map_keyed_by_their_names() {
     let emulator = Emulator::in_region("eu-west-1");
 
-    // Rows: every application every published image of the catalog ships. What the model
-    // gives a member of its own is reported in that member, so the map of the attributes
-    // that describe the application BESIDE its members carries none of those names — and
-    // the launch path is the executable's own path in the instance.
+    // Rows: every application every published image of the catalog ships. What the image
+    // publishes about an application beside its modelled members is an entry of the map of
+    // the attributes that describe it, keyed by the attribute's own name — and the launch
+    // path is the executable's own path in the instance.
     let mut applications = 0_usize;
     let mut directories: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for image in catalog(&emulator).await {
@@ -191,15 +194,6 @@ async fn a_published_application_reports_its_members_rather_than_metadata_entrie
                 .to_string();
             let case = format!("{name} {launched}");
 
-            for attribute in MODELLED_ATTRIBUTES {
-                assert_eq!(
-                    application["Metadata"][attribute],
-                    Value::Null,
-                    "case {case:?}: {attribute} is a member of the application and not an \
-                     entry of the attributes that describe it, got {application}"
-                );
-            }
-
             let launch_path = application["LaunchPath"]
                 .as_str()
                 .unwrap_or_else(|| panic!("case {case:?}: an application states the path to \
@@ -214,14 +208,22 @@ async fn a_published_application_reports_its_members_rather_than_metadata_entrie
                 "case {case:?}: a launch path is the executable's own path in the instance, \
                  got {launch_path:?}"
             );
-            // An application whose working directory the image publishes reports it in the
-            // modelled member; one the image publishes none for reports no such member.
-            if let Some(working) = application.get("WorkingDirectory") {
-                assert!(
-                    working.as_str().is_some_and(|path| !path.is_empty()),
-                    "case {case:?}: a reported working directory is a path, got {application}"
-                );
-            }
+            // The application runs out of the installation its launch path opens with, and
+            // that is what the attribute map states about where it runs.
+            assert_eq!(
+                application["Metadata"][WORKING_DIRECTORY_ATTRIBUTE].as_str(),
+                Some(directory),
+                "case {case:?}: expected the working directory {directory:?} among the \
+                 attributes that describe it, got {application}"
+            );
+            // The map follows the attributes the image publishes: the catalog publishes no
+            // launch arguments, so it carries no entry for them.
+            assert_eq!(
+                application["Metadata"][LAUNCH_PARAMETERS_ATTRIBUTE],
+                Value::Null,
+                "case {case:?}: an attribute the image publishes no value for is no entry of \
+                 the map, got {application}"
+            );
             directories
                 .entry(directory.to_string())
                 .or_default()

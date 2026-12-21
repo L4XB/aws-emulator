@@ -169,6 +169,46 @@ pub fn invalid_flow_log_destination<E>(
     Scaffolded::service_error(INVALID_PARAMETER, 400, message)
 }
 
+/// Whether the destination `log_destination` lies in a Region other than `region`.
+///
+/// A flow log, the resource it monitors and the destination its records are delivered to are
+/// all in ONE Region, so a destination ARN naming another Region names nothing this flow log
+/// could deliver to. The question is asked of the ARN's own Region field ([`arn_region`]) and
+/// answered `false` for a destination whose form carries no Region at all — an Amazon S3
+/// bucket ARN is `arn:aws:s3:::my_bucket/my_subfolder/`
+/// (`CreateFlowLogsRequest$LogDestination`), which names its bucket without one — so only a
+/// destination that really states a Region is held to this.
+pub fn flow_log_destination_is_cross_region(log_destination: &str, region: &str) -> bool {
+    arn_region(log_destination).is_some_and(|destination_region| destination_region != region)
+}
+
+/// Refuse a `LogDestination` in another Region than the flow log: HTTP 400
+/// [`INVALID_PARAMETER`], with the destination the request sent and the fixed clause that says
+/// the delivery would have to cross Regions.
+///
+/// The destination is NAMED the way every refusal of this member names it
+/// ([`flow_log_destination_service_name`], the same per-type naming
+/// [`invalid_flow_log_destination`] reads): the type whose refusal names its service in prose
+/// carries that service's name and the modelled member [`LOG_DESTINATION_MEMBER`], and every
+/// other type carries the destination TYPE the request asked for. What follows the value is
+/// fixed text and names neither Region: the fault is that the two differ, not which Region
+/// either of them is ([`flow_log_destination_is_cross_region`]).
+pub fn cross_region_flow_log_destination<E>(
+    log_destination_type: &str,
+    log_destination: &str,
+) -> Scaffolded<E> {
+    let destination = echoed_resource_id(log_destination);
+    let named = match flow_log_destination_service_name(log_destination_type) {
+        Some(service) => format!("Invalid {service} {LOG_DESTINATION_MEMBER} {destination}"),
+        None => format!("Invalid {log_destination_type} destination {destination}"),
+    };
+    Scaffolded::service_error(
+        INVALID_PARAMETER,
+        400,
+        format!("{named}. Cross-region delivery not supported."),
+    )
+}
+
 /// Refuse a `LogDestination` whose value is no ARN at all: HTTP 400
 /// [`INVALID_PARAMETER_VALUE`], with the one clause EC2's request-parameter layer words for a
 /// value outside the form its parameter takes ([`invalid_parameter_format`]) — the value the

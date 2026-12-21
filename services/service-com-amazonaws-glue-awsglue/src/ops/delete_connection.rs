@@ -9,6 +9,12 @@
 //! tags the create recorded included, and the name it occupied is free for another create.
 //! The response carries no member, so a served delete is an empty 200.
 //!
+//! The Secrets Manager secret GLUE OWNS for a connection's inline credentials goes with it:
+//! nothing can reach those credentials once the connection is gone, so the secret holding them
+//! is SCHEDULED for deletion ([`crate::state::retire_connection_credentials_secret`]).
+//! A secret the CALLER owns — one a create named rather than stated credentials inline — is
+//! left exactly as it was: the connection only ever read it.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -198,15 +204,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        let mut store = state.lock();
+        let removed = {
+            let mut store = state.lock();
+            // The store's guard is taken for the removal alone and released before the secret
+            // below is retired: a store guard is never held across a call to another service.
+            store.remove_connection(&catalog_id, &input.connection_name)
+        };
         // A delete of a name the catalog holds nothing under is a miss, not a no-op: this
         // operation models `EntityNotFoundException` and documents no idempotent delete,
         // unlike the operations whose own documentation states one ("if the job definition
         // is not found, no exception is thrown" — `DeleteJob`).
-        if store
-            .remove_connection(&catalog_id, &input.connection_name)
-            .is_none()
-        {
+        let Some(removed) = removed else {
             return Err(DeleteConnectionErrorModeled::EntityNotFoundException(
                 EntityNotFoundException {
                     message: Some(
@@ -216,13 +224,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 },
             )
             .into());
-        }
+        };
         ::tracing::info!(
             operation = "DeleteConnection",
             catalog_id = %catalog_id,
             connection = %input.connection_name,
             "deleted a Glue connection definition"
         );
+
+        // The credentials of a connection that is gone can no longer be reached through any
+        // connection, so the secret GLUE OWNS for them is scheduled for deletion. A secret the
+        // CALLER owns is left exactly as it was: the connection only ever read it, which is
+        // why the entry records which of the two it carried.
+        if let Some(secret_arn) = removed.glue_owned_secret_arn.as_ref() {
+            crate::state::retire_connection_credentials_secret(
+                &*self.engine,
+                ctx,
+                &crate::state::request_region(ctx.parts()),
+                &removed.name,
+                secret_arn,
+            )
+            .await;
+        }
 
         // `DeleteConnectionResponse` carries no member, so a served delete is an empty 200.
         Ok(DeleteConnectionOutput {})

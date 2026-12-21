@@ -176,6 +176,19 @@ pub(crate) async fn export_text(
     region: &str,
     uri: &str,
 ) -> (u16, String) {
+    let (status, _headers, text) = export_answer(emulator, host, region, uri).await;
+    (status, text)
+}
+
+/// [`export_text`] keeping the response HEADERS, for a case that reads the error SHAPE a
+/// failure named: this wire names it in `x-amzn-errortype` and carries the exception's own
+/// modelled members in the body (`crate::api_lifecycle::with_the_named_error_shape`).
+async fn export_answer(
+    emulator: &MultiServiceRouter,
+    host: &str,
+    region: &str,
+    uri: &str,
+) -> (u16, http::HeaderMap, String) {
     let request = http::Request::builder()
         .method("GET")
         .uri(uri)
@@ -192,8 +205,9 @@ pub(crate) async fn export_text(
 
     let response = emulator.dispatch(request).await;
     let status = response.status().as_u16();
+    let headers = response.headers().clone();
     let body = response.into_body().to_vec();
-    (status, String::from_utf8_lossy(&body).to_string())
+    (status, headers, String::from_utf8_lossy(&body).to_string())
 }
 
 /// Create one HTTP api with a route and a released `$default` stage for `row`, through the
@@ -572,7 +586,7 @@ async fn a_specification_this_operation_does_not_serve_is_refused_with_one_sente
         ),
         ("a long value", "X".repeat(128), "YAML"),
     ] {
-        let (status, text) = export_text(
+        let (status, headers, text) = export_answer(
             &emulator,
             row.export_host,
             row.region,
@@ -580,6 +594,7 @@ async fn a_specification_this_operation_does_not_serve_is_refused_with_one_sente
         )
         .await;
         let parsed: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        let parsed = crate::api_lifecycle::with_the_named_error_shape(&headers, parsed);
         assert_eq!(
             status, 400,
             "case {case:?}: expected 400 from ExportApi, got {status} {text}"

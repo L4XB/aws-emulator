@@ -35,11 +35,11 @@
 //! resolves the call, builds its request and signs it, so the facts of those services
 //! are stated once for both callers rather than copied here.
 //!
-//! WHICH operations a called service has, and which of them only READ — the facts a
-//! caller validating a WRITTEN target asks for — are likewise the called service's own,
-//! and are read from the tree's single statement of them
-//! ([`::service_common::universal_target_apis`]), the same statement the other services
-//! whose target names an API operation read.
+//! WHICH operations a called service has, which of them only READ, and which of them that
+//! service serves SYNCHRONOUSLY — the facts a caller validating a WRITTEN target asks for
+//! — are likewise the called service's own, and are read from the tree's single statement
+//! of them ([`::service_common::universal_target_apis`]), the same statement the other
+//! services whose target names an API operation read.
 //!
 //! What this module owns is EventBridge Scheduler's half: the universal ARN's own
 //! grammar, the access request the call is subject to, and what one ANSWER means to a
@@ -99,11 +99,15 @@ const FIRST_ERROR_STATUS: u16 = 400;
 /// whose every occurrence could only fail.
 ///
 /// A pair that DOES name an operation is held to one more rule: the operation has to be
-/// one a schedule invokes. An operation whose only effect is its own answer
-/// ([`only_reads`], read from the tree's single statement of the APIs a universal target
-/// may name) changes nothing when it is performed and has no caller for that answer, so
-/// this service supports no schedule for one and the write is refused in those words
-/// ([`unsupported_api`]) rather than stored.
+/// one a schedule invokes. This service invokes a universal target ASYNCHRONOUSLY — it
+/// makes the call at the occurrence and there is no caller of its own for the answer — so
+/// an operation whose whole product is that answer leaves a schedule nothing. An
+/// operation whose only effect is its own answer ([`only_reads`]) changes nothing when it
+/// is performed, and one the called service serves synchronously ([`synchronous_api`])
+/// performs its work and reports the outcome in the answer alone, leaving nothing behind
+/// to read it from. Both facts are read from the tree's single statement of the APIs a
+/// universal target may name, this service supports no schedule for either, and the write
+/// is refused in those words ([`unsupported_api`]) rather than stored.
 ///
 /// `Target$Input` is the REQUEST that operation is invoked with — "the text, or
 /// well-formed JSON, passed to the target […] the input must be a well-formed JSON" — so a
@@ -152,7 +156,13 @@ pub fn universal_target_violation(target_arn: &str, input: Option<&str>) -> Opti
         return Some(invalid_universal_target(service, api));
     }
     // The pair names an operation; whether that operation is one a SCHEDULE may
-    // invoke is the other half of the rule ([`only_reads`]).
+    // invoke is the other half of the rule ([`only_reads`], [`synchronous_api`]). An
+    // operation this service does not support BECAUSE the called service serves it
+    // synchronously is named in the refusal as that service's own model declares it,
+    // which is the name the statement holding the fact carries.
+    if let Some(named) = synchronous_api(service, api) {
+        return Some(unsupported_api(named));
+    }
     if only_reads(service, api) {
         return Some(unsupported_api(api));
     }
@@ -181,8 +191,11 @@ fn invalid_universal_target(service: &str, api: &str) -> String {
 }
 
 /// How this service states an operation it will not invoke on a schedule's behalf: the
-/// api as the value named it, and the statement that this service supports no schedule
-/// for it. One sentence per api, carrying nothing but the operation the request wrote.
+/// api, and the statement that this service supports no schedule for it. One sentence per
+/// api, carrying nothing but the operation it is about — the operation as the request
+/// wrote it where the request's own text is what the judgement was made on
+/// ([`only_reads`]), and as the called service's model declares it where that is the name
+/// the fact is stated under ([`synchronous_api`]).
 fn unsupported_api(api: &str) -> String {
     format!("{INVALID_REQUEST_JSON} Reason {api} API is not supported.")
 }
@@ -207,6 +220,28 @@ fn unsupported_api(api: &str) -> String {
 fn only_reads(service: &str, api: &str) -> bool {
     ::service_common::universal_target_apis::apis_of(service)
         .is_some_and(|apis| apis.only_reads(api))
+}
+
+/// `api` as the called service's model declares it, when `service` serves that operation
+/// SYNCHRONOUSLY: the call performs the work and answers with the outcome of it. `None`
+/// for every other pair.
+///
+/// An occurrence's invocation of a universal target is one-way — the call is made on the
+/// schedule's behalf, and a schedule is no caller waiting for an answer — so an operation
+/// of this kind would perform work whose outcome is reported in an answer nothing
+/// receives, with no resource left behind to read it from afterwards. EventBridge
+/// Scheduler supports no schedule for one and refuses the write ([`unsupported_api`]),
+/// exactly as it does for an operation that only reports state ([`only_reads`]).
+///
+/// WHICH operations a service serves that way is a fact of that service's own model, not
+/// of this one, and is therefore read from the tree's single statement of the APIs a
+/// universal target may name ([`::service_common::universal_target_apis`]) — the same
+/// statement [`only_reads`] and [`declares`] are read from, which is also where the name
+/// the refusal reports comes from. The spelling of the written value decides nothing, and
+/// a service or an operation that statement holds nothing for is NOT judged, because
+/// refusing a write for one would refuse a schedule the service accepts.
+fn synchronous_api(service: &str, api: &str) -> Option<&'static str> {
+    ::service_common::universal_target_apis::synchronous_api(service, api)
 }
 
 /// Whether `api` is an operation `service` HAS.

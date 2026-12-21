@@ -42,16 +42,12 @@ const CLIENT_ERROR_STATUS: u16 = 400;
 const AFTER_COMMIT_ID: &str = "0123456789abcdef0123456789abcdef01234567";
 const BEFORE_COMMIT_ID: &str = "76543210fedcba9876543210fedcba9876543210";
 
-/// `PullRequestDoesNotExistException`'s message: the fixed head and tail around the id
-/// the request carried, spelled out here rather than read off the crate so the WORDING
-/// is what these rows are held to.
-fn pull_request_does_not_exist(pull_request_id: &str) -> String {
-    format!(
-        "The following pull request ID does not exist in the specified repository: \
-         {pull_request_id}. To get a list of valid pull requests for this repository, use \
-         ListPullRequests."
-    )
-}
+/// `PullRequestDoesNotExistException`'s message for an id no pull request was ever
+/// minted as: entirely fixed text, spelled out here rather than read off the crate so
+/// the WORDING is what these rows are held to.
+const PULL_REQUEST_DOES_NOT_EXIST: &str =
+    "The pull request ID does not exist. Verify that you provided a valid pull request ID, and \
+     then try your operation again. To get a list of pull request IDs, use ListPullRequests.";
 
 /// Repository names that are valid `RepositoryName`s (1..100 of `[\w\.-]+`:
 /// `smithy_query(query="shape",shape="RepositoryName")`) and name no repository on
@@ -160,7 +156,7 @@ async fn a_comment_operation_resolves_the_pull_request_before_the_repository() {
                 );
                 assert_eq!(
                     message,
-                    pull_request_does_not_exist(pull_request_id),
+                    PULL_REQUEST_DOES_NOT_EXIST,
                     "case ({operation}, repository {repository:?}, id {pull_request_id}): \
                      expected the message CodeCommit words that code with, got {message:?}"
                 );
@@ -308,14 +304,14 @@ async fn the_comment_refusal_does_not_depend_on_the_repository_member() {
             );
             assert_eq!(
                 message,
-                pull_request_does_not_exist(absent_id),
+                PULL_REQUEST_DOES_NOT_EXIST,
                 "case ({operation}, {label}, id {absent_id}): expected the message CodeCommit \
                  words that code with, got {message:?}"
             );
             assert!(
                 !message.contains(absent_repository),
-                "case ({operation}, {label}, id {absent_id}): the refusal names the id asked \
-                 for and nothing else of the request, got {message:?}"
+                "case ({operation}, {label}, id {absent_id}): the refusal names nothing of the \
+                 request, got {message:?}"
             );
         }
     }

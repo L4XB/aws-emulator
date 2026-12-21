@@ -11,9 +11,11 @@
 //! created in this endpoint's Region, named by its own id or by its full ARN, or one
 //! Systems Manager predefined
 //! ([`crate::state::patch_baselines::PREDEFINED_BASELINES`]). A well formed id that names
-//! no baseline reachable here is refused with `DoesNotExistException`, and a value that
-//! could never name one — an ARN of another service, account or Region — with
-//! `InvalidResourceId`.
+//! no baseline reachable here is refused with `DoesNotExistException`, a value that could
+//! never name one — an ARN of another service, account or Region — with `InvalidResourceId`,
+//! and one whose id part is not of the form Patch Manager publishes for a baseline id, which
+//! no baseline ARN can be built from, with `AccessDeniedException`
+//! ([`crate::state::patch_baselines::unauthorizable_baseline_reference`]).
 //!
 //! A read: the store is only read, so a later caller sees exactly what this one saw.
 //!
@@ -200,6 +202,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let region = crate::state::request_region(ctx.parts());
         let store = state.lock();
+
+        // A value whose id part is not one Patch Manager names a baseline by is no name an ARN
+        // of a baseline can be built from, so the call cannot be authorized against one and is
+        // refused for the value's FORM before anything is looked up
+        // ([`crate::state::patch_baselines::unauthorizable_baseline_reference`]) — the same
+        // refusal every operation that addresses a baseline by id answers such a value with.
+        if crate::state::patch_baselines::unauthorizable_baseline_reference(
+            &region,
+            &input.baseline_id,
+        ) {
+            return Err(crate::scaffolded::Scaffolded::access_denied(
+                crate::state::INVALID_BASELINE_ARN,
+            ));
+        }
 
         // A value that could never name a baseline held at this endpoint — an ARN of
         // another service, of another account or of another Region, or one whose resource

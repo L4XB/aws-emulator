@@ -245,6 +245,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
 
+        // A value whose id part is not one Patch Manager names a baseline by is no name an ARN
+        // of a baseline can be built from, so the call cannot be authorized against one and is
+        // refused for the value's FORM before anything is looked up
+        // ([`crate::state::patch_baselines::unauthorizable_baseline_reference`]) — the same
+        // refusal every operation that addresses a baseline by id answers such a value with.
+        if crate::state::patch_baselines::unauthorizable_baseline_reference(
+            &region,
+            &input.baseline_id,
+        ) {
+            return Err(crate::scaffolded::Scaffolded::access_denied(
+                crate::state::INVALID_BASELINE_ARN,
+            ));
+        }
+
         // "The ID of the patch baseline to update", named by its own id or by its full ARN.
         // Only a baseline the account created through this endpoint can be modified: one
         // Systems Manager predefines is Patch Manager's own and this endpoint holds no

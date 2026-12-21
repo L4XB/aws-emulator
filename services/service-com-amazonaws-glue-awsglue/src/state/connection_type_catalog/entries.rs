@@ -1045,6 +1045,61 @@ pub const CONNECTION_TYPE_CATALOG: &[ConnectionTypeEntry] = &[
         READ_AND_WRITE,
         SPARK,
     ),
+    // The connectors reaching an application or a model provider over the vendor's own API
+    // with a key or a token the vendor issues, rather than through an authorization server:
+    // published like every other SaaS connector — under the vendor's own id, filed as an
+    // application, read and not written, and run by the Spark runtime — and reached with the
+    // credential kind the vendor's API takes, which is a vendor API token for the four whose
+    // key is sent as one and an account's own key pair for the one whose API takes it as a
+    // user name and password ([`CONNECTOR_PROFILES`](super::CONNECTOR_PROFILES) records the
+    // keys each publishes).
+    entry(
+        "ADYEN",
+        ConnectionFamily::RestSource,
+        "ADYEN",
+        SAAS,
+        API_TOKEN,
+        READ_ONLY,
+        SPARK,
+    ),
+    entry(
+        "AIRSHIP",
+        ConnectionFamily::RestSource,
+        "AIRSHIP",
+        SAAS,
+        API_TOKEN,
+        READ_ONLY,
+        SPARK,
+    ),
+    entry(
+        // Reached with the account's own API key and secret key, which that product's API
+        // takes as a user name and a password.
+        "AMPLITUDE",
+        ConnectionFamily::RestSource,
+        "AMPLITUDE",
+        SAAS,
+        BASIC_ONLY,
+        READ_ONLY,
+        SPARK,
+    ),
+    entry(
+        "ANTHROPIC",
+        ConnectionFamily::RestSource,
+        "ANTHROPIC",
+        SAAS,
+        API_TOKEN,
+        READ_ONLY,
+        SPARK,
+    ),
+    entry(
+        "APOLLO",
+        ConnectionFamily::RestSource,
+        "APOLLO",
+        SAAS,
+        API_TOKEN,
+        READ_ONLY,
+        SPARK,
+    ),
 ];
 
 /// One catalog row, written out so the table above reads as data: the published values of the

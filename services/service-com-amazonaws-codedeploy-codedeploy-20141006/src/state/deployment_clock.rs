@@ -14,7 +14,10 @@
 //! further CodeDeploy call, so an increment that only the next CodeDeploy call
 //! could write would never be written at all. This is the task that performs it:
 //! one per store, started by the operation that creates work for it, ticking until
-//! no deployment is in flight. It changes WHAT happens to nothing — each tick
+//! no deployment is in flight — a question asked under the store's own lock, in the
+//! same critical section the claim is released in, so a deployment created while a
+//! task is standing down (whose own claim that task still held) is picked up by it
+//! rather than left undriven. It changes WHAT happens to nothing — each tick
 //! applies exactly what [`super::with_state`] would have applied at that instant —
 //! only WHETHER it happens without a caller.
 //!
@@ -165,7 +168,21 @@ pub fn drive_deployment_clock<Eng: Send + Sync + 'static>(
             // it.
             super::publish_due_announcements(&*engine, &callback).await;
             if in_flight != Some(true) {
-                break;
+                // Standing down is ASKED AGAIN under the store's own lock, and the claim
+                // released in the same critical section: a deployment created since this
+                // tick's read started no clock of its own, because its own `claim` found
+                // this task still holding one, and it recorded itself in flight before
+                // asking — so the lock that says nothing is in flight is what makes it
+                // safe to let go, where standing down on the earlier read would leave such
+                // a deployment with no clock at all.
+                let Some(state) = service_state(&*engine) else {
+                    return;
+                };
+                let mut store = state.lock();
+                if !store.deployments_in_flight() {
+                    store.deployment_clock.release(generation);
+                    return;
+                }
             }
         }
         if let Some(state) = service_state(&*engine) {

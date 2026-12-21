@@ -249,6 +249,33 @@ pub fn key_pair_id_is_well_formed(key_pair_id: &str) -> bool {
     prefixed_id_is_well_formed(KEY_PAIR_ID_PREFIX, key_pair_id)
 }
 
+/// Whether this service can DECODE `key_pair_id` as a key pair id — the stricter of the two
+/// readings a key pair id is given here, and the one the REPORT of the account's key pairs
+/// gives the `keyPairId` parameter.
+///
+/// [`key_pair_id_is_well_formed`]'s printed form PLUS the decode EC2 makes of a long-form id
+/// before it resolves anything: the long form is an obfuscated identifier rather than free text
+/// a caller may compose, and an identifier outside the space this service's mints allot from
+/// ([`long_form_identifier_is_allottable`]) was issued to nothing at all, so it names no key
+/// pair this account could ever have held. The retired SHORT form carries no identifier to
+/// decode, so a short-form id the account holds no key pair under is still reported absent.
+///
+/// This is what keeps the two refusals of that parameter apart as its recorded answers show
+/// them: a 17-digit value a probe composed out of the whole hexadecimal alphabet is answered
+/// `InvalidParameterValue` ([`invalid_key_pair_id_value`]) while an identifier inside the
+/// allotted space the account holds no key pair under is answered `InvalidKeyPair.NotFound`
+/// ([`invalid_key_pair_id_not_found`]).
+///
+/// WHICH of the two readings an operation gives the id is a fact of that operation, recorded
+/// with it — the same split the volume id kind carries ([`volume_id_is_readable`] against
+/// [`volume_id_is_well_formed`]): the DELETE of a key pair serves a request naming an id no key
+/// pair was issued rather than refusing it at all, so it keeps the printed-form reading
+/// ([`key_pair_selector`]), and the tag plane resolves a key pair as a RESOURCE rather than
+/// through this parameter ([`tagged_key_pair_id_not_found`]).
+pub fn key_pair_id_is_readable(key_pair_id: &str) -> bool {
+    key_pair_id_is_well_formed(key_pair_id) && long_form_identifier_is_allottable(key_pair_id)
+}
+
 /// How a request names the key pair it acts on: "the ID of the key pair"
 /// (`DeleteKeyPairRequest$KeyPairId`) or "the name of the key pair"
 /// (`DeleteKeyPairRequest$KeyName`), either alone or both together.

@@ -62,9 +62,10 @@ fn key_not_accessible(reference: &str) -> String {
     format!("The KMS key {reference} doesn't exist or is disabled.")
 }
 
-/// The sentence a DB snapshot source this Region holds nothing under is refused with.
+/// The sentence a DB snapshot source this Region holds nothing under is refused with: the one
+/// Amazon RDS answers a snapshot it could not find BY NAME with.
 fn snapshot_not_found(identifier: &str) -> String {
-    format!("DBSnapshot {identifier} not found.")
+    format!("Could not find snapshot with name {identifier}")
 }
 
 /// The alias name every row that names an alias of the USABLE key writes.

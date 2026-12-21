@@ -761,3 +761,116 @@ async fn long_term_extraction_converges_on_the_clock_alone() {
         content_text(&reported[0])
     );
 }
+
+/// RULE: a derived record carries what the conversation STATED — the turns the actor itself
+/// contributed, in the order the container accepted them, and nothing else — so an agent's own
+/// reply is not stored as something the actor stated, and a conversation that states nothing
+/// derives no record at all.
+///
+/// The rows span what the rule generalises over: which ROLES a payload carries (the actor
+/// alone, the actor answered by the agent, the agent alone, a tool), how many statements one
+/// payload makes, and whether a non-conversational entry sits between them.
+#[tokio::test]
+async fn a_derived_record_carries_the_statements_the_conversation_made() {
+    let (router, engine) = emulator();
+    let (memory, _) = create_memory(
+        &router,
+        "extraction_statements",
+        fixture_strategies(),
+        fixture_namespace_keys(),
+    )
+    .await;
+    settle_memories(&engine);
+
+    // (case, the session, the payload the event carries, the content the namespace reports)
+    let rows: [(&str, &str, Value, Option<&str>); 5] = [
+        (
+            "the actor alone",
+            "stated-one",
+            json!([
+                {"conversational": {"content": {"text": "I prefer window seats"}, "role": "USER"}}
+            ]),
+            Some("I prefer window seats"),
+        ),
+        (
+            "the actor answered by the agent",
+            "stated-two",
+            json!([
+                {"conversational": {"content": {"text": "I fly to Seattle on Tuesday"}, "role": "USER"}},
+                {"conversational": {"content": {"text": "Booked. Anything else?"}, "role": "ASSISTANT"}}
+            ]),
+            Some("I fly to Seattle on Tuesday"),
+        ),
+        (
+            "two statements of the actor around a json entry",
+            "stated-three",
+            json!([
+                {"conversational": {"content": {"text": "my loyalty number is 42"}, "role": "USER"}},
+                {"json": {"content": {"source": "crm"}}},
+                {"conversational": {"content": {"text": "and I am vegetarian"}, "role": "USER"}}
+            ]),
+            Some("my loyalty number is 42\nand I am vegetarian"),
+        ),
+        (
+            "the agent alone, which states nothing",
+            "stated-none",
+            json!([
+                {"conversational": {"content": {"text": "How can I help?"}, "role": "ASSISTANT"}}
+            ]),
+            None,
+        ),
+        (
+            "a tool's own turn, which states nothing either",
+            "stated-tool",
+            json!([
+                {"conversational": {"content": {"text": "{\"ok\":true}"}, "role": "TOOL"}}
+            ]),
+            None,
+        ),
+    ];
+
+    for (case, session, payload, _) in &rows {
+        let (status, created) = send(
+            &router,
+            "POST",
+            &format!("/memories/{}/events", label(&memory)),
+            Some(json!({
+                "actorId": ACTOR,
+                "sessionId": session,
+                "eventTimestamp": 1_700_000_000,
+                "payload": payload,
+            })),
+        )
+        .await;
+        assert_eq!(
+            status, 201,
+            "case {case:?}: expected HTTP 201 from CreateEvent, got {status} with {created:?}"
+        );
+    }
+    make_extraction_due(&engine);
+
+    for (case, session, _, expected) in rows {
+        let namespace = format!("/simparity/{ACTOR}/{session}/");
+        let reported = list_records(&router, &memory, json!({"namespace": namespace})).await;
+        match expected {
+            None => assert!(
+                reported.is_empty(),
+                "case {case:?}: expected no derived record for a conversation that states \
+                 nothing, got {reported:?}"
+            ),
+            Some(stated) => {
+                assert_eq!(
+                    reported.len(),
+                    1,
+                    "case {case:?}: expected one derived record, got {reported:?}"
+                );
+                assert_eq!(
+                    content_text(&reported[0]),
+                    stated,
+                    "case {case:?}: expected the statements the conversation made, got {:?}",
+                    content_text(&reported[0])
+                );
+            }
+        }
+    }
+}

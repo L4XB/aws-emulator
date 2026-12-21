@@ -177,6 +177,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             create_date: Some(crate::state::wire_date(record.audit.create_date)),
             name: record.name.clone(),
             format: record.format.clone(),
+            // The options the dataset's data is interpreted with, as the write settled them
+            // for its format (`crate::state::effective_format_options`) — so a read reports
+            // the options that APPLY to the dataset, with the format branch's defaulted
+            // members present, rather than only the members a write spelled out.
             format_options: record.format_options.clone(),
             input: record.input.clone(),
             // Absent until a mutating operation has modified this dataset: the model

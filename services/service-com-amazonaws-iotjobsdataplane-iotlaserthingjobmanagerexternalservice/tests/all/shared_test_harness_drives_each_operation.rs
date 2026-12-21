@@ -39,7 +39,11 @@ enum StartForm {
 }
 
 /// Start one execution on `thing` the way `form` says, and answer the id it minted.
+///
+/// The device is registered first whichever form the start takes: an execution is
+/// started only on a device the account's thing registry holds.
 async fn start(emulator: &Emulator, form: StartForm, thing: &str) -> String {
+    emulator.register_thing(thing);
     let target = format!("arn:aws:iot:us-east-1:111122223333:thing/{thing}");
     match form {
         StartForm::WholeDocument => {

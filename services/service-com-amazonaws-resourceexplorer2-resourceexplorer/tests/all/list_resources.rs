@@ -1846,7 +1846,7 @@ async fn the_supported_resource_types_cover_every_type_a_query_can_report() {
 /// no resource for at all (`apprunner:connection`), the sub-resource types whose identifier is
 /// the resource's whole ARN path (`apigateway:restapis/resources/methods`,
 /// `appconfig:application/environment`,
-/// `appmesh:mesh/virtualGateway/gatewayRoute`, `appmesh:mesh/virtualRouter/route`) and flat
+/// `cassandra:keyspace/table/stream`, `connect:instance/task-template`) and flat
 /// types of those same services (`apigateway:vpclinks`, `appconfig:extensionassociation`,
 /// all three `app-integrations` types). The same forms are checked again on rows of namespaces the
 /// table reaches further along the alphabet, so the set is asserted past the point an early
@@ -1937,14 +1937,14 @@ async fn the_published_catalogue_is_resource_explorers_fixed_service_metadata() 
             vec!["AWS::AppConfig::Environment"],
         ),
         (
-            "appmesh:mesh/virtualGateway/gatewayRoute",
-            "appmesh",
-            vec!["AWS::AppMesh::GatewayRoute"],
+            "cassandra:keyspace/table/stream",
+            "cassandra",
+            vec!["AWS::Cassandra::Stream"],
         ),
         (
-            "appmesh:mesh/virtualRouter/route",
-            "appmesh",
-            vec!["AWS::AppMesh::Route"],
+            "connect:instance/task-template",
+            "connect",
+            vec!["AWS::Connect::TaskTemplate"],
         ),
         // Flat types of services whose catalogue entries the published reference carries
         // whether or not any other row of that service does.
@@ -2249,7 +2249,7 @@ async fn the_published_catalogue_is_the_set_of_types_the_service_indexes() {
         ("appstream:app-block", "appstream:application"),
         ("apprunner:autoscalingconfiguration", "apprunner:connection"),
         // A digit sorts ahead of every letter, so a namespace carrying one opens its block.
-        ("autoscaling:launchConfiguration", "b2bi:capability"),
+        ("autoscaling:autoScalingGroup", "b2bi:capability"),
         // The last row of one namespace before the first row of the next, at both ends of the
         // stretch an early omission used to shift.
         ("bedrock:knowledge-base", "budgets:budget"),
@@ -2863,18 +2863,16 @@ async fn a_failures_detail_text_is_reported_in_the_message_member() {
 /// (`amplify:apps/branches`, `amplify:apps/domains`), a single child one segment down
 /// (`appconfig:application/environment`), a
 /// child two segments down (`apigateway:restapis/resources/methods`), two children whose
-/// parents are themselves children (`appmesh:mesh/virtualGateway/gatewayRoute`,
-/// `appmesh:mesh/virtualRouter/route`), a child three segments down of a service no issue
+/// parents are themselves children (`cassandra:keyspace/table/stream`,
+/// `mediapackagev2:channelGroup/channel/originEndpoint`), a child three segments down of a service no issue
 /// named (`globalaccelerator:accelerator/listener/endpoint-group`), one whose CloudFormation
 /// service name differs from its Resource Explorer namespace (`amplify:apps/branches`), and
 /// one of a family that is mostly children (`guardduty:detector/ipset`), and — on services
-/// whose rows sit past where an early omission used to cut the catalogue short — a child of a
-/// type that is itself multiply mapped (`backup:backup-vault/recovery-point`), a child whose
+/// whose rows sit past where an early omission used to cut the catalogue short — a child whose
 /// parent is a container resource (`connect:instance/task-template`,
 /// `kinesis:stream/consumer`), a one-segment child of another service (`bedrock:flow/alias`),
-/// and two children whose paths are camel-cased or three deep
-/// (`mediapackagev2:channelGroup/channel/originEndpoint`,
-/// `vpc-lattice:service/listener/rule`). The last assertions are the client-visible
+/// and a child whose path is camel-cased or three deep
+/// (`vpc-lattice:service/listener/rule`). The last assertions are the client-visible
 /// consequence the issue cites: filtering the answer to one `Service` yields that service's
 /// whole published set, for a two-row service and for the whole Bedrock block.
 #[tokio::test]
@@ -2903,12 +2901,12 @@ async fn a_supported_child_resource_type_is_published_beside_its_parent() {
         ("appconfig:application", "appconfig:application/environment"),
         ("amplify:apps", "amplify:apps/domains"),
         (
-            "appmesh:mesh/virtualGateway",
-            "appmesh:mesh/virtualGateway/gatewayRoute",
+            "cassandra:keyspace",
+            "cassandra:keyspace/table",
         ),
         (
-            "appmesh:mesh/virtualRouter",
-            "appmesh:mesh/virtualRouter/route",
+            "cassandra:keyspace/table",
+            "cassandra:keyspace/table/stream",
         ),
         (
             "globalaccelerator:accelerator/listener",
@@ -2916,10 +2914,6 @@ async fn a_supported_child_resource_type_is_published_beside_its_parent() {
         ),
         ("amplify:apps", "amplify:apps/branches"),
         ("guardduty:detector", "guardduty:detector/ipset"),
-        (
-            "backup:backup-vault",
-            "backup:backup-vault/recovery-point",
-        ),
         ("connect:instance", "connect:instance/task-template"),
         ("kinesis:stream", "kinesis:stream/consumer"),
         ("bedrock:flow", "bedrock:flow/alias"),
@@ -3040,7 +3034,7 @@ async fn a_supported_child_resource_type_is_published_beside_its_parent() {
 /// child-path types one and two segments under their parent (`budgets:budget/action`,
 /// `chime:app-instance/bot`, `chime:app-instance/user`), types CloudFormation models no
 /// resource for at all, so the optional member is absent rather than empty
-/// (`chime:media-insights-pipeline-configuration`, `comprehend:entity-recognizer`), types of a
+/// (`comprehend:entity-recognizer`), types of a
 /// service that publishes only part of what CloudFormation models for it (`config:config-rule`,
 /// `connect:instance/queue`, `connect:instance/rule`, `connect:instance/task-template`), and —
 /// the other direction of membership — identifiers CloudFormation DOES model whose resource
@@ -3087,7 +3081,16 @@ async fn the_published_catalogue_carries_one_row_per_indexed_type_and_no_other()
             "chime:app-instance/user",
             vec!["AWS::Chime::AppInstanceUser"],
         ),
-        ("chime:media-insights-pipeline-configuration", vec![]),
+        (
+            "chime:media-insights-pipeline-configuration",
+            vec!["AWS::Chime::MediaInsightsPipelineConfiguration"],
+        ),
+        (
+            "chime:media-pipeline-kinesis-video-stream-pool",
+            vec!["AWS::Chime::MediaPipelineKinesisVideoStreamPool"],
+        ),
+        ("chime:sma", vec!["AWS::Chime::SipMediaApplication"]),
+        ("chime:vc", vec!["AWS::Chime::VoiceConnector"]),
         ("comprehend:entity-recognizer", vec![]),
         ("config:config-rule", vec!["AWS::Config::ConfigRule"]),
         ("connect:instance/queue", vec!["AWS::Connect::Queue"]),
@@ -3175,6 +3178,9 @@ async fn the_published_catalogue_carries_one_row_per_indexed_type_and_no_other()
                 "chime:app-instance/bot",
                 "chime:app-instance/user",
                 "chime:media-insights-pipeline-configuration",
+                "chime:media-pipeline-kinesis-video-stream-pool",
+                "chime:sma",
+                "chime:vc",
             ],
         ),
         (
@@ -3223,8 +3229,8 @@ async fn the_published_catalogue_carries_one_row_per_indexed_type_and_no_other()
 /// `AWS::CustomerProfiles::Domain`), one whose CloudFormation service is an acronym
 /// (`aps:workspace`) and one whose type segment is abbreviated (`dms:subgrp`), beside one
 /// CloudFormation models no resource for at all, whose `CFNResourceTypes` member is absent
-/// rather than empty (`chime:media-insights-pipeline-configuration`), and rows added with the
-/// same completion pass further along the alphabet (`cassandra:type`,
+/// rather than empty (`comprehend:entity-recognizer`), and rows added with the
+/// same completion pass further along the alphabet (`cassandra:keyspace/table/stream`,
 /// `logs:delivery-source`, `qbusiness:application/index`,
 /// `refactor-spaces:environment/route`). The whole
 /// published block of each of those namespaces is then read back as a client filtering by
@@ -3290,7 +3296,10 @@ async fn a_published_namespace_carries_every_one_of_its_sibling_types() {
         // Rows of the same completion pass further along the alphabet: a third type of a
         // namespace that carried two, a type whose siblings are a chain of three, and child
         // paths under a published parent in two more namespaces.
-        ("cassandra:type", vec!["AWS::Cassandra::Type"]),
+        (
+            "cassandra:keyspace/table/stream",
+            vec!["AWS::Cassandra::Stream"],
+        ),
         ("logs:delivery-source", vec!["AWS::Logs::DeliverySource"]),
         (
             "qbusiness:application/index",
@@ -3302,7 +3311,7 @@ async fn a_published_namespace_carries_every_one_of_its_sibling_types() {
         ),
         // A published type CloudFormation models no resource for, so the optional member is
         // absent rather than empty — the other end of the same mapping rule.
-        ("chime:media-insights-pipeline-configuration", vec![]),
+        ("comprehend:entity-recognizer", vec![]),
     ];
     for (resource_type, cfn_resource_types) in rows {
         let case = resource_type;
@@ -3376,7 +3385,11 @@ async fn a_published_namespace_carries_every_one_of_its_sibling_types() {
         ("oam", vec!["oam:link", "oam:sink"]),
         (
             "cassandra",
-            vec!["cassandra:keyspace", "cassandra:table", "cassandra:type"],
+            vec![
+                "cassandra:keyspace",
+                "cassandra:keyspace/table",
+                "cassandra:keyspace/table/stream",
+            ],
         ),
         (
             "dax",
@@ -3386,7 +3399,6 @@ async fn a_published_namespace_carries_every_one_of_its_sibling_types() {
             "b2bi",
             vec![
                 "b2bi:capability",
-                "b2bi:partnership",
                 "b2bi:profile",
                 "b2bi:transformer",
             ],
@@ -3417,7 +3429,11 @@ async fn a_published_namespace_carries_every_one_of_its_sibling_types() {
             "appconfig:application/configurationprofile",
             "appconfig:application/environment",
         ),
-        ("appflow:flow", "application-signals:slo", "appmesh:mesh"),
+        (
+            "appflow:flow",
+            "application-signals:slo",
+            "apprunner:autoscalingconfiguration",
+        ),
         (
             "appsync:apis",
             "appsync:apis/channelNamespace",
@@ -3426,7 +3442,7 @@ async fn a_published_namespace_carries_every_one_of_its_sibling_types() {
         (
             "aps:workspace",
             "arc-zonal-shift:autoshift-observer-notification-status",
-            "athena:capacity-reservation",
+            "athena:datacatalog",
         ),
         (
             "batch:scheduling-policy",
@@ -3434,7 +3450,11 @@ async fn a_published_namespace_carries_every_one_of_its_sibling_types() {
             "bedrock-agentcore:runtime",
         ),
         ("oam:link", "oam:sink", "omics:annotationStore"),
-        ("cassandra:table", "cassandra:type", "ce:anomalymonitor"),
+        (
+            "cassandra:keyspace/table",
+            "cassandra:keyspace/table/stream",
+            "ce:anomalymonitor",
+        ),
         (
             "logs:delivery-destination",
             "logs:delivery-source",

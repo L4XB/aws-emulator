@@ -37,6 +37,13 @@
 //! status `QUEUED` and a job document built from `commandArn` + `parameters`, and
 //! returns its id.
 //!
+//! The `targetArn` is judged against the state around it the same way: an execution is
+//! started "on a specific device", so the target must name a device the account's IoT
+//! thing REGISTRY holds (the control plane's own store, the one its operations resolve a
+//! job's `targets` against), or the call is refused 404 `ResourceNotFoundException`
+//! naming that device — the ARN's form says no more about whether the thing was ever
+//! created than a command ARN's does about its command.
+//!
 //! The device is then TOLD about the execution: a command execution is carried out over
 //! the device's reserved MQTT topics, so the command's payload is published on
 //! `$aws/commands/things/{thingName}/executions/{executionId}/request/{format}`
@@ -207,13 +214,14 @@ fn quota_exceeded(message: String) -> StartCommandExecutionError {
 /// A refusal of this operation's request as the modeled `ValidationException`
 /// (HTTP 400), carrying `message`.
 ///
-/// This is how the recorded service refuses EVERY request this operation declines on
-/// the caller's side, including one whose values are all well formed and whose only
-/// fault is that the `commandArn` names no command that exists: the wire recording
-/// `iotjobsdata-command-execution-validation-refusals` answers that start 400, not
-/// with the `ResourceNotFoundException` the operation also declares. The declared
-/// 404 belongs to the per-execution reads and writes of this plane, which answer a
-/// `jobId`/`thingName` pair holding no execution with it
+/// This is how the recorded service refuses a request this operation declines on the
+/// caller's side for what the request SAYS, including one whose values are all well
+/// formed and whose only fault is that the `commandArn` names no command that exists:
+/// the wire recording `iotjobsdata-command-execution-validation-refusals` answers that
+/// start 400, not with the `ResourceNotFoundException` the operation also declares.
+/// That 404 is what this operation answers a `targetArn` naming no DEVICE this account
+/// holds ([`target_not_found`]), and what the per-execution reads and writes of this
+/// plane answer a `jobId`/`thingName` pair holding no execution with
 /// (`crate::state::not_found_message`).
 fn invalid_request(message: String) -> StartCommandExecutionError {
     StartCommandExecutionErrorModeled::ValidationException(ValidationException {
@@ -284,6 +292,29 @@ fn command_name_from_arn(command_arn: &str) -> Result<&str, StartCommandExecutio
 /// the ARN named.
 fn command_not_found_message(command_name: &str) -> String {
     format!("The command {command_name} was not found.")
+}
+
+/// A refusal of this operation's request as the modeled `ResourceNotFoundException`
+/// (HTTP 404, "The specified resource does not exist.") for a `targetArn` naming a
+/// device this account's thing registry does not hold.
+///
+/// The sentence is the one the plane that runs work on devices states for a target
+/// naming no thing of the account
+/// (`service_com_amazonaws_iot_awsiotservice::state::missing_job_target_thing_message`,
+/// which is how `iot:CreateJob` refuses a `targets` entry the registry does not hold):
+/// a command execution is a record of the SAME shared execution store that a job's
+/// execution is, so the two ways work is pointed at one device cannot word the same
+/// miss two ways. Its only variable part is the device name the request's own ARN
+/// carried.
+fn target_not_found(thing_name: &str) -> StartCommandExecutionError {
+    StartCommandExecutionErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: Some(
+            ::service_com_amazonaws_iot_awsiotservice::state::missing_job_target_thing_message(
+                thing_name,
+            ),
+        ),
+    })
+    .into()
 }
 
 /// The 400 message the service builds when `commandArn` names a command the control
@@ -537,6 +568,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let command = commands.lock().facts(&input.command_arn);
 
+        // What the referenced DEVICE is, read as its own snapshot and for the same
+        // reason: a `targetArn`'s form says nothing about whether the thing was ever
+        // created either, and devices are the IoT control plane's resource, so the store
+        // that answers it is that plane's thing REGISTRY — the same map its own
+        // operations resolve a job's `targets` against. Taken here, in the documented
+        // lock order (the control plane's own store before this service's), held for
+        // this read alone, and judged below once this request is known not to be a
+        // replay.
+        let Some(target_registered) =
+            ::service_com_amazonaws_iot_awsiotservice::state::registry_holds_device(
+                &*self.engine,
+                &thing_name,
+            )
+        else {
+            return Err(unavailable("thing registry"));
+        };
+
         let now = crate::state::now_epoch_seconds();
 
         // This start MATERIALISES the `TIMED_OUT` transitions the clock has already made
@@ -612,6 +660,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .is_some_and(|parameters| !parameters.is_empty());
         if command.static_payload && supplies_parameters {
             return Err(invalid_request(STATIC_PAYLOAD_PARAMETERS_MESSAGE.to_string()));
+        }
+
+        // The TARGET's own refusal, judged the way the command's is and for the same
+        // reason: "start a command execution on a specific device" — the execution this
+        // call creates is work ENQUEUED on one device, carried out over that device's
+        // reserved topics and reported by the per-device reads of this plane, so a
+        // `targetArn` naming a device the account's registry does not hold is not a
+        // device work can be enqueued on. It is refused with this operation's modelled
+        // not-found error and nothing is stored, exactly as the control plane refuses a
+        // JOB pointed at a thing the same registry does not hold.
+        if !target_registered {
+            return Err(target_not_found(&thing_name));
         }
 
         // ADMISSION CONTROL, before anything is minted: a device may hold only so

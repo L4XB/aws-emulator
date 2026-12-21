@@ -182,7 +182,7 @@ fn connector_configuration(connector_id: &str, configurations: Option<Vec<Value>
 /// every MCP target's own write defines (`crate::gateway_target_update_validation` is the
 /// suite about that member).
 fn credential_providers() -> Value {
-    json!([{"credentialProviderType": "CALLER_IAM_CREDENTIALS"}])
+    json!([{"credentialProviderType": "GATEWAY_IAM_ROLE"}])
 }
 
 /// The whole sentence a refusal of the entry submitted under `name` carries: the fixed text

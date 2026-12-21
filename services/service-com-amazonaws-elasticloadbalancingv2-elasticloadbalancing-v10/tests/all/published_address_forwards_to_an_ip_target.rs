@@ -68,7 +68,7 @@ use crate::alb_data_plane::{
 use crate::alb_lambda_target_health_check::make_checks_due;
 use crate::alb_lambda_target_published_address::exchange;
 use crate::load_balancer_dns_name_form::{
-    is_reachable_authority, published_host, published_host_and_port,
+    dialable_address, is_reachable_authority, published_host, published_host_and_port,
 };
 use crate::provisioning_loop::{action, call, emulator, first_text, health_block, members, p};
 
@@ -351,18 +351,34 @@ pub(crate) async fn healthy(
     }
 }
 
-/// Hold the published value to being an address a client DIALS as it stands, and to not being the
-/// NAME Elastic Load Balancing's own form gives the load balancer — which is kept beside the
-/// address, is answered by this emulator's own resolvers alone, and is therefore no value a client
-/// outside this process can reach, not even with the socket's port written into it.
+/// Hold the value the load balancer published to leading to THIS emulator: the NAME Elastic Load
+/// Balancing's own form gives it, which this emulator serves at an address of its own and which
+/// every client of such a load balancer resolves, or an address a client DIALS as it stands — and
+/// never the name with the socket's port written into it, which is neither.
 ///
-/// `pub(crate)` so every suite that holds a published value to being an address of this emulator
-/// asks that question the same way.
+/// `pub(crate)` so every suite that holds a published value to leading to this emulator asks that
+/// question the same way.
 pub(crate) fn is_an_address_of_this_emulator(
     case: &str,
     engine: &Arc<engine::InMemoryEngine>,
     published: &str,
 ) {
+    let name = published_host(engine, published);
+    assert!(
+        !name.is_empty(),
+        "case {case:?}: expected the load balancer that published {published:?} to be given a \
+         name of its own"
+    );
+    if published == name {
+        // The NAME it publishes, which this emulator serves at an address of its own: a client
+        // inside the emulated network resolves the name and reaches that address.
+        assert!(
+            is_reachable_authority(&dialable_address(engine, published)),
+            "case {case:?}: expected this emulator to serve {published:?} at an address a client \
+             can dial"
+        );
+        return;
+    }
     assert!(
         is_reachable_authority(published),
         "case {case:?}: expected an address a client that reads DNSName can dial as it stands, \
@@ -372,9 +388,8 @@ pub(crate) fn is_an_address_of_this_emulator(
     let port = port.unwrap_or_else(|| {
         panic!("case {case:?}: the published address {published:?} carries no port to dial")
     });
-    let name = published_host(engine, published);
     assert!(
-        !name.is_empty() && host != name,
+        host != name,
         "case {case:?}: expected the published address to carry an interface of this emulator \
          rather than the name {name:?}, got {host:?} in {published:?}"
     );
@@ -444,8 +459,9 @@ async fn the_published_address_is_dialled_and_answered_by_the_ip_targets_own_ser
         // healthy, which is what the rule is about.
         healthy(&router, &engine, case, group).await;
 
-        // The request, written on a real connection to the address the control plane published.
-        let answered = exchange(case, published, row.path).await;
+        // The request, written on a real connection to the address this emulator serves the load
+        // balancer at, carrying the value it published as the `Host`.
+        let answered = exchange(case, &dialable_address(&engine, published), row.path).await;
         assert_eq!(
             answered.status, row.status,
             "case {case:?}: expected the target's own HTTP {} from the published address, got {} \

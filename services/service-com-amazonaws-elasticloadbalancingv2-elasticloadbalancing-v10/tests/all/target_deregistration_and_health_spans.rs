@@ -9,9 +9,12 @@
 //!
 //! * DEREGISTRATION. A registration a load balancer is sending traffic to enters
 //!   `draining` (reason `Target.DeregistrationInProgress`) when it is deregistered,
-//!   receives no new request, and leaves the target group once that group's
-//!   `deregistration_delay.timeout_seconds` has passed — so a client that drains
-//!   connections before tearing a target down can observe the drain. A registration
+//!   receives no new request, and leaves the target group once the drain it is owed has
+//!   passed — that group's own `deregistration_delay.timeout_seconds` where a caller
+//!   WROTE one, so a client that drains connections before tearing a target down can
+//!   observe exactly the drain it asked for, and otherwise the span this emulator settles
+//!   its own transitions in (which
+//!   `tests/all/registration_restatement_and_drain_spans.rs` polls for). A registration
 //!   nothing is sending traffic to (a target group no load balancer forwards to, or a
 //!   delay of zero) has no connections to drain and leaves the group at once.
 //! * THE SETTLING SPAN. Health checking on a registration BEGINS when the registration is
@@ -230,25 +233,27 @@ async fn forwarding_load_balancer(router: &MultiServiceRouter, name: &str, group
 /// of a target the load balancer is sending traffic to drains at all.
 struct DrainRow {
     case: &'static str,
-    /// The value written to `deregistration_delay.timeout_seconds`, or `None` to leave
-    /// the group at the documented default.
+    /// The value written to `deregistration_delay.timeout_seconds`, or `None` for a group
+    /// no caller configures a drain on at all.
     configured: Option<&'static str>,
     /// Whether the deregistration leaves the registration in the group, draining.
     drains: bool,
 }
 
-/// A deregistered target drains for exactly as long as the group's
-/// `deregistration_delay.timeout_seconds` says, and a group that drains for no time at
-/// all releases the registration at once.
+/// A deregistered target drains for exactly as long as the drain its target group was
+/// GIVEN says, and a group that drains for no time at all releases the registration at
+/// once.
 ///
-/// The rows walk the delay: the documented default, the published maximum, a minute, the
-/// shortest drain there is, and zero.
+/// The rows walk the delay a caller writes: the documented default, the published maximum,
+/// a minute, the shortest drain there is, and zero. The drain of a group no caller
+/// configures one on is the span this emulator owes a transition, which is polled for in
+/// `tests/all/registration_restatement_and_drain_spans.rs` rather than read at an instant.
 #[tokio::test]
 async fn a_deregistered_target_drains_for_the_delay_its_target_group_carries() {
     let rows = [
         DrainRow {
-            case: "the documented default delay",
-            configured: None,
+            case: "the documented default delay, as a caller writes it",
+            configured: Some("300"),
             drains: true,
         },
         DrainRow {

@@ -10,11 +10,12 @@
 //! an integer from 100 to 65536", "Magnetic storage (standard): Must be an integer from 5 to
 //! 3072", from 10 for the Oracle engines and from 20 to 1024 for the SQL Server ones, whose
 //! own cap is 16384 GiB) — and a size outside it is refused with HTTP 400 and
-//! `InvalidParameterValue`, naming the engine, the storage type and the size, with nothing
-//! created. A request that names NO type leaves the type to the service, which places the
-//! volume on a type that can carry the size, so it is refused only for a size no type that
-//! engine publishes could carry — which is why a size under the default type's own floor is
-//! accepted.
+//! `InvalidParameterCombination`, the code a fault of the PARAMETERS TOGETHER carries (the
+//! engine, the storage type and the size are each acceptable on their own), naming the engine,
+//! the storage type and the size, with nothing created. A request that names NO type leaves
+//! the type to the service, which places the volume on a type that can carry the size, so it
+//! is refused only for a size no type that engine publishes could carry — which is why a size
+//! under the default type's own floor is accepted.
 //!
 //! The table spans what the rule generalises over: the storage types whose floors differ
 //! (general purpose, provisioned IOPS), the ceiling the ENGINE caps a type at, requests that
@@ -32,8 +33,10 @@ use service_com_amazonaws_rds_amazonrdsv19::ops::describe_orderable_db_instance_
 
 use crate::db_instances::{call, emulator, expect_error, expect_ok, text};
 
-/// The error code Amazon RDS answers a parameter value its member does not accept with.
-const INVALID_PARAMETER_VALUE: &str = "InvalidParameterValue";
+/// The error code Amazon RDS answers a storage size the requested engine and storage type do
+/// not take with: the parameters cannot hold together, which is a different class from a value
+/// its own member does not accept.
+const INVALID_PARAMETER_COMBINATION: &str = "InvalidParameterCombination";
 
 /// The fault a report answers for a DB instance that does not exist.
 const DB_INSTANCE_NOT_FOUND: &str = "DBInstanceNotFound";
@@ -271,7 +274,7 @@ fn applicable_range(row: &Row) -> (i32, i32) {
 
 /// RULE: an `AllocatedStorage` is held to the range its storage type publishes for the
 /// engine, or — where the request names no type — to the widest range that engine's types
-/// reach: accepted and stored inside it, refused with `InvalidParameterValue` naming the
+/// reach: accepted and stored inside it, refused with `InvalidParameterCombination` naming the
 /// engine, the type and the size outside it, with nothing created.
 #[tokio::test]
 async fn allocated_storage_is_held_to_the_range_its_engine_and_storage_type_publish() {
@@ -335,7 +338,8 @@ async fn allocated_storage_is_held_to_the_range_its_engine_and_storage_type_publ
                 );
             }
             Outcome::Refused => {
-                let refused = expect_error(row.case, response, 400, INVALID_PARAMETER_VALUE);
+                let refused =
+                    expect_error(row.case, response, 400, INVALID_PARAMETER_COMBINATION);
                 let message = text(&refused, "Message");
                 let expected = format!(
                     "Invalid storage size for engine name {} and storage type {}: {}",
@@ -411,7 +415,7 @@ async fn one_size_is_accepted_or_refused_by_the_storage_type_alone() {
         "provisioned IOPS SSD refuses the same size",
         call(&router, "CreateDBInstance", &refused).await,
         400,
-        INVALID_PARAMETER_VALUE,
+        INVALID_PARAMETER_COMBINATION,
     );
     let message = text(&body, "Message");
     let expected =

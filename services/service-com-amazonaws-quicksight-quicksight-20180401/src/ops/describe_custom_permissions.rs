@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeCustomPermissions
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeCustomPermissions`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Reports the custom permissions profile `(AwsAccountId, CustomPermissionsName)`
+//! names, from the record its create persisted — the profile's ARN, its name, the
+//! capabilities it sets and the governance configuration it carries.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeCustomPermissions::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! A name the account holds no profile under is reported as the modelled
+//! `ResourceNotFoundException`, named by the ARN such a profile would carry.
 //!
 //! ## Shape of an operation
 //!
@@ -158,18 +155,51 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeCustomPermissions` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeCustomPermissionsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeCustomPermissions"))
+        let request_id = crate::state::next_request_id();
+
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                DescribeCustomPermissionsErrorModeled::InternalFailureException(
+                    InternalFailureException {
+                        message: Some("the QuickSight store is unavailable".to_string()),
+                        request_id: Some(request_id),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        let region = crate::state::request_region(ctx.parts());
+
+        // A report on stored state: nothing below writes to the store.
+        let store = state.lock();
+        let Some(record) = store.custom_permissions(
+            &input.aws_account_id,
+            &input.custom_permissions_name,
+        ) else {
+            return Err(
+                DescribeCustomPermissionsErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(crate::state::custom_permissions_not_found_message(
+                            &region,
+                            &input.aws_account_id,
+                            &input.custom_permissions_name,
+                        )),
+                        // The model's `ExceptionResourceType` enum has no member for a
+                        // custom permissions profile.
+                        // Source: smithy_query(query="shape", shape="ExceptionResourceType").
+                        resource_type: None,
+                        request_id: Some(request_id),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        Ok(DescribeCustomPermissionsOutput {
+            custom_permissions: Some(record.to_custom_permissions()),
+            request_id: Some(request_id),
+            status: 200,
+        })
     }
 }

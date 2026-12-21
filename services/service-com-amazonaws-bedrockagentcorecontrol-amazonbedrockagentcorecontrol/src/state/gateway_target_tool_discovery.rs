@@ -13,7 +13,7 @@
 //!
 //! The fetch is a real dial, and its destination is NOT taken from the caller's value
 //! as written: it is dialled only when the endpoint addresses an endpoint THIS
-//! EMULATOR itself publishes and serves ([`mcp_endpoint_this_emulator_serves`] — an AWS
+//! EMULATOR itself publishes and serves ([`endpoint_this_emulator_serves`] — an AWS
 //! host this emulator answers for, or an address on a socket of this process, which is what
 //! every plane it serves publishes for a client to dial: a gateway's own MCP endpoint, a
 //! Lambda function URL, a stage of an api), and then over the in-process
@@ -202,7 +202,11 @@ impl FetchCredential {
     /// (`smithy_query shape=IamCredentialProvider`). A provider whose credential this
     /// emulator holds nothing for — an OAuth provider, an API key, a JWT — presents none,
     /// and the fetch observes what the endpoint serves to a caller carrying nothing.
-    fn sigv4_scope(&self) -> Option<(String, String)> {
+    ///
+    /// Public because every call a gateway makes on a target's behalf presents what that
+    /// target is configured with, read here once: the fetch below, and the request a
+    /// passthrough target forwards (`crate::service::mcp`).
+    pub fn sigv4_scope(&self) -> Option<(String, String)> {
         self.configurations.iter().find_map(|configuration| {
             match configuration.credential_provider.as_ref()? {
                 CredentialProvider::iamCredentialProvider(iam) => Some((
@@ -273,7 +277,7 @@ pub fn discovered_tool_endpoint(configuration: &TargetConfiguration) -> Option<&
 ///
 /// The destination is NOT the caller's value as written. It is dialled only when it
 /// addresses an endpoint this emulator itself publishes and serves
-/// ([`mcp_endpoint_this_emulator_serves`]), and then over the IN-PROCESS transport
+/// ([`endpoint_this_emulator_serves`]), and then over the IN-PROCESS transport
 /// ([`smithy_server_runtime::EmbeddedEmulator::http_connector`]), which dispatches the
 /// request back into this same process: no socket is opened and no name is resolved,
 /// so no address a request body names is ever reached over the network and this
@@ -298,7 +302,7 @@ async fn dial_mcp_server<Eng: Send + Sync + 'static>(
 
     // The one destination check: an endpoint this emulator does not serve at all is not
     // dialled, so the value a request body carries never reaches a transport.
-    let Some(address) = mcp_endpoint_this_emulator_serves(endpoint) else {
+    let Some(address) = endpoint_this_emulator_serves(endpoint) else {
         return Err(endpoint_answered_nothing(endpoint));
     };
     let payload = ::serde_json::json!({
@@ -346,7 +350,7 @@ async fn dial_mcp_server<Eng: Send + Sync + 'static>(
         None => role_signed_call::send_unsigned(ctx, request, DIAL_TIMEOUT).await,
     };
     let (status, bytes) = match answer {
-        Answer::Answered { status, body } => (status, body),
+        Answer::Answered { status, body, .. } => (status, body),
         Answer::Unreached(why) => {
             ::tracing::debug!(
                 endpoint = %endpoint,
@@ -368,33 +372,44 @@ async fn dial_mcp_server<Eng: Send + Sync + 'static>(
 /// The address to dial for `endpoint` when it addresses an endpoint THIS EMULATOR
 /// publishes and serves, and `None` for every other value.
 ///
-/// An endpoint of this emulator's is addressed in one of two ways, and a target's tools are
-/// fetched from either:
+/// An endpoint of this emulator's is addressed in one of two ways, and a target's endpoint is
+/// reached by either:
 ///
-/// * an AWS host this emulator answers FOR — for this service, a gateway's own published
-///   endpoint host, where the gateway is named in the host, admitted when that host resolves
-///   back to a gateway id and a Region ([`gateway_endpoint_identity`], the inverse of the
-///   host this service publishes);
+/// * an AWS HOST this emulator answers FOR, which is every host AWS itself publishes an
+///   endpoint at — a gateway's own published endpoint host, a stage of an api, a service's
+///   own regional endpoint — read through the tree's one reading of that question
+///   (`service_common::data_plane_addressing::addresses_an_aws_endpoint`: a host under one of
+///   the DNS zones AWS publishes its endpoints in). This emulator claims those hosts, so a
+///   client configuring a target with the address AWS would publish for it names something
+///   this emulator serves;
 /// * an address on a SOCKET OF THIS PROCESS, which is what every plane this emulator serves
-///   publishes for a client to dial — the gateway plane under its own reserved path, a
-///   Lambda function URL, a stage of an api — admitted by the tree's one reading of that
-///   question (`service_common::data_plane_addressing::authority_names_a_bound_socket`: a
+///   publishes for a client that resolves no AWS host — the gateway plane under its own
+///   reserved path, a Lambda function URL, a stage of an api — admitted by the tree's one
+///   reading of that question (`…::authority_names_a_bound_socket`: a
 ///   port, and a host naming the interface this emulator's listeners answer on). WHICH plane
 ///   the path names is not read here: an address of this emulator is this emulator's to
-///   answer whatever the path spells, and what answers there is what the fetch is decided
+///   answer whatever the path spells, and what answers there is what the call is decided
 ///   by.
 ///
-/// So the destination of a fetch is one of those two forms, written in the scheme the
+/// So the destination is one of those two forms, written in the scheme the
 /// member admits, and nothing else: a host on the developer's network, a private
 /// address and a link-local one match neither
 /// form, under any path, and are never dialled. Nor is any of them reached when it IS
 /// admitted: the dial travels the in-process transport, which dispatches the request back
 /// into this process rather than opening a socket, so what an admitted address reaches is a
-/// plane of this emulator and never the machine's own services.
+/// plane of this emulator and never the machine's own services — and an AWS host no plane of
+/// it claims answers nothing, which is reported as the endpoint that answered nothing.
 ///
 /// The answer is rebuilt from the parsed parts rather than handed back as written, so
 /// the address that reaches the transport is the one this reading resolved.
-fn mcp_endpoint_this_emulator_serves(endpoint: &str) -> Option<String> {
+/// Public because every call a gateway makes to an endpoint a TARGET names is held to this
+/// one reading of where it may go: the tool-definition fetch below, and the request a
+/// passthrough target forwards (`crate::service::mcp`).
+pub fn endpoint_this_emulator_serves(endpoint: &str) -> Option<String> {
+    use ::service_common::data_plane_addressing::{
+        addresses_an_aws_endpoint, authority_names_a_bound_socket,
+    };
+
     let uri = endpoint.parse::<::http::Uri>().ok()?;
     if uri.scheme_str() != Some(ENDPOINT_SCHEME) {
         return None;
@@ -403,8 +418,8 @@ fn mcp_endpoint_this_emulator_serves(endpoint: &str) -> Option<String> {
     let path_and_query = uri
         .path_and_query()
         .map_or_else(|| uri.path().to_string(), ToString::to_string);
-    let served_here = gateway_endpoint_identity(authority).is_some()
-        || ::service_common::data_plane_addressing::authority_names_a_bound_socket(authority);
+    let served_here =
+        addresses_an_aws_endpoint(authority) || authority_names_a_bound_socket(authority);
     if !served_here {
         return None;
     }
@@ -526,7 +541,9 @@ mod tests {
     #[test]
     fn only_an_endpoint_this_emulator_serves_is_dialled() {
         // The rows differ along what the endpoint ADDRESSES: an AWS host this emulator
-        // answers for (a gateway's own published endpoint, in two Regions), an address on a
+        // answers for (a gateway's own published endpoint, in two Regions; the stage of an
+        // api, which is the host AWS publishes an invoke endpoint at; a service's own
+        // regional endpoint), an address on a
         // socket of this process, which is what the planes this emulator serves publish
         // (the gateway plane under its reserved path, a Lambda function URL on the port the
         // emulator was reached at, either spelling of the interface, with and without a
@@ -551,6 +568,20 @@ mod tests {
                 "the same gateway in another Region",
                 format!("https://{}/mcp", gateway_host("eu-west-1")),
                 Some(format!("https://{}/mcp", gateway_host("eu-west-1"))),
+            ),
+            (
+                "the stage of an api, at the host AWS publishes its invoke endpoint at",
+                "https://abc1230000.execute-api.us-west-2.amazonaws.com/live".to_string(),
+                Some("https://abc1230000.execute-api.us-west-2.amazonaws.com/live".to_string()),
+            ),
+            (
+                "a service's own regional endpoint",
+                "https://lambda.eu-west-1.amazonaws.com/2015-03-31/functions/f/invocations"
+                    .to_string(),
+                Some(
+                    "https://lambda.eu-west-1.amazonaws.com/2015-03-31/functions/f/invocations"
+                        .to_string(),
+                ),
             ),
             (
                 "this emulator's own endpoint with the gateway in the path",
@@ -611,7 +642,7 @@ mod tests {
             ("a value that is not a URL at all", "https://".to_string(), None),
         ];
         for (case, endpoint, expected) in &rows {
-            let actual = mcp_endpoint_this_emulator_serves(endpoint);
+            let actual = endpoint_this_emulator_serves(endpoint);
             assert_eq!(
                 actual, *expected,
                 "case {case:?}: expected the dialled address {expected:?}, got {actual:?}"

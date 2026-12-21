@@ -40,7 +40,7 @@ use crate::worker_tier_queues::{sqs, worker_solution_stack, WORKER_TIER};
 /// The application every environment below is launched under, and the version it
 /// deploys.
 const APPLICATION: &str = "worker-daemon-app";
-const VERSION: &str = "v1";
+pub(crate) const VERSION: &str = "v1";
 
 /// The bucket the source bundle is uploaded into, and the key under it.
 const BUNDLE_BUCKET: &str = "eb-worker-bundles";
@@ -48,28 +48,28 @@ const BUNDLE_KEY: &str = "bundles/worker.zip";
 
 /// The namespace the worker daemon's options live in, as the published option
 /// reference names it.
-const SQSD: &str = "aws:elasticbeanstalk:sqsd";
+pub(crate) const SQSD: &str = "aws:elasticbeanstalk:sqsd";
 
 /// The path the daemon is configured to post each task to, which is not the
 /// published default — so a task reaching it shows the daemon read the
 /// configuration.
-const HTTP_PATH: &str = "/work";
+pub(crate) const HTTP_PATH: &str = "/work";
 
 /// The media type the daemon is configured to declare the posted body with.
-const MIME_TYPE: &str = "text/plain";
+pub(crate) const MIME_TYPE: &str = "text/plain";
 
 /// The environment properties the application reads the queue it relays to out
 /// of.
-const PROPERTY_QUEUE: &str = "RESULT_QUEUE_URL";
-const PROPERTY_REGION: &str = "RESULT_QUEUE_REGION";
+pub(crate) const PROPERTY_QUEUE: &str = "RESULT_QUEUE_URL";
+pub(crate) const PROPERTY_REGION: &str = "RESULT_QUEUE_REGION";
 
 /// How long this suite looks again for a condition before giving up. Generous:
 /// the application is RUN in an embedded interpreter for every task, and how long
 /// that takes is the host's business.
-const DEADLINE: Duration = Duration::from_secs(90);
+pub(crate) const DEADLINE: Duration = Duration::from_secs(90);
 
 /// How long one look waits before the next.
-const LOOK_AGAIN: Duration = Duration::from_millis(100);
+pub(crate) const LOOK_AGAIN: Duration = Duration::from_millis(100);
 
 /// The worker application: a WSGI application that relays what the daemon posted
 /// — the body and the `sqsd` headers describing it — to the queue its
@@ -125,7 +125,7 @@ async fn ok(emulator: &Emulator, case: &str, action: &str, params: &[(&str, &str
 
 /// Create a queue called `name` in the Amazon SQS mounted beside this service and
 /// answer the URL it reports for it.
-async fn created_queue(emulator: &Emulator, case: &str, name: &str) -> String {
+pub(crate) async fn created_queue(emulator: &Emulator, case: &str, name: &str) -> String {
     let created = sqs(emulator, "CreateQueue", &json!({"QueueName": name}), case).await;
     created["QueueUrl"]
         .as_str()
@@ -135,7 +135,7 @@ async fn created_queue(emulator: &Emulator, case: &str, name: &str) -> String {
 
 /// The bodies the queue `queue_url` holds right now, taken OFF it, as the
 /// consumer of a queue reads them.
-async fn taken(emulator: &Emulator, case: &str, queue_url: &str) -> Vec<String> {
+pub(crate) async fn taken(emulator: &Emulator, case: &str, queue_url: &str) -> Vec<String> {
     let received = sqs(
         emulator,
         "ReceiveMessage",
@@ -167,7 +167,7 @@ async fn taken(emulator: &Emulator, case: &str, queue_url: &str) -> Vec<String> 
 ///
 /// The CONDITION is waited for, never a span: how long the application takes to
 /// run and relay is the host's business.
-async fn relayed(emulator: &Emulator, case: &str, queue_url: &str) -> Option<Value> {
+pub(crate) async fn relayed(emulator: &Emulator, case: &str, queue_url: &str) -> Option<Value> {
     let deadline = Instant::now() + DEADLINE;
     while Instant::now() < deadline {
         for body in taken(emulator, case, queue_url).await {
@@ -180,9 +180,14 @@ async fn relayed(emulator: &Emulator, case: &str, queue_url: &str) -> Option<Val
     None
 }
 
-/// How many messages the queue `queue_url` holds: the ones a consumer may be
-/// handed, and the ones a consumer is holding now.
-async fn queue_depth(emulator: &Emulator, case: &str, queue_url: &str) -> (String, String) {
+/// Every message the queue `queue_url` counts, as Amazon SQS reports the three
+/// series: the ones a consumer may be handed, the ones still inside the delay
+/// their send asked for, and the ones a consumer is holding now.
+pub(crate) async fn approximate_counts(
+    emulator: &Emulator,
+    case: &str,
+    queue_url: &str,
+) -> (String, String, String) {
     let attributes = sqs(
         emulator,
         "GetQueueAttributes",
@@ -190,6 +195,7 @@ async fn queue_depth(emulator: &Emulator, case: &str, queue_url: &str) -> (Strin
             "QueueUrl": queue_url,
             "AttributeNames": [
                 "ApproximateNumberOfMessages",
+                "ApproximateNumberOfMessagesDelayed",
                 "ApproximateNumberOfMessagesNotVisible",
             ],
         }),
@@ -204,8 +210,16 @@ async fn queue_depth(emulator: &Emulator, case: &str, queue_url: &str) -> (Strin
     };
     (
         read("ApproximateNumberOfMessages"),
+        read("ApproximateNumberOfMessagesDelayed"),
         read("ApproximateNumberOfMessagesNotVisible"),
     )
+}
+
+/// How many messages the queue `queue_url` holds: the ones a consumer may be
+/// handed, and the ones a consumer is holding now.
+async fn queue_depth(emulator: &Emulator, case: &str, queue_url: &str) -> (String, String) {
+    let (visible, _delayed, held) = approximate_counts(emulator, case, queue_url).await;
+    (visible, held)
 }
 
 /// Look again until the queue `queue_url` holds no message at all — neither one a
@@ -227,7 +241,7 @@ async fn drained(emulator: &Emulator, case: &str, queue_url: &str) -> bool {
 
 /// The queues the environment `environment` reports, by the ROLE each entry is
 /// named under.
-async fn reported_queues(
+pub(crate) async fn reported_queues(
     emulator: &Emulator,
     environment: &str,
     case: &str,
@@ -253,7 +267,7 @@ async fn reported_queues(
 
 /// Upload the worker application and create the application and the version that
 /// carries it.
-async fn deployed_worker(emulator: &Emulator, case: &str) {
+pub(crate) async fn deployed_worker(emulator: &Emulator, case: &str) {
     emulator
         .put_object(
             BUNDLE_BUCKET,
@@ -327,7 +341,7 @@ fn worker_launch(
 
 /// Launch `environment` with `options`, deploying `version` where one is named,
 /// and answer what `CreateEnvironment` answered.
-async fn launch(
+pub(crate) async fn launch(
     emulator: &Emulator,
     solution_stack: &str,
     environment: &str,

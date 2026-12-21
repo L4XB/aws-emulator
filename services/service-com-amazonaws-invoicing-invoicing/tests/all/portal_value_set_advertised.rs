@@ -10,7 +10,8 @@
 //! and takes every value it advertises — so the set a caller is told about and the set the
 //! service serves cannot differ. The refusal is HTTP 400 `ValidationException` in AWS's
 //! constraint envelope: fixed text around the wire (lowerCamelCase) member name taken from
-//! the request and the comma-separated accepted values.**
+//! the request and the comma-separated accepted values, in the order the shape the request
+//! is read against declares them.**
 //!
 //! Nothing here writes the portals out: the suite READS the advertised set out of the
 //! refusal and then drives a create and a read-back for each value of it, so the assertion
@@ -18,6 +19,13 @@
 //! maintained beside the model. That correspondence is what a change to the accepted set
 //! has to keep — the recorded refusal of this operation advertises every portal it serves,
 //! so a set that gains a value gains it on both sides at once.
+//!
+//! The one thing it does read out of a model file is the DECLARATION the create's boundary
+//! request is generated from: the `ProcurementPortalName` of the crate's overlay model
+//! (`smithy-model/local-additions.json`, see `smithy-model/LOCAL-ADDITIONS.md`), whose
+//! values and their order are what the message must state. A value the published snapshot's
+//! shared enum declares that the overlay does not is therefore refused like any other value
+//! outside the set.
 //!
 //! The rows span what the rule generalises over: the FORM of the rejected value (a modelled
 //! value in another case, a name of a portal product nothing declares, a value with the
@@ -77,22 +85,7 @@ async fn call(router: &MultiServiceRouter, operation: &str, body: &Value) -> (u1
 
 /// A `CreateProcurementPortalPreference` request for one portal and identity: every member
 /// the model marks required, well formed, so what a row turns on is the portal name.
-///
-/// The one value of the enum that names NO portal documents two of those members
-/// differently — purchase order retrieval "Must be `false`" for it and `Contacts` is
-/// omitted — so a request naming it states what its own documentation states.
 fn create_request(portal: &str, label: &str) -> Value {
-    if portal == PROCUREMENT_PORTAL_NAME_WITHOUT_PORTAL {
-        return json!({
-            "ProcurementPortalName": portal,
-            "BuyerDomain": "NetworkID",
-            "BuyerIdentifier": format!("{label}-buyer"),
-            "SupplierDomain": "NetworkID",
-            "SupplierIdentifier": format!("{label}-supplier"),
-            "EinvoiceDeliveryEnabled": false,
-            "PurchaseOrderRetrievalEnabled": false,
-        });
-    }
     json!({
         "ProcurementPortalName": portal,
         "BuyerDomain": "NetworkID",
@@ -141,6 +134,48 @@ fn advertised(case: &str, message: &str) -> Vec<String> {
             panic!("case {case}: expected this service's value-set envelope, got {message:?}")
         });
     listed.split(", ").map(str::to_string).collect()
+}
+
+/// The path of the overlay model the create's boundary request is declared from — read at
+/// run time rather than embedded, so the suite carries none of it in the test binary.
+const OVERLAY_MODEL: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/smithy-model/local-additions.json"
+);
+
+/// The shape id of the enum the create's `ProcurementPortalName` member targets.
+const PORTAL_NAME_SHAPE: &str = "com.amazonaws.invoicing#ProcurementPortalName";
+
+/// The values that enum declares in the overlay model, in DECLARATION order: the set the
+/// member admits, and the order a refusal has to state it in.
+///
+/// Read out of the model TEXT rather than a parsed object, because a JSON object's member
+/// order does not survive parsing here and that order is half of what is under test.
+fn declared_in_the_overlay() -> Vec<String> {
+    let model = std::fs::read_to_string(OVERLAY_MODEL)
+        .unwrap_or_else(|e| panic!("expected to read {OVERLAY_MODEL}: {e}"));
+    let start = model
+        .find(&format!("\"{PORTAL_NAME_SHAPE}\""))
+        .unwrap_or_else(|| panic!("expected {OVERLAY_MODEL} to declare {PORTAL_NAME_SHAPE}"));
+    let body = &model[start + PORTAL_NAME_SHAPE.len() + 2..];
+    let end = body
+        .find("\"com.amazonaws.invoicing#")
+        .unwrap_or(body.len());
+    let marker = "\"smithy.api#enumValue\":";
+    body[..end]
+        .match_indices(marker)
+        .map(|(at, _)| {
+            let rest = &body[at + marker.len()..];
+            let open = rest
+                .find('"')
+                .unwrap_or_else(|| panic!("expected a value after {marker} in {OVERLAY_MODEL}"));
+            let tail = &rest[open + 1..];
+            let close = tail
+                .find('"')
+                .unwrap_or_else(|| panic!("expected a closed value after {marker}"));
+            tail[..close].to_string()
+        })
+        .collect()
 }
 
 #[tokio::test]
@@ -232,18 +267,46 @@ async fn the_set_a_refusal_advertises_is_the_set_a_create_accepts() {
         );
     }
 
-    // And the set the generated value-set constant holds — what every other suite of this
-    // crate reads its rows from — is the SAME set, so no layer of this service admits a
-    // portal the refusal does not advertise or refuses one it does.
-    let mut advertised_sorted = first.clone();
-    advertised_sorted.sort_unstable();
-    let mut declared: Vec<String> = PROCUREMENT_PORTAL_NAME_VALUES
-        .iter()
-        .map(|portal| (*portal).to_string())
-        .collect();
-    declared.sort_unstable();
+    // And the set the message states is the one the shape the request is read against
+    // declares, in the order it declares it — so what a caller is told is the service's own
+    // declaration rather than a list maintained beside it.
+    let declared = declared_in_the_overlay();
     assert_eq!(
-        declared, advertised_sorted,
-        "expected the declared value set to be the advertised one, got {declared:?}"
+        first, declared,
+        "expected the advertised set to be the overlay model's declaration in its own order, \
+         got {first:?}"
+    );
+
+    // Every value the published snapshot's shared enum declares that this set does not hold
+    // is refused like any other value outside it, so no layer of this service admits a
+    // portal the refusal does not advertise.
+    for portal in PROCUREMENT_PORTAL_NAME_VALUES
+        .iter()
+        .filter(|portal| !declared.iter().any(|served| served == *portal))
+    {
+        let (status, body) = call(
+            &router,
+            "CreateProcurementPortalPreference",
+            &create_request(portal, &format!("declared-only-{portal}")),
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "case {portal}: expected a value the service does not serve to be refused, got \
+             {status} {body}"
+        );
+        assert_eq!(
+            advertised(portal, &refusal_text(&body)),
+            first,
+            "case {portal}: expected the same advertised set, got {body}"
+        );
+    }
+    assert!(
+        PROCUREMENT_PORTAL_NAME_VALUES.contains(&PROCUREMENT_PORTAL_NAME_WITHOUT_PORTAL)
+            && !declared
+                .iter()
+                .any(|served| served == PROCUREMENT_PORTAL_NAME_WITHOUT_PORTAL),
+        "case {PROCUREMENT_PORTAL_NAME_WITHOUT_PORTAL}: expected the one value the shared \
+         enum declares and this service does not serve, got {declared:?}"
     );
 }

@@ -3727,6 +3727,28 @@ pub struct ComAmazonawsEc2Amazonec2State {
     /// space serves them all and an id therefore identifies at most one attachment of one
     /// kind. See [`TransitGatewayAttachmentRecord`].
     pub transit_gateway_attachments: BTreeMap<String, TransitGatewayAttachmentRecord>,
+    /// The NAT configuration of each transit gateway attachment that has one, by
+    /// `TransitGatewayAttachmentId` — see [`TransitGatewayAttachmentNatConfiguration`] and the
+    /// module docs of [`crate::state::transit_gateway_attachment_nat`].
+    ///
+    /// Beside [`Self::transit_gateway_attachments`] rather than on the record, because the
+    /// modelled attachment shapes carry no member for any of it; the same arrangement as
+    /// [`Self::transit_gateway_metering_policy_moves`]. Only an attachment a
+    /// `ModifyTransitGatewayAttachmentNatConfiguration` has configured has an entry, so an
+    /// attachment nobody configured is reported at the resting values rather than stored at
+    /// them.
+    pub transit_gateway_attachment_nat_configurations:
+        BTreeMap<String, TransitGatewayAttachmentNatConfiguration>,
+    /// The instant the change a `ModifyTransitGatewayAttachmentNatConfiguration` started on
+    /// one attachment's NAT configuration falls due, by `TransitGatewayAttachmentId`.
+    ///
+    /// "The transit gateway applies changes asynchronously. To check the result, use
+    /// GetTransitGatewayAttachmentNatConfiguration"
+    /// (`ModifyTransitGatewayAttachmentNatConfiguration`): the transient states the
+    /// modification writes are carried to their terminal ones by
+    /// [`Self::settle_due_transit_gateway_attachment_nat_configurations`], whether or not
+    /// anybody calls again.
+    pub transit_gateway_attachment_nat_settle_at: BTreeMap<String, Instant>,
     /// Every transit gateway multicast domain the account holds, by
     /// `TransitGatewayMulticastDomainId`, each with its subnet associations.
     pub transit_gateway_multicast_domains: BTreeMap<String, TransitGatewayMulticastDomainRecord>,

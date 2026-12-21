@@ -1,15 +1,19 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetTransitGatewayAttachmentNatConfiguration
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetTransitGatewayAttachmentNatConfiguration`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: reports the NAT configuration of the transit gateway attachment the request
+//! names — the state of NAT gateway support for it, whether the gateway installs routes for
+//! the translated ranges, and the NAT gateway rules it translates by — read off the one record
+//! `ModifyTransitGatewayAttachmentNatConfiguration` writes
+//! ([`crate::state::ComAmazonawsEc2Amazonec2State::transit_gateway_attachment_nat_configuration`]),
+//! so a get and the modify that wrote it cannot report one attachment two ways.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetTransitGatewayAttachmentNatConfiguration::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! This is the ONLY file to touch for this operation.
+//!
+//! An attachment nobody has configured is reported at the resting values rather than refused:
+//! NAT gateway support `disabled`, system routes for the translated ranges `enable`, and no
+//! rules. An id of the wrong form is refused as malformed before anything is resolved, and one
+//! this account holds no attachment for is refused as absent.
 //!
 //! ## Shape of an operation
 //!
@@ -143,18 +147,62 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetTransitGatewayAttachmentNatConfiguration` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetTransitGatewayAttachmentNatConfigurationErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetTransitGatewayAttachmentNatConfiguration"))
+        // `ctx` carries request metadata only; this operation reads none of it — the
+        // attachment is named by id and resolved against the store, which is reached through
+        // the engine held on `self`.
+        let _ = ctx;
+        use crate::state;
+
+        // The request's own form first, before anything is resolved, so "not an id of this
+        // kind" never reads as "no such attachment" and is never answered by the DryRun arm
+        // below either.
+        state::require_well_formed_transit_gateway_attachment_id(
+            &input.transit_gateway_attachment_id,
+        )?;
+
+        // "Checks whether you have the required permissions for the action, without actually
+        // making the request" (`DryRun`): the flag asks about PERMISSION, not about the named
+        // resource, so it is answered once the request's own form has been read and before
+        // anything is resolved — the order every operation of this attachment family answers
+        // it in — and every caller of this emulator is permitted.
+        if input.dry_run.unwrap_or(false) {
+            return Err(state::dry_run_operation());
+        }
+
+        let service_state = state::require_service_state(&*self.engine)?;
+        let mut store = service_state.lock();
+        // The clock first: "the transit gateway applies changes asynchronously. To check the
+        // result, use GetTransitGatewayAttachmentNatConfiguration"
+        // (`ModifyTransitGatewayAttachmentNatConfiguration`), so what this reports is the
+        // configuration as it ACTUALLY stands rather than the one its last writer left — the
+        // one write a report of this crate makes, and one the clock already owed.
+        store.materialize_due_transitions();
+
+        // "The ID of the transit gateway attachment" (`TransitGatewayAttachmentId`): every
+        // attachment kind shares one id space, so an id this account holds no attachment for
+        // names nothing this operation can describe — refused in the wording the transit
+        // gateway family answers a resource of its own that it cannot reach with.
+        if !store
+            .transit_gateway_attachments
+            .contains_key(&input.transit_gateway_attachment_id)
+        {
+            return Err(state::transit_gateway_attachment_deleted_or_absent(
+                &input.transit_gateway_attachment_id,
+            ));
+        }
+
+        // Read off the ONE record both operations of this configuration share, so a get and
+        // the modify that wrote it cannot report one attachment two ways. An attachment
+        // nobody has configured is reported at the resting values rather than refused: NAT
+        // gateway support `disabled`, system routes for the translated ranges `enable`, and no
+        // rules.
+        let configuration = store
+            .transit_gateway_attachment_nat_configuration(&input.transit_gateway_attachment_id);
+        Ok(GetTransitGatewayAttachmentNatConfigurationOutput {
+            transit_gateway_attachment_id: Some(input.transit_gateway_attachment_id.clone()),
+            nat_gateway_support: Some(configuration.nat_gateway_support),
+            nat_system_route_support: Some(configuration.nat_system_route_support),
+            nat_gateway_rules: Some(configuration.rules),
+        })
     }
 }

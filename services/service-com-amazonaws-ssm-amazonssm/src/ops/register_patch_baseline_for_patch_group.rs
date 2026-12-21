@@ -189,6 +189,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = crate::state::request_region(ctx.parts());
         let mut store = state.lock();
 
+        // A value whose id part is not one Patch Manager names a baseline by is no name an ARN
+        // of a baseline can be built from, so the call cannot be authorized against one and is
+        // refused for the value's FORM before anything is looked up
+        // ([`crate::state::patch_baselines::unauthorizable_baseline_reference`]) — the same
+        // refusal every operation that addresses a baseline by id answers such a value with.
+        if crate::state::patch_baselines::unauthorizable_baseline_reference(
+            &region,
+            &input.baseline_id,
+        ) {
+            return Err(crate::scaffolded::Scaffolded::access_denied(
+                crate::state::INVALID_BASELINE_ARN,
+            ));
+        }
+
         // A value that could never name a baseline held at this endpoint is not an id this
         // service can look anything up by. `InvalidResourceId` carries NO message member at
         // all, so the error code is the whole of what it reports.

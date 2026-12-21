@@ -18,13 +18,16 @@
 //! 1. the envelope is AWS's `N validation error(s) detected: ` over one clause per failing
 //!    (member, requirement), joined with `; ` ([`envelope`]). The MEMBERS are stated in the
 //!    order the validating walk found them, and the clauses about ONE member in the order
-//!    this endpoint states a member's broken rules ([`stated_order`]): its `@length` FLOOR,
-//!    then the `@pattern` the value had to match, then every other requirement — the floor
-//!    being the one bound a value can fail by carrying too little for the expression to be
-//!    read as a measure of it, so a value under it is stated as too short and then as outside
-//!    the expression, while a value past its `@length` CEILING is stated as outside the
-//!    expression and then as too long. The order is the tree's shared one
-//!    (`service_common::validation_message::in_length_floor_first_order`), and only the
+//!    this endpoint states a member's broken rules ([`stated_order`]): its `@length` BOUNDS,
+//!    the floor then the ceiling, then the `@pattern` the value had to match, then every
+//!    other requirement — a `@length` bound being a measure OF the value that the expression
+//!    is then read over, so a value past its ceiling is stated as too long and then as
+//!    outside the expression, exactly as a value under its floor is stated as too short and
+//!    then as outside it. That is also the order the constraint walk itself emits them in
+//!    (`vendor/smithy-schema-server/src/constraints.rs`'s `run_leaf_traits` checks `@length`
+//!    before `@pattern`), so this rule keeps the walk's order rather than inverting it. The
+//!    order is the tree's shared one
+//!    (`service_common::validation_message::in_length_bounds_first_order`), and only the
 //!    ORDER is this rule: every clause is the same sentence wherever it is stated. The one
 //!    clause that carries a member's WHOLE constraint set — rule 4's nested set, whose
 //!    recorded form runs `@length` ceiling, `@length` floor, then `@pattern`
@@ -295,20 +298,22 @@ pub(super) fn echo_of(input_schema: &Schema) -> Echo {
 ///
 /// WHY ONE ORDER AND NOT ONE PER FAMILY: the order is a property of the ENDPOINT, not of the
 /// resource family rule 5's echo policy and rule 6's form are read off. The recorded
-/// refusals state the SAME situation alike wherever it arises — a value under its `@length`
-/// FLOOR, whose shape the `@pattern` therefore rejects as well, floor-first (the recorded
-/// refusal of an empty `/identities` name, and the one the policy backend keys by field,
-/// rule 9), and a value past its `@length` CEILING expression-first, under `/gateways`
-/// (`GetGatewayRateLimit`, `DeleteGatewayRateLimit` and `UpdateGatewayRateLimit`'s
-/// `rateLimitId`) as under `/configuration-bundles` (`GetConfigurationBundle`'s
-/// `branchName`). The FLOOR is the one bound a value can fail by carrying too little for the
-/// expression to be read as a measure of it at all, which is why it alone precedes the
-/// expression; a value that carries too MUCH is stated as the wrong shape first and as too
-/// long behind it. The nested clause that carries a member's WHOLE set states that set in an
+/// refusals state the SAME situation — a value whose length breaks a `@length` bound and
+/// whose shape the `@pattern` therefore rejects as well — BOUND first wherever it arises:
+/// a value past its ceiling under `/runtimes` (`GetAgentRuntime`'s `agentRuntimeVersion`),
+/// under `/gateways` (`GetGatewayRule`, `DeleteGatewayRule` and `UpdateGatewayRule`'s
+/// `ruleId`) and under `/configuration-bundles` (`GetConfigurationBundle`'s `branchName`),
+/// and a value under its floor floor-first, which the recorded refusal of an empty
+/// `/identities` name shows. A `@length` bound is a measure OF the value the expression is
+/// then read over, so both halves of the window precede it. It is also the order the
+/// constraint walk itself emits the two classes in
+/// (`vendor/smithy-schema-server/src/constraints.rs`'s `run_leaf_traits` checks `@length`
+/// before `@pattern`), so stating the expression first would mean actively inverting what
+/// the walk found. The nested clause that carries a member's WHOLE set states that set in an
 /// order of its own ([`element_requirements`]), which is the recorded form of that one
 /// clause rather than of this list.
 fn stated_order(violations: &[Violation]) -> Vec<&Violation> {
-    service_common::validation_message::in_length_floor_first_order(violations)
+    service_common::validation_message::in_length_bounds_first_order(violations)
 }
 
 /// This service's wording for the violations the framework found, or `None` when there is

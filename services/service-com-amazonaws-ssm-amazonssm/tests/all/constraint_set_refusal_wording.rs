@@ -176,12 +176,14 @@ async fn a_pattern_clause_quotes_the_published_expression() {
             ),
         ),
         (
-            // `DescribeDocument$Name` targets `DocumentARN`, whose expression bounds the
-            // characters AND the length of a name.
+            // `DescribeDocument$Name` ADDRESSES a document, and the expression the service
+            // publishes for one bounds the characters AND the length of a name at the width it
+            // admits (`all/document_read_name_local_addition.rs` pins both halves). This read
+            // states no value of its own, as the two document WRITES do not either.
             "a document name too short for its expression",
             "DescribeDocument",
             json!({ "Name": "x" }),
-            clause("x", "name", &pattern(r"[a-zA-Z0-9_\-.:/]{3,128}")),
+            valueless_clause("name", &pattern(r"^[a-zA-Z0-9_\-.:/]{3,200}$")),
         ),
     ];
 
@@ -277,13 +279,12 @@ async fn a_member_states_every_constraint_its_value_broke() {
             ],
         ),
         (
-            // The length half on its own, on an operation that quotes its values: nine
-            // digits satisfy the expression and not the length the service holds a version
-            // to.
+            // The length half on its own, on a read that states no value: nine digits satisfy
+            // the expression and not the length the service holds a version to.
             "a version number one digit past the length",
             "DescribeDocument",
             json!({ "Name": "AWS-RunShellScript", "DocumentVersion": "123456789" }),
-            vec![clause("123456789", "documentVersion", &at_most(8))],
+            vec![valueless_clause("documentVersion", &at_most(8))],
         ),
         (
             // The document NAME of the execution preview: the service publishes a wider

@@ -17,17 +17,20 @@
 //!   a zone with a node from a zone the load balancer is not attached to, which is the whole
 //!   point of resolving a zonal name.
 //!
-//! The value the control plane PUBLISHES is that name on the PORT this emulator serves the load
-//! balancer at, because a published value is dialled as it stands
-//! ([`super::load_balancer_endpoint`]). It is still a value a client was HANDED and then
-//! RESOLVES — `DNSName` is "the public DNS name of the load balancer" — so it stands for this
-//! load balancer's NODES exactly as the name Elastic Load Balancing's own form gives it does
-//! ([`super::LoadBalancerRecord::published_host`]): both are answered here, with the zonal names
-//! sitting under each ([`published_names`]). What such a value never resolves to is ITSELF: the
-//! address this emulator serves the load balancer at stands in for a node only where the value
-//! asked about is a NAME, because a resolver asked for an address answers nothing — an address
-//! is dialled as it stands ([`PublishedLoadBalancerNames::asked`]). The zone a name of this load
-//! balancer sits in is that name's ([`zone_authority`]).
+//! The value the control plane PUBLISHES is either that name itself — for a load balancer every
+//! client of which is one inside the emulated network, which resolves the names this emulator
+//! publishes — or that name on the PORT this emulator serves the load balancer at, for one whose
+//! clients sit outside this process and resolve none of them
+//! ([`super::load_balancer_endpoint`], which states the reading in full). Either way the value is
+//! one a client was HANDED and then RESOLVES — `DNSName` is "the public DNS name of the load
+//! balancer" — so it stands for this load balancer's NODES exactly as the name Elastic Load
+//! Balancing's own form gives it does ([`super::LoadBalancerRecord::published_host`]): both are
+//! answered here, with the zonal names sitting under each ([`published_names`]). What such a value
+//! never resolves to is ITSELF: the address this emulator serves the load balancer at stands in
+//! for a node only where the value asked about is a NAME, because a resolver asked for an address
+//! answers nothing — an address is dialled as it stands
+//! ([`PublishedLoadBalancerNames::asked`]). The zone a name of this load balancer sits in is that
+//! name's ([`zone_authority`]).
 //!
 //! WHICH addresses a node answers at is the SCHEME's and the ADDRESS TYPE's: "the nodes of an
 //! Internet-facing load balancer have public IP addresses. … The DNS name of an Internet-facing
@@ -277,12 +280,13 @@ impl PublishedLoadBalancerNames {
 /// compared in ([`normalized`]) and empty for a load balancer that has none: the NAME Elastic
 /// Load Balancing's own form gives it ([`super::LoadBalancerRecord::published_host`]).
 ///
-/// The `DNSName` the control plane hands a client is that name on the PORT this emulator serves
-/// the load balancer at ([`super::load_balancer_endpoint`]), because a published value is
-/// dialled as it stands — and that value is an ADDRESS rather than a name: a resolver is asked
-/// for a host name, and a name with a port written into it is no host name at all, so no
-/// resolver of this emulator answers it. Each zonal name of the load balancer sits under its
-/// NAME, exactly as it sits under its own name.
+/// That name is the `DNSName` the control plane hands a client where every client of the load
+/// balancer is one inside the emulated network; where a client sits outside this process, the
+/// control plane hands it that name on the PORT this emulator serves the load balancer at
+/// ([`super::load_balancer_endpoint`]) — and such a value is an ADDRESS rather than a name: a
+/// resolver is asked for a host name, and a name with a port written into it is no host name at
+/// all, so no resolver of this emulator answers it. Each zonal name of the load balancer sits
+/// under its NAME, exactly as it sits under its own name.
 fn published_names(record: &super::LoadBalancerRecord) -> Vec<String> {
     let named = normalized(&record.published_host);
     match named.is_empty() {

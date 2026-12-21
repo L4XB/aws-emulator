@@ -158,68 +158,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let now = ::std::time::SystemTime::now();
         let region = crate::state::request_region(ctx);
-        let (arn, deliveries) = {
-            let mut store = state.lock();
-            // The token is this call's whole subject, and it is recorded ON the step it
-            // dispatched: a value no step of any run is holding names nothing to settle. The
-            // service refuses that as an AUTHORIZATION failure naming this operation — it does
-            // not tell the caller whether the token exists — so it is not a not-found.
-            let Some((execution, index)) = store.step_with_callback_token(&input.callback_token) else {
-                return Err(crate::scaffolded::Scaffolded::access_denied(
-                    crate::state::callback_token_is_not_yours(Self::NAME),
-                ));
-            };
-            // A step settles once: a token stays resolvable after its step settled, so the
-            // worker that reports a second outcome is holding a SPENT token rather than an
-            // unknown one. The step's own status decides — only one still awaiting an outcome
-            // can be settled — and the refusal is of the request, not of a conflicting
-            // concurrent write, so nothing a retry could resolve. Unless it IS a retry of the
-            // very call that settled the step, which `ClientRequestToken` makes complete no more
-            // than once.
-            if !execution.steps[index].awaits_reported_outcome() {
-                if execution.steps[index].settled_by(input.client_request_token.as_deref()) {
-                    return Ok(SendPipelineExecutionStepSuccessOutput {
-                        pipeline_execution_arn: Some(execution.arn.clone()),
-                    });
-                }
-                return Err(crate::scaffolded::Scaffolded::validation(
-                    crate::state::callback_step_outcome_not_reportable(
-                        &execution.steps[index].name,
-                        crate::state::CALLBACK_OUTCOME_SUCCEEDED,
-                    ),
-                ));
+        // Everything the STORE decides about this report happens in [`report_success`], which
+        // gives its guard up when it answers: the deliveries below reach ANOTHER service, so
+        // no guard may be held across them.
+        let reported = report_success(&state, input, &region, now, Self::NAME)?;
+        let (arn, deliveries) = match reported {
+            // A RETRY of the very call that settled the step answers what that call
+            // answered and does nothing further.
+            ReportedStep::Replayed(arn) => {
+                return Ok(SendPipelineExecutionStepSuccessOutput {
+                    pipeline_execution_arn: Some(arn),
+                });
             }
-            // "a list of the step's output parameters": they are what the WORKER produced, so
-            // they are recorded on the step's grant, which is where
-            // `CallbackStepMetadata$OutputParameters` reports them from.
-            let reported = input.output_parameters.unwrap_or_default();
-            if let Some(grant) = execution.steps[index].callback.as_mut() {
-                grant.output_parameters = reported;
-            }
-            execution.steps[index].settle(
-                now,
-                crate::state::STEP_STATUS_SUCCEEDED,
-                None,
-                input.client_request_token,
-            );
-            let deliveries = execution.resume_ready_steps(&region, now);
-            execution.settle_status(now);
-            (execution.arn.clone(), deliveries)
+            ReportedStep::Settled { arn, deliveries } => (arn, deliveries),
         };
 
-        // Delivery is a cross-service call. Never hold the SageMaker lock across it.
-        for delivery in deliveries {
-            if let Some(reason) = crate::state::deliver_callback_message(ctx, &region, &delivery).await {
-                let failed_at = ::std::time::SystemTime::now();
-                let mut store = state.lock();
-                if let Some(execution) = store.pipeline_executions.get_mut(&arn) {
-                    if let Some(step) = execution.steps.iter_mut()
-                        .find(|step| step.name == delivery.step_name && step.awaits_reported_outcome())
-                    {
-                        step.settle(failed_at, crate::state::STEP_STATUS_FAILED, Some(reason), None);
-                        execution.settle_status(failed_at);
-                    }
-                }
+        for delivery in &deliveries {
+            // A queue that took no message leaves nothing to report that step's token
+            // back, so the step is failed with the reason naming it rather than left
+            // waiting for a worker that was never told.
+            if let Some(reason) =
+                crate::state::deliver_callback_message(ctx, &region, delivery).await
+            {
+                crate::state::fail_undelivered_step(&state, &arn, &delivery.step_name, reason);
             }
         }
 
@@ -228,4 +189,81 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             pipeline_execution_arn: Some(arn),
         })
     }
+}
+
+/// What the store answered about a reported success: the run the settled step belongs to and
+/// the work the steps it let the run GO ON with owe their queues, or the run a RETRY of this
+/// very call had already settled the step of.
+enum ReportedStep {
+    Replayed(String),
+    Settled {
+        arn: String,
+        deliveries: Vec<crate::state::CallbackDelivery>,
+    },
+}
+
+/// Settle the step the presented token was minted for at `now`, and dispatch whatever that
+/// lets the run perform next.
+///
+/// Holds this service's guard for the whole reading — resolving the token, refusing a step
+/// that is no longer awaiting an outcome, settling it and dispatching the steps waiting for
+/// it are one atomic step — and gives it up by ANSWERING: the caller hands the messages those
+/// steps owe over, and may not hold a guard while it calls another service.
+fn report_success(
+    state: &::engine::ServiceState<crate::state::ComAmazonawsSagemakerSagemakerState>,
+    input: SendPipelineExecutionStepSuccessInput,
+    region: &str,
+    now: ::std::time::SystemTime,
+    operation: &str,
+) -> Result<ReportedStep, SendPipelineExecutionStepSuccessError> {
+    let mut store = state.lock();
+    // The token is this call's whole subject, and it is recorded ON the step it
+    // dispatched: a value no step of any run is holding names nothing to settle. The
+    // service refuses that as an AUTHORIZATION failure naming this operation — it does
+    // not tell the caller whether the token exists — so it is not a not-found.
+    let Some((execution, index)) = store.step_with_callback_token(&input.callback_token) else {
+        return Err(crate::scaffolded::Scaffolded::access_denied(
+            crate::state::callback_token_is_not_yours(operation),
+        ));
+    };
+    // A step settles once: a token stays resolvable after its step settled, so the
+    // worker that reports a second outcome is holding a SPENT token rather than an
+    // unknown one. The step's own status decides — only one still awaiting an outcome
+    // can be settled — and the refusal is of the request, not of a conflicting
+    // concurrent write, so nothing a retry could resolve. Unless it IS a retry of the
+    // very call that settled the step, which `ClientRequestToken` makes complete no more
+    // than once.
+    if !execution.steps[index].awaits_reported_outcome() {
+        if execution.steps[index].settled_by(input.client_request_token.as_deref()) {
+            return Ok(ReportedStep::Replayed(execution.arn.clone()));
+        }
+        return Err(crate::scaffolded::Scaffolded::validation(
+            crate::state::callback_step_outcome_not_reportable(
+                &execution.steps[index].name,
+                crate::state::CALLBACK_OUTCOME_SUCCEEDED,
+            ),
+        ));
+    }
+    // "a list of the step's output parameters": they are what the WORKER produced, so
+    // they are recorded on the step's grant, which is where
+    // `CallbackStepMetadata$OutputParameters` reports them from.
+    let reported = input.output_parameters.unwrap_or_default();
+    if let Some(grant) = execution.steps[index].callback.as_mut() {
+        grant.output_parameters = reported;
+    }
+    execution.steps[index].settle(
+        now,
+        crate::state::STEP_STATUS_SUCCEEDED,
+        None,
+        input.client_request_token,
+    );
+    // This answer is what lets the run GO ON: the steps waiting for this one are dispatched
+    // here, and the work they owe their queues is handed over by the caller.
+    let deliveries = crate::state::advance_pipeline_run(execution, region, now);
+    // The run was held open by this step, so its own terminal status may now be due.
+    execution.settle_status(now);
+    Ok(ReportedStep::Settled {
+        arn: execution.arn.clone(),
+        deliveries,
+    })
 }

@@ -409,13 +409,18 @@ async fn the_bootstrap_access_entry_names_the_principal_the_create_was_signed_by
             "case {case:?}: CreateCluster expected 200, got {status} {created}"
         );
 
+        let mut expected_listing = vec![
+            // Amazon EKS provisions one entry of its own with every cluster, for the
+            // service-linked role it reaches the cluster as (pinned in the eks
+            // crate's `tests/all/service_linked_role_access_entry.rs`). What this row
+            // is about is the entry filed for the principal the create was SIGNED by.
+            service_com_amazonaws_eks_awswesleyfrontend::state::eks_service_linked_role_arn(),
+            expected_principal.clone(),
+        ];
+        expected_listing.sort();
         assert_eq!(
             listed_entries(&router, case, cluster).await,
-            // The bootstrap grant is the cluster's ONLY access entry: Amazon EKS
-            // files none for its own service-linked role (pinned in the eks crate's
-            // `tests/all/service_linked_role_access_entry.rs`). What this row is
-            // about is the entry filed for the principal the create was SIGNED by.
-            vec![expected_principal.clone()],
+            expected_listing,
             "case {case:?}: the bootstrap entry must be filed under {expected_principal:?}, \
              the principal the credential speaks for"
         );

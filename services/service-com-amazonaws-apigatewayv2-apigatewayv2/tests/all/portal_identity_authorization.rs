@@ -141,20 +141,25 @@ impl Emulator {
             .expect("a well-formed request");
         let response = self.router.dispatch(request).await;
         let status = response.status().as_u16();
+        // `restJson1` names a failure's error SHAPE in `x-amzn-errortype`, and the failure's
+        // BODY carries the exception's own modelled members and nothing else (`src/service.rs`,
+        // "What the body of a FAILURE carries"), so the class is read off the header before the
+        // body is taken.
+        let error_code = response
+            .headers()
+            .get("x-amzn-errortype")
+            .and_then(|named| named.to_str().ok())
+            .unwrap_or_default()
+            .rsplit(['#', '/'])
+            .next()
+            .unwrap_or_default()
+            .to_string();
         let bytes = response.into_body();
         let body: Value = if bytes.is_empty() {
             Value::Null
         } else {
             serde_json::from_slice(&bytes).unwrap_or(Value::Null)
         };
-        let error_code = body
-            .get("__type")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .rsplit(['#', '/'])
-            .next()
-            .unwrap_or_default()
-            .to_string();
         Reply {
             status,
             error_code,

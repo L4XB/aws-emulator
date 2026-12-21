@@ -517,10 +517,18 @@ async fn iops_throughput_and_multi_attach_follow_the_copy_types_rules() {
         },
         Row {
             case: "a gp3 copy at the top of its throughput range",
-            extra: vec![p("VolumeType", "gp3"), p("Throughput", "2000")],
+            // A quarter of a MiB/s per provisioned IOPS is what a gp3 volume carries, so the
+            // top of the throughput range needs the IOPS to match it (the one ratio rule the
+            // crate holds every provisioning path to, covered in
+            // `volume_performance_ratios.rs`).
+            extra: vec![
+                p("VolumeType", "gp3"),
+                p("Iops", "8000"),
+                p("Throughput", "2000"),
+            ],
             status: 200,
             code: "",
-            iops: Some("3000"),
+            iops: Some("8000"),
             throughput: Some("2000"),
         },
         Row {

@@ -493,19 +493,8 @@ fn start_run(
     // assign is read from the pipeline rather than taken on the request's word, and
     // one parameter takes one value.
     let supplied = input.pipeline_parameters.clone().unwrap_or_default();
-    let declared_parameters: ::std::collections::BTreeSet<String> =
-        crate::state::pipeline_definition_parameter_names(&definition)
-            .into_iter()
-            .collect();
     let mut assigned: ::std::collections::BTreeSet<&str> = ::std::collections::BTreeSet::new();
     for parameter in &supplied {
-        if !declared_parameters.contains(&parameter.name) {
-            return Err(crate::scaffolded::Scaffolded::validation(format!(
-                "PipelineParameters names the parameter {}, which the pipeline \
-                 definition of {pipeline_arn} does not declare",
-                parameter.name
-            )));
-        }
         if !assigned.insert(parameter.name.as_str()) {
             return Err(crate::scaffolded::Scaffolded::validation(format!(
                 "PipelineParameters assigns the parameter {} more than one value",
@@ -513,12 +502,24 @@ fn start_run(
             )));
         }
     }
+    // Every assignment is held to the definition's own declarations — the parameter it names
+    // and the TYPE that parameter's values are read as — in ONE refusal naming everything
+    // wrong with the set, so a run never begins with a parameter no step could resolve (see
+    // `crate::state::pipeline_parameter_types`).
+    if let Some(refusal) =
+        crate::state::pipeline_parameter_assignment_violation(&definition, &supplied)
+    {
+        return Err(crate::scaffolded::Scaffolded::validation(refusal));
+    }
 
     // A selective run names steps of THIS pipeline's definition, and copies input
     // collaterals from a reference execution of the same pipeline
     // (`SelectiveExecutionConfig`'s member docs), so both are resolved against the
     // store before anything is persisted. The selection was already bounded and
     // de-duplicated above, so this walk is proportional to the model's `len 1..50`.
+    // The run a SELECTIVE start reuses the results of, once the source it named has been
+    // resolved and admitted below: the steps this run does not select are reported from it.
+    let mut reused_source: Option<String> = None;
     if let Some(selective) = &input.selective_execution_config {
         let declared_steps: ::std::collections::BTreeSet<String> =
             crate::state::pipeline_definition_step_names(&definition)
@@ -532,21 +533,63 @@ fn start_run(
                 )));
             }
         }
-        if let Some(source) = &selective.source_pipeline_execution_arn {
-            let resolves = store
-                .pipeline_executions
-                .get(source)
-                .is_some_and(|execution| execution.pipeline_name == name);
-            if !resolves {
-                return Err(StartPipelineExecutionErrorModeled::ResourceNotFound(
-                    ResourceNotFound {
-                        message: Some(format!(
-                            "Pipeline execution {source} is not an execution of pipeline \
-                             {pipeline_arn}."
-                        )),
-                    },
-                )
-                .into());
+        match &selective.source_pipeline_execution_arn {
+            Some(source) => {
+                let status = {
+                    let Some(execution) = store
+                        .pipeline_executions
+                        .get_mut(source)
+                        .filter(|execution| execution.pipeline_name == name)
+                    else {
+                        return Err(StartPipelineExecutionErrorModeled::ResourceNotFound(
+                            ResourceNotFound {
+                                message: Some(format!(
+                                    "Pipeline execution {source} is not an execution of pipeline \
+                                     {pipeline_arn}."
+                                )),
+                            },
+                        )
+                        .into());
+                    };
+                    // The terminal status the clock already owed the source is materialised
+                    // first: it was due at its stored instant whether or not anybody asked,
+                    // so the status this call judges is the one every reader sees.
+                    execution.settle_status(now);
+                    execution.status.clone()
+                };
+                // "Used to copy input collaterals needed for the selected steps to run. The
+                // execution status of the pipeline can be either `Failed` or `Success`"
+                // (`SelectiveExecutionConfig$SourcePipelineExecutionArn`): the collaterals a
+                // selected step is handed are only what the source really produced once the
+                // source has stopped producing anything, so a source still under way is
+                // refused and no run is started from it.
+                if !crate::state::is_selectable_source_status(&status) {
+                    return Err(crate::scaffolded::Scaffolded::validation(
+                        crate::state::source_execution_not_selectable(source, &status),
+                    ));
+                }
+                reused_source = Some(source.clone());
+            }
+            None => {
+                // `SourcePipelineExecutionArn` "is required if the steps you specify for
+                // `SelectedSteps` depend on output collaterals from any non-specified
+                // pipeline steps", and "all step(s) in all path(s) between two selected
+                // steps should be included" (`SelectiveExecutionConfig`'s member docs): with
+                // no source to copy those collaterals from, a selection that is not closed
+                // under the definition's own dependency edges names a step nothing in this
+                // run would produce the inputs of, so it is refused.
+                let unselected =
+                    crate::state::unselected_step_dependencies(&definition, &selected_steps);
+                if !unselected.is_empty() {
+                    let selected: Vec<String> =
+                        crate::state::pipeline_definition_step_names(&definition)
+                            .into_iter()
+                            .filter(|step| selected_steps.contains(step))
+                            .collect();
+                    return Err(crate::scaffolded::Scaffolded::validation(
+                        crate::state::selected_steps_depend_on_unselected(&selected, &unselected),
+                    ));
+                }
             }
         }
     }
@@ -584,11 +627,26 @@ fn start_run(
     // substitutions may add), so a step hands over and is performed from values. The STORED
     // definition keeps what the caller wrote.
     let parameter_values = crate::state::pipeline_parameter_values(&definition, &supplied);
-    let to_perform: Vec<crate::state::PipelineStepDeclaration> =
-        crate::state::performed_pipeline_step_declarations(&definition, &parameter_values)
-            .into_iter()
-            .filter(|step| selected_steps.is_empty() || selected_steps.contains(&step.name))
-            .collect();
+    let declared_steps: Vec<crate::state::PipelineStepDeclaration> =
+        crate::state::performed_pipeline_step_declarations(&definition, &parameter_values);
+    let to_perform: Vec<crate::state::PipelineStepDeclaration> = declared_steps
+        .iter()
+        .filter(|step| selected_steps.is_empty() || selected_steps.contains(&step.name))
+        .cloned()
+        .collect();
+    // What a SELECTIVE run REUSES from its source: a row for every step of the definition it
+    // did not select that the source run performed, as that run performed it. They are
+    // resolved BEFORE the dispatch, because they are what this run has already performed —
+    // the selected step's own dependencies are satisfied by them.
+    let reused: Vec<crate::state::PipelineStepRun> = match reused_source
+        .as_deref()
+        .and_then(|source| store.pipeline_executions.get(source))
+    {
+        Some(source) => {
+            crate::state::reused_step_runs(source, &declared_steps, &selected_steps)
+        }
+        None => Vec::new(),
+    };
     // A run whose role resolved to NOTHING dispatches none of them — a step is
     // performed AS that role — so it hands no work over to any queue. Either way the
     // dispatch itself counts the steps nothing here performs.
@@ -603,8 +661,15 @@ fn start_run(
             &arn,
             &region,
             now,
+            &reused,
         ),
     };
+    // The run holds the steps it reused beside the ones it dispatched: a selective run
+    // REPORTS every step of its definition, which is what `SelectiveExecutionResult` names
+    // the source of. A run that selected nothing, and one that named no source to copy from,
+    // reuses none.
+    let mut steps = reused;
+    steps.extend(dispatch.runs);
     store.pipeline_executions.insert(
         arn.clone(),
         crate::state::PipelineExecution {
@@ -639,13 +704,14 @@ fn start_run(
             last_modified_time: now,
             ends_at: now + crate::state::PIPELINE_EXECUTION_ENDS_AFTER,
             role_failure_reason,
-            steps: dispatch.runs,
+            steps,
             undispatched_steps: dispatch.undispatched,
             skipped_steps: dispatch.skipped,
             // Nobody has asked this run to stop, so the clock owes it no stop, and no stop
             // of it is waiting on an answer.
             stops_at: None,
             stop_awaited_an_answer: false,
+            stop_requested_by: None,
             // Nobody has retried this run: it is the first attempt of every step it
             // dispatched.
             retried_by: None,

@@ -658,6 +658,120 @@ async fn an_endpoint_that_is_no_kinesis_destination_is_refused() {
     }
 }
 
+/// Every `StreamType` the refusal below is asserted over.
+///
+/// `EndPoint$StreamType` is "The type of data stream where you are sending real-time log
+/// data. The only valid value is `Kinesis`" (the member's documentation in this service's
+/// Smithy model: `smithy_query(query="shape", shape="EndPoint")`), so every value here names
+/// a stream type the service does not support. The rows differ along everything the refusal
+/// generalises over: another AWS stream kind, the supported value in the wrong case, a
+/// longer spelling, a value of no length at all, a non-ASCII value and one carrying XML
+/// metacharacters — so none of them is the recorded case alone.
+const UNSUPPORTED_STREAM_TYPES: [&str; 8] = [
+    "Firehose",
+    "kinesis",
+    "KINESIS",
+    "S3",
+    "KinesisDataFirehose",
+    "",
+    "Kinésis",
+    "Kinesis<&>\"'",
+];
+
+/// Assert `refused` is the 400 `InvalidArgument` whose message is exactly `expected`.
+fn assert_refused_with(refused: &Answer, expected: &str, case: &str, context: &str) {
+    assert_eq!(
+        refused.status, 400,
+        "case {case} ({context}): expected HTTP 400, got {} with {}",
+        refused.status, refused.raw
+    );
+    assert_eq!(
+        refused.error_code(),
+        "InvalidArgument",
+        "case {case} ({context}): expected InvalidArgument, got {}",
+        refused.raw
+    );
+    let message = refused.root().find_text("Message").unwrap_or_default();
+    assert_eq!(
+        message, expected,
+        "case {case} ({context}): expected the message {expected:?}, got {message:?} in {}",
+        refused.raw
+    );
+}
+
+/// An endpoint whose `StreamType` is not the one value the member admits is refused with the
+/// sentence CloudFront words that refusal in: the fixed text names the parameter the value
+/// arrived in and the value itself is copied verbatim out of the request, with no generic
+/// invalid-argument preamble and no mention of the value that IS supported. The same
+/// sentence on a create and on an update, since both submit a configuration.
+#[tokio::test]
+async fn an_unsupported_stream_type_is_refused_with_the_served_sentence() {
+    let router = emulator();
+    for row in config_table() {
+        create_accepted(&router, &row).await;
+
+        for (index, stream_type) in UNSUPPORTED_STREAM_TYPES.into_iter().enumerate() {
+            let expected =
+                format!("The parameter EndPoint {stream_type} is not a supported stream type.");
+            let end_point = Endpoint {
+                stream_type: stream_type.to_string(),
+                ..Endpoint::kinesis("stream-type")
+            };
+
+            // A create: the broken endpoint LAST, so a row naming several endpoints proves
+            // every one of them is checked and the refusal names the value that broke it.
+            let mut submitted = row.clone();
+            submitted.name = format!("{}-stream-type-{index}", row.name);
+            submitted.end_points.push(end_point.clone());
+            let refused = create_config(&router, &submitted.xml()).await;
+            assert_refused_with(
+                &refused,
+                &expected,
+                row.case,
+                &format!("creating with StreamType {stream_type:?}"),
+            );
+
+            // The refused create stored nothing, so the name it named is still free.
+            let got = get_config(&router, Some(submitted.name.as_str()), None).await;
+            assert_eq!(
+                got.status, 404,
+                "case {} (creating with StreamType {stream_type:?}): expected the refused \
+                 create to store nothing, got HTTP {} with {}",
+                row.case, got.status, got.raw
+            );
+
+            // An update of the configuration the row created: the same condition, so the
+            // same sentence.
+            let mut end_points = row.end_points.clone();
+            end_points.push(end_point);
+            let refused = update_config(
+                &router,
+                Some(row.name.as_str()),
+                None,
+                Some(&end_points),
+                None,
+                None,
+            )
+            .await;
+            assert_refused_with(
+                &refused,
+                &expected,
+                row.case,
+                &format!("updating to StreamType {stream_type:?}"),
+            );
+        }
+
+        // Every refusal above left the configuration exactly as the create stored it.
+        let got = get_config(&router, Some(row.name.as_str()), None).await;
+        assert_reports(
+            config_node(&got, row.case, "after the refused stream types"),
+            &row,
+            "after the refused stream types",
+            &got.raw,
+        );
+    }
+}
+
 /// A read that names no identifier addresses no configuration at all, and is refused with
 /// `InvalidArgument` whatever the store holds.
 #[tokio::test]

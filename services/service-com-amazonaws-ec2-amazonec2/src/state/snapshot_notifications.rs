@@ -384,9 +384,55 @@ fn outcome_millis(record: &SnapshotRecord, now: Instant) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::{
-        CREATE_SNAPSHOT_EVENT, SNAPSHOT_RESULT_SUCCEEDED, SnapshotNotification, event_timestamp,
-        snapshot_arn, snapshot_source_volume_arn,
+        COPY_SNAPSHOT_EVENT, COPY_SOURCE_SNAPSHOT_NOT_FOUND_MESSAGE, CREATE_SNAPSHOT_EVENT,
+        CREATE_SNAPSHOTS_EVENT, SNAPSHOT_RESULT_FAILED, SNAPSHOT_RESULT_SUCCEEDED,
+        SnapshotNotification, event_timestamp, snapshot_arn, snapshot_source_volume_arn,
     };
+
+    /// A notification of `event` that settled in `state` with `result` and `cause` over the
+    /// interval `started_millis`..`at_millis`, about one snapshot of one Region: the tests
+    /// below vary what the rule generalises over and hold everything else still.
+    fn outcome(
+        event: &'static str,
+        state: &'static str,
+        result: &'static str,
+        cause: &str,
+        started_millis: i64,
+        at_millis: i64,
+    ) -> SnapshotNotification {
+        SnapshotNotification {
+            region: "us-east-1".to_string(),
+            snapshot_arn: snapshot_arn("us-east-1", "snap-0a1b2c3d4e5f60718"),
+            source_arn: snapshot_source_volume_arn("us-east-1", "vol-0a1b2c3d4e5f60718"),
+            at_millis,
+            started_millis,
+            due_in: ::std::time::Duration::ZERO,
+            event,
+            state,
+            result,
+            cause: cause.to_string(),
+            request_id: "00000000-0000-0000-0000-000000000000".to_string(),
+        }
+    }
+
+    /// Whether `at` is stamped in the shape Amazon EBS publishes an instant of a snapshot
+    /// notification's interval in: `YYYY-MM-DDTHH:MM:SS.mmmZ`, a UTC instant whose fraction is
+    /// three digits.
+    ///
+    /// Spelled out digit by digit rather than read off the renderer under test, so a renderer
+    /// that dropped the fraction — the second-precision form, which is what the ENVELOPE's
+    /// `time` carries — cannot satisfy it.
+    fn is_instant_with_millis(at: &str) -> bool {
+        at.len() == "2023-11-14T22:13:20.120Z".len()
+            && at.bytes().enumerate().all(|(index, byte)| match index {
+                4 | 7 => byte == b'-',
+                10 => byte == b'T',
+                13 | 16 => byte == b':',
+                19 => byte == b'.',
+                23 => byte == b'Z',
+                _ => byte.is_ascii_digit(),
+            })
+    }
 
     /// THE RULE: Amazon EBS's snapshot events name a resource by an ARN of their own — the
     /// Region in the field an ARN carries the ACCOUNT in and the Region field left EMPTY —
@@ -498,25 +544,109 @@ mod tests {
                 "2023-11-14T22:13:23.456Z",
             ),
         ] {
-            let notification = SnapshotNotification {
-                region: "us-east-1".to_string(),
-                snapshot_arn: snapshot_arn("us-east-1", "snap-0a1b2c3d4e5f60718"),
-                source_arn: snapshot_source_volume_arn("us-east-1", "vol-0a1b2c3d4e5f60718"),
-                at_millis,
+            let detail = outcome(
+                CREATE_SNAPSHOT_EVENT,
+                "completed",
+                SNAPSHOT_RESULT_SUCCEEDED,
+                "",
                 started_millis,
-                due_in: ::std::time::Duration::ZERO,
-                event: CREATE_SNAPSHOT_EVENT,
-                state: "completed",
-                result: SNAPSHOT_RESULT_SUCCEEDED,
-                cause: String::new(),
-                request_id: "00000000-0000-0000-0000-000000000000".to_string(),
-            };
-            let detail = notification.detail();
+                at_millis,
+            )
+            .detail();
             for (member, expected) in [("startTime", expected_start), ("endTime", expected_end)] {
                 let actual = detail[member].as_str().unwrap_or_default();
                 assert_eq!(
                     actual, expected,
                     "case {case:?}: {member} is {expected:?}, got {actual:?}"
+                );
+            }
+            let start = detail["startTime"].as_str().unwrap_or_default();
+            let end = detail["endTime"].as_str().unwrap_or_default();
+            assert!(
+                start <= end,
+                "case {case:?}: a snapshot cannot end before it started, got {start:?} and {end:?}"
+            );
+        }
+    }
+
+    /// THE RULE over the WHOLE CLASS of these events: whichever action a snapshot notification
+    /// is the outcome of, and whatever that action's outcome was, the `startTime` and
+    /// `endTime` of its `detail` are stamped as a UTC instant carrying three digits of
+    /// milliseconds — the precision Amazon EBS publishes this interval at, and not the
+    /// second-precision form the envelope's own `time` carries.
+    ///
+    /// The rows span what the rule generalises over: WHICH action the outcome belongs to (a
+    /// single create, one snapshot of a multi-volume set, a copy), the RESULT it reports (one
+    /// that reached the state it set out to, and one that failed with a cause), and the shape
+    /// of the interval itself (instants carrying a fraction, instants falling on a whole
+    /// second whose three zero digits must still be published, and an interval crossing
+    /// midnight UTC). Each stamp is held to the documented SHAPE and its fraction to the
+    /// instant's own millisecond remainder, so a fraction that was a constant would not pass.
+    #[test]
+    fn every_snapshot_outcome_stamps_its_interval_with_three_digits_of_milliseconds() {
+        for (case, event, state, result, cause, started_millis, at_millis) in [
+            (
+                "a create that completed",
+                CREATE_SNAPSHOT_EVENT,
+                "completed",
+                SNAPSHOT_RESULT_SUCCEEDED,
+                "",
+                1_700_000_000_120_i64,
+                1_700_000_003_456_i64,
+            ),
+            (
+                "one snapshot of a set, on whole seconds",
+                CREATE_SNAPSHOTS_EVENT,
+                "completed",
+                SNAPSHOT_RESULT_SUCCEEDED,
+                "",
+                1_700_000_000_000,
+                1_700_000_003_000,
+            ),
+            (
+                "a copy that completed",
+                COPY_SNAPSHOT_EVENT,
+                "completed",
+                SNAPSHOT_RESULT_SUCCEEDED,
+                "",
+                1_699_999_999_999,
+                1_700_000_000_007,
+            ),
+            (
+                "a copy whose source was not there",
+                COPY_SNAPSHOT_EVENT,
+                "error",
+                SNAPSHOT_RESULT_FAILED,
+                COPY_SOURCE_SNAPSHOT_NOT_FOUND_MESSAGE,
+                1_700_000_000_500,
+                1_700_000_003_500,
+            ),
+            (
+                "an interval crossing midnight UTC",
+                CREATE_SNAPSHOT_EVENT,
+                "completed",
+                SNAPSHOT_RESULT_SUCCEEDED,
+                "",
+                1_700_006_399_001,
+                1_700_006_400_000,
+            ),
+        ] {
+            let detail = outcome(event, state, result, cause, started_millis, at_millis).detail();
+            for (member, millis) in [("startTime", started_millis), ("endTime", at_millis)] {
+                let stamped = detail[member].as_str().unwrap_or_else(|| {
+                    panic!("case {case:?}: {member} is a string, got {detail}")
+                });
+                assert!(
+                    is_instant_with_millis(stamped),
+                    "case {case:?}: {member} is stamped YYYY-MM-DDTHH:MM:SS.mmmZ, got \
+                     {stamped:?}"
+                );
+                let expected_fraction = format!("{:03}", millis.rem_euclid(1_000));
+                let fraction = &stamped[20..23];
+                assert_eq!(
+                    fraction, expected_fraction,
+                    "case {case:?}: {member} carries the instant's own milliseconds \
+                     {expected_fraction:?}, got {fraction:?}"
                 );
             }
             let start = detail["startTime"].as_str().unwrap_or_default();

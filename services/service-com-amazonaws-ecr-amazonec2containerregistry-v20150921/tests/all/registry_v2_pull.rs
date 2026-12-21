@@ -719,13 +719,15 @@ async fn a_registry_request_that_addresses_nothing_is_refused_in_the_registry_en
             "PATCH, PUT",
         ),
         (
-            "a method this plane does not serve",
+            // A manifest is read, and WRITTEN by the push that creates an image; a `POST`
+            // names none of those, so the refusal states the three the endpoint serves.
+            "a method the manifest endpoint does not serve",
             "POST",
             "/v2/refusal-probe/manifests/v1".to_string(),
             405,
             "UNSUPPORTED",
             "the operation is unsupported",
-            "GET, HEAD",
+            "GET, HEAD, PUT",
         ),
     ];
 

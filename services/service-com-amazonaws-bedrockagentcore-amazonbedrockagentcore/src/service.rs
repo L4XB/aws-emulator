@@ -43,13 +43,16 @@
 use smithy_server_runtime::{http, ErasedOperation, Refusal, Refused, Service};
 use std::sync::Arc;
 
+use crate::ops::create_event::CreateEvent;
 use crate::ops::get_browser_session::GetBrowserSession;
 use crate::ops::get_code_interpreter_session::GetCodeInterpreterSession;
 use crate::ops::invoke_agent_runtime_command::InvokeAgentRuntimeCommand;
 use crate::ops::invoke_browser::InvokeBrowser;
 use crate::ops::invoke_code_interpreter::InvokeCodeInterpreter;
+use crate::ops::ingest_data::IngestData;
 use crate::ops::invoke_harness::InvokeHarness;
 use service_common::event_stream::EventStreamRoute;
+use service_common::front_door;
 
 /// The WORDS this service states a boundary refusal with — its own concern, kept out of
 /// the seams below. `pub(crate)` because a handler that applies a constraint the request
@@ -59,6 +62,18 @@ pub(crate) mod validation;
 /// The modelled constraints that boundary cannot reach — a map's KEY, and a leaf inside a
 /// map entry's VALUE — which the handlers whose input declares such a map apply themselves.
 pub(crate) mod map_entry_constraints;
+
+/// The constraint set a refusal states at a COLLECTION member when one of its ELEMENTS broke
+/// a constraint: the element shape's whole declared set, read off this service's own model.
+pub(crate) mod element_constraint_sets;
+
+/// The bounds a memory-plane payload is held to that the request boundary does not apply: the
+/// constraints a UNION's members declare, and the size one request may carry.
+pub(crate) mod payload_bounds;
+
+/// How LARGE a request the memory WRITE surface accepts, judged from the request itself
+/// before anything reads it.
+pub(crate) mod memory_write_size;
 
 /// The ONE address of this service no modelled operation describes: the page a USER authorizes
 /// an OAuth2 resource-token flow at, which `GetResourceOauth2Token` hands out in
@@ -190,6 +205,15 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// provider with; see [`resource_credential_provider_name`].
     credential_provider_name_required:
         resource_credential_provider_name::CredentialProviderNameRequired,
+    /// The two memory WRITES, held here as well as in the entry's table because each is
+    /// served behind this endpoint's request-size stages, which are read from the request and
+    /// so cannot be applied by a handler; see [`memory_write_size`]. The endpoint's own
+    /// content-length cap is the tree's shared wrapper, stating the verdict the way this
+    /// endpoint's recordings state it.
+    create_event: front_door::ContentLengthCapped<CreateEvent<Eng>>,
+    ingest_data: front_door::ContentLengthCapped<
+        memory_write_size::SubmissionCapped<IngestData<Eng>>,
+    >,
     /// The front that refuses an action naming other than exactly one `BrowserAction` member;
     /// see [`browser_action_union`]. It stands in FRONT of the generated `InvokeBrowser` and
     /// delegates every request it states nothing about to it.
@@ -215,9 +239,23 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             get_browser_session: GetBrowserSession::new(Arc::clone(&engine)),
             get_code_interpreter_session: GetCodeInterpreterSession::new(Arc::clone(&engine)),
             resource_token_auth_consent:
-                resource_token_auth_consent::ResourceTokenAuthConsent::new(engine),
+                resource_token_auth_consent::ResourceTokenAuthConsent::new(Arc::clone(&engine)),
             credential_provider_name_required:
                 resource_credential_provider_name::CredentialProviderNameRequired,
+            create_event: front_door::ContentLengthCapped::stating_nothing(
+                CreateEvent::new(Arc::clone(&engine)),
+                memory_write_size::MAX_REQUEST_BYTES,
+            ),
+            // A SUBMISSION of content for long-term extraction is bounded as a whole, which
+            // an event is not; see [`memory_write_size`].
+            ingest_data: front_door::ContentLengthCapped::stating_nothing(
+                memory_write_size::SubmissionCapped::new(
+                    IngestData::new(Arc::clone(&engine)),
+                    payload_bounds::MAX_PAYLOAD_BYTES,
+                    memory_write_size::SUBMITTED_PAYLOAD_MEMBER,
+                ),
+                memory_write_size::MAX_REQUEST_BYTES,
+            ),
             invoke_browser_action,
         }
     }
@@ -341,6 +379,23 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
             return None;
         }
         let path = service_common::request_path(req.uri());
+        // The two memory WRITES, served behind this endpoint's request-size stages: how large
+        // a request may be is read from the request itself, which a handler — handed its
+        // deserialized input — no longer has, so the judgement belongs ahead of dispatch. Only
+        // a `POST` reaches here (the method gate above answered every other), so each write is
+        // routed for the one method its model binds; the operation behind the wrappers is the
+        // one the generated table would have named, so a request inside both stages is served
+        // exactly as it would be without this ([`memory_write_size`]).
+        if let Some(write) = memory_write_size::addressed_memory_write(path) {
+            return Some(match write {
+                memory_write_size::MemoryWrite::Event => {
+                    &self.create_event as &dyn ErasedOperation
+                }
+                memory_write_size::MemoryWrite::Ingest => {
+                    &self.ingest_data as &dyn ErasedOperation
+                }
+            });
+        }
         // The user's own DECISION at that same address, which is a `POST` because it WRITES
         // the authorization the confirmation of the session then proves.
         if resource_token_auth_consent::ResourceTokenAuthConsent::<Eng>::serves(req) {

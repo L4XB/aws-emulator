@@ -11,7 +11,14 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-ssm-amazonssm.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.ssm#ListDocumentVersionsRequest")]
+/// The listing's input, declared from the OVERLAY model (`smithy-model/local-additions.json`,
+/// see `smithy-model/LOCAL-ADDITIONS.md`) for the same reason the sibling read's is
+/// (`super::describe_document_types`): the `Name` ADDRESSES a document, and the service admits
+/// a name of up to 200 characters where the snapshot's `DocumentARN` stops at 128.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.ssm#ListDocumentVersionsRequest",
+    model = "smithy-model/local-additions.json"
+)]
 #[derive(Debug, Clone, Default)]
 pub struct ListDocumentVersionsInput {
     pub name: String,

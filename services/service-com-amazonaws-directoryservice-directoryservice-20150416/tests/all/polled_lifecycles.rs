@@ -58,7 +58,8 @@ use crate::certificate_functions::listed;
 use crate::certificates::{certificate_pem, TYPE_CLIENT_LDAPS};
 use crate::directory_build_stages::{directory_unavailable, refused_with as refused_stating};
 use crate::directory_deletion::{
-    delete, does_not_exist, invalid_directory_ids, refused_with, stage_in_the_inventory,
+    await_teardown, delete, does_not_exist, invalid_directory_ids, refused_with,
+    stage_in_the_inventory, TEARDOWN_STAGES,
 };
 use crate::directory_dns_addresses::{assert_address_in, ec2_client, network, AccountSubnet};
 use crate::directory_lifecycle::{
@@ -1057,21 +1058,25 @@ async fn the_managed_microsoft_ad_chain_from_create_to_absence_is_one_walk() {
         }
     }
 
-    // The teardown is finished by the delete: the account stops naming the directory with the
-    // call that ordered it, so the first look after the delete already reports it gone.
+    // The delete is ACCEPTED, not finished: the account names the directory through the
+    // stages its teardown owes and stops naming it once that chain has run out.
     for (row, (directory_id, _)) in rows.iter().zip(walked.iter()) {
         let case = row.case;
         delete(router, directory_id, case).await;
 
         // The stage the account's own inventory reports for it on the first look after the
-        // delete, read through the reader the teardown suite owns: none, because the record
-        // went with the call.
+        // delete, read through the reader the teardown suite owns: the teardown's own first
+        // stage, because the record is still there while its resources are being released.
         let teardown = stage_in_the_inventory(router, directory_id, case).await;
         assert_eq!(
-            teardown, None,
-            "case {case:?}: expected the account's inventory to name no stage for the deleted \
-             directory, got {teardown:?}"
+            teardown.as_deref(),
+            Some(TEARDOWN_STAGES[0]),
+            "case {case:?}: expected the account's inventory to name the teardown's first stage \
+             for the deleted directory, got {teardown:?}"
         );
+
+        // The chain then runs out, and the account stops naming the directory at all.
+        await_teardown(router, directory_id, case).await;
 
         // What the account keeps is the one fact that it HAD the id: the reporting call
         // filtered by it succeeds with an empty page, while the same call filtered by an id
@@ -1524,13 +1529,12 @@ async fn a_directory_stage_chain_falls_due_from_the_call_and_not_from_a_read() {
     }
 }
 
-/// RULE: a teardown leaves the clock NOTHING to finish — the delete takes the record away
-/// inside the call that ordered it — so the first reporting call after a delete, for the
-/// directory just deleted and for one deleted earlier and not read since, already finds the
-/// account holding the one fact that it HELD the id (a reporting call filtered by it succeeds
-/// with an empty page).
+/// RULE: the chain a teardown owes falls due from the instant of the DELETE that started it,
+/// not from a read — so of two directories deleted in order, the one deleted FIRST is further
+/// along its chain than the one deleted after it, with no read of its own in between, and the
+/// account stops naming each of them once its own chain has run out.
 #[tokio::test]
-async fn a_directory_teardown_is_finished_by_the_call_that_ordered_it() {
+async fn a_directory_teardown_falls_due_from_the_call_that_ordered_it() {
     let router = service();
     let case = "a directory teardown";
     let earlier = directory_in_service(&router, "earlier.teardown.example.com", case).await;
@@ -1540,17 +1544,39 @@ async fn a_directory_teardown_is_finished_by_the_call_that_ordered_it() {
     delete(&router, &earlier, case).await;
     delete(&router, &later, case).await;
 
+    // The FIRST read of each, with nothing waited for and no earlier read of its own: both are
+    // still named, in the first stage of the chain their deletes started.
+    for (which, directory_id) in [("the later", &later), ("the earlier", &earlier)] {
+        let named = stage_in_the_inventory(&router, directory_id, case).await;
+        assert_eq!(
+            named.as_deref(),
+            Some(TEARDOWN_STAGES[0]),
+            "case {case:?}: expected {which} directory to report the teardown's first stage on \
+             the first read after its delete, got {named:?}"
+        );
+    }
+
+    // The chain of the directory deleted FIRST runs out first: by the time it has, the one
+    // deleted after it is still being taken away, with no read of its own having moved it.
+    await_teardown(&router, &earlier, case).await;
+    let still = stage_in_the_inventory(&router, &later, case).await;
+    assert!(
+        still.is_none() || still.as_deref().is_some_and(|stage| TEARDOWN_STAGES.contains(&stage)),
+        "case {case:?}: expected the directory deleted second to be somewhere in its own \
+         teardown, got {still:?}"
+    );
+
+    // And once each chain has run out the account holds the one fact that it HELD the id: a
+    // reporting call filtered by it succeeds with an empty page.
+    await_teardown(&router, &later, case).await;
     let filtered = |directory_id: &str| json!({ "DirectoryIds": [directory_id] });
-    // The FIRST read of each, with nothing waited for and no earlier read of its own: neither
-    // id is one the account still holds a record under, because each delete finished its own
-    // teardown.
     for (which, directory_id) in [("the later", &later), ("the earlier", &earlier)] {
         let page = ok(&router, "DescribeDirectories", filtered(directory_id), case).await;
         assert_eq!(
             descriptions(&page, case),
             Vec::<Value>::new(),
-            "case {case:?}: expected {which} directory to have left the account's records with \
-             the call that deleted it, got {page}"
+            "case {case:?}: expected {which} directory to have left the account's records once \
+             its teardown ran out, got {page}"
         );
     }
 }
@@ -1807,6 +1833,12 @@ const TRUST_STATE_FAILED: &str = "Failed";
 
 /// What the subject of a settling call is — and so the state it was in when that call was
 /// made.
+///
+/// Every subject here is a RELATIONSHIP: a directory's delete belongs to the other side of
+/// this rule — it is ACCEPTED rather than settled, because the directory's resources are
+/// still being released when it answers, and the chain it owes is pinned by
+/// [`a_directory_teardown_falls_due_from_the_call_that_ordered_it`] and by the teardown's own
+/// suite (`crate::directory_deletion`).
 #[derive(Clone, Copy, Debug)]
 enum SettlingSubject {
     /// A relationship whose create resolved a peer for its remote domain, polled until it
@@ -1815,11 +1847,6 @@ enum SettlingSubject {
     /// A relationship whose create could NOT resolve a peer, polled until it reports the
     /// failure that create settled on.
     FailedTrust,
-    /// A directory polled until it reports itself in service.
-    ServingDirectory,
-    /// A directory whose build chain has not run out: the call is made straight after the
-    /// create that started it.
-    BuildingDirectory,
 }
 
 /// What the FIRST reporting call after a settling call has to report.
@@ -1840,10 +1867,10 @@ struct SettlingRow {
     settles: Settles,
 }
 
-/// The table: the rows differ along the call that settles its own outcome, the KIND of thing
-/// it settles (a relationship, a directory) and the state that subject was in when the call
-/// was made.
-fn settling_rows() -> [SettlingRow; 5] {
+/// The table: the rows differ along the call that settles its own outcome, what it settles
+/// about the relationship it names, and the state that relationship was in when the call was
+/// made.
+fn settling_rows() -> [SettlingRow; 3] {
     [
         SettlingRow {
             case: "a verification of an established relationship",
@@ -1861,18 +1888,6 @@ fn settling_rows() -> [SettlingRow; 5] {
             case: "a delete of a relationship whose create established nothing",
             subject: SettlingSubject::FailedTrust,
             operation: "DeleteTrust",
-            settles: Settles::Gone,
-        },
-        SettlingRow {
-            case: "a delete of a directory in service",
-            subject: SettlingSubject::ServingDirectory,
-            operation: "DeleteDirectory",
-            settles: Settles::Gone,
-        },
-        SettlingRow {
-            case: "a delete of a directory that is still being built",
-            subject: SettlingSubject::BuildingDirectory,
-            operation: "DeleteDirectory",
             settles: Settles::Gone,
         },
     ]
@@ -1901,17 +1916,18 @@ async fn trust_on(
 }
 
 /// RULE: this service leaves a transition to the CLOCK only where it still has work
-/// outstanding whose outcome the call did not settle. A call that TAKES a resource or a
-/// relationship AWAY, or that CONFIRMS one this service already holds, settles its whole
-/// outcome inside the call — so the FIRST reporting call after it, with nothing waited for,
-/// already reports the settled result, and reading again neither moves it nor brings anything
-/// back.
+/// outstanding whose outcome the call did not settle. A call that CONFIRMS a relationship
+/// this service already holds, or that takes one away with nothing left working on it,
+/// settles its whole outcome inside the call — so the FIRST reporting call after it, with
+/// nothing waited for, already reports the settled result, and reading again neither moves it
+/// nor brings anything back.
 ///
 /// The counterpart is pinned beside it, because the rule is a line and not a direction: a
-/// create whose outcome is still outstanding when it answers still hands a polling client the
-/// transient value its chain starts in
+/// call whose outcome is still outstanding when it answers still hands a polling client the
+/// transient value its chain starts in — a create
 /// ([`directory_in_service`] and
-/// [`the_trust_state_chain_settles_from_the_call_and_not_from_a_read`]).
+/// [`the_trust_state_chain_settles_from_the_call_and_not_from_a_read`]) and a directory's
+/// delete ([`a_directory_teardown_falls_due_from_the_call_that_ordered_it`]) alike.
 #[tokio::test]
 async fn a_call_that_settles_its_own_outcome_is_reported_settled_on_the_first_look() {
     // ONE store for the table, with one directory in service to hold the relationships: every
@@ -1935,7 +1951,7 @@ async fn a_call_that_settles_its_own_outcome_is_reported_settled_on_the_first_lo
                         format!("state {state:?}"),
                     )
                 });
-                Some(trust_id)
+                trust_id
             }
             SettlingSubject::FailedTrust => {
                 // A name the IETF reserves as never installed in the global DNS, so no peer
@@ -1949,83 +1965,27 @@ async fn a_call_that_settles_its_own_outcome_is_reported_settled_on_the_first_lo
                         format!("state {state:?}"),
                     )
                 });
-                Some(trust_id)
+                trust_id
             }
-            SettlingSubject::ServingDirectory | SettlingSubject::BuildingDirectory => None,
-        };
-        let subject_directory = match row.subject {
-            SettlingSubject::ServingDirectory => {
-                Some(directory_in_service(&router, &format!("serving{index}.example.com"), case).await)
-            }
-            // NOT waited for: the chain its create started is still running, which is the
-            // state this row makes the call from.
-            SettlingSubject::BuildingDirectory => {
-                let answer = ok(
-                    &router,
-                    "CreateMicrosoftAD",
-                    minimal_microsoft_ad(&format!("building{index}.example.com")),
-                    case,
-                )
-                .await;
-                Some(string(&answer, "DirectoryId", case))
-            }
-            SettlingSubject::EstablishedTrust | SettlingSubject::FailedTrust => None,
         };
 
         // The settling call the row names, on that subject.
-        let body = match (&trust_id, &subject_directory) {
-            (Some(trust_id), _) => json!({ "TrustId": trust_id }),
-            (_, Some(directory_id)) => json!({ "DirectoryId": directory_id }),
-            _ => unreachable!("every row names a subject"),
-        };
-        ok(&router, row.operation, body, case).await;
+        ok(&router, row.operation, json!({ "TrustId": &trust_id }), case).await;
 
         // The first look after it, and a second one: the settled result is there straight
         // away, and reading again changes nothing.
         for look in ["the first look", "a later look"] {
             let case = format!("{case}: {look}");
-            match (row.settles, &trust_id, &subject_directory) {
-                (Settles::TrustState(expected), Some(trust_id), _) => {
-                    let observed = held_trust_state(&router, trust_id, &case).await;
-                    assert_eq!(
-                        observed.as_deref(),
-                        Some(expected),
-                        "case {case:?}: expected the state the call settled on, got {observed:?}"
-                    );
-                }
-                (Settles::Gone, Some(trust_id), _) => {
-                    let observed = held_trust_state(&router, trust_id, &case).await;
-                    assert_eq!(
-                        observed, None,
-                        "case {case:?}: expected the relationship to be gone, got {observed:?}"
-                    );
-                }
-                (Settles::Gone, None, Some(directory_id)) => {
-                    let named = stage_in_the_inventory(&router, directory_id, &case).await;
-                    assert_eq!(
-                        named, None,
-                        "case {case:?}: expected the account's inventory to name no stage for \
-                         the deleted directory, got {named:?}"
-                    );
-                    // ...and the id FILTERS the listing to an empty page rather than being
-                    // refused, which is what tells the client the account HAD it.
-                    let page = ok(
-                        &router,
-                        "DescribeDirectories",
-                        json!({ "DirectoryIds": [directory_id] }),
-                        &case,
-                    )
-                    .await;
-                    assert_eq!(
-                        descriptions(&page, &case),
-                        Vec::<Value>::new(),
-                        "case {case:?}: expected the deleted id to narrow the page to nothing, \
-                         got {page}"
-                    );
-                }
-                (settles, trust_id, directory_id) => panic!(
-                    "case {case:?}: expected {settles:?} to be about the row's subject, got \
-                     {trust_id:?} and {directory_id:?}"
+            let observed = held_trust_state(&router, &trust_id, &case).await;
+            match row.settles {
+                Settles::TrustState(expected) => assert_eq!(
+                    observed.as_deref(),
+                    Some(expected),
+                    "case {case:?}: expected the state the call settled on, got {observed:?}"
+                ),
+                Settles::Gone => assert_eq!(
+                    observed, None,
+                    "case {case:?}: expected the relationship to be gone, got {observed:?}"
                 ),
             }
         }

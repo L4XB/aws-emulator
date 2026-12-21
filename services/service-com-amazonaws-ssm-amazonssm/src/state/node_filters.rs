@@ -80,13 +80,59 @@ pub fn duplicate_filter_key_rejection<'a>(
 ///
 /// This crate's one reading of "a filter list is a conjunction of filters on distinct
 /// attributes": the reading is shared and only the SENTENCE is the operation's, so the
-/// managed-node describes word it one way ([`duplicate_filter_key_rejection`]) and the
-/// Automation step report another
-/// (`super::automation::duplicate_step_execution_filter_key`) over one dedup.
+/// managed-node describes word it one way ([`duplicate_filter_key_rejection`]), the Automation
+/// step report another (`super::automation::duplicate_step_execution_filter_key`) and the
+/// document and patch listings a third ([`repeated_filter_key_message`]) over one dedup.
 pub fn repeated_filter_key<'a>(keys: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
     let mut seen: BTreeSet<&str> = BTreeSet::new();
     keys.into_iter().find(|key| !seen.insert(key))
 }
+
+/// How Systems Manager states that a `Filters` key narrows one read more than once: the key as
+/// the request spelled it, then the fixed sentence.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`): fixture
+/// `ssm-list-documents-filters-count-bound` step `task#5`, where a `ListDocuments` narrowed by
+/// two `tag:<tagName>` filters is refused 400 `ValidationException` with
+/// `tag: should not be specified more than one time.` — the one key those two entries count
+/// under (`super::document_listing::counted_filter_key`), which is the tag prefix with its own
+/// separator; and fixture `ssm-describe-patch-baselines-max-results-101-refused` step `task#4`,
+/// where a `DescribePatchBaselines` repeating one `NAME_PREFIX` filter is refused with
+/// `NAME_PREFIX should not be specified more than one time.` per repeat. One template, with
+/// the key as its only variable part.
+#[must_use]
+pub fn repeated_filter_key_message(key: &str) -> String {
+    format!("{key} should not be specified more than one time.")
+}
+
+/// How Systems Manager words a request that names SEVERAL keys more than once, or `None` when
+/// every key it names is distinct: one [`repeated_filter_key_message`] sentence per REPEAT, in
+/// the order the request listed them, joined the way the service joins the sentences of one
+/// refusal.
+///
+/// A key named n times is named n-1 times too many, so it contributes n-1 sentences: the
+/// refusal states one fault per filter the request could drop rather than one per key.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-describe-patch-baselines-max-results-101-refused` step `task#4`): a
+/// `DescribePatchBaselines` carrying six filters of one key is refused with five of those
+/// sentences joined this way, where the length of the filter LIST would have been the clause
+/// the boundary stated.
+#[must_use]
+pub fn repeated_filter_keys_message<'a>(keys: impl IntoIterator<Item = &'a str>) -> Option<String> {
+    let keys: Vec<&str> = keys.into_iter().collect();
+    let repeats: Vec<String> = keys
+        .iter()
+        .enumerate()
+        .filter(|(at, key)| keys[..*at].contains(key))
+        .map(|(_, key)| repeated_filter_key_message(key))
+        .collect();
+    (!repeats.is_empty()).then(|| repeats.join(REPEATED_FILTER_KEY_SEPARATOR))
+}
+
+/// How the sentences of such a refusal are joined: a comma and a newline, so each sentence is
+/// read on its own line. Part of the recorded message of [`repeated_filter_keys_message`].
+const REPEATED_FILTER_KEY_SEPARATOR: &str = ",\n";
 
 /// The filter key a managed-node describe narrows by the SSM Agent build a node runs
 /// ("Valid filter key values: … AgentVersion …", the `InstanceInformationStringFilter$Key`

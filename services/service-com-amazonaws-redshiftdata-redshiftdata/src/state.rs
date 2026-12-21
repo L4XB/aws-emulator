@@ -164,6 +164,10 @@ pub mod engine_messages;
 /// The data warehouse's own TYPE SYSTEM: which types a statement may name.
 pub mod data_types;
 
+/// The WIDTH a character column declares, in bytes, and what the warehouse
+/// stores for a value wider than it.
+pub mod character_width;
+
 /// The database user a submission authenticating with Secrets Manager runs as.
 pub mod secret_user;
 
@@ -1344,6 +1348,11 @@ impl Database {
         // of its own: the affinity the engine reads this type's name as would
         // turn a cast of a character string into a number.
         semi_structured::install(&connection)?;
+        // The WIDTH a character column declares, which the engine declares no
+        // constraint of its own for: a value a statement writes into such a
+        // column is handed to this before the column takes it
+        // ([`character_width`]).
+        character_width::install(&connection)?;
 
         Ok(Self {
             connection,

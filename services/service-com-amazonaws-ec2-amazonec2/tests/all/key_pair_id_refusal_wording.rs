@@ -96,20 +96,24 @@ fn absent_id_sentence(key_pair_id: &str) -> String {
 }
 
 /// Key pair ids in the two forms EC2 has issued ids in that no key pair of a fresh account
-/// carries, each row a different point of the form: the 8-digit short form, the 17-digit long
-/// form at both ends of its digit alphabet, the all-zero long form every client reaches for
-/// as a placeholder, and a long form of mixed digits.
+/// carries, each row a different point of the form: the 8-digit short form at both ends of its
+/// digit alphabet, the 17-digit long form at both ends of the identifier space this store's
+/// mints allot from, the all-zero long form every client reaches for as a placeholder, and a
+/// long form of mixed digits.
 ///
 /// None of them is an id this store mints for the key pairs these tests create (the mint
 /// counts from one, so those read `key-0000000000000000…`), which is what makes every row an
-/// id the account holds no key pair under.
+/// id the account holds no key pair under. Every long-form row names an identifier INSIDE that
+/// allotted space ([`ec2::state::HIGHEST_ALLOTTED_IDENTIFIER`]): one above it is a value this
+/// service could never have issued, which is the OTHER refusal of this parameter and
+/// [`super::describe_key_pairs_selector_reading`]'s subject.
 const ABSENT_IDS: [(&str, &str); 6] = [
     ("the short form", "key-1a2b3c4d"),
     ("the short form of the highest digits", "key-ffffffff"),
     ("a long id of low digits", "key-000000000000000b3"),
-    ("a long id of the highest digits", "key-0ffffffffffffffff"),
+    ("a long id at the top of the allotted space", "key-00000ffffffffffff"),
     ("the all-zero long id", "key-00000000000000000"),
-    ("a long id of mixed digits", "key-0a1b2c3d4e5f60718"),
+    ("a long id of mixed digits", "key-000000a1b2c3d4e5f"),
 ];
 
 /// RULE: the refusal that reports the key pair the `keyPairId` parameter named as absent is
@@ -223,14 +227,25 @@ async fn the_two_refusals_of_the_key_pair_id_parameter_agree_about_its_name() {
     let router = emulator();
     let held_id = create("the held key pair", &router, "deploy-key").await;
 
-    // A value outside the two id forms, each row a different way the form fails: the refusal
-    // is about the request, and it names the parameter the value arrived in.
+    // A value this operation cannot read as a key pair id, each row a different way the reading
+    // fails — the digit count, the digit alphabet, the letter case, the prefix, and an
+    // identifier outside the space this service's mints allot from, which the decode of a
+    // long-form id reads as no key pair id at all: the refusal is about the request, and it
+    // names the parameter the value arrived in.
     for (case, malformed) in [
         ("too few digits", "key-123"),
         ("one digit past the long form", "key-0a1b2c3d4e5f607189"),
         ("a digit outside hexadecimal", "key-0a1b2c3d4e5f6071g"),
         ("digits in upper case", "key-0A1B2C3D4E5F60718"),
         ("another resource kind's prefix", "vol-0a1b2c3d4e5f60718"),
+        (
+            "an identifier above every one this service could allot",
+            "key-0ffffffffffffffff",
+        ),
+        (
+            "another identifier above that space",
+            "key-0a1b2c3d4e5f60718",
+        ),
     ] {
         assert_refused(
             case,

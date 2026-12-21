@@ -267,19 +267,32 @@ fn sorted(identifiers: &[&str]) -> Vec<String> {
     sorted
 }
 
-/// Look again until a traversal from `root` reaches `entities` of them, or a generous deadline
-/// passes: the graph is built by the CLOCK, so the wait is for that condition and never for a
-/// fixed time.
-async fn await_graph(dz: &Emulator, domain: &str, root: &str, direction: &str, entities: usize) {
+/// Look again until a traversal from `root` within `hops` hops reaches `entities` of them, or a
+/// generous deadline passes: the graph is built by the CLOCK, so the wait is for that condition
+/// and never for a fixed time.
+///
+/// The wait asks for the SAME walk the case then asserts over, `hops` included: a deeper walk
+/// reaches entities a shallower one does not, so counting at one depth says nothing about how
+/// many a walk at another depth reaches, and a wait at the wrong depth returns before the graph
+/// the case is about is built.
+async fn await_graph(
+    dz: &Emulator,
+    domain: &str,
+    root: &str,
+    direction: &str,
+    hops: Option<i64>,
+    entities: usize,
+) {
     let started = Instant::now();
     loop {
-        let answered = traverse(dz, domain, root, direction, Some(5)).await;
+        let answered = traverse(dz, domain, root, direction, hops).await;
         if answered.status == 200 && items_of(&answered).len() >= entities {
             return;
         }
         assert!(
             started.elapsed() < GRAPH_DEADLINE,
-            "the graph of {root:?} never reached {entities} entities: last answer {} {:?}",
+            "the graph of {root:?} within {hops:?} hops never reached {entities} entities: last \
+             answer {} {:?}",
             answered.status,
             answered.body
         );
@@ -305,7 +318,7 @@ struct Traversal {
 async fn a_traversal_reaches_the_entities_within_the_hops_it_asks_for() {
     let dz = Emulator::new();
     let domain = chained_lineage(&dz, "graph query hops").await;
-    await_graph(&dz, &domain, MART_DATASET, "IN", CHAIN_ENTITIES).await;
+    await_graph(&dz, &domain, MART_DATASET, "IN", Some(5), CHAIN_ENTITIES).await;
 
     let first_job = job_identifier(FIRST_JOB);
     let first_run = run_identifier(FIRST_JOB, FIRST_RUN);
@@ -494,7 +507,7 @@ async fn a_dataset_names_every_job_that_wrote_it_and_not_their_runs() {
         )
         .await;
     }
-    await_graph(&dz, &domain, MART_DATASET, "IN", 4).await;
+    await_graph(&dz, &domain, MART_DATASET, "IN", Some(5), 4).await;
 
     let alpha = job_identifier("alpha");
     let beta = job_identifier("beta");
@@ -718,7 +731,7 @@ async fn a_dataset_several_jobs_wrote_at_one_instant_still_names_them_all() {
         ..
     } in &writes
     {
-        await_graph(&dz, &domain, dataset, "IN", jobs.len()).await;
+        await_graph(&dz, &domain, dataset, "IN", Some(1), jobs.len()).await;
         let upstream = traverse(&dz, &domain, dataset, "IN", Some(1)).await;
         assert_eq!(
             reported_set(&upstream),
@@ -793,7 +806,7 @@ async fn node_id(dz: &Emulator, domain: &str, identifier: &str) -> String {
 async fn a_reached_entity_is_reported_as_the_graph_store_holds_it() {
     let dz = Emulator::new();
     let domain = chained_lineage(&dz, "graph query entities").await;
-    await_graph(&dz, &domain, MART_DATASET, "IN", CHAIN_ENTITIES).await;
+    await_graph(&dz, &domain, MART_DATASET, "IN", Some(5), CHAIN_ENTITIES).await;
 
     let answered = traverse(&dz, &domain, MART_DATASET, "IN", Some(4)).await;
     let by_identifier: BTreeMap<String, Value> = nodes_of(&answered)
@@ -961,7 +974,7 @@ async fn a_reached_entity_is_reported_as_the_graph_store_holds_it() {
 async fn a_query_pages_the_entities_it_reached() {
     let dz = Emulator::new();
     let domain = chained_lineage(&dz, "graph query paging").await;
-    await_graph(&dz, &domain, MART_DATASET, "IN", CHAIN_ENTITIES).await;
+    await_graph(&dz, &domain, MART_DATASET, "IN", Some(5), CHAIN_ENTITIES).await;
 
     // One row per page size: the whole chain taken one, two and fifty at a time, and one hop
     // of it, which fits in any page. The pages together must be the entities the traversal
@@ -1025,7 +1038,7 @@ async fn a_query_pages_the_entities_it_reached() {
 async fn filters_keep_the_reached_entities_that_satisfy_them() {
     let dz = Emulator::new();
     let domain = chained_lineage(&dz, "graph query filters").await;
-    await_graph(&dz, &domain, MART_DATASET, "IN", CHAIN_ENTITIES).await;
+    await_graph(&dz, &domain, MART_DATASET, "IN", Some(5), CHAIN_ENTITIES).await;
 
     let first_job = job_identifier(FIRST_JOB);
     let second_job = job_identifier(SECOND_JOB);
@@ -1116,7 +1129,7 @@ async fn filters_keep_the_reached_entities_that_satisfy_them() {
 async fn a_query_this_service_cannot_answer_is_refused() {
     let dz = Emulator::new();
     let domain = chained_lineage(&dz, "graph query refusals").await;
-    await_graph(&dz, &domain, MART_DATASET, "IN", CHAIN_ENTITIES).await;
+    await_graph(&dz, &domain, MART_DATASET, "IN", Some(5), CHAIN_ENTITIES).await;
 
     // A token this service DID issue is resumed from, so the rows below are about the tokens
     // it did not issue.
@@ -1292,7 +1305,7 @@ async fn a_query_reaches_only_the_graph_of_the_domain_it_is_asked_in() {
     let other = dz.available_domain("graph query scope elsewhere").await;
     // The graph of the first domain is built before the misses are asserted, so a miss in the
     // other domain is a miss of THAT domain rather than a graph nothing has built yet.
-    await_graph(&dz, &domain, MART_DATASET, "IN", CHAIN_ENTITIES).await;
+    await_graph(&dz, &domain, MART_DATASET, "IN", Some(5), CHAIN_ENTITIES).await;
 
     // The same identifiers, asked for in a domain whose events never named them: a graph
     // query reads the graph of ONE domain, so it reaches nothing there.

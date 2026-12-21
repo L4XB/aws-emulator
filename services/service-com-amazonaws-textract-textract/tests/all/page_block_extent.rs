@@ -731,6 +731,7 @@ fn a_page_block_reports_the_measured_page_of_each_page_of_a_document() {
                 state::FeatureSet {
                     forms: true,
                     tables: true,
+                    layout: false,
                 },
             );
             let page_blocks: Vec<_> = blocks

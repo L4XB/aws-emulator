@@ -37,8 +37,8 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::harness::{
-    empty_pull_request_id, error_with_message, invalid_pull_request_id,
-    pull_request_does_not_exist, EMPTY_REVISION_ID, INVALID_REVISION_ID,
+    empty_pull_request_id, error_with_message, invalid_pull_request_id, EMPTY_REVISION_ID,
+    INVALID_REVISION_ID, PULL_REQUEST_DOES_NOT_EXIST,
 };
 use crate::pull_request_comments::{pull_request_on, PullRequest};
 use crate::repository_lifecycle::{emulator, ok, string_at};
@@ -347,7 +347,7 @@ async fn a_well_formed_id_naming_no_pull_request_is_refused_with_the_message_nam
             );
             assert_eq!(
                 message,
-                pull_request_does_not_exist(pull_request_id),
+                PULL_REQUEST_DOES_NOT_EXIST,
                 "case {case:?}: expected the message CodeCommit words that code with, got \
                  {message:?}"
             );

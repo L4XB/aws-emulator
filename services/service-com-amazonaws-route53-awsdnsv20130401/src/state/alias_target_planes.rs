@@ -214,6 +214,34 @@ pub fn alias_target_served_by<Eng: Send + Sync + 'static>(
     ServedPlanes::of(engine).served_by(target)
 }
 
+/// The signing name of the service whose OWN PUBLISHED NAMES cover the NAME `target` spells,
+/// and `None` for a name no service of this emulator publishes a zone of.
+///
+/// A resource of this emulator is published either as an address a client dials — which
+/// [`alias_target_served_by`] reads back — or as a NAME its owning service announces for it,
+/// and the names a service publishes are that service's own to answer
+/// ([`::service_common::published_resource_names`], the register the resolvers of this
+/// emulator ask). A target naming one of them names a resource of THAT service, which is what
+/// a target zone holding one service's resources has to be held against
+/// ([`super::alias_target_zones`]).
+///
+/// The register is asked for the name the target spells, read through the same label parse
+/// every other name in this store is identified by, and it answers for every name the
+/// service's own zones cover — the published name itself and any name under it, a
+/// `dualstack.` target included.
+#[must_use]
+pub fn alias_target_named_by<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    target: &str,
+) -> Option<String> {
+    let named = super::dns_name_text(target);
+    if named.is_empty() {
+        return None;
+    }
+    ::service_common::published_resource_names::PublishedResourceNameRegister::of(engine)?
+        .answering_service(&named)
+}
+
 /// The AUTHORITY an alias target spells: the `host[:port]` its labels join to, which is what
 /// the registers hold a published endpoint under.
 ///

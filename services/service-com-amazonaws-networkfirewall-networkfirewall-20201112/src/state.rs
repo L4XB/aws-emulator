@@ -27,9 +27,11 @@ pub mod managed_rule_groups;
 pub mod packet_inspection;
 pub mod peer_answers;
 pub mod policy_errors;
+pub mod reported_instants;
 pub mod stateful_rules;
 
 pub use policy_errors::*;
+pub use reported_instants::*;
 
 /// The ARN namespace (and SigV4 signing name) this service's ARNs carry, from the
 /// model's `aws.api#service` trait: `arnNamespace: network-firewall`
@@ -951,6 +953,16 @@ pub const ARN_TYPE_FIREWALL: &str = "firewall";
 /// The ARN resource type a firewall policy carries (`firewall-policy/<name>`).
 pub const ARN_TYPE_FIREWALL_POLICY: &str = "firewall-policy";
 
+/// The ARN resource type a Next Generation policy carries
+/// (`firewall-policy-v2/<name>`).
+///
+/// A Next Generation policy is a resource of its own — it is created, read,
+/// updated, deleted and listed by its own `…FirewallPolicyV2` operations, and
+/// `FirewallPolicyV2Response$FirewallPolicyV2Arn` is "the Amazon Resource Name
+/// (ARN) of the Next Generation policy" — so its ARN names that resource type
+/// rather than the first-generation `firewall-policy` one.
+pub const ARN_TYPE_FIREWALL_POLICY_V2: &str = "firewall-policy-v2";
+
 /// The ARN resource type a stateless rule group carries.
 pub const ARN_TYPE_STATELESS_RULE_GROUP: &str = "stateless-rulegroup";
 
@@ -1219,7 +1231,21 @@ pub fn firewall_arn(region: &str, name: &str) -> String {
 
 /// `arn:aws:network-firewall:<region>:<account>:firewall-policy/<name>`.
 pub fn firewall_policy_arn(region: &str, name: &str) -> String {
-    emulator_server::emulator_arn(ARN_NAMESPACE, region, &format!("firewall-policy/{name}"))
+    emulator_server::emulator_arn(
+        ARN_NAMESPACE,
+        region,
+        &format!("{ARN_TYPE_FIREWALL_POLICY}/{name}"),
+    )
+}
+
+/// `arn:aws:network-firewall:<region>:<account>:firewall-policy-v2/<name>`, the
+/// ARN of the Next Generation policy `name` ([`ARN_TYPE_FIREWALL_POLICY_V2`]).
+pub fn firewall_policy_v2_arn(region: &str, name: &str) -> String {
+    emulator_server::emulator_arn(
+        ARN_NAMESPACE,
+        region,
+        &format!("{ARN_TYPE_FIREWALL_POLICY_V2}/{name}"),
+    )
 }
 
 /// The resource part of a rule group's ARN, and therefore the key its record is
@@ -1532,20 +1558,6 @@ pub fn new_sync_state(subnet_id: &str, instantiated: Option<String>) -> SyncStat
         instantiated_in_ec2,
         attachment_status: ATTACHMENT_CREATING.to_string(),
     }
-}
-
-/// Render a `SystemTime` as the modelled timestamp type.
-///
-/// Built from whole seconds plus the sub-second nanoseconds rather than a float,
-/// so the stored instant round-trips exactly.
-pub fn as_date_time(at: SystemTime) -> ::aws_smithy_types::DateTime {
-    let since_epoch = at
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .unwrap_or_default();
-    ::aws_smithy_types::DateTime::from_secs_and_nanos(
-        i64::try_from(since_epoch.as_secs()).unwrap_or(i64::MAX),
-        since_epoch.subsec_nanos(),
-    )
 }
 
 /// The listing kind [`ListFirewalls`](crate::ops::list_firewalls) stamps on the

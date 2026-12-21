@@ -7,24 +7,28 @@
 //! over a signed `http::Request` — so what is asserted is the wire behaviour a client
 //! sees.
 //!
-//! The rule these cases assert, one level above the recorded case (one WEBSOCKET api
-//! created with `$request.header.x`):
+//! The rule these cases assert, one level above the recorded cases (one WEBSOCKET api
+//! created with `$request.header.x`, and one refused for a bare `$request.body`):
 //!
-//! > A `RouteSelectionExpression` has to name a namespace the service evaluates
-//! > (`$request`, `$context`, `$stageVariables`); an expression naming anything else is no
-//! > selector at all and is refused with HTTP 400 / `BadRequestException` and the message
-//! > `Unexpected variable in selection expression: ` plus the variable reference as the
-//! > request wrote it, and NOTHING is written: the create mints no api and the patch leaves
-//! > the stored expression exactly as it was. An expression that names one of those
-//! > namespaces is STORED as written, whatever part of the call it reaches: a WEBSOCKET api
-//! > matches each message against a FIELD of the message body (`$request.body.<path>`), and
-//! > an expression that selects nothing in a message is the documented `$default` case ("The
-//! > $default route … acts as a catch-all") rather than a create the service refuses.
+//! > Every variable reference a `RouteSelectionExpression` makes has to name ONE VALUE of a
+//! > call: a namespace the service evaluates (`$request`, `$context`, `$stageVariables`)
+//! > with a name inside the part of the call that namespace reads. A reference naming
+//! > another namespace, or stopping at a part of a call that holds MANY values (the bare
+//! > message body, a bare header collection, a bare namespace), selects no key at all and is
+//! > refused with HTTP 400 / `BadRequestException` and the message
+//! > `Unexpected variable in selection expression: ` plus that variable reference, and
+//! > NOTHING is written: the create mints no api and the patch leaves the stored expression
+//! > exactly as it was. An expression whose references DO name values is STORED as written,
+//! > whatever part of the call they reach: a WEBSOCKET api matches each message against a
+//! > FIELD of the message body (`$request.body.<path>`), and an expression that selects
+//! > nothing in a message is the documented `$default` case ("The $default route … acts as a
+//! > catch-all") rather than a create the service refuses.
 //!
 //! The rows span what the rule generalises over: the form of the reference (bare,
 //! braced, dotted path, trailing dot, mixed case), which part of the request it names,
-//! how many references the expression makes, the api's `ProtocolType`, and whether the
-//! expression arrives on the create or on a later patch.
+//! whether it stops at a collection or names a value inside one, how many references the
+//! expression makes, the api's `ProtocolType`, and whether the expression arrives on the
+//! create or on a later patch.
 
 use serde_json::{json, Value};
 
@@ -53,10 +57,11 @@ struct Row {
 
 /// The table: every row is a `RouteSelectionExpression` on a WEBSOCKET api.
 ///
-/// The accepted rows are the forms a reference into a namespace the service evaluates is
-/// written in — a body field, the whole body, and the parts of a call a message does not
-/// carry, which select nothing and so route to `$default`; the refused one names a namespace
-/// the service evaluates nothing from. The recorded case is the header row.
+/// The accepted rows are the forms a reference naming a VALUE is written in — a body field
+/// and the parts of a call a message does not carry, which select nothing and so route to
+/// `$default`; the refused ones name a namespace the service evaluates nothing from, or stop
+/// at a part of a call that holds many values. The recorded cases are the header row and the
+/// bare body.
 fn rows() -> Vec<Row> {
     vec![
         Row {
@@ -84,20 +89,57 @@ fn rows() -> Vec<Row> {
             expression: "$Request.Body.Action",
             refused_reference: None,
         },
+        // The whole body holds every field of the message rather than being one value, so
+        // it names no route key — the recorded refusal, in every spelling of itself.
         Row {
             case: "the whole body, with no field selector",
             expression: "$request.body",
-            refused_reference: None,
+            refused_reference: Some("$request.body"),
         },
         Row {
             case: "the braced whole body",
             expression: "${request.body}",
-            refused_reference: None,
+            refused_reference: Some("$request.body"),
+        },
+        Row {
+            case: "the whole body in another case",
+            expression: "$Request.Body",
+            refused_reference: Some("$Request.Body"),
         },
         Row {
             case: "a body path with no field after the dot",
             expression: "$request.body.",
-            refused_reference: None,
+            refused_reference: Some("$request.body."),
+        },
+        Row {
+            case: "the whole header collection",
+            expression: "$request.header",
+            refused_reference: Some("$request.header"),
+        },
+        Row {
+            case: "the whole query string collection",
+            expression: "$request.querystring",
+            refused_reference: Some("$request.querystring"),
+        },
+        Row {
+            case: "the request namespace alone",
+            expression: "$request",
+            refused_reference: Some("$request"),
+        },
+        Row {
+            case: "the context namespace alone",
+            expression: "$context",
+            refused_reference: Some("$context"),
+        },
+        Row {
+            case: "the stage variables namespace alone",
+            expression: "$stageVariables",
+            refused_reference: Some("$stageVariables"),
+        },
+        Row {
+            case: "a body field beside the bare body",
+            expression: "$request.body.action $request.body",
+            refused_reference: Some("$request.body"),
         },
         Row {
             case: "the method, which a frame does not carry",

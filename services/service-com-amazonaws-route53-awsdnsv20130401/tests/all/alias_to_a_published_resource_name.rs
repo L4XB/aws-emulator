@@ -42,10 +42,12 @@ use crate::record_set_validation::{change, submit, Rrset};
 /// The zone every row below is queried inside.
 const ZONE: &str = "published-alias.example.com";
 
-/// The hosted zone id the rows name in their `AliasTarget`: the one a publishing service hands a
-/// caller for its own resource, which is no zone of this account and fixes no domain — so what
-/// the rows turn on is the target itself rather than the zone it was declared under.
-const FOREIGN_ZONE_ID: &str = "Z35SXDOTRQ7X7K";
+/// The hosted zone id the rows name in their `AliasTarget`: one a publishing service hands a
+/// caller for its own resource — an API Gateway regional domain name's `regionalHostedZoneId`,
+/// "the region-specific Amazon Route 53 Hosted Zone ID of the regional endpoint" — which is no
+/// zone of this account and whose contents this store cannot decide, so what the rows turn on is
+/// the target itself rather than the zone it was declared under.
+const FOREIGN_ZONE_ID: &str = "Z1UJRXOUMOOFQ8";
 
 /// The response code of a query the zone answers, record data or not.
 const NOERROR: &str = "NOERROR";

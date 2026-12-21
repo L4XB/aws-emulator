@@ -291,7 +291,8 @@ async fn the_catalog_publishes_the_engines_own_floor_for_general_purpose_gp2_sto
 /// The catalog's floor is not the order's: `CreateDBInstance` holds an `AllocatedStorage` to
 /// the range its own member documents per storage type ("General Purpose (SSD) storage (gp2,
 /// gp3): Must be an integer from 20 to 65536"), so a size under that documented minimum is
-/// refused even though the catalog publishes the engine's lower floor for `gp2`.
+/// refused — as the combination of the engine, the storage type and the size it is — even
+/// though the catalog publishes the engine's lower floor for `gp2`.
 #[tokio::test]
 async fn a_create_is_held_to_the_documented_range_the_catalog_floor_does_not_widen() {
     let router = emulator();
@@ -322,7 +323,7 @@ async fn a_create_is_held_to_the_documented_range_the_catalog_floor_does_not_wid
             expect_ok(case, response);
             continue;
         }
-        let body = expect_error(case, response, 400, "InvalidParameterValue");
+        let body = expect_error(case, response, 400, "InvalidParameterCombination");
         assert!(
             body.contains(&format!(
                 "Invalid storage size for engine name mysql and storage type gp2: \

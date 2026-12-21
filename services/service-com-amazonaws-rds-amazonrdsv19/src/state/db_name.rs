@@ -107,6 +107,11 @@ fn db_name_rule(engine: &str) -> Option<DbNameRule> {
 /// Returns the sentence to refuse the request with; the CALLER answers it with
 /// `InvalidParameterValue`, the Query API common error a value outside the constraints its own
 /// member publishes is reported as, and creates nothing.
+///
+/// The CHARACTERS the value carries are one half of that rule and are held on their own by
+/// [`check_db_name_characters`], because a door that creates a database answers them at a
+/// different point (see that function); this one holds the whole rule, so a caller that asks
+/// only this question still refuses everything the member refuses.
 pub fn check_db_name(engine: &str, value: &str) -> Result<(), String> {
     let Some(rule) = db_name_rule(engine) else {
         return Ok(());
@@ -139,6 +144,37 @@ pub fn check_db_name(engine: &str, value: &str) -> Result<(), String> {
         }
         DbNameRule::NotApplicable => Err(format!("DBName must be null for engine: {engine}")),
     }
+}
+
+/// Refuse a `DBName` that carries a CHARACTER the class its engine's line publishes excludes —
+/// anything outside "letters, underscores, or digits" for the engines whose line names an
+/// initial database, and outside the alphanumerics for the RDS Custom for Oracle System ID.
+///
+/// This half of the rule is a fact of the VALUE ITSELF: whatever else the request asks for,
+/// such a value is no name of that engine's, and it is what Amazon RDS answers before it holds
+/// the create's parameters together — the storage the volume would be created with included —
+/// which is why the door that creates a database asks it here and asks the rest of the rule
+/// ([`check_db_name`]) afterwards. The sentence is the member's one refusal
+/// ([`INVALID_DB_NAME_MESSAGE`]), so which half found the fault is invisible to the caller.
+///
+/// The LENGTH bound, the leading letter and the reserved System IDs are not asked here: each is
+/// a statement about the name as a whole rather than about a character in it.
+pub fn check_db_name_characters(engine: &str, value: &str) -> Result<(), String> {
+    let excluded = match db_name_rule(engine) {
+        Some(DbNameRule::Database(_)) => {
+            !value.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        }
+        Some(DbNameRule::CustomOracleSystemId) => {
+            !value.chars().all(|c| c.is_ascii_alphanumeric())
+        }
+        // The Oracle line publishes no character class for its System ID, and the SQL Server
+        // lines publish no name at all — neither states a character this could refuse.
+        Some(DbNameRule::OracleSystemId | DbNameRule::NotApplicable) | None => false,
+    };
+    if excluded {
+        return Err(INVALID_DB_NAME_MESSAGE.to_string());
+    }
+    Ok(())
 }
 
 /// Hold `value` to the LENGTH half of its engine's line, which every one of them states as a
@@ -239,6 +275,48 @@ mod tests {
                 check_db_name(engine, &"a".repeat(MAX_POSTGRES_DB_NAME_LEN + 1)),
                 Err(db_name_too_long_message(MAX_POSTGRES_DB_NAME_LEN)),
                 "case {engine}: expected one past the published bound to be refused"
+            );
+        }
+    }
+
+    /// The CHARACTER half of the rule on its own ([`check_db_name_characters`], which the doors
+    /// that create a database answer before they hold the request's parameters together): a
+    /// character the engine's published class excludes is refused, and everything the rule says
+    /// about the name AS A WHOLE is left to [`check_db_name`].
+    #[test]
+    fn the_character_half_refuses_a_character_the_published_class_excludes() {
+        for engine in ["mysql", "mariadb", "db2-se", "aurora-mysql", "postgres"] {
+            for excluded in ["my-db", "my.db", "my db", "my$db", "my\"db"] {
+                assert_eq!(
+                    check_db_name_characters(engine, excluded),
+                    Err(INVALID_DB_NAME_MESSAGE.to_string()),
+                    "case {engine}/{excluded:?}: expected the character refusal"
+                );
+            }
+            // Inside the class, whatever the name as a whole is: a leading digit, a leading
+            // underscore, an empty name and a name past the published bound are all held by
+            // the other half.
+            for inside in ["appdb", "App_db9", "1db", "_db", "", &"a".repeat(MAX_DB_NAME_LEN + 1)] {
+                assert_eq!(
+                    check_db_name_characters(engine, inside),
+                    Ok(()),
+                    "case {engine}/{inside:?}: the characters are inside the published class"
+                );
+            }
+        }
+        // The RDS Custom for Oracle line publishes the narrower alphanumeric class; the RDS for
+        // Oracle line and the SQL Server lines publish no character class at all, so neither
+        // states a character this half could refuse.
+        assert_eq!(
+            check_db_name_characters("custom-oracle-ee", "orcl_1"),
+            Err(INVALID_DB_NAME_MESSAGE.to_string()),
+            "an RDS Custom for Oracle System ID outside the alphanumerics must be refused"
+        );
+        for engine in ["oracle-se2", "sqlserver-ex", "docdb"] {
+            assert_eq!(
+                check_db_name_characters(engine, "my-db"),
+                Ok(()),
+                "case {engine}: no character class is published, so none is refused here"
             );
         }
     }

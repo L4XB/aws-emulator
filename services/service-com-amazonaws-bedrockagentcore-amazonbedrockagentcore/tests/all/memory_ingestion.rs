@@ -474,27 +474,32 @@ async fn submitted_content_is_persisted_and_its_session_is_readable() {
             stored.content_timestamp
         );
 
-        // Read back through an implemented reader: the session now exists in the
-        // memory container, with the content instant as its `createdAt`.
+        // Submitted content is no conversation, so the session it went into is reported by
+        // no listing of the actor's sessions — the content is read by long-term extraction
+        // and by nothing else.
         let (status, page) = list_sessions(&router, memory, "actor-1", json!({})).await;
         assert_eq!(
             status, 200,
             "case {case:?}: expected HTTP 200 from ListSessions, got {status} with {page:?}"
         );
-        let summary = page["sessionSummaries"]
+        let listed: Vec<String> = page["sessionSummaries"]
             .as_array()
             .cloned()
             .unwrap_or_default()
-            .into_iter()
-            .find(|summary| summary["sessionId"].as_str() == Some(session_id.as_str()))
-            .unwrap_or_else(|| {
-                panic!("case {case:?}: expected ListSessions to report {session_id:?}, got {page:?}")
-            });
+            .iter()
+            .map(|summary| summary["sessionId"].as_str().unwrap_or_default().to_string())
+            .collect();
+        assert!(
+            !listed.contains(&session_id),
+            "case {case:?}: expected {session_id:?} to be reported by no session listing, got \
+             {listed:?}"
+        );
+        // The instant the content stated is still the one the container holds for it, which
+        // is what a derived record reports as the instant of its source content.
         assert_eq!(
-            summary["createdAt"].as_f64(),
-            Some(stamp),
-            "case {case:?}: expected createdAt {stamp}, got {:?}",
-            summary["createdAt"]
+            stored.content_timestamp, stamp,
+            "case {case:?}: expected the stored content to carry the instant {stamp}, got {}",
+            stored.content_timestamp
         );
 
         // Ingested content is not a short-term event: nothing reaches `ListEvents`.
@@ -550,8 +555,9 @@ async fn an_omitted_session_id_is_minted_per_submit() {
     let listed = listed_sessions(&router, MEMORY, "actor-1", json!({})).await;
     for session_id in &minted {
         assert!(
-            listed.contains(session_id),
-            "expected ListSessions to report the minted session {session_id:?}, got {listed:?}"
+            !listed.contains(session_id),
+            "expected the minted session {session_id:?} to be reported by no session listing, \
+             got {listed:?}"
         );
         assert_eq!(
             stored_ingestions(&engine, MEMORY, "actor-1", session_id).len(),
@@ -640,19 +646,16 @@ async fn a_replayed_client_token_ingests_once() {
 
     let listed = listed_sessions(&router, MEMORY, "actor-1", json!({})).await;
     assert!(
-        !listed.contains(&"ingest-session-z".to_string()),
-        "expected no session for a replay that was ignored, got {listed:?}"
-    );
-    assert_eq!(
-        listed.len(),
-        3,
-        "expected one session per distinct clientToken, got {listed:?}"
+        listed.is_empty(),
+        "expected a submitted-content session to be reported by no session listing, whichever \
+         token submitted it, got {listed:?}"
     );
 }
 
 /// The two memory planes stay apart: a session's ingested content and its events are
-/// reported by their own operations, and `ListSessions`' `HAS_EVENTS` filter keeps
-/// only the sessions holding events.
+/// reported by their own operations, a session only content was submitted into is reported by
+/// no listing of the actor's sessions, and `ListSessions`' `HAS_EVENTS` filter keeps only the
+/// conversations holding events.
 #[tokio::test]
 async fn ingested_content_and_events_share_a_session_without_mixing() {
     let (router, _engine) = emulator();
@@ -695,11 +698,7 @@ async fn ingested_content_and_events_share_a_session_without_mixing() {
     }
 
     for (case, filter, expected) in [
-        (
-            "unfiltered",
-            json!({}),
-            vec!["both", "events-only", "ingest-only"],
-        ),
+        ("unfiltered", json!({}), vec!["both", "events-only"]),
         (
             "has-events",
             json!({"filter": {"eventFilter": "HAS_EVENTS"}}),

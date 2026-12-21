@@ -29,9 +29,10 @@
 //!    task type — "you can't change the task type" — so an update leaves all three as the
 //!    register persisted them, and leaves the order a listing of the window's tasks walks them
 //!    in.
-//! 5. **Both ids are resolved against the Region's records.** A window this endpoint holds none
-//!    of, and a task that is no task of the window named, are each refused
-//!    `DoesNotExistException`, and a refused update writes nothing.
+//! 5. **The pair of ids is ONE lookup against the Region's records.** A window this endpoint
+//!    holds none of, and a task that is no task of the window named, each resolve to no task
+//!    and are refused `DoesNotExistException` naming the TASK the request addressed, and a
+//!    refused update writes nothing.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -788,9 +789,9 @@ async fn an_update_leaves_the_tasks_identity_and_the_listing_order_alone() {
     );
 }
 
-/// RULE 5: both ids are resolved against the Region's records — a window this endpoint holds
-/// none of, and a task that is no task of the window named, are each refused, and a refused
-/// update writes nothing.
+/// RULE 5: the pair of ids is ONE lookup against the Region's records — a window this endpoint
+/// holds none of and a task that is no task of the window named each resolve to no task, which
+/// is reported as the TASK that does not exist, and a refused update writes nothing.
 #[tokio::test]
 async fn an_update_resolves_both_ids_against_the_regions_records() {
     let router = router();
@@ -809,21 +810,23 @@ async fn an_update_resolves_both_ids_against_the_regions_records() {
     .await;
 
     // (case, the Region the update is signed for, the window it names, the task it names, the
-    //  message the refusal must carry)
+    //  message the refusal must carry). A window the Region holds nothing under holds no task
+    // under any id either, so every row is answered about the TASK the request addressed
+    // (`all/maintenance_window_task_pair_refusal.rs` pins that rule on its own).
     let rows: Vec<(&str, &str, &str, &str, String)> = vec![
         (
             "a window id no create minted",
             REGION,
             UNKNOWN_WINDOW_ID,
             id.as_str(),
-            format!("Maintenance window {UNKNOWN_WINDOW_ID} does not exist"),
+            format!("Maintenance window task {id} does not exist"),
         ),
         (
             "a window of another Region",
             REGION,
             elsewhere.as_str(),
             elsewhere_id.as_str(),
-            format!("Maintenance window {elsewhere} does not exist"),
+            format!("Maintenance window task {elsewhere_id} does not exist"),
         ),
         (
             "a task id no register minted",
@@ -844,7 +847,7 @@ async fn an_update_resolves_both_ids_against_the_regions_records() {
             OTHER_REGION,
             here.as_str(),
             id.as_str(),
-            format!("Maintenance window {here} does not exist"),
+            format!("Maintenance window task {id} does not exist"),
         ),
     ];
 

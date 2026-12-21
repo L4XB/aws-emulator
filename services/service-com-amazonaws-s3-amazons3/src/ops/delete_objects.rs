@@ -421,28 +421,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> DeleteObjects<Eng
             return Err(refusal);
         }
 
-        // The conditional members ONE IDENTIFIER of this batch may carry — "an entity tag
-        // (ETag) … makes the request method conditional on `ETags`"
-        // (`ObjectIdentifier$ETag`), beside `$LastModifiedTime` and `$Size`, both of which
-        // state "this functionality is only supported for directory buckets" — are a
-        // DIRECTORY bucket's. A batch addressed to a general purpose bucket that makes an
-        // identifier conditional therefore asks for functionality the service does not
-        // implement there, and S3 answers it per KEY rather than refusing the request: "for
-        // each key, Amazon S3 performs a delete operation and returns the result of that
-        // delete, success or failure, in the response", so the identifier that carried the
-        // field is THIS key's failure — `NotImplemented` with the sentence S3 publishes for a
-        // field of a request DOCUMENT that implies unimplemented functionality
-        // ([`crate::state::NOT_IMPLEMENTED_FORM_FIELD_MESSAGE`]) — and nothing of that key is
-        // taken away, while the identifiers that carry no condition are carried out in the
-        // same batch (recorded response). The single-object delete is the other way round:
-        // its `If-Match` "is supported for both general purpose and directory buckets"
-        // (`DeleteObject`'s own documentation), and the two members only a directory bucket
-        // serves are refused there as the HEADERS they arrive on.
+        // WHICH conditional members of ONE IDENTIFIER a general purpose bucket serves, as the
+        // model states it member by member: `$LastModifiedTime` and `$Size` each carry "this
+        // functionality is only supported for directory buckets", so an identifier of a batch
+        // addressed to a general purpose bucket that carries one of THEM asks for
+        // functionality the service does not implement there. `$ETag` carries no such note —
+        // "an entity tag (ETag) … makes the request method conditional on `ETags`", with only
+        // a remark on what the tags of one storage class look like — and the single-object
+        // delete says the same of its own `If-Match`, which "is supported for both general
+        // purpose and directory buckets" (`DeleteObject`'s own documentation). An entity tag
+        // is therefore judged on EVERY kind of bucket, below.
+        //
+        // What a general purpose bucket does not implement is answered per KEY rather than by
+        // refusing the request: "for each key, Amazon S3 performs a delete operation and
+        // returns the result of that delete, success or failure, in the response", so the
+        // identifier that carried the field is THIS key's failure — `NotImplemented` with the
+        // sentence S3 publishes for a field of a request DOCUMENT that implies unimplemented
+        // functionality ([`crate::state::NOT_IMPLEMENTED_FORM_FIELD_MESSAGE`]) — and nothing
+        // of that key is taken away, while the identifiers beside it are carried out in the
+        // same batch. A single-object delete refuses those same two members as the HEADERS
+        // they arrive on there.
         let unserved_condition = |identifier: &super::types::ObjectIdentifier| {
             !directory_bucket
-                && (identifier.e_tag.is_some()
-                    || identifier.last_modified_time.is_some()
-                    || identifier.size.is_some())
+                && (identifier.last_modified_time.is_some() || identifier.size.is_some())
         };
 
         // "For each key, Amazon S3 performs a delete operation and returns the result of

@@ -2,23 +2,25 @@
 
 //! @op DeleteDirectory
 //!
-//! IMPLEMENTED: deletes one directory of this account. The directory leaves the account
-//! inside the call: everything it was given is released there, in the services that own it,
-//! and its record leaves the account's directories
-//! (`crate::state::directory_deletion`), so every
-//! call that must resolve the id to a live directory is refused from that instant.
+//! IMPLEMENTED: starts the teardown of one directory of this account. The directory leaves
+//! SERVICE inside the call — everything it was given is released there, in the services that
+//! own it, and the entry the data plane reads is dropped — and its record is put into the
+//! transient `Deleting` stage of the chain the teardown owes
+//! (`crate::state::directory_deletion`), so every call whose subject has to be a directory in
+//! service is refused for the id from that instant.
 //!
-//! The teardown is finished by the call that ordered it rather than by the clock: nothing is
-//! left to come up or fall over once the directory's resources are released, so no stage
-//! between the answered delete and the record going would gate anything.
+//! The teardown itself is ACCEPTED rather than finished by this call: the modelled
+//! `DirectoryStage` declares `Deleting` and then `Deleted`, and the record stays readable
+//! through those two stages before it leaves the account's directories, which is what a
+//! client that polls `DescribeDirectories` to confirm its own delete reads the PROGRESS of
+//! that delete off — 'still tearing down' rather than an id that was never its own.
 //!
-//! What a client does with that: it polls `DescribeDirectories` to confirm its own delete,
-//! and the FIRST look already answers — an empty page for an id this account HAD, which is
-//! what makes a reporting call filtered by that id an empty page rather than a refusal,
-//! while an id the account never held is refused.
+//! Once the chain has run out the record is gone, and what the account keeps is the FACT that
+//! it HELD the id: a reporting call FILTERED by that id is then an empty page, while an id
+//! this account never held is refused.
 //!
-//! A repeated delete finds nothing to delete, and is refused the way a delete of an id that
-//! was never there is.
+//! A delete of a directory whose teardown is already running finds nothing left to take away,
+//! and is refused the way a delete of an id that was never there is.
 //!
 //! The teardown releases what the create provisioned for the directory in ANOTHER
 //! service: the network interfaces the directory's servers answered on and the domain
@@ -158,14 +160,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let mut store = state.lock();
             store.advance_clock(now);
 
-            // The delete TAKES THE DIRECTORY AWAY: this call releases everything
-            // it was given (below) and the record leaves the account's directories with it
-            // (see `crate::state::directory_deletion`), so the account holds nothing under
-            // the id from this instant. An id no directory is stored under —
-            // one this account never had, and one a delete already took away — is
-            // the modelled "specified entity could not be found".
+            // The delete TAKES THE DIRECTORY OUT OF SERVICE: this call releases everything
+            // it was given (below) and the record enters the teardown chain
+            // (see `crate::state::directory_deletion`), so the account holds no directory in
+            // service under the id from this instant. An id no directory is stored under —
+            // one this account never had, one a teardown has already finished taking away,
+            // and one whose teardown is already running — is the modelled "specified entity
+            // could not be found".
             let teardown = store
-                .tear_down_directory(&input.directory_id)
+                .tear_down_directory(&input.directory_id, now)
                 .ok_or_else(|| {
                     DeleteDirectoryErrorModeled::EntityDoesNotExistException(
                         crate::state::refusal(crate::state::no_such_directory(&input.directory_id)),
@@ -176,7 +179,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // has left service answers no data-plane call, so the shared inventory that plane
             // reads must not keep claiming the account holds it. The record goes whole — the
             // directory's domain name, its data-access switch and its accounts describe
-            // nothing any more.
+            // nothing any more. It goes with the ACCEPTED delete rather than with the end of
+            // the chain: what the teardown's stages report is the control plane's own
+            // progress, and nothing of the data plane is served from the moment the delete is
+            // answered.
             if let Some(inventory) = crate::state::ad_directory_inventory(&*self.engine) {
                 inventory.lock().forget(&teardown.directory_id);
             }
@@ -205,8 +211,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // there by the create, so it is DELETED THERE — a group of servers that no longer
         // exist is not one the owner of security groups should go on holding, and a client
         // that reconciles the directory's network against EC2 after the delete finds it
-        // gone. Nothing of this service names it any more either: the record that did is
-        // gone, so no reported `SecurityGroupId` can name a group EC2 does not hold.
+        // gone. Released exactly once: a delete of a directory whose teardown is already
+        // running is refused above, so no second call carries these identifiers out again.
         if let Some(group_id) = &teardown.security_group_id {
             crate::state::release_controllers_group(ctx, &region, group_id).await;
         }

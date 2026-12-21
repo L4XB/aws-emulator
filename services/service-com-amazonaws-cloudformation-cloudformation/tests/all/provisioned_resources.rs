@@ -1179,12 +1179,12 @@ fn is_load_balancer_arn(value: &str, type_code: &str, name: &str) -> bool {
         .is_some_and(is_elb_id)
 }
 
-/// Whether `value` is an address a client on this machine can DIAL as it stands: the name an
-/// APPLICATION or NETWORK load balancer publishes as its `DNSName`, carrying the port of the
-/// listener this emulator opened for it — "the public DNS name of the load balancer" is the
-/// address a client reaches it at, and this emulator serves those families' traffic itself,
-/// whatever the load balancer's scheme. The host is one this machine resolves to the interface
-/// the core binds on: an address of it, or a name in the zone RFC 6761 reserves for it.
+/// Whether `value` is an address a client on this machine can DIAL as it stands: what an
+/// APPLICATION or NETWORK load balancer whose clients sit OUTSIDE this process publishes as its
+/// `DNSName`, carrying the port of the listener this emulator opened for it — "the public DNS
+/// name of the load balancer" is the address a client reaches it at, and this emulator serves
+/// those families' traffic itself. The host is one this machine resolves to the interface the
+/// core binds on: an address of it, or a name in the zone RFC 6761 reserves for it.
 fn is_published_address(value: &str) -> bool {
     let Some((host, port)) = value.rsplit_once(':') else {
         return false;
@@ -1200,6 +1200,19 @@ fn is_published_address(value: &str) -> bool {
         return address.is_loopback();
     }
     host == "localhost" || host.ends_with(".localhost")
+}
+
+/// Whether `value` is the host NAME a load balancer publishes as its `DNSName` where every
+/// client of it is one INSIDE the emulated network (`Scheme` `internal`, whose nodes "have only
+/// private IP addresses", so it "can route requests only from clients with access to the VPC for
+/// the load balancer"): several labels in the zone this emulator announces its own names in,
+/// with no port written into it — a value such a client RESOLVES before it dials.
+fn is_published_host_name(value: &str) -> bool {
+    let named = value.to_ascii_lowercase();
+    !named.contains(':')
+        && named.parse::<std::net::IpAddr>().is_err()
+        && named.split('.').filter(|label| !label.is_empty()).count() >= 3
+        && named.ends_with(".localhost")
 }
 
 /// Whether `value` is the `<type>/<name>/<id>` path a load balancer's
@@ -1381,8 +1394,8 @@ fn cases() -> Vec<Case> {
                 ),
                 form(
                     "LoadBalancerDnsName",
-                    "<the address this emulator serves the load balancer at>",
-                    is_published_address,
+                    "<the host name an internal load balancer publishes, with no port in it>",
+                    is_published_host_name,
                 ),
                 value("LoadBalancerName", "warehouse-internal".to_string()),
                 form(

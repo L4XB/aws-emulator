@@ -181,7 +181,7 @@ pub mod tier_features;
 mod health_check;
 pub use health_check::*;
 
-pub use alias_target_planes::{alias_target_served_by, ServedPlanes};
+pub use alias_target_planes::{alias_target_named_by, alias_target_served_by, ServedPlanes};
 pub use announced_resource_location::resource_location;
 pub use alias_target_zones::{alias_target_not_found, alias_target_zone_problem};
 

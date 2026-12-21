@@ -86,14 +86,55 @@ const EXCLUSIVE_CONTEXT_TYPES: [&str; 3] = ["SUBTITLES", "CONTEXTUAL_METADATA", 
 /// references no media yields an EMPTY list ("An empty list means that the expression
 /// references no media, so Elemental Inference supplies none at run time").
 pub fn derived_context_types(request_expression: &str) -> Vec<String> {
+    let code = expression_code(request_expression);
     MEDIA_CONTEXT_PATHS
         .iter()
-        .filter(|(leaf, _)| references_media_path(request_expression, leaf))
+        .filter(|(leaf, _)| references_media_path(&code, leaf))
         .map(|(_, context_type)| (*context_type).to_string())
         .collect()
 }
 
-/// Whether `expression` references the media path `media.<leaf>`.
+/// The expression with every QUOTED STRING LITERAL blanked out, which is the part of it
+/// that reads media.
+///
+/// A media path is DERIVED from what the expression "references"
+/// (`CreateFunctionResponse$contextTypes`), and a reference is a path READ off the media
+/// root: the characters of a path inside a string literal are a constant the expression
+/// produces — a label, a key, a fragment of a prompt — and read nothing. The expression
+/// language delimits a string with `'` or `"` and escapes the next character inside one
+/// with `\`, so each literal is replaced here, its delimiters included, by one space per
+/// byte: every offset outside the literals stays where it was, and a blanked literal
+/// cannot join the names on either side of it into one.
+fn expression_code(expression: &str) -> String {
+    let mut code = String::with_capacity(expression.len());
+    let mut delimiter: Option<char> = None;
+    let mut escaped = false;
+    for character in expression.chars() {
+        match delimiter {
+            Some(open) => {
+                for _ in 0..character.len_utf8() {
+                    code.push(' ');
+                }
+                if escaped {
+                    escaped = false;
+                } else if character == '\\' {
+                    escaped = true;
+                } else if character == open {
+                    delimiter = None;
+                }
+            }
+            None if character == '\'' || character == '"' => {
+                delimiter = Some(character);
+                code.push(' ');
+            }
+            None => code.push(character),
+        }
+    }
+    code
+}
+
+/// Whether `expression` references the media path `media.<leaf>`, read over the code of
+/// the expression ([`expression_code`]) rather than its text.
 ///
 /// A reference is the path spelled on the media root, so the match is on the whole
 /// name at both ends: a longer name that merely CONTAINS one (`mymedia.frames`,

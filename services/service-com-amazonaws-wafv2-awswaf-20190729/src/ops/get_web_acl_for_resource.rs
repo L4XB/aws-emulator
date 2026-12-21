@@ -12,6 +12,13 @@
 //! such resource to report about
 //! ([`crate::service::protected_resources`]).
 //!
+//! Handing back a web ACL's whole configuration is a READ of that web ACL, and this call
+//! says so itself — "this call uses GetWebACL, to verify that your account has permission
+//! to access the retrieved web ACL" (below) — so a caller whose identity-based policies do
+//! not allow WAF's own web ACL read ([`crate::state::GET_WEB_ACL_ACTION`]) on the RETRIEVED
+//! web ACL's ARN is refused with `AccessDeniedException`
+//! ([`crate::service::caller_authorization`]) and the configuration is not disclosed.
+//!
 //! A report: nothing here writes to the store.
 //!
 //! ## Shape of an operation
@@ -213,17 +220,45 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
-        let state = state.lock();
 
         // The stored shape, so this call and `GetWebACL` report one web ACL the same
         // way; `None` for a resource that exists and carries no binding — "if there is
         // no associated resource, WAF returns a null web ACL"
         // (`GetWebACLForResourceResponse$WebACL`), which is a different answer from the
         // refusal above for a resource that is not there at all.
-        Ok(GetWebACLForResourceOutput {
-            web_acl: state
+        //
+        // Read out of the store and the guard DROPPED before the permission below is
+        // asked about, because that question is the IAM store's and this service takes
+        // its own lock after that one, never while holding it
+        // (`crate::service::caller_authorization`'s lock order).
+        let reported = {
+            let state = state.lock();
+            state
                 .web_acl_for_resource(&input.resource_arn)
-                .map(|entry| entry.web_acl.clone()),
-        })
+                .map(|entry| entry.web_acl.clone())
+        };
+
+        // "This call uses GetWebACL, to verify that your account has permission to
+        // access the retrieved web ACL. If you get an error that indicates that your
+        // account isn't authorized to perform wafv2:GetWebACL on the resource …" (this
+        // operation's own doc): the report hands back a web ACL's whole configuration,
+        // so what authorizes it is WAF's own read of THAT web ACL
+        // (`crate::state::GET_WEB_ACL_ACTION`), asked for on the retrieved web ACL's own
+        // ARN. A caller whose identity-based policies do not allow it is refused with
+        // `AccessDeniedException` and the configuration is not disclosed. A resource
+        // carrying no binding retrieved no web ACL, so there is none to read and nothing
+        // to disclose: the null web ACL above is the answer.
+        if let Some(web_acl) = reported.as_ref() {
+            if let Some(refusal) = crate::service::caller_authorization::denial(
+                &*self.engine,
+                ctx,
+                crate::state::GET_WEB_ACL_ACTION,
+                &web_acl.arn,
+            ) {
+                return Err(crate::scaffolded::Scaffolded::access_denied(refusal));
+            }
+        }
+
+        Ok(GetWebACLForResourceOutput { web_acl: reported })
     }
 }

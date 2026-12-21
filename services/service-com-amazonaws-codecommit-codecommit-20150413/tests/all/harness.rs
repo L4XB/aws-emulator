@@ -209,11 +209,19 @@ pub(crate) const INVALID_REVISION_ID: &str =
     "A revision ID is required, but the value is not valid. Revision IDs are 64 characters in \
      length. To retrieve a valid revision ID, use GetPullRequest.";
 
-/// `PullRequestDoesNotExistException`'s message: the fixed head and tail CodeCommit
-/// words the class with, around the id the request carried — the id that addressed no
-/// pull request of the repository the call was scoped to — and then the operation that
-/// lists the ids that do exist.
-pub(crate) fn pull_request_does_not_exist(pull_request_id: &str) -> String {
+/// `PullRequestDoesNotExistException`'s message for an id NO pull request of this
+/// account was ever minted as: entirely fixed text — the service holds no record of
+/// such an id, so the refusal has nothing of the request to name.
+pub(crate) const PULL_REQUEST_DOES_NOT_EXIST: &str =
+    "The pull request ID does not exist. Verify that you provided a valid pull request ID, and \
+     then try your operation again. To get a list of pull request IDs, use ListPullRequests.";
+
+/// `PullRequestDoesNotExistException`'s message for an id the account DID mint and
+/// can no longer serve — the pull request's repository was deleted, so the pull
+/// request went with it: the fixed head and tail CodeCommit words that case with,
+/// around the id the request carried, and then the operation that lists the ids still
+/// there.
+pub(crate) fn withdrawn_pull_request(pull_request_id: &str) -> String {
     format!(
         "The following pull request ID does not exist in the specified repository: \
          {pull_request_id}. To get a list of valid pull requests for this repository, use \

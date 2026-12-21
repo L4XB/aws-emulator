@@ -1700,6 +1700,12 @@ impl ComAmazonawsEc2Amazonec2State {
         // [`Self::begin_transit_gateway_deletion`] gives: a deleted gateway is one
         // `DescribeTransitGateways` stops carrying.
         self.materialize_due_transit_gateway_deletions(now);
+        // A change a `ModifyTransitGatewayAttachmentNatConfiguration` started on an
+        // attachment's NAT configuration is applied by the gateway asynchronously, so the
+        // transient `enabling`/`disabling` support state and the `pending`/`deleting` rules it
+        // left reach their terminal values at their own instant, whether or not anybody called
+        // again ([`Self::settle_due_transit_gateway_attachment_nat_configurations`]).
+        self.settle_due_transit_gateway_attachment_nat_configurations(now);
         // A route server, its endpoints and its peers come up the same way: each is
         // answered in the non-terminal `pending` state its create hands back, so the clock
         // owes it `available` one TRANSITION_DELAY later whether or not anybody calls

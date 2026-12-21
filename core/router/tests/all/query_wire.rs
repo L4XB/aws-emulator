@@ -552,7 +552,9 @@ pub(crate) fn authorization_id(message: &str) -> Option<&str> {
 }
 
 /// `message` with the per-request authorization id replaced by a placeholder, for a suite that
-/// compares the TEXT of two refusals of two different requests — which mint an id apiece.
+/// compares the TEXT of two refusals of two different requests — which mint an id apiece, and
+/// for one that states a refusal carrying NO pointer, where an id this places holds is the extra
+/// clause the comparison then names.
 pub(crate) fn without_its_authorization_id(message: &str) -> String {
     match authorization_id(message) {
         Some(id) => message.replace(id, "<authorization-id>"),

@@ -32,7 +32,9 @@ mod media_storage_predicate;
 mod remint_rule;
 
 pub use announced_channel_endpoint::announced_channel_endpoint_authority;
-pub use page_token::{untruncated_listing_start, NotThisListingsToken, PageTokenCodec};
+pub use page_token::{
+    page_bound, untruncated_listing_start, NotThisListingsToken, PageTokenCodec,
+};
 pub use data_endpoint::{
     data_plane_of, endpoint_serves_stream, ensure_data_endpoint, published_endpoint,
     published_endpoint_stream, published_plane, serve_on_data_plane, service_host, DataPlane,

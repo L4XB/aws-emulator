@@ -19,7 +19,7 @@
 //! rule over the WHOLE catalog, and through the filter that selects by it, so nothing but that
 //! one type can answer true.
 
-use super::ec2_query::{call, elements, filters, indexed};
+use super::ec2_query::{call, element, elements, filters, indexed};
 
 /// One row: an instance type, and whether the Free Tier covers it.
 const ROWS: [(&str, bool); 7] = [
@@ -72,15 +72,27 @@ async fn the_catalog_and_the_filter_agree_on_the_covered_type() {
     let region = REGIONS[0];
 
     let case = "the whole catalog";
-    let (status, body) = call(&router, region, "DescribeInstanceTypes", &[]).await;
-    assert_eq!(
-        status, 200,
-        "case {case:?}: expected HTTP 200, got {status} with body {body}"
-    );
-    let covered = elements(&body, "freeTierEligible")
-        .into_iter()
-        .filter(|flag| flag == "true")
-        .count();
+    // The catalogue is larger than one page and this operation is paginated, so the whole of it
+    // is read the way a client reads it: by following the `NextToken` chain to its end.
+    let mut flags: Vec<String> = Vec::new();
+    let mut token: Option<String> = None;
+    loop {
+        let params: Vec<(String, String)> = token
+            .as_deref()
+            .map(|token| vec![("NextToken".to_string(), token.to_string())])
+            .unwrap_or_default();
+        let (status, body) = call(&router, region, "DescribeInstanceTypes", &params).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected HTTP 200, got {status} with body {body}"
+        );
+        flags.extend(elements(&body, "freeTierEligible"));
+        token = element(&body, "nextToken");
+        if token.is_none() {
+            break;
+        }
+    }
+    let covered = flags.into_iter().filter(|flag| flag == "true").count();
     assert_eq!(
         covered, 1,
         "case {case:?}: expected exactly one free-tier eligible instance type, got {covered}"

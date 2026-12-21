@@ -16,7 +16,18 @@
 //! report a destination name already taken — therefore a `ConnectionInput$Name` naming a
 //! different connection is refused with the modelled `InvalidInputException`, as is a
 //! `CatalogId` this emulator does not hold. A connection the addressed catalog does not
-//! hold is the modelled `EntityNotFoundException`; none of the three writes anything.
+//! hold is the modelled `EntityNotFoundException`; none of the three writes anything. So is an
+//! update whose INLINE credentials are keyed by a key the connector of the connection's type
+//! does not publish ([`crate::state::unpublished_credential_keys`]), which is the key space the
+//! create is held to as well.
+//!
+//! The credentials an update states INLINE go into the secret GLUE OWNS for this connection:
+//! the connection keeps the handle it was created with and that secret is re-valued
+//! ([`crate::state::store_connection_credentials`]), and a connection that holds no secret of
+//! its own yet is given one. An update that names a secret of the CALLER's own instead gives up
+//! the Glue-owned one, which is then scheduled for deletion
+//! ([`crate::state::retire_connection_credentials_secret`]) — the caller's own secret is read
+//! and never written.
 //!
 //! ## Shape of an operation
 //!
@@ -220,9 +231,108 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
+        let configuration = input.connection_input.authentication_configuration.as_ref();
+        // The same key space the create is held to: the credentials an update states INLINE
+        // are keyed by the keys the connector of the connection's type defines, so a key
+        // outside that set is refused and the stored definition is left as it was.
+        if let Some(configuration) = configuration {
+            let outside = crate::state::unpublished_credential_keys(
+                &input.connection_input.connection_type,
+                configuration,
+            );
+            if !outside.is_empty() {
+                return Err(UpdateConnectionErrorModeled::InvalidInputException(
+                    InvalidInputException {
+                        message: Some(crate::state::messages::credential_keys_not_allowed(
+                            &outside,
+                        )),
+                        from_federation_source: None,
+                    },
+                )
+                .into());
+            }
+        }
+        let region = crate::state::request_region(ctx.parts());
+        // Credentials this update states inline go into the secret GLUE OWNS for this
+        // connection, exactly as at create: the connection keeps the handle it was created
+        // with, and one created without credentials of its own is given a secret here.
+        let inline_credentials = configuration
+            .filter(|configuration| configuration.secret_arn.is_none())
+            .and_then(crate::state::credentials_document);
+        // What the stored connection holds TODAY, read before the write so the update knows
+        // whether it has a secret of its own to write into.
+        let held = {
+            let store = state.lock();
+            match store.connection(&catalog_id, &input.name) {
+                Some(entry) => entry.glue_owned_secret_arn.clone(),
+                None => {
+                    return Err(UpdateConnectionErrorModeled::EntityNotFoundException(
+                        EntityNotFoundException {
+                            message: Some(
+                                crate::state::messages::connection_not_found_for_update(
+                                    &input.name,
+                                ),
+                            ),
+                            from_federation_source: None,
+                        },
+                    )
+                    .into())
+                }
+            }
+        };
+        // A connection whose credentials this update states inline and that holds no secret of
+        // its own yet is given one, before anything is written: a definition reporting a
+        // `SecretArn` nothing holds is never stored.
+        let minted = match (inline_credentials.as_ref(), held.as_ref()) {
+            (Some(document), None) => Some(
+                crate::state::mint_connection_credentials_secret(
+                    &*self.engine,
+                    ctx,
+                    &region,
+                    &input.name,
+                    document,
+                )
+                .await
+                .map_err(|message| {
+                    UpdateConnectionErrorModeled::GlueEncryptionException(
+                        GlueEncryptionException {
+                            message: Some(message),
+                        },
+                    )
+                })?,
+            ),
+            _ => None,
+        };
 
-        let mut store = state.lock();
-        let Some(entry) = store.connection_mut(&catalog_id, &input.name) else {
+        let written = {
+            let mut store = state.lock();
+            match store.connection_mut(&catalog_id, &input.name) {
+                Some(entry) => {
+                    // Write the submitted definition into the stored record the read path
+                    // serves, so the next `GetConnection`/`GetConnections` reports what this
+                    // request sent.
+                    entry.apply_input(
+                        &input.connection_input,
+                        // `Connection$LastUpdatedBy` is "the user, group, or role that last
+                        // updated this connection definition": the identity this emulator's
+                        // credentials speak for, derived as at create and never from the
+                        // request.
+                        Some(crate::state::request_principal_id()),
+                        ::std::time::SystemTime::now(),
+                    );
+                    if let Some(secret_arn) = minted.as_ref() {
+                        entry.holds_credentials_in(secret_arn);
+                    }
+                    // The handle the record holds AFTER the write: the same one for an update
+                    // that states credentials inline, and none for one that named a secret of
+                    // the caller's own instead
+                    // ([`crate::state::ConnectionEntry::apply_input`]).
+                    Some(entry.glue_owned_secret_arn.clone())
+                }
+                None => None,
+            }
+        };
+        let Some(kept) = written else {
             return Err(UpdateConnectionErrorModeled::EntityNotFoundException(
                 EntityNotFoundException {
                     message: Some(crate::state::messages::connection_not_found_for_update(
@@ -233,23 +343,51 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
-
-        // Write the submitted definition into the stored record the read path serves, so
-        // the next `GetConnection`/`GetConnections` reports what this request sent.
-        entry.apply_input(
-            &input.connection_input,
-            // `Connection$LastUpdatedBy` is "the user, group, or role that last updated
-            // this connection definition": the identity this emulator's credentials speak
-            // for, derived as at create and never from the request.
-            Some(crate::state::request_principal_id()),
-            ::std::time::SystemTime::now(),
-        );
         ::tracing::info!(
             operation = "UpdateConnection",
             catalog_id = %catalog_id,
             connection = %input.name,
             "updated a Glue connection definition"
         );
+
+        match (kept.as_ref(), inline_credentials.as_ref()) {
+            // The connection keeps its own secret and the update restated its credentials, so
+            // that secret now holds what the update stated — the handle a client read before
+            // the update resolves to the credentials after it.
+            (Some(secret_arn), Some(document)) if minted.is_none() => {
+                if let Err(message) = crate::state::store_connection_credentials(
+                    &*self.engine,
+                    ctx,
+                    &region,
+                    &input.name,
+                    secret_arn,
+                    document,
+                )
+                .await
+                {
+                    return Err(UpdateConnectionErrorModeled::GlueEncryptionException(
+                        GlueEncryptionException {
+                            message: Some(message),
+                        },
+                    )
+                    .into());
+                }
+            }
+            _ => {}
+        }
+        // A secret Glue owned that the updated definition no longer reports — the update
+        // named a secret of the caller's own instead — holds credentials nothing can reach
+        // any more, so it is scheduled for deletion.
+        if let Some(given_up) = held.filter(|_| kept.is_none()) {
+            crate::state::retire_connection_credentials_secret(
+                &*self.engine,
+                ctx,
+                &region,
+                &input.name,
+                &given_up,
+            )
+            .await;
+        }
 
         Ok(UpdateConnectionOutput {})
     }

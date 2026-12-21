@@ -167,20 +167,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // this read looks for it, and its targets with it.
         store.expire_deleted_gateways_and_targets(now);
 
-        // A target is addressed only through its gateway, so a listing for a
-        // gateway that does not exist is the modelled 404 — never an empty page,
-        // which would say the gateway is there and holds nothing.
-        let gateway = store.gateways.get(&input.gateway_identifier).ok_or_else(|| {
-            ListGatewayTargetsErrorModeled::ResourceNotFoundException(
-                crate::state::resource_not_found(crate::state::RESOURCE_GATEWAY),
-            )
-        })?;
-
         // The token is opaque on the wire: it carries the target id the previous
         // page ended on, and the next page starts strictly after it. It is read
-        // once the gateway the page is OF has been resolved: a cursor selects a
-        // position inside that gateway's targets, so a gateway this service does
-        // not hold is reported whatever cursor the request carried.
+        // BEFORE the gateway the page is OF is resolved: a continuation token this
+        // service never issued is a fault of the REQUEST, which this control plane
+        // reports whether or not the resource the page would be of exists.
         let resume_after = match input.next_token.as_deref() {
             None => None,
             Some(token) => Some(crate::state::decode_page_token(token).ok_or_else(|| {
@@ -189,6 +180,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
             })?),
         };
+
+        // A target is addressed only through its gateway, so a listing for a
+        // gateway that does not exist is the modelled 404 — never an empty page,
+        // which would say the gateway is there and holds nothing.
+        let gateway = store.gateways.get(&input.gateway_identifier).ok_or_else(|| {
+            ListGatewayTargetsErrorModeled::ResourceNotFoundException(
+                crate::state::resource_not_found(crate::state::RESOURCE_GATEWAY),
+            )
+        })?;
 
         // `maxResults` has the modeled range 1..1000; absent, a page holds that
         // same documented maximum. The page walk is `crate::state`'s, so every

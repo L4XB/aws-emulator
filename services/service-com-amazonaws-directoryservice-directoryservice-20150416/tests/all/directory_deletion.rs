@@ -9,21 +9,22 @@
 //! struct, so an answer that is not computed from persisted state cannot pass.
 //!
 //! The rule under test, asserted over a TABLE of directories rather than one recorded call:
-//! a delete takes the directory OUT OF SERVICE inside the call. Everything the directory was
-//! given is released by the time the delete answers — the interfaces its servers answered on
-//! and the group they sat behind, in the service that owns them
-//! (`crate::directory_server_interfaces` and `crate::directory_network_release` assert that
-//! half), and the entry the data plane reads — and the record leaves the account's
-//! directories with them, so every call that has to resolve the id to a live directory is
-//! refused from that instant, while an id this account was NEVER issued is refused with the
-//! other sentence, which is what lets a client tell its own deletion from an id that was
-//! never there.
+//! a delete takes the directory OUT OF SERVICE inside the call and its record through the
+//! CHAIN the teardown owes. Everything the directory was given is released by the time the
+//! delete answers — the interfaces its servers answered on and the group they sat behind, in
+//! the service that owns them (`crate::directory_server_interfaces` and
+//! `crate::directory_network_release` assert that half), and the entry the data plane reads —
+//! and the record is then reported in the stages the modelled `DirectoryStage` declares for a
+//! directory being taken away: `Deleting` on the FIRST look after the delete, with nothing
+//! waited for, then `Deleted`, and only once that chain has run out does the account stop
+//! naming the directory at all.
 //!
-//! What the delete does NOT leave behind is a record of the directory: the teardown is
-//! finished by the call that ordered it, so the FIRST reporting call after the delete — with
-//! nothing waited for — already has the id FILTER the listing to an empty page and the
-//! unfiltered inventory no longer naming it. That is what a delete-and-wait client reads its
-//! own deletion off on its first look.
+//! That is what a delete-and-wait client reads its own deletion off: the stages tell it the
+//! teardown is still running, and the empty page the id then FILTERS the listing to tells it
+//! the teardown is over — while an id this account was NEVER issued is refused with the other
+//! sentence, which is what lets a client tell its own deletion from an id that was never
+//! there. A delete of a directory whose teardown is already running finds nothing left to
+//! take away and is refused the same way.
 //!
 //! The rows differ along what the three creates persist — create operation, directory type,
 //! size, edition and network type — and every pass keeps a control directory in the same
@@ -35,10 +36,14 @@ use smithy_server_runtime::MultiServiceRouter;
 use crate::ad_connector::{connect_directory, minimal_connect};
 use crate::directory_lifecycle::{
     await_in_service, call, create_directory, describe_all, descriptions, minimal_create, ok,
-    service, string, PASSWORD, STAGE_ACTIVE,
+    service, string, BUILD_LOOK_AGAIN, BUILD_LOOK_ATTEMPTS, PASSWORD, STAGE_ACTIVE,
 };
 use crate::microsoft_ad::{create_microsoft_ad, minimal_microsoft_ad};
 
+/// The stages the modelled `DirectoryStage` declares for a directory being taken away, in
+/// the order a teardown walks them: a look at a directory whose delete has been answered
+/// reports one of these until the record leaves the account altogether.
+pub(crate) const TEARDOWN_STAGES: [&str; 2] = ["Deleting", "Deleted"];
 
 /// Well-formed `DirectoryId`s (`^d-[0-9a-f]{10}$`) this account is never issued, so each one
 /// reaches a read as a value the account has NEVER held — neither stored nor deleted. Varied
@@ -152,6 +157,60 @@ pub(crate) async fn delete(router: &MultiServiceRouter, directory_id: &str, case
         json!(directory_id),
         "case {case:?}: expected the delete to report the id it was asked about, got {answer}"
     );
+}
+
+/// Look again until the account holds no record for `directory_id` at all, answering the
+/// teardown stages seen on the way in the order they were first seen.
+///
+/// The chain a delete owes IS a clock-owed transition — the delete is answered while the
+/// directory's resources are still being released — so a case that needs the teardown
+/// FINISHED polls for that condition instead of waiting a fixed time for it, on the same
+/// generous bound a case that needs a build finished uses.
+///
+/// Every stage seen on the way must be one the teardown walks: a directory a delete has been
+/// answered for never reports a stage of any other chain.
+///
+/// `pub(crate)` because every sibling suite that asserts what is gone once a directory is
+/// gone has to let that chain run out first.
+pub(crate) async fn await_teardown(
+    router: &MultiServiceRouter,
+    directory_id: &str,
+    case: &str,
+) -> Vec<String> {
+    let mut seen: Vec<String> = Vec::new();
+    for _ in 0..BUILD_LOOK_ATTEMPTS {
+        match reported_stage(router, directory_id, case).await {
+            None => return seen,
+            Some(stage) => {
+                let at = TEARDOWN_STAGES.iter().position(|walked| *walked == stage);
+                let at = at.unwrap_or_else(|| {
+                    panic!(
+                        "case {case:?}: expected {directory_id} to report a stage of its own \
+                         teardown while the delete is being carried out, got {stage:?}"
+                    )
+                });
+                if let Some(previous) = seen.last() {
+                    let before = TEARDOWN_STAGES
+                        .iter()
+                        .position(|walked| walked == previous)
+                        .expect("a stage already recorded is one of the teardown's");
+                    assert!(
+                        at >= before,
+                        "case {case:?}: expected the teardown to walk its stages in order, saw \
+                         {stage:?} after {previous:?}"
+                    );
+                }
+                if seen.last().map(String::as_str) != Some(stage.as_str()) {
+                    seen.push(stage);
+                }
+            }
+        }
+        tokio::time::sleep(BUILD_LOOK_AGAIN).await;
+    }
+    panic!(
+        "case {case:?}: expected the teardown of {directory_id} to run out and the account to \
+         stop naming it, stages seen {seen:?}"
+    )
 }
 
 /// Read the account's UNFILTERED inventory and answer the stage it reports for
@@ -286,7 +345,7 @@ async fn refused_as_absent(
 }
 
 #[tokio::test]
-async fn a_delete_takes_the_directory_away_and_reports_it_gone_on_the_first_look() {
+async fn a_delete_reports_the_stages_of_its_teardown_and_then_the_account_names_nothing() {
     let router = service();
     let rows = rows();
 
@@ -327,17 +386,39 @@ async fn a_delete_takes_the_directory_away_and_reports_it_gone_on_the_first_look
 
         delete(&router, id, case).await;
 
-        // The FIRST read after the delete, with nothing waited for: the account holds no
-        // record for the id any more, which is what a delete-and-wait client reads its own
-        // deletion off on its first look.
+        // The FIRST read after the delete, with nothing waited for: the directory is still
+        // named, in the first stage of the chain its teardown owes, which is what tells a
+        // delete-and-wait client its own delete is still being carried out.
         assert_eq!(
-            reported_stage(&router, id, case).await,
-            None,
-            "case {case:?}: expected no record for the id on the first read after the delete"
+            reported_stage(&router, id, case).await.as_deref(),
+            Some(TEARDOWN_STAGES[0]),
+            "case {case:?}: expected the first read after the delete to report the teardown's \
+             own first stage"
         );
-        // Every call whose subject has to be a live directory is refused from that same
-        // instant, with the sentence for an id that resolves to no directory and the
-        // refusal's own request id.
+        // A delete of a directory whose teardown is already running finds nothing left to
+        // take away, and is refused the way a delete of an id that was never there is.
+        refused_with(
+            &router,
+            "DeleteDirectory",
+            json!({ "DirectoryId": id }),
+            &does_not_exist(id),
+            case,
+        )
+        .await;
+
+        // The chain then runs out, walking the stages the model declares for it, and the
+        // account stops naming the directory.
+        let walked = await_teardown(&router, id, case).await;
+        assert_eq!(
+            walked.first().map(String::as_str),
+            Some(TEARDOWN_STAGES[0]),
+            "case {case:?}: expected the teardown to start at {:?}, saw {walked:?}",
+            TEARDOWN_STAGES[0]
+        );
+
+        // Every call whose subject has to be a live directory is refused from then on, with
+        // the sentence for an id that resolves to no directory and the refusal's own request
+        // id.
         for (operation, body) in calls_needing_a_live_directory(id) {
             refused_with(&router, operation, body, &does_not_exist(id), case).await;
         }
@@ -384,7 +465,7 @@ async fn a_delete_takes_the_directory_away_and_reports_it_gone_on_the_first_look
 }
 
 #[tokio::test]
-async fn the_account_stops_naming_a_deleted_directory_on_the_first_look_after_the_delete() {
+async fn the_account_names_the_directory_through_its_teardown_and_stops_when_it_runs_out() {
     let router = service();
     let rows = rows();
 
@@ -396,6 +477,9 @@ async fn the_account_stops_naming_a_deleted_directory_on_the_first_look_after_th
         await_in_service(&router, id, row.case).await;
     }
 
+    // Each row's delete is followed through to the end of its own chain: what the account
+    // names at each step is the point, so a row's stages are read before the next row's
+    // delete starts.
     for (row, id) in &ids {
         let case = row.case;
         // The account's UNFILTERED inventory names the directory while it holds it, so what
@@ -408,10 +492,29 @@ async fn the_account_stops_naming_a_deleted_directory_on_the_first_look_after_th
 
         delete(&router, id, case).await;
 
-        // The teardown is finished by the call that ordered it, so there is no stage left for
-        // a client to read: the very next look at the unfiltered inventory does not name the
-        // directory, and neither does any later one.
-        for look in ["the first look after the delete", "a later look"] {
+        // The very next look at the unfiltered inventory still names the directory, in the
+        // first stage of its teardown.
+        let observed = stage_in_the_inventory(&router, id, case).await;
+        assert_eq!(
+            observed.as_deref(),
+            Some(TEARDOWN_STAGES[0]),
+            "case {case:?}: expected the first look after the delete to name {id} as \
+             {:?}, got {observed:?}",
+            TEARDOWN_STAGES[0]
+        );
+
+        // The chain reaches its SETTLED stage on the way out: the stage a client waiting for
+        // the deletion to finish reads, rather than only the transient one.
+        let walked = await_teardown(&router, id, case).await;
+        assert!(
+            walked.contains(&TEARDOWN_STAGES[1].to_string()),
+            "case {case:?}: expected the teardown to reach {:?}, saw {walked:?}",
+            TEARDOWN_STAGES[1]
+        );
+
+        // And once it has run out the account names the directory nowhere, on this look and
+        // on any later one.
+        for look in ["the look the chain ran out on", "a later look"] {
             let observed = stage_in_the_inventory(&router, id, case).await;
             assert_eq!(
                 observed, None,
@@ -435,6 +538,9 @@ async fn a_deleted_id_is_told_apart_from_one_the_account_was_never_issued() {
     await_in_service(&router, &deleted, case).await;
 
     delete(&router, &deleted, case).await;
+    // The chain the delete owes runs out, so the id below is one the account HAD rather than
+    // one it is still taking away.
+    await_teardown(&router, &deleted, case).await;
 
     // An id this account HAD: the reporting call filtered by it is SERVED, with an empty
     // page for it, and the live id beside it is still reported.
@@ -528,9 +634,11 @@ async fn what_describes_nothing_without_the_directory_goes_with_its_record() {
     }
 
     delete(&router, &doomed, case).await;
+    // The cascade follows the RECORD, and the record goes when the teardown chain runs out,
+    // so the snapshot below is read for once the account holds no directory under the id.
+    await_teardown(&router, &doomed, case).await;
 
-    // The record is gone, and with it the snapshot taken of that directory — the cascade
-    // follows the record, and the record goes with the delete.
+    // The record is gone, and with it the snapshot taken of that directory.
     let (status, parsed) = call(
         &router,
         "DescribeSnapshots",

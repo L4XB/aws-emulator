@@ -406,6 +406,9 @@ pub(in crate::state) fn provisioner_for(resource_type: &str) -> Option<Provision
         HEALTHLAKE_DATA_TRANSFORMATION_PROFILE => {
             Some(Provisioner::HealthLakeDataTransformationProfile)
         }
+        health_imaging_datastores::HEALTH_IMAGING_DATASTORE => {
+            Some(Provisioner::HealthImagingDatastore)
+        }
         SSM_QUICKSETUP_CONFIGURATION_MANAGER => {
             Some(Provisioner::SsmQuickSetupConfigurationManager)
         }

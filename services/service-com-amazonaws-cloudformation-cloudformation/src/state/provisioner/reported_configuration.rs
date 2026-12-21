@@ -1396,6 +1396,11 @@ impl Provisioner {
             Self::HealthLakeDataTransformationProfile => {
                 describe_data_transformation_profile(ctx, region, physical_resource_id).await
             }
+            // AWS HealthImaging's own read of the data store, by the `datastoreId` it minted
+            // for it.
+            Self::HealthImagingDatastore => {
+                describe_health_imaging_datastore(ctx, region, physical_resource_id).await
+            }
             // AWS Direct Connect's own reads: the gateway out of the listing its
             // `directConnectGatewayId` narrows, and the group through that service's own
             // `GetResiliencyGroup`, each by the identifier the ARN the stack published

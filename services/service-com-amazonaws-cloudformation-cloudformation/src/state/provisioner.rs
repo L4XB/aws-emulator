@@ -2076,6 +2076,14 @@ pub(super) enum Provisioner {
     /// service's own tagging surface addresses a profile by, which is what the create reads
     /// back to establish the identity the stack publishes ([`healthlake_resources`]).
     HealthLakeDataTransformationProfile,
+    /// `AWS::HealthImaging::Datastore`: the medical-imaging data store AWS HealthImaging's own
+    /// `CreateDatastore` makes and `DeleteDatastore` removes. That service MINTS the
+    /// `DatastoreId` the type's `Ref` returns, so the ARN built around it, the status it
+    /// reports the store in and the two instants of its clock are read off its own report of
+    /// the store. The create leaves the store `CREATING` and the delete leaves it `DELETING`,
+    /// so the resource's creation and its deletion are each held open on that report
+    /// ([`health_imaging_datastores`]).
+    HealthImagingDatastore,
     /// `AWS::SSMQuickSetup::ConfigurationManager`: the Quick Setup configuration manager
     /// `CreateConfigurationManager` makes — "a collection of desired state configurations for
     /// multiple configuration definitions" — which `UpdateConfigurationManager` renames and
@@ -3463,6 +3471,14 @@ use aiops_investigation_groups::*;
 /// `ListDataTransformationProfiles` resolve the identities the stack publishes.
 mod healthlake_resources;
 use healthlake_resources::*;
+/// The AWS HealthImaging arm: the data store an `AWS::HealthImaging::Datastore` declares,
+/// created in the service that owns it so a client's own `GetDatastore`, `ListDatastores` and
+/// `ListTagsForResource` resolve the identity the stack publishes. Visible to the rest of this
+/// service's state because the catalogue of declarable types, the return-value catalogue, the
+/// naming rules, the primary-identifier table and the replacement catalogue each key an entry
+/// for the type this arm provisions.
+pub(in crate::state) mod health_imaging_datastores;
+use health_imaging_datastores::*;
 use ssm_quicksetup_configuration_managers::*;
 use iot_core_device_advisor_suite_definitions::*;
 use iotsitewise_asset_models::*;

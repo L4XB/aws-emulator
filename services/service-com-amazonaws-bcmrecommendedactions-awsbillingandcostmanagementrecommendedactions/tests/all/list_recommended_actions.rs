@@ -3129,6 +3129,15 @@ mod identity_authorization {
         /// `ListRecommendedActions` signed with `access_key_id` — the value that names
         /// the principal the request speaks for — reporting the status and payload.
         async fn list_as(&self, access_key_id: &str, body: &Value) -> (u16, Value) {
+            let (status, _, payload) = self.answer_as(access_key_id, body).await;
+            (status, payload)
+        }
+
+        /// The same call, reporting the whole answer a client reads: its status, the
+        /// media type it announces and its payload. The media type is part of the
+        /// answer because it is what a client keys its parsing off, so two answers to
+        /// the same refusal must agree on it too.
+        async fn answer_as(&self, access_key_id: &str, body: &Value) -> (u16, String, Value) {
             let request = http::Request::builder()
                 .method("POST")
                 .uri("/")
@@ -3149,12 +3158,18 @@ mod identity_authorization {
                 .expect("build the request");
             let response = self.router.dispatch(request).await;
             let status = response.status().as_u16();
+            let media_type = response
+                .headers()
+                .get("content-type")
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or_default()
+                .to_string();
             let payload = if response.body().is_empty() {
                 Value::Null
             } else {
                 serde_json::from_slice(response.body()).unwrap_or(Value::Null)
             };
-            (status, payload)
+            (status, media_type, payload)
         }
 
         /// The IAM store of the shared engine, as that service's own handlers write it.
@@ -3689,5 +3704,199 @@ mod identity_authorization {
             .is_empty(),
             "case \"the account's own published credential\": it must be served the inventory"
         );
+    }
+
+    /// The error shape a refusal of this operation's INPUT carries, the status the
+    /// model declares for it (`smithy_query(query="shape",
+    /// shape="ValidationException")`: `httpError` 400), and the two classes the
+    /// modelled reason distinguishes (`smithy_query(query="shape",
+    /// shape="ValidationExceptionReason")`: `cannotParse` for a value the service
+    /// could not read at all, `fieldValidationFailed` for one it read and refused).
+    const VALIDATION_EXCEPTION: &str = "ValidationException";
+    const VALIDATION_STATUS: u16 = 400;
+    const INPUT_REFUSAL_REASONS: [&str; 2] = ["cannotParse", "fieldValidationFailed"];
+
+    /// Bodies this operation's input validator refuses, one per way it can be
+    /// refused: a value outside a modelled `@range`, one outside a modelled
+    /// `@length`, a value outside a published value set (`FilterName` and
+    /// `MatchOption`, from `smithy_query(query="shape",
+    /// shape="FilterName,MatchOption")`), a required member the request left out, a
+    /// value of a JSON type the member cannot be read from at all, and a body that is
+    /// not this input's object — the last two the `cannotParse` class, the rest
+    /// `fieldValidationFailed`, and one of them nested inside a structure in a list.
+    ///
+    /// They are the inputs whose refusal would otherwise be reported to a caller the
+    /// account's policies refuse; which one a case sends is exactly what must not
+    /// change the answer.
+    fn refusable_bodies() -> Vec<(&'static str, Value)> {
+        let good_filter = json!({"key": "FEATURE", "matchOption": "EQUALS", "values": ["BUDGETS"]});
+        vec![
+            ("a page size below the published minimum", json!({"maxResults": 0})),
+            ("a negative page size", json!({"maxResults": -7})),
+            ("a page size past the published maximum", json!({"maxResults": 1001})),
+            ("a token shorter than its published minimum length", json!({"nextToken": ""})),
+            (
+                "a filter key outside the published value set",
+                json!({"filter": {"actions": [
+                    {"key": "NOPE", "matchOption": "EQUALS", "values": ["BUDGETS"]}
+                ]}}),
+            ),
+            (
+                "a match option outside the published value set",
+                json!({"filter": {"actions": [
+                    {"key": "SEVERITY", "matchOption": "CONTAINS", "values": ["CRITICAL"]}
+                ]}}),
+            ),
+            (
+                "an empty values list in a filter",
+                json!({"filter": {"actions": [
+                    {"key": "TYPE", "matchOption": "EQUALS", "values": []}
+                ]}}),
+            ),
+            (
+                "a filter leaving out a required member",
+                json!({"filter": {"actions": [{"matchOption": "EQUALS", "values": ["IAM"]}]}}),
+            ),
+            (
+                "a refusable member beside an acceptable filter",
+                json!({"maxResults": 0, "filter": {"actions": [good_filter]}}),
+            ),
+            ("a page size the service cannot read at all", json!({"maxResults": "ten"})),
+            ("a token of the wrong JSON type", json!({"nextToken": 7})),
+            ("a body that is not this input's object", json!([])),
+        ]
+    }
+
+    /// THE RULE: the request's authorization is decided BEFORE its input is read, so a
+    /// principal the documents in force refuse is answered the modelled
+    /// `AccessDeniedException` — the same status, media type and body — whatever its
+    /// body carries, and is told nothing about which members of its own request this
+    /// service would refuse.
+    #[tokio::test]
+    async fn a_refused_principal_is_answered_the_same_whatever_its_body_carries() {
+        // (case, the document in force on the role, which of IAM's refusals it meets)
+        let denials: Vec<(&str, Option<Value>, Refusal)> = vec![
+            ("no policy at all", None, Refusal::DefaultDeny),
+            (
+                "an allow of another service's actions alone",
+                Some(allow(json!("bcm-data-exports:*"))),
+                Refusal::DefaultDeny,
+            ),
+            (
+                "an explicit deny of this action beside an allow of it",
+                Some(json!({
+                    "Statement": [
+                        { "Effect": "Allow", "Action": format!("{ACTION_PREFIX}:*"), "Resource": "*" },
+                        { "Effect": "Deny", "Action": action(), "Resource": "*" },
+                    ],
+                })),
+                Refusal::ExplicitDeny,
+            ),
+        ];
+
+        for (document_case, document, refusal) in denials {
+            let emulator = Signed::new();
+            emulator.given_role();
+            emulator.given_session(SESSION_KEY_ID, sts::SessionPolicies::default());
+            emulator.given_role_policy(document.as_ref());
+
+            // What the identical caller is answered for a body nothing refuses: the
+            // answer every refusable body below must match exactly.
+            let baseline = emulator.answer_as(SESSION_KEY_ID, &json!({})).await;
+            assert_refused(
+                &format!("{document_case}, an acceptable body"),
+                &session_arn(),
+                refusal,
+                (baseline.0, baseline.2.clone()),
+            );
+            // An announced media type, so the comparison below cannot hold because
+            // neither answer announced one.
+            assert!(
+                !baseline.1.is_empty(),
+                "case {document_case:?}: the refusal must announce a media type, got {baseline:?}"
+            );
+
+            for (body_case, body) in refusable_bodies() {
+                let case = format!("{document_case}, {body_case}");
+                let answer = emulator.answer_as(SESSION_KEY_ID, &body).await;
+                assert_refused(&case, &session_arn(), refusal, (answer.0, answer.2.clone()));
+                assert_eq!(
+                    answer, baseline,
+                    "case {case:?}: a refused principal's answer must not depend on its body, \
+                     expected {baseline:?}, got {answer:?}"
+                );
+                // And nothing of the request is read back to it: no refusal of its
+                // members travels in the answer.
+                assert!(
+                    answer.2.get("fieldList").is_none() && answer.2.get("reason").is_none(),
+                    "case {case:?}: a refused principal is told nothing of its own request, got \
+                     {:?}",
+                    answer.2
+                );
+            }
+
+            // The media type that refusal announces is the one this service announces
+            // its own answers in: lifting the document serves the identical call, and
+            // the answer it is served carries it.
+            emulator.given_role_policy(Some(&allow(json!(format!("{ACTION_PREFIX}:*")))));
+            let served = emulator.answer_as(SESSION_KEY_ID, &json!({})).await;
+            assert_eq!(
+                served.0, 200,
+                "case {document_case:?}: the lifted document must serve the call, got {} with {:?}",
+                served.0, served.2
+            );
+            assert_eq!(
+                baseline.1, served.1,
+                "case {document_case:?}: expected the refusal to be announced in this service's \
+                 own media type {:?}, got {:?}",
+                served.1, baseline.1
+            );
+        }
+    }
+
+    /// The other edge of the same rule: the gate decides the PRINCIPAL and nothing
+    /// else, so a caller the documents allow still meets the modelled
+    /// `ValidationException` for each of those bodies — the refusal of an input is
+    /// reported to the caller entitled to perform the action, and to no other.
+    #[tokio::test]
+    async fn an_allowed_principal_still_meets_the_refusal_of_its_input() {
+        let emulator = Signed::new();
+        emulator.given_role();
+        emulator.given_session(SESSION_KEY_ID, sts::SessionPolicies::default());
+        emulator.given_role_policy(Some(&allow(json!(format!("{ACTION_PREFIX}:*")))));
+
+        assert!(
+            !reported_ids(
+                "an acceptable body",
+                emulator.list_as(SESSION_KEY_ID, &json!({})).await,
+            )
+            .is_empty(),
+            "case \"an acceptable body\": an allowed caller reads the inventory the store holds"
+        );
+
+        for (case, body) in refusable_bodies() {
+            let (status, payload) = emulator.list_as(SESSION_KEY_ID, &body).await;
+            assert_eq!(
+                status, VALIDATION_STATUS,
+                "case {case:?}: expected HTTP {VALIDATION_STATUS}, got {status} with {payload}"
+            );
+            let code = payload
+                .get("__type")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            assert!(
+                code.ends_with(VALIDATION_EXCEPTION),
+                "case {case:?}: expected a {VALIDATION_EXCEPTION}, got {code:?} in {payload}"
+            );
+            let reason = payload
+                .get("reason")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            assert!(
+                INPUT_REFUSAL_REASONS.contains(&reason),
+                "case {case:?}: expected one of {INPUT_REFUSAL_REASONS:?}, got {reason:?} in \
+                 {payload}"
+            );
+        }
     }
 }

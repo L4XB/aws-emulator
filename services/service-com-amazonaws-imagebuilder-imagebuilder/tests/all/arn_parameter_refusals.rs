@@ -238,11 +238,11 @@ async fn a_constraint_class_this_service_states_no_requirement_for_keeps_the_fra
 
     // The control: this service states a requirement for the constraint classes its
     // recorded refusals establish one for (a pattern, a numeric bound, an enumerated value
-    // set). A class they do not — a string past a `@length` maximum — is left to the
-    // framework's own refusal rather than being given a clause this service has never been
-    // seen to state.
+    // set, a string's or a collection's length). A class they do not — a MAP past its
+    // `@length` maximum, whose words this service has never been seen to state — is left to
+    // the framework's own refusal rather than being given a clause of this API's.
     let rows: Vec<ControlRow> = vec![(
-        "a description past its modelled length maximum",
+        "a tag map past its modelled entry maximum",
         "PUT",
         "/CreateComponent".to_string(),
         Some(json!({
@@ -250,7 +250,9 @@ async fn a_constraint_class_this_service_states_no_requirement_for_keeps_the_fra
             "semanticVersion": "1.0.0",
             "platform": "Linux",
             "clientToken": "ctrl-0001",
-            "description": "d".repeat(1025),
+            "tags": (0..51)
+                .map(|entry| (format!("key-{entry}"), json!("value")))
+                .collect::<serde_json::Map<String, Value>>(),
             "data": "name: Control\nschemaVersion: 1.0\n",
         })),
     )];

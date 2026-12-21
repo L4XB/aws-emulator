@@ -19,13 +19,13 @@
 //! `AssociateAccessPolicy` writes — so a cluster whose entries carry no
 //! association for that policy lists none of them.
 //!
-//! One thing a real cluster's listing carries that this one does not: the
-//! cluster-creator admin entry `CreateCluster` makes when
-//! `accessConfig.bootstrapClusterCreatorAdminPermissions` is true. Minting it is
-//! `CreateCluster`'s write and it needs the caller's IAM principal — the
-//! identity this emulator's STS resolves from the request's credential, which
-//! this service does not reach — so it is left to that operation's own issue
-//! rather than invented here from a listing.
+//! The entries it walks are every entry the cluster holds, whoever filed it:
+//! the one Amazon EKS provisions for its own service-linked role and the
+//! cluster-creator admin entry, both written by `CreateCluster`
+//! ([`crate::state::eks_service_linked_role_access_entry`],
+//! [`crate::state::cluster_creator_access_entry`]), beside the caller's own. The
+//! listing projects what the store holds and nothing else: it neither hides a
+//! stored entry nor invents one.
 //!
 //! Shared types live in `super::types`; the error channel in `crate::scaffolded`.
 //!

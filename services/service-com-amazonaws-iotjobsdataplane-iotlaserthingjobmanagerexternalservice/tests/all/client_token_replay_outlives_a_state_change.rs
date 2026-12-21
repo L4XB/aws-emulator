@@ -33,7 +33,12 @@ const LIMIT: usize = MAX_CONCURRENT_COMMAND_EXECUTIONS_PER_THING;
 
 /// One `StartCommandExecution` as a row asks for it, answered as it came off the
 /// wire so a refusal is as assertable as an accept.
+///
+/// The device is in the REGISTRY first: a start is served only on a device the account
+/// holds, and what these rows vary is what happens to the COMMAND and to the device's
+/// quota between a call and its retry.
 async fn start(emulator: &Emulator, thing: &str, request: &Request<'_>) -> (u16, Value) {
+    emulator.register_thing(thing);
     let mut body = json!({
         "targetArn": format!("arn:aws:iot:us-east-1:111122223333:thing/{thing}"),
         "commandArn": COMMAND_ARN,

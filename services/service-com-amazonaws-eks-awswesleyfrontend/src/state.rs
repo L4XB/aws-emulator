@@ -59,10 +59,12 @@
 //! `DescribeAccessEntry`, `ListAccessEntries`, `AssociateAccessPolicy` and
 //! `ListAssociatedAccessPolicies` read — and deleting the cluster takes its access
 //! entries with it, without a second map to keep in step. `CreateCluster` writes
-//! into that same map: a create whose
+//! into that same map: every cluster it provisions holds the entry for the
+//! service-linked role Amazon EKS reaches it as
+//! ([`eks_service_linked_role_access_entry`]), and a create whose
 //! `accessConfig.bootstrapClusterCreatorAdminPermissions` holds materialises the
-//! cluster creator's own entry ([`cluster_creator_access_entry`]), so there is no
-//! second place the creator's administrative access is recorded.
+//! cluster creator's own entry beside it ([`cluster_creator_access_entry`]), so
+//! there is no second place either grant is recorded.
 //!
 //! It also holds the EKS Pod Identity association slice:
 //! `CreatePodIdentityAssociation` writes a [`PodIdentityAssociationRecord`] here

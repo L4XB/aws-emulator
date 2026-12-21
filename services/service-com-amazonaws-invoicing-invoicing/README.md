@@ -14,7 +14,8 @@ cargo test  -p service-com-amazonaws-invoicing-invoicing
 service-com-amazonaws-invoicing-invoicing/
 ├── build.rs              # calls emulator_core_build_support::generate(...)
 ├── smithy-model/
-│   └── com-amazonaws-invoicing-invoicing.json      # the Smithy model — drives routing + wire shapes
+│   ├── com-amazonaws-invoicing-invoicing.json      # the Smithy model — drives routing + wire shapes
+│   └── local-additions.json  # overlay model for the one request whose value set the snapshot states wider than the service serves
 ├── OPERATIONS.md         # every operation's contract, re-rendered from the model
 ├── tests/
 │   └── state_roundtrip.rs  # compiled example of the state API

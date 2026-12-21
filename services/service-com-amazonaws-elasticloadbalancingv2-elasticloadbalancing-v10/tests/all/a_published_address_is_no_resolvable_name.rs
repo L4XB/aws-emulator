@@ -6,7 +6,7 @@
 //! The rule under test: **a value a control plane publishes as an ADDRESS a client dials — a
 //! `host:port`, or an address literal — is no host NAME, so no resolver of this emulator answers
 //! an address for it, in any spelling and under any label somebody prefixes to it; the host NAME
-//! kept beside that address is the value a resolver answers with the resource's nodes.**
+//! of the resource is the value a resolver answers with the resource's nodes.**
 //!
 //! The grounds. A resolver is asked for a host name and answers the addresses that name stands
 //! for; a value carrying a port is not a name a question can be asked about at all, and an
@@ -15,18 +15,19 @@
 //! (`smithy_query(query="shape",shape="LoadBalancer",model_path="services/\
 //! service-com-amazonaws-elasticloadbalancingv2-elasticloadbalancing-v10/smithy-model/\
 //! com-amazonaws-elasticloadbalancingv2-elasticloadbalancing-v10.json")`) and this emulator
-//! carries in it the `host:port` of the socket it serves that load balancer at, because a
-//! published value is dialled as it stands — so the member is an ADDRESS, and the NAME Elastic
-//! Load Balancing's own form gives the load balancer is kept beside it
+//! serves every load balancer at a `host:port` of its own, which an internet-facing load balancer
+//! publishes as that member because a client outside this process dials the value as it stands —
+//! so that ADDRESS, whichever member carries it, is held to the rule above, while the NAME
+//! Elastic Load Balancing's own form gives the load balancer is the value a resolver answers
 //! (`state::published_names`, which states both halves).
 //!
 //! What this suite adds beside its siblings: `published_load_balancer_names` and
 //! `dualstack_node_addresses` pin WHICH names resolve and to which node addresses, and
 //! `published_dns_name_is_a_host_name` pins the two values' FORMS read together. This one pins
-//! the negative half of the same rule — the published ADDRESS, and every value made out of it by
-//! prefixing a label or gluing the socket's port onto the name, resolves to no address — beside
-//! the positive half it is told apart from, so a published address answered as if it were a name
-//! of the load balancer fails a row.
+//! the negative half of the same rule — the ADDRESS this emulator serves the load balancer at,
+//! and every value made out of it by prefixing a label or gluing the socket's port onto the name,
+//! resolves to no address — beside the positive half it is told apart from, so a served address
+//! answered as if it were a name of the load balancer fails a row.
 //!
 //! The rows differ along what the rule generalises over: the FAMILY (every value the model's
 //! `LoadBalancerTypeEnum` names), the SCHEME (`internal`, `internet-facing`, a request naming
@@ -40,14 +41,17 @@
 //!
 //! The wire harness (`emulator`, `action`, `call_in_region`, `p`) is `provisioning_loop`'s and
 //! the readings of a published address and of the name beside it (`published_host`,
-//! `published_host_and_port`) are `load_balancer_dns_name_form`'s; nothing here restates them.
+//! `published_host_and_port`, `dialable_address`) are `load_balancer_dns_name_form`'s; nothing
+//! here restates them.
 
 use std::sync::Arc;
 
 use service_common::published_resource_names::PublishedResourceNameRegister;
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::load_balancer_dns_name_form::{published_host, published_host_and_port};
+use crate::load_balancer_dns_name_form::{
+    dialable_address, published_host, published_host_and_port,
+};
 use crate::provisioning_loop::{action, call_in_region, emulator, p};
 
 /// The two Regions the rows run in: the one every other suite signs for, and a second one, so no
@@ -169,25 +173,26 @@ async fn described(router: &MultiServiceRouter, region: &str, case: &str, arn: &
         .unwrap_or_else(|| panic!("case {case:?}: no DNSName in {}", read.body))
 }
 
-/// Every value made out of the published ADDRESS that a resolver may be handed, each beside how
-/// the row names it: the address as it stands, fully qualified, in another case, with its port
-/// taken off, under a zonal label, and the NAME with the socket's port glued on.
-fn asked_as_a_name(published: &str, name: &str) -> Vec<(String, String)> {
-    let (host, port) = published_host_and_port(published);
+/// Every value made out of the ADDRESS this emulator serves the load balancer at that a
+/// resolver may be handed, each beside how the row names it: the address as it stands, fully
+/// qualified, in another case, with its port taken off, under a zonal label, and the NAME with
+/// the socket's port glued on.
+fn asked_as_a_name(served: &str, name: &str) -> Vec<(String, String)> {
+    let (host, port) = published_host_and_port(served);
     let port = port.unwrap_or_else(|| {
-        panic!("the published address {published:?} carries no port the socket answers on")
+        panic!("the served address {served:?} carries no port the socket answers on")
     });
     vec![
-        ("the published address as it stands".to_string(), published.to_string()),
-        ("the published address fully qualified".to_string(), format!("{published}.")),
+        ("the served address as it stands".to_string(), served.to_string()),
+        ("the served address fully qualified".to_string(), format!("{served}.")),
         (
-            "the published address in upper case".to_string(),
-            published.to_ascii_uppercase(),
+            "the served address in upper case".to_string(),
+            served.to_ascii_uppercase(),
         ),
-        ("the published address without its port".to_string(), host.to_string()),
+        ("the served address without its port".to_string(), host.to_string()),
         (
-            "a zonal label in front of the published address".to_string(),
-            format!("{ZONE_LABEL}.{published}"),
+            "a zonal label in front of the served address".to_string(),
+            format!("{ZONE_LABEL}.{served}"),
         ),
         (
             "the name with the socket's port glued on".to_string(),
@@ -217,9 +222,9 @@ fn assert_only_the_name_resolves(
          {resolved:?}"
     );
 
-    // And the negative half: no value made out of the address a client dials is a name a resolver
-    // answers an address for.
-    for (asked_as, asked) in asked_as_a_name(published, &name) {
+    // And the negative half: no value made out of the address this emulator serves the load
+    // balancer at is a name a resolver answers an address for.
+    for (asked_as, asked) in asked_as_a_name(&dialable_address(engine, published), &name) {
         let answered = register.addresses_of(&asked);
         assert!(
             answered.is_empty(),
@@ -229,12 +234,11 @@ fn assert_only_the_name_resolves(
     }
 }
 
-/// RULE: see the module docs — every family and scheme publishes, as its `DNSName`, the address
-/// this emulator serves that load balancer at, and no resolver of this emulator answers an
-/// address for that value, for it stripped of its port, for a label prefixed to it or for the
-/// load balancer's name with the socket's port glued on; the NAME kept beside it is the value a
-/// resolver answers with that load balancer's nodes, before and after a read and a configuration
-/// change.
+/// RULE: see the module docs — every family and scheme is served by this emulator at an address
+/// of its own, and no resolver of this emulator answers an address for that value, for it
+/// stripped of its port, for a label prefixed to it or for the load balancer's name with the
+/// socket's port glued on; the NAME is the value a resolver answers with that load balancer's
+/// nodes, before and after a read and a configuration change.
 #[tokio::test]
 async fn a_published_address_is_no_name_a_resolver_of_this_emulator_answers() {
     for region in REGIONS {
@@ -267,7 +271,7 @@ async fn a_published_address_is_no_name_a_resolver_of_this_emulator_answers() {
             let after = described(&router, region, case, &arn).await;
             assert_eq!(
                 after, published,
-                "case {case:?} in {region}: expected the published address to survive a \
+                "case {case:?} in {region}: expected the published value to survive a \
                  configuration change"
             );
             assert_only_the_name_resolves(case, &engine, &after);

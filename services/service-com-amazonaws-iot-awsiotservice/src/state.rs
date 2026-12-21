@@ -4159,8 +4159,9 @@ pub mod command_execution_access;
 pub mod authorizer_signing_keys;
 pub use authorizer_signing_keys::*;
 pub use command_execution_access::{
-    command_execution_device, command_execution_target, CommandExecutionTargetRefusal,
-    INVALID_COMMAND_EXECUTION_TARGET_MESSAGE, TARGET_NOT_IN_ACCOUNT_MESSAGE,
+    command_execution_device, command_execution_target, registry_holds_device,
+    CommandExecutionTargetRefusal, INVALID_COMMAND_EXECUTION_TARGET_MESSAGE,
+    TARGET_NOT_IN_ACCOUNT_MESSAGE,
 };
 /// Index of the COMMAND execution `execution_id` names among `thing_name`'s
 /// executions, or `None` when the device holds none.

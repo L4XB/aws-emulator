@@ -166,14 +166,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
 
-        // `MappedResourceConfigurationListLimit` is modeled `@range(min: 1, max: 1)` and
-        // `MappedResourceConfigurationList` `@length(min: 0, max: 1)`, so one page
-        // carries at most one item whether or not the caller named a `MaxResults`.
-        let page_size = input
-            .max_results
-            .and_then(|limit| usize::try_from(limit).ok())
-            .unwrap_or(MAX_PAGE_SIZE)
-            .clamp(1, MAX_PAGE_SIZE);
+        // The page bound, read under the ONE rule every listing of this service shares
+        // ([`crate::state::page_bound`]): `MaxResults`, or this listing's documented
+        // default. `MappedResourceConfigurationList` is modeled `@length(min: 0, max: 1)`,
+        // so one page of THIS listing carries at most one item whatever bound is named.
+        let page_size =
+            crate::state::page_bound(input.max_results, DEFAULT_PAGE_SIZE).min(MAX_PAGE_SIZE);
 
         // Where this listing resumes, read under the ONE token rule every listing of
         // this service shares ([`crate::state::PageTokenCodec::resume_after`]); the only
@@ -236,6 +234,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// `@range` maximum, from `smithy_query(query="operation",
 /// operation="DescribeMappedResourceConfiguration")`.
 const MAX_PAGE_SIZE: usize = 1;
+
+/// The page bound a request that names no `MaxResults` gets: with
+/// `MappedResourceConfigurationListLimit` modeled `@range(min: 1, max: 1)`, the one value
+/// the member may carry is also the bound a request that omits it is answered under.
+const DEFAULT_PAGE_SIZE: i32 = 1;
 
 /// This listing's `NextToken` codec: its tokens carry the last returned mapped-resource
 /// ARN as the resume key, under a marker of this listing's own, so a token minted by a

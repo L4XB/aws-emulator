@@ -560,7 +560,7 @@ fn error_prefix(
         .unwrap_or_else(|| target.error_output_prefix.clone());
     expand_prefix(
         &super::error_output_template(&configured),
-        &BTreeMap::new(),
+        &super::PartitionKeys::default(),
         Some(ICEBERG_MALFORMED_FIELD.output_type),
         now,
         DeliveryTimeZone::default(),

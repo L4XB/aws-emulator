@@ -937,13 +937,14 @@ async fn a_stop_tells_a_waiting_callback_step_and_waits_for_its_token() {
          the status, got {stopping}"
     );
 
-    // A retry of the stop changes nothing and tells the worker nothing further.
+    // A RETRY of the stop — the very call that was accepted, presenting its own
+    // `ClientRequestToken` again — changes nothing and tells the worker nothing further.
     emulator
         .sagemaker_ok(
             "StopPipelineExecution",
             &json!({
                 "PipelineExecutionArn": execution,
-                "ClientRequestToken": token("stop-again"),
+                "ClientRequestToken": token("stop-once"),
             }),
         )
         .await;

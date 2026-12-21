@@ -558,10 +558,12 @@ async fn an_unreadable_document_is_reported_and_the_rest_of_the_batch_still_land
             Some("eeeeeeeeeeeeeeee"),
         ),
         (
+            // No trace id could be READ from this document, so it is reported
+            // as one that named none at all.
             "trace_id of the wrong JSON type",
             json!({"trace_id": 7, "id": "ffffffffffffffff", "name": "x", "start_time": 1.0_f64})
                 .to_string(),
-            "InvalidTraceId",
+            "MissingTraceId",
             Some("ffffffffffffffff"),
         ),
         (
@@ -582,7 +584,7 @@ async fn an_unreadable_document_is_reported_and_the_rest_of_the_batch_still_land
             "start_time of the wrong JSON type",
             json!({"trace_id": trace_id(24), "id": "0000000000000000", "name": "x", "start_time": "soon"})
                 .to_string(),
-            "InvalidStartTime",
+            "MissingStartTime",
             Some("0000000000000000"),
         ),
         (

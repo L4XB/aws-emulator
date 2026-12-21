@@ -162,7 +162,15 @@ impl MemoryRecordSelection<'_> {
     /// because `EXISTS` and `NOT_EXISTS` take none, and is "required for all operators
     /// except EXISTS and NOT_EXISTS" (source: smithy_query query="shape"
     /// shape="MemoryMetadataFilterExpression").
-    pub fn checked(&self) -> Result<(), String> {
+    ///
+    /// And an expression on a metadata key the container has no INDEX for: a filter is
+    /// evaluated through the container's metadata index ("metadata keys to index for
+    /// filtering", source: smithy_query query="operation" operation="CreateMemory", member
+    /// `indexedKeys`), so a key it does not index cannot be filtered on and the selection is
+    /// refused rather than evaluated by a scan a real filter would not have made.
+    /// `indexed_keys` are the keys the container indexes ([`super::memory_indexed_keys`]), so
+    /// a container that indexes nothing admits no filter at all.
+    pub fn checked(&self, indexed_keys: &[String]) -> Result<(), String> {
         if self.metadata_filters.len() > MAX_MEMORY_METADATA_FILTERS {
             return Err(format!(
                 "metadataFilters carries {} expressions; at most {MAX_MEMORY_METADATA_FILTERS} \
@@ -176,6 +184,9 @@ impl MemoryRecordSelection<'_> {
                 operator,
                 right,
             } = expression;
+            if !indexed_keys.iter().any(|indexed| indexed == key) {
+                return Err(unindexed_filter_key(key));
+            }
             if right.is_none()
                 && !matches!(
                     operator.as_str(),
@@ -252,6 +263,17 @@ impl MemoryRecordSelection<'_> {
         }
         parts
     }
+}
+
+/// How this service refuses a metadata filter on a key the container has no index for: the
+/// key the expression named, and that it is not one a filter may name.
+///
+/// The key is the one the request stated and is the sentence's only variable part; a client
+/// fixes such a refusal by indexing the key on the memory or by filtering on one it already
+/// indexes.
+#[must_use]
+pub fn unindexed_filter_key(key: &str) -> String {
+    format!("Filter key '{key}' is not a valid filter key")
 }
 
 /// One metadata value as the text a page token's fingerprint is taken over: the kind of

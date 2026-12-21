@@ -143,7 +143,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut already_reported: ::std::collections::BTreeSet<&str> =
             ::std::collections::BTreeSet::new();
         for name in &input.config_rule_names {
-            let name = name.trim();
+            // A rule is named by the value the REQUEST carries, exactly as it carries it:
+            // that value is the key the configuration was stored under, so no reading of it
+            // stands between a caller and what it created.
+            let name = name.as_str();
             if !already_reported.insert(name) {
                 continue;
             }

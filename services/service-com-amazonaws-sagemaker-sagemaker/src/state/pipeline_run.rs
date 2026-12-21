@@ -184,6 +184,11 @@ pub struct PipelineStepRun {
     /// from its grant instead ([`CallbackGrant`]), because the output parameters it reports
     /// only arrive when the worker settles it.
     pub metadata: Option<PipelineExecutionStepMetadata>,
+    /// The run this step's result was REUSED from, for a row a selective run did not
+    /// perform itself ([`crate::state::steps_with_reused_results`]): what
+    /// `SelectiveExecutionResult$SourcePipelineExecutionArn` reports. `None` for a step the
+    /// run performed, which is every step of a run that selected none.
+    pub reused_from: Option<String>,
 }
 
 impl PipelineStepRun {
@@ -240,14 +245,14 @@ impl PipelineStepRun {
 pub struct PipelineStepDispatch {
     pub runs: Vec<PipelineStepRun>,
     pub deliveries: Vec<CallbackDelivery>,
-    /// Steps still waiting for prerequisites or missing a runtime. If they remain
-    /// when the last worker settles, the run ends `Failed` with
+    /// The declared steps this run performs nothing for, because no runtime here performs
+    /// their kind of work. They are what makes the run end `Failed` with
     /// [`crate::state::PIPELINE_EXECUTION_NOT_RUN`].
     pub undispatched: usize,
     /// The declared steps this run did NOT reach: the steps of a condition step's branch
     /// the conditions sent control away from, and the steps nested in them. Such a step has
-    /// no step execution in this run. Also hides steps waiting for prerequisites until
-    /// released. Only the latter count as undispatched.
+    /// no step execution in this run — nothing ran it and nothing was to — so it is neither
+    /// performed nor counted undispatched, and the step listing leaves it out.
     pub skipped: Vec<String>,
 }
 
@@ -341,7 +346,40 @@ pub fn callback_queue_address(region: &str, declared: &str) -> Option<String> {
 ///   alone answer — so its run is recorded FAILED at once with
 ///   [`callback_step_names_no_queue`];
 /// * every other kind of step is left undispatched and counted, because no runtime here
+/// The steps are walked to a FIXPOINT, because a definition declares its steps in no
+/// particular order relative to the edges between them: each pass performs every step whose
+/// dependencies are settled and stops when a pass performs nothing further. A step declared
+/// inside a condition step's branch runs only when that step handed control to its branch,
+/// and is otherwise recorded SKIPPED ([`PipelineStepDispatch::skipped`]) rather than
+/// performed or counted.
+///
+/// `performed` is what the run has ALREADY performed — empty for the start of a run, and the
+/// run's own step runs when a worker's answer lets it go on
+/// ([`advance_pipeline_run`]) — so a step is dispatched exactly once, and its
+/// dependencies are resolved against what those steps really reported.
+///
+/// A step whose dependencies are settled is then performed by its kind:
+///
+/// * a CONDITION step evaluates the conditions it declares
+///   ([`crate::state::pipeline_conditions_hold`]) and succeeds at once, having handed control
+///   to the branch they select; one whose outcome cannot be established performs nothing and
+///   is counted undispatched, and the steps of both its branches are left unreached;
+/// * a FAIL step ends the run: it is recorded [`STEP_STATUS_FAILED`] with the message it
+///   declares ([`fail_step_without_a_message`] where it declares none), which is what the
+///   run then fails with;
+/// * a CALLBACK step whose declared queue addresses a queue of this account
+///   ([`callback_queue_address`]) is dispatched: a token is minted for it, the step run is
+///   recorded `Executing` and the message it owes that queue is rendered. A callback step
+///   that names no such queue is dispatched for nothing — no worker could ever be told, let
+///   alone answer — so its run is recorded FAILED at once with
+///   [`callback_step_names_no_queue`];
+/// * every other kind of step is left undispatched and counted, because no runtime here
 ///   performs its work.
+///
+/// A step still WAITING for a dependency when the pass stops is neither performed nor
+/// counted: the answer the step it waits for owes is what dispatches it. A step whose
+/// dependency will never succeed is counted undispatched, exactly as a step no runtime here
+/// performs is, because nothing will ever run it.
 #[must_use]
 pub fn dispatch_pipeline_steps(
     declared: &[PipelineStepDeclaration],
@@ -349,153 +387,359 @@ pub fn dispatch_pipeline_steps(
     execution_arn: &str,
     region: &str,
     now: SystemTime,
+    performed: &[PipelineStepRun],
 ) -> PipelineStepDispatch {
-    dispatch_after(declared, parameters, execution_arn, region, now, &[])
-}
-
-/// Retain earlier outcomes, including other workers still holding their grants.
-/// Retries supply settled successes only. Acknowledgements supply all dispatched steps.
-#[must_use]
-pub fn dispatch_after(
-    declared: &[PipelineStepDeclaration],
-    parameters: &BTreeMap<String, ::serde_json::Value>,
-    execution_arn: &str,
-    region: &str,
-    now: SystemTime,
-    previous: &[PipelineStepRun],
-) -> PipelineStepDispatch {
-    let prior: BTreeMap<_, _> = previous.iter().map(|run| (run.name.as_str(), run)).collect();
     let mut dispatch = PipelineStepDispatch::default();
-    // The outcome of every condition step this run REACHED and could evaluate: `None` for
-    // one whose conditions established nothing, so the steps of both its branches are left
-    // unreached rather than skipped by a decision nothing made.
-    let mut outcomes: BTreeMap<&str, Option<bool>> = BTreeMap::new();
+    // Which step names can still be settled at all: a dependency on anything else — a step
+    // this run does not perform and never performed — is one nothing will ever satisfy.
+    let resolvable: BTreeSet<&str> = declared
+        .iter()
+        .map(|step| step.name.as_str())
+        .chain(performed.iter().map(|run| run.name.as_str()))
+        .collect();
+    // What each step the run has SETTLED stands at, which is what a step waiting on it reads;
+    // a step absent from the map has not been decided yet.
+    let mut standing: BTreeMap<&str, StepStanding> = BTreeMap::new();
+    // Where each condition step sent control. A condition step the run already performed
+    // decided its branches then, so the outcome is read back off its own run rather than
+    // evaluated a second time.
+    let mut outcomes: BTreeMap<&str, ConditionOutcome> = BTreeMap::new();
+    for run in performed {
+        standing.insert(run.name.as_str(), StepStanding::of(run));
+    }
     for step in declared {
-        match reached_branch(step, &outcomes) {
-            BranchReach::Reached => {}
-            BranchReach::NotTaken => {
-                dispatch.skipped.push(step.name.clone());
-                continue;
-            }
-            BranchReach::Undecided => {
-                dispatch.undispatched += 1;
-                continue;
-            }
-        }
-        // A callback can be declared before its prerequisites. Only a successful report
-        // from this run releases an edge. Unsupported work never implies approval.
-        if let Some(existing) = prior.get(step.name.as_str()) {
-            if step.step_type == PIPELINE_CONDITION_STEP_TYPE {
-                let held = existing.metadata.as_ref()
-                    .and_then(|meta| meta.condition.as_ref())
-                    .and_then(|meta| meta.outcome.as_deref())
-                    .map(|outcome| outcome == CONDITION_OUTCOME_TRUE);
-                outcomes.insert(step.name.as_str(), held);
-            }
-            dispatch.runs.push((*existing).clone());
+        if step.step_type != PIPELINE_CONDITION_STEP_TYPE {
             continue;
         }
-        if step.step_type == PIPELINE_CALLBACK_STEP_TYPE && !step.depends_on.iter().all(|name| {
-            prior.get(name.as_str()).is_some_and(|run| run.status == STEP_STATUS_SUCCEEDED)
-        }) {
-            // Keep the run from succeeding with unperformed work and avoid reporting
-            // an execution for a downstream step when its prerequisite fails.
-            dispatch.skipped.push(step.name.clone());
-            dispatch.undispatched += 1;
+        let Some(run) = performed.iter().find(|run| run.name == step.name) else {
             continue;
-        }
-        let declared_url = match step.step_type.as_str() {
-            PIPELINE_CONDITION_STEP_TYPE => {
-                let outcome = step
-                    .conditions
-                    .as_ref()
-                    .and_then(|conditions| pipeline_conditions_hold(conditions, parameters));
-                outcomes.insert(step.name.as_str(), outcome);
-                match outcome {
-                    // The step's work is done: the conditions were evaluated and control
-                    // went to the branch they select, which is the outcome the step reports.
-                    Some(held) => {
-                        let mut run = performed_step(step, now);
-                        run.metadata = Some(PipelineExecutionStepMetadata {
-                            condition: Some(ConditionStepMetadata {
-                                outcome: Some(
-                                    if held {
-                                        CONDITION_OUTCOME_TRUE
-                                    } else {
-                                        CONDITION_OUTCOME_FALSE
-                                    }
-                                    .to_string(),
-                                ),
-                            }),
-                            ..Default::default()
-                        });
-                        run.settle(now, STEP_STATUS_SUCCEEDED, None, None);
-                        dispatch.runs.push(run);
-                    }
-                    None => dispatch.undispatched += 1,
+        };
+        outcomes.insert(step.name.as_str(), performed_condition_outcome(run));
+    }
+    loop {
+        let mut progressed = false;
+        for step in declared {
+            if standing.contains_key(step.name.as_str()) {
+                continue;
+            }
+            match reached_branch(step, &outcomes) {
+                BranchReach::Reached => {}
+                // The condition step this one belongs to has not decided yet, so whether
+                // this step runs is not established either: a later pass settles it.
+                BranchReach::NotYet => continue,
+                BranchReach::NotTaken => {
+                    dispatch.skipped.push(step.name.clone());
+                    standing.insert(step.name.as_str(), StepStanding::Unsucceeded);
+                    outcomes.insert(step.name.as_str(), ConditionOutcome::NotRun);
+                    progressed = true;
+                    continue;
                 }
-                continue;
+                BranchReach::Undecided => {
+                    dispatch.undispatched += 1;
+                    standing.insert(step.name.as_str(), StepStanding::Unsucceeded);
+                    outcomes.insert(step.name.as_str(), ConditionOutcome::Unestablished);
+                    progressed = true;
+                    continue;
+                }
             }
-            PIPELINE_FAIL_STEP_TYPE => {
-                let mut run = performed_step(step, now);
-                // "A message that you define and then is processed and rendered by the Fail
-                // step when the error occurs" (`FailStepMetadata$ErrorMessage`): the
-                // message the step declared, which is reported whether or not it declared
-                // one.
-                run.metadata = Some(PipelineExecutionStepMetadata {
-                    fail: Some(FailStepMetadata {
-                        error_message: step.error_message.clone(),
-                    }),
-                    ..Default::default()
-                });
-                run.settle(
+            match step_readiness(step, &standing, &resolvable) {
+                StepReadiness::Ready => {}
+                // Something it waits for is still running: the answer that step owes is what
+                // dispatches this one.
+                StepReadiness::Waiting => continue,
+                StepReadiness::NeverRuns => {
+                    dispatch.undispatched += 1;
+                    standing.insert(step.name.as_str(), StepStanding::Unsucceeded);
+                    outcomes.insert(step.name.as_str(), ConditionOutcome::NotRun);
+                    progressed = true;
+                    continue;
+                }
+            }
+            progressed = true;
+            let declared_url = match step.step_type.as_str() {
+                PIPELINE_CONDITION_STEP_TYPE => {
+                    let outcome = step
+                        .conditions
+                        .as_ref()
+                        .and_then(|conditions| pipeline_conditions_hold(conditions, parameters));
+                    match outcome {
+                        // The step's work is done: the conditions were evaluated and control
+                        // went to the branch they select, which is the outcome the step
+                        // reports.
+                        Some(held) => {
+                            let mut run = performed_step(step, now);
+                            run.metadata = Some(PipelineExecutionStepMetadata {
+                                condition: Some(ConditionStepMetadata {
+                                    outcome: Some(
+                                        if held {
+                                            CONDITION_OUTCOME_TRUE
+                                        } else {
+                                            CONDITION_OUTCOME_FALSE
+                                        }
+                                        .to_string(),
+                                    ),
+                                }),
+                                ..Default::default()
+                            });
+                            run.settle(now, STEP_STATUS_SUCCEEDED, None, None);
+                            standing.insert(step.name.as_str(), StepStanding::Succeeded);
+                            outcomes.insert(step.name.as_str(), ConditionOutcome::Held(held));
+                            dispatch.runs.push(run);
+                        }
+                        None => {
+                            dispatch.undispatched += 1;
+                            standing.insert(step.name.as_str(), StepStanding::Unsucceeded);
+                            outcomes.insert(step.name.as_str(), ConditionOutcome::Unestablished);
+                        }
+                    }
+                    continue;
+                }
+                PIPELINE_FAIL_STEP_TYPE => {
+                    let mut run = performed_step(step, now);
+                    // "A message that you define and then is processed and rendered by the
+                    // Fail step when the error occurs" (`FailStepMetadata$ErrorMessage`): the
+                    // message the step declared, which is reported whether or not it declared
+                    // one.
+                    run.metadata = Some(PipelineExecutionStepMetadata {
+                        fail: Some(FailStepMetadata {
+                            error_message: step.error_message.clone(),
+                        }),
+                        ..Default::default()
+                    });
+                    run.settle(
+                        now,
+                        STEP_STATUS_FAILED,
+                        Some(
+                            step.error_message
+                                .clone()
+                                .unwrap_or_else(fail_step_without_a_message),
+                        ),
+                        None,
+                    );
+                    standing.insert(step.name.as_str(), StepStanding::Unsucceeded);
+                    dispatch.runs.push(run);
+                    continue;
+                }
+                PIPELINE_CALLBACK_STEP_TYPE => step.sqs_queue_url.as_deref().unwrap_or_default(),
+                _ => {
+                    dispatch.undispatched += 1;
+                    standing.insert(step.name.as_str(), StepStanding::Unsucceeded);
+                    continue;
+                }
+            };
+            let token = mint_callback_token();
+            let mut run = PipelineStepRun {
+                callback: Some(CallbackGrant {
+                    token: token.clone(),
+                    // What the STEP declared, which is what
+                    // `CallbackStepMetadata$SqsQueueUrl` reports: the queue the definition
+                    // named.
+                    queue_url: declared_url.to_string(),
+                    arguments: step.arguments.clone(),
+                    output_parameters: Vec::new(),
+                    settled_by: None,
+                }),
+                ..performed_step(step, now)
+            };
+            match callback_queue_address(region, declared_url) {
+                Some(address) => dispatch.deliveries.push(CallbackDelivery {
+                    step_name: step.name.clone(),
+                    queue_url: address,
+                    message: callback_message(execution_arn, &token, step.arguments.as_ref()),
+                }),
+                None => run.settle(
                     now,
                     STEP_STATUS_FAILED,
-                    Some(
-                        step.error_message
-                            .clone()
-                            .unwrap_or_else(fail_step_without_a_message),
-                    ),
+                    Some(callback_step_names_no_queue()),
                     None,
-                );
-                dispatch.runs.push(run);
-                continue;
+                ),
             }
-            PIPELINE_CALLBACK_STEP_TYPE => step.sqs_queue_url.as_deref().unwrap_or_default(),
-            _ => {
-                dispatch.undispatched += 1;
-                continue;
-            }
-        };
-        let token = mint_callback_token();
-        let mut run = PipelineStepRun {
-            callback: Some(CallbackGrant {
-                token: token.clone(),
-                // What the STEP declared, which is what `CallbackStepMetadata$SqsQueueUrl`
-                // reports: the queue the definition named.
-                queue_url: declared_url.to_string(),
-                arguments: step.arguments.clone(),
-                output_parameters: Vec::new(),
-                settled_by: None,
-            }),
-            ..performed_step(step, now)
-        };
-        match callback_queue_address(region, declared_url) {
-            Some(address) => dispatch.deliveries.push(CallbackDelivery {
-                step_name: step.name.clone(),
-                queue_url: address,
-                message: callback_message(execution_arn, &token, step.arguments.as_ref()),
-            }),
-            None => run.settle(
-                now,
-                STEP_STATUS_FAILED,
-                Some(callback_step_names_no_queue()),
-                None,
-            ),
+            standing.insert(step.name.as_str(), StepStanding::of(&run));
+            dispatch.runs.push(run);
         }
-        dispatch.runs.push(run);
+        if !progressed {
+            break;
+        }
     }
     dispatch
+}
+
+/// What one step of the run stands at, as a step WAITING for it reads: the three answers
+/// that decide whether the waiting step runs now, later, or never.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StepStanding {
+    /// The step succeeded, so a step waiting for it may run.
+    Succeeded,
+    /// The step is still executing, or winding down, so a step waiting for it cannot run
+    /// yet.
+    Running,
+    /// The step reached an outcome other than success, or nothing ran it at all, so a step
+    /// waiting for it never runs.
+    Unsucceeded,
+}
+
+impl StepStanding {
+    /// What `run` stands at.
+    fn of(run: &PipelineStepRun) -> Self {
+        if !run.is_terminal() {
+            Self::Running
+        } else if run.status == STEP_STATUS_SUCCEEDED {
+            Self::Succeeded
+        } else {
+            Self::Unsucceeded
+        }
+    }
+}
+
+/// Where a condition step sent control, as the steps declared in its branches read it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ConditionOutcome {
+    /// The conditions were evaluated and held (or did not), so one branch was taken.
+    Held(bool),
+    /// The step ran but its conditions established nothing, so neither branch was taken by
+    /// any decision.
+    Unestablished,
+    /// Nothing ran the step at all, so neither branch was reached.
+    NotRun,
+}
+
+/// Whether the run may dispatch `step` now: see [`StepStanding`].
+#[derive(Debug, PartialEq, Eq)]
+enum StepReadiness {
+    /// Every step it depends on has succeeded.
+    Ready,
+    /// A step it depends on may still succeed, so this one is dispatched by the answer that
+    /// step owes.
+    Waiting,
+    /// A step it depends on will never succeed, so nothing will ever run this one.
+    NeverRuns,
+}
+
+/// See [`StepReadiness`]: resolves one step against what the steps it depends on stand at.
+///
+/// `resolvable` is every step name this run can still settle, so a `DependsOn` edge to
+/// anything else — a step the run does not perform and never performed — is one nothing can
+/// satisfy.
+fn step_readiness(
+    step: &PipelineStepDeclaration,
+    standing: &BTreeMap<&str, StepStanding>,
+    resolvable: &BTreeSet<&str>,
+) -> StepReadiness {
+    let mut waiting = false;
+    for dependency in &step.depends_on {
+        match standing.get(dependency.as_str()) {
+            Some(StepStanding::Succeeded) => {}
+            Some(StepStanding::Unsucceeded) => return StepReadiness::NeverRuns,
+            Some(StepStanding::Running) => waiting = true,
+            // Not decided YET — the same pass may still settle it.
+            None if resolvable.contains(dependency.as_str()) => waiting = true,
+            None => return StepReadiness::NeverRuns,
+        }
+    }
+    if waiting {
+        StepReadiness::Waiting
+    } else {
+        StepReadiness::Ready
+    }
+}
+
+/// Where the condition step `run` sent control, read back off the run it recorded: the
+/// outcome a condition step reports is `ConditionStepMetadata$Outcome`, so a later pass of
+/// the dispatch sends control the same way the pass that performed it did.
+fn performed_condition_outcome(run: &PipelineStepRun) -> ConditionOutcome {
+    match run
+        .metadata
+        .as_ref()
+        .and_then(|metadata| metadata.condition.as_ref())
+        .and_then(|condition| condition.outcome.as_deref())
+    {
+        Some(CONDITION_OUTCOME_TRUE) => ConditionOutcome::Held(true),
+        Some(CONDITION_OUTCOME_FALSE) => ConditionOutcome::Held(false),
+        _ => ConditionOutcome::Unestablished,
+    }
+}
+
+/// Fail the step `step_name` of the run `execution_arn` because the queue it was to hand its
+/// work over through took no message, and settle whatever that leaves due on the run.
+///
+/// A step nothing could be told about is one no worker can report an outcome for, so it is
+/// failed with [`callback_message_not_delivered`]'s reason rather than left waiting. Takes
+/// the state rather than a guard, so a caller that has just handed a message over — with its
+/// own guard given up, as it must be to reach another service — holds no guard across that.
+pub fn fail_undelivered_step(
+    state: &::engine::ServiceState<ComAmazonawsSagemakerSagemakerState>,
+    execution_arn: &str,
+    step_name: &str,
+    reason: String,
+) {
+    let failed_at = SystemTime::now();
+    let mut store = state.lock();
+    let Some(execution) = store.pipeline_executions.get_mut(execution_arn) else {
+        return;
+    };
+    if let Some(step) = execution
+        .steps
+        .iter_mut()
+        .find(|step| step.name == step_name)
+    {
+        // Nothing reported this outcome: the run itself failed the step because the queue
+        // took no message, so there is no call to recognise a retry of.
+        step.settle(failed_at, STEP_STATUS_FAILED, Some(reason), None);
+    }
+    execution.settle_status(failed_at);
+}
+
+/// Dispatch whatever `execution` can perform NOW and record it on the run, answering the
+/// work the steps it just dispatched owe their queues.
+///
+/// What a worker's answer lets a run go on with: the step that answered has settled, so the
+/// steps waiting for it are either dispatched here or — where the answer was not a success —
+/// counted as steps nothing will ever run. The caller hands the answered deliveries over
+/// once it has given up this service's guard, exactly as the start does.
+///
+/// A run that is not [`PIPELINE_EXECUTION_STATUS_EXECUTING`] dispatches nothing further: one
+/// winding down after a stop is not given more work, and one that has ended has none left.
+/// Neither does a run whose role resolved to nothing, which performs no step at all.
+pub fn advance_pipeline_run(
+    execution: &mut PipelineExecution,
+    region: &str,
+    now: SystemTime,
+) -> Vec<CallbackDelivery> {
+    if execution.status != PIPELINE_EXECUTION_STATUS_EXECUTING
+        || execution.role_failure_reason.is_some()
+    {
+        return Vec::new();
+    }
+    let definition = execution.definition.clone();
+    let selected: BTreeSet<String> = execution
+        .selective_execution_config
+        .as_ref()
+        .map(|selective| {
+            selective
+                .selected_steps
+                .iter()
+                .map(|step| step.step_name.clone())
+                .collect()
+        })
+        .unwrap_or_default();
+    let parameter_values = pipeline_parameter_values(&definition, &execution.parameters);
+    let to_perform: Vec<PipelineStepDeclaration> =
+        performed_pipeline_step_declarations(&definition, &parameter_values)
+            .into_iter()
+            .filter(|step| selected.is_empty() || selected.contains(&step.name))
+            .collect();
+    let dispatch = dispatch_pipeline_steps(
+        &to_perform,
+        &parameter_values,
+        &execution.arn.clone(),
+        region,
+        now,
+        &execution.steps,
+    );
+    execution.steps.extend(dispatch.runs);
+    execution.undispatched_steps += dispatch.undispatched;
+    execution.skipped_steps.extend(dispatch.skipped);
+    dispatch.deliveries
 }
 
 /// The run of one step this execution PERFORMS, as it stands the instant it was reached:
@@ -514,11 +758,13 @@ fn performed_step(step: &PipelineStepDeclaration, now: SystemTime) -> PipelineSt
         attempt_count: 1,
         callback: None,
         metadata: None,
+        // This run is performing the step: nothing is reused.
+        reused_from: None,
     }
 }
 
 /// Whether the run reaches `step`, given the outcomes of the condition steps it has already
-/// evaluated.
+/// decided.
 #[derive(Debug, PartialEq, Eq)]
 enum BranchReach {
     /// The step is declared beside the pipeline's own steps, or inside the branch the
@@ -527,27 +773,34 @@ enum BranchReach {
     /// The step is inside the branch the condition step sent control AWAY from, so nothing
     /// was to run it.
     NotTaken,
-    /// The condition step the step belongs to established no outcome — or was itself not
-    /// reached for that reason — so whether this step was to run is not established either.
+    /// The condition step the step belongs to established no outcome, so whether this step
+    /// was to run is not established either.
     Undecided,
+    /// The condition step the step belongs to has not been decided yet, so where control
+    /// went is not known YET — a later pass of the walk settles it.
+    NotYet,
 }
 
-/// See [`BranchReach`]: resolves one step against the condition steps already evaluated.
+/// See [`BranchReach`]: resolves one step against the condition steps already decided.
 fn reached_branch(
     step: &PipelineStepDeclaration,
-    outcomes: &BTreeMap<&str, Option<bool>>,
+    outcomes: &BTreeMap<&str, ConditionOutcome>,
 ) -> BranchReach {
     let Some(branch) = &step.branch else {
         return BranchReach::Reached;
     };
     match outcomes.get(branch.condition_step.as_str()) {
-        Some(Some(outcome)) if *outcome == branch.when_conditions_hold => BranchReach::Reached,
-        Some(Some(_)) => BranchReach::NotTaken,
+        Some(ConditionOutcome::Held(outcome)) if *outcome == branch.when_conditions_hold => {
+            BranchReach::Reached
+        }
+        Some(ConditionOutcome::Held(_)) => BranchReach::NotTaken,
         // The condition step established nothing.
-        Some(None) => BranchReach::Undecided,
+        Some(ConditionOutcome::Unestablished) => BranchReach::Undecided,
         // The condition step was not reached at all: it is itself inside a branch nothing
-        // took, which makes the steps nested in it as unreached as it is.
-        None => BranchReach::NotTaken,
+        // took, or nothing ever ran it, which makes the steps nested in it as unreached as
+        // it is.
+        Some(ConditionOutcome::NotRun) => BranchReach::NotTaken,
+        None => BranchReach::NotYet,
     }
 }
 
@@ -813,33 +1066,6 @@ pub async fn deliver_callback_message(
 }
 
 impl PipelineExecution {
-    /// Re-evaluate the frozen graph after a callback succeeded. Publish new grants under
-    /// the state lock so a concurrent sibling acknowledgement cannot dispatch them twice.
-    pub fn resume_ready_steps(&mut self, region: &str, now: SystemTime) -> Vec<CallbackDelivery> {
-        if self.status != PIPELINE_EXECUTION_STATUS_EXECUTING
-            || self.role_failure_reason.is_some()
-            || self.undispatched_steps == 0
-            || self.steps.iter().any(|run| run.status == STEP_STATUS_FAILED)
-        {
-            return Vec::new();
-        }
-        let parameters = pipeline_parameter_values(&self.definition, &self.parameters);
-        let mut declared = performed_pipeline_step_declarations(&self.definition, &parameters);
-        if let Some(selection) = &self.selective_execution_config {
-            let names: BTreeSet<_> = selection.selected_steps.iter()
-                .map(|step| step.step_name.as_str()).collect();
-            if !names.is_empty() {
-                declared.retain(|step| names.contains(step.name.as_str()));
-            }
-        }
-        let dispatch = dispatch_after(&declared, &parameters, &self.arn, region, now, &self.steps);
-        self.steps = dispatch.runs;
-        self.skipped_steps = dispatch.skipped;
-        self.undispatched_steps = dispatch.undispatched;
-        self.last_modified_time = now;
-        dispatch.deliveries
-    }
-
     /// The run of the step `name`, as this execution recorded it when it dispatched that
     /// step — or `None` for a declared step this run performed nothing for.
     #[must_use]
@@ -884,21 +1110,14 @@ impl PipelineExecution {
         let performed: BTreeMap<String, PipelineStepRun> = self
             .steps
             .drain(..)
+            .filter(|run| run.status == STEP_STATUS_SUCCEEDED)
             .map(|run| (run.name.clone(), run))
             .collect();
-        let mut rerun: BTreeSet<String> = BTreeSet::new();
-        let mut steps: Vec<PipelineStepRun> = Vec::with_capacity(runs.len());
-        for run in runs {
-            match performed.get(&run.name) {
-                Some(previous) if previous.status == STEP_STATUS_SUCCEEDED => {
-                    steps.push(previous.clone());
-                }
-                _ => {
-                    rerun.insert(run.name.clone());
-                    steps.push(run);
-                }
-            }
-        }
+        // The work that is DONE is kept, and the dispatch was made with exactly those runs as
+        // what this run had performed — so it holds a run for every step that was really
+        // re-run, and for no step whose result stands.
+        let mut steps: Vec<PipelineStepRun> = performed.into_values().collect();
+        steps.extend(runs);
         self.steps = steps;
         self.undispatched_steps = undispatched;
         self.skipped_steps = skipped;
@@ -909,11 +1128,9 @@ impl PipelineExecution {
         // re-run is its own end, and no answer of the re-run settles that stop.
         self.stops_at = None;
         self.stop_awaited_an_answer = false;
+        self.stop_requested_by = None;
         self.last_modified_time = now;
         deliveries
-            .into_iter()
-            .filter(|delivery| rerun.contains(&delivery.step_name))
-            .collect()
     }
 }
 
@@ -947,17 +1164,23 @@ mod tests {
     /// A declaration of one step of `step_type`, naming `queue` where it carries one.
     fn declaration(name: &str, step_type: &str, queue: Option<&str>) -> PipelineStepDeclaration {
         PipelineStepDeclaration {
-            depends_on: Vec::new(),
             name: name.to_string(),
             display_name: None,
             description: None,
             step_type: step_type.to_string(),
+            depends_on: Vec::new(),
             sqs_queue_url: queue.map(str::to_string),
             conditions: None,
             error_message: None,
             arguments: Some(::serde_json::json!({ "Marker": name })),
             branch: None,
         }
+    }
+
+    /// The step runs a dispatch is resolved against where a case needs none: a run that has
+    /// performed nothing yet, which is what a start dispatches from.
+    fn nothing_performed() -> Vec<PipelineStepRun> {
+        Vec::new()
     }
 
     /// The parameter values a run carries, empty unless a case needs one.
@@ -1001,6 +1224,7 @@ mod tests {
             &execution_arn(),
             "us-east-1",
             now,
+            &nothing_performed(),
         );
 
         let recorded: Vec<(&str, &str)> = dispatch
@@ -1171,6 +1395,7 @@ mod tests {
                 &execution_arn(),
                 "us-east-1",
                 now,
+                &nothing_performed(),
             );
             let recorded: Vec<(&str, &str)> = dispatch
                 .runs

@@ -122,6 +122,20 @@ use crate::state::{
     require_instance_record_worded, require_service_state, unknown_attribute_parameter_value,
 };
 
+/// The `InstanceAttributeName` members this action does not serve: "note that the
+/// `enaSupport` attribute is not supported"
+/// (`DescribeInstanceAttributeRequest$Attribute`).
+///
+/// The enum carries the value because the MODIFY of an instance's attributes takes it
+/// (`ModifyInstanceAttributeRequest$EnaSupport`), so the catalog a describe serves is the
+/// enum less the members its own documentation withdraws: a value the action cannot report is
+/// an attribute it does not know, answered as one
+/// ([`unknown_attribute_parameter_value`]) rather than with an envelope carrying nothing. An
+/// instance's ENA support is still reported by `DescribeInstances` (`Instance$EnaSupport`),
+/// which is the read AWS leaves it to.
+const UNSERVED_ATTRIBUTES: [&str; 1] =
+    [crate::ops::modify_instance_attribute::INSTANCE_ATTRIBUTE_ENA_SUPPORT];
+
 /// Refuse a value that is no instance id of the form EC2 issues: HTTP 400
 /// `InvalidParameterValue`, naming the parameter and the form it expected
 /// ([`invalid_id_parameter_value`]).
@@ -225,9 +239,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // act on: the boundary walk is told to leave this member alone
         // (`crate::ops::types::DescribeInstanceAttributeInput`'s `skip_validation`, and
         // `crate::service::attribute_parameter_refusals` for the rule), so a caller reads EC2's
-        // code rather than a model-constraint report naming the whole value set.
+        // code rather than a model-constraint report naming the whole value set. A member the
+        // catalog carries that this action's own documentation withdraws from it
+        // ([`UNSERVED_ATTRIBUTES`]) is a value the action cannot act on either, so it is
+        // answered the same way.
         let attribute = input.attribute.as_str();
-        if !INSTANCE_ATTRIBUTE_NAME_VALUES.contains(&attribute) {
+        if !INSTANCE_ATTRIBUTE_NAME_VALUES.contains(&attribute)
+            || UNSERVED_ATTRIBUTES.contains(&attribute)
+        {
             return Err(unknown_attribute_parameter_value(attribute));
         }
 
@@ -368,12 +387,9 @@ fn reported_attribute(
         "sriovNetSupport" => {
             reported.sriov_net_support = text(store.instance_sriov_net_support(instance));
         }
-        // "Note that the `enaSupport` attribute is not supported"
-        // (`DescribeInstanceAttributeRequest$Attribute`): the one member of the catalog this
-        // operation reports no value for, so the result carries the instance's id alone.
-        // The instance's ENA support is still reported by `DescribeInstances`
-        // (`Instance$EnaSupport`), which is the read AWS leaves it to.
-        "enaSupport" => {}
+        // Every member of the catalog this action does not serve ([`UNSERVED_ATTRIBUTES`])
+        // has been refused before this is reached, so what is left here is a value the
+        // generated catalog has learned and this mapping has not.
         _ => return None,
     }
     Some(reported)

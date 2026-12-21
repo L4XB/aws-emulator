@@ -23,13 +23,14 @@
 //!
 //! The one the value broke, for the constraint classes this service's recorded refusals
 //! establish a clause for: a `@pattern`, a `@range` bound, an enumerated value set, both
-//! `@length` bounds of a COLLECTION ([`StatedCollectionLength`]) and the `@length` MINIMUM of
-//! a STRING ([`must_be_longer_than`]). A class they do not — a `@length` MAXIMUM on a string,
-//! a repeated element of a `@uniqueItems` list — is left to the framework's own refusal rather
-//! than being given a clause this service has never been seen to state. Four of them, the
-//! `@range` MINIMUM, a string's length minimum and a collection's two bounds, this service
-//! words its own way ([`must_be_at_least`], [`must_be_longer_than`],
-//! [`StatedCollectionLength`]); every other clause is the shared statement of it.
+//! `@length` bounds of a COLLECTION ([`StatedCollectionLength`]) and both `@length` bounds of
+//! a STRING ([`must_be_longer_than`], [`must_be_shorter_than`]). A class they do not — a
+//! `@length` bound on a map or a blob, a repeated element of a `@uniqueItems` list — is left
+//! to the framework's own refusal rather than being given a clause this service has never been
+//! seen to state. Five of them, the `@range` MINIMUM, a string's two length bounds and a
+//! collection's two, this service words its own way ([`must_be_at_least`],
+//! [`must_be_longer_than`], [`must_be_shorter_than`], [`StatedCollectionLength`]); every other
+//! clause is the shared statement of it.
 //!
 //! A collection's `@length` bound is the class two of this service's listings word
 //! differently from each other, so which clause is stated is a property of the operation the
@@ -174,6 +175,18 @@ fn must_be_longer_than(member: &str, bound: i64) -> String {
     format!("{member} must be longer than or equal to {bound} characters")
 }
 
+/// The requirement clause this service states for a STRING longer than its member's
+/// `@length` maximum: the length the value had to stay within, counted in characters.
+///
+/// The sibling of [`must_be_longer_than`], and stated here for the same reason: a string's
+/// length is stated in the unit `@length` counts it in — characters — which is neither a
+/// COLLECTION's count of items ([`StatedCollectionLength`]) nor a number the value itself had
+/// to stay under ([`must_be_at_most`]). The bound is quoted as the model declares it, and the
+/// value the request carried is not part of the sentence.
+fn must_be_shorter_than(member: &str, bound: i64) -> String {
+    format!("{member} must be shorter than or equal to {bound} characters")
+}
+
 /// How a refusal of this service states the requirement a COLLECTION member whose `@length`
 /// bound was broken had to satisfy.
 ///
@@ -258,13 +271,20 @@ fn requirement(
             None => None,
         },
         // A `@length` MAXIMUM is read the same way and for the same reason: the clause is
-        // stated for a LIST, whose size the walk renders, and a string's keeps the
-        // framework's wording.
-        ViolationKind::MaxLength(bound) => violation
-            .value
-            .as_deref()
-            .and_then(list_item_count)
-            .map(|_| length.at_most(member, *bound)),
+        // stated for a LIST as the items it may carry and for a STRING as the characters it
+        // may reach, and a map's or a blob's words this service has not been seen to state.
+        ViolationKind::MaxLength(bound) => match violation.value.as_deref() {
+            Some(rendered) if list_item_count(rendered).is_some() => {
+                Some(length.at_most(member, *bound))
+            }
+            Some(rendered)
+                if map_entry_count(rendered).is_some() || blob_byte_count(rendered).is_some() =>
+            {
+                None
+            }
+            Some(_) => Some(must_be_shorter_than(member, *bound)),
+            None => None,
+        },
         _ => None,
     }
 }
@@ -540,9 +560,12 @@ mod tests {
                 ),
             ),
             (
-                "a length maximum on a string, which this service has not been seen to state",
+                "a length maximum on a string, stated in the characters it may reach",
                 violation("description", ViolationKind::MaxLength(1024)),
-                None,
+                Some(
+                    "The value supplied for parameter 'description' is not valid. description \
+                     must be shorter than or equal to 1024 characters",
+                ),
             ),
             (
                 "an empty list under its minimum",
@@ -678,7 +701,15 @@ mod tests {
                 "semanticVersion",
                 ViolationKind::Pattern("^[0-9]+$".to_owned()),
             ),
-            violation("description", ViolationKind::MaxLength(1024)),
+            (
+                Violation {
+                    path: "tags".to_owned(),
+                    kind: ViolationKind::MaxLength(50),
+                    value: Some("51 entries".to_owned()),
+                    sensitive: false,
+                },
+                SubmittedEcho::Rendered("{…}".to_owned()),
+            ),
         ];
         assert!(
             refusal(
@@ -693,8 +724,8 @@ mod tests {
     }
 
     /// RULE: a COLLECTION whose `@length` bound was broken states the count that bound sets,
-    /// in the wording the operation that was addressed states; a STRING whose own MAXIMUM was
-    /// broken keeps the framework's.
+    /// in the wording the operation that was addressed states; a STRING whose own bound was
+    /// broken states the characters instead, whichever operation carried it.
     #[test]
     fn a_collection_whose_length_bound_was_broken_states_the_count_that_bound_sets() {
         /// One list `@length` violation of `member`, carrying `found` items against `kind`, as
@@ -782,6 +813,33 @@ mod tests {
             (
                 "a string over its own maximum, which renders no item count",
                 violation("description", ViolationKind::MaxLength(1024)),
+                StatedCollectionLength::ItemCount,
+                Some(
+                    "The value supplied for parameter 'description' is not valid. description \
+                     must be shorter than or equal to 1024 characters",
+                ),
+            ),
+            (
+                "the same string under the wording the pipeline listing states, which is a \
+                 collection's and not a string's",
+                violation("description", ViolationKind::MaxLength(1024)),
+                StatedCollectionLength::ModelledConstraint,
+                Some(
+                    "The value supplied for parameter 'description' is not valid. description \
+                     must be shorter than or equal to 1024 characters",
+                ),
+            ),
+            (
+                "a map over its entry maximum, whose words this service states none of",
+                (
+                    Violation {
+                        path: "tags".to_owned(),
+                        kind: ViolationKind::MaxLength(50),
+                        value: Some("51 entries".to_owned()),
+                        sensitive: false,
+                    },
+                    SubmittedEcho::Rendered("{…}".to_owned()),
+                ),
                 StatedCollectionLength::ItemCount,
                 None,
             ),

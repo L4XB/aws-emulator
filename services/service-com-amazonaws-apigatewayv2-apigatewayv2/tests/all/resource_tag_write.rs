@@ -29,7 +29,7 @@
 //! already carries, which collection the resource started from (no tag, one, several), and
 //! the form of a key and of a value (ASCII, the separators a tag key may contain, a
 //! non-ASCII key and value, a key at the published 128-character maximum, a value at the
-//! modelled upper bound). The recorded units that filed the issue — a single-entry write and
+//! published 256-character maximum). The recorded units that filed the issue — a single-entry write and
 //! a two-entry write onto an api that already carried tags, read back afterwards — are two
 //! rows of the first table.
 
@@ -219,15 +219,18 @@ fn form_rows() -> Vec<Row> {
         },
         Row {
             // `Tags` is a map of `__string` to `StringWithLengthBetween1And1600`
-            // (`smithy_query(query="shape", shape="Tags")`), so 1600 characters is the
-            // modelled upper bound of a tag VALUE and 1 character its lower one.
-            case: "a value at the modelled 1600-character upper bound",
+            // (`smithy_query(query="shape", shape="Tags")`), so the model bounds a value only
+            // at 1600 — but the resource-tagging layer in front of this plane bounds it at the
+            // 256 characters AWS publishes for a tag value, which is the longest value a write
+            // stores (`tests/all/tag_entry_bound_refusals.rs` pins what a longer one is
+            // refused with).
+            case: "a value at the 256-character maximum a tag value may carry",
             label: "value-at-bound",
             created: json!({ "team": "payments" }),
-            written: one_tag("notes", &"v".repeat(1600)),
+            written: one_tag("notes", &"v".repeat(256)),
             expected: merged(
                 &json!({ "team": "payments" }),
-                &one_tag("notes", &"v".repeat(1600)),
+                &one_tag("notes", &"v".repeat(256)),
             ),
         },
         Row {

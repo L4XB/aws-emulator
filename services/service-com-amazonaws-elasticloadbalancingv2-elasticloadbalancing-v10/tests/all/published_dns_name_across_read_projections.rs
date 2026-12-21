@@ -43,7 +43,7 @@ use std::sync::Arc;
 
 use service_com_amazonaws_elasticloadbalancingv2_elasticloadbalancing_v10::state::ComAmazonawsElasticloadbalancingv2ElasticloadbalancingV10State as ElbState;
 use service_common::data_plane_addressing::{
-    addresses_an_aws_endpoint, authority_names_a_bound_socket, host_only,
+    addressed_port, addresses_an_aws_endpoint, authority_names_a_bound_socket, host_only,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -149,27 +149,45 @@ pub(crate) fn served_authority(
         .clone()
 }
 
-/// Judge one projection's `DNSName`: the address this emulator serves that load balancer at, and
-/// nothing of the NAME kept beside it.
-fn assert_is_the_served_address(
+/// Judge one projection's `DNSName`: the ONE value this load balancer publishes — the NAME
+/// Elastic Load Balancing's own form gives it where every client of it is one inside the
+/// emulated network, and the address this emulator serves it at otherwise — and never the two
+/// mixed into one value.
+fn assert_is_the_published_value(
     case: &str,
     projection: &str,
     engine: &Arc<engine::InMemoryEngine>,
     arn: &str,
     published: &str,
 ) {
+    let name = published_host(engine, published);
+    // Never a host AWS publishes its own endpoints at: such a value resolves nowhere near this
+    // process, or worse at genuine AWS infrastructure.
+    assert!(
+        !addresses_an_aws_endpoint(host_only(published)),
+        "case {case:?} ({projection}): expected no host of AWS's own, got {published:?}"
+    );
+    if published == name {
+        // The NAME it publishes: a host name with no port, served at the address the store
+        // holds for it.
+        assert!(
+            addressed_port(Some(published)).is_none(),
+            "case {case:?} ({projection}): expected the name to carry no port, got {published:?}"
+        );
+        assert!(
+            authority_names_a_bound_socket(&served_authority(engine, case, arn)),
+            "case {case:?} ({projection}): expected this emulator to serve the load balancer at \
+             an address it answers on, got {:?}",
+            served_authority(engine, case, arn)
+        );
+        return;
+    }
     // The address of a socket of this machine on a port the core assigned — the tree's one
     // reading of "an address a client dials as it stands".
     assert!(
         authority_names_a_bound_socket(published),
         "case {case:?} ({projection}): expected an address this emulator answers on, got \
          {published:?}"
-    );
-    // Never a host AWS publishes its own endpoints at: such a value resolves nowhere near this
-    // process, or worse at genuine AWS infrastructure.
-    assert!(
-        !addresses_an_aws_endpoint(host_only(published)),
-        "case {case:?} ({projection}): expected no host of AWS's own, got {published:?}"
     );
     // It is the very address the store holds for this load balancer, not merely some address of
     // this machine: the socket its create opened is the one it answers on.
@@ -182,7 +200,6 @@ fn assert_is_the_served_address(
     // And the NAME this service minted for the load balancer is kept BESIDE that address: it is
     // no part of this member, not even as its host — a minted name with the socket's port glued
     // on is neither an address a client dials nor a host name anything resolves.
-    let name = published_host(engine, published);
     assert_ne!(
         host_only(published),
         name,
@@ -216,8 +233,7 @@ async fn described(
 }
 
 /// RULE: see the module docs — every projection of a load balancer reports, as its `DNSName`,
-/// the one address this emulator serves that load balancer at, and the name minted for it
-/// appears in none of them.
+/// the ONE value that load balancer publishes, and the two values it could carry never mix.
 #[tokio::test]
 async fn every_read_projection_reports_the_served_address_as_the_dns_name() {
     let (router, engine) = emulator();
@@ -227,7 +243,7 @@ async fn every_read_projection_reports_the_served_address_as_the_dns_name() {
     for row in ROWS {
         let case = row.case;
         let (arn, published) = create(&router, row).await;
-        assert_is_the_served_address(case, "the create", &engine, &arn, &published);
+        assert_is_the_published_value(case, "the create", &engine, &arn, &published);
 
         // The read by ARN and the read by name are two selections through the one describe
         // projection, and a load balancer has one address however it is selected.
@@ -236,14 +252,14 @@ async fn every_read_projection_reports_the_served_address_as_the_dns_name() {
             by_arn, published,
             "case {case:?}: a read by ARN must report the value the create published"
         );
-        assert_is_the_served_address(case, "a read by ARN", &engine, &arn, &by_arn);
+        assert_is_the_published_value(case, "a read by ARN", &engine, &arn, &by_arn);
 
         let by_name = described(&router, case, ("Names.member.1", row.name)).await;
         assert_eq!(
             by_name, published,
             "case {case:?}: a read by name must report the value the create published"
         );
-        assert_is_the_served_address(case, "a read by name", &engine, &arn, &by_name);
+        assert_is_the_published_value(case, "a read by name", &engine, &arn, &by_name);
 
         created.push((row, arn, published));
     }
@@ -277,6 +293,6 @@ async fn every_read_projection_reports_the_served_address_as_the_dns_name() {
             &listed_name, published,
             "case {case:?}: the unfiltered read must report the value the create published"
         );
-        assert_is_the_served_address(case, "the unfiltered read", &engine, arn, &listed_name);
+        assert_is_the_published_value(case, "the unfiltered read", &engine, arn, &listed_name);
     }
 }

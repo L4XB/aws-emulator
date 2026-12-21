@@ -275,12 +275,17 @@ async fn create(emulator: &MultiServiceRouter, row: &Row) -> Created {
     }
 }
 
-/// Send one GET and answer `(status, body bytes)`.
+/// Send one GET and answer `(status, the headers, body bytes)`.
 ///
 /// An exported definition is a `@httpPayload` blob and the YAML output type is no JSON
 /// document at all, so the answer is read as bytes rather than through the JSON helper
-/// `crate::api_lifecycle::call` uses.
-async fn get_bytes(emulator: &MultiServiceRouter, uri: &str) -> (u16, Vec<u8>) {
+/// `crate::api_lifecycle::call` uses. The HEADERS come back with it because a failure of this
+/// wire names its error SHAPE there rather than in the body
+/// (`crate::api_lifecycle::with_the_named_error_shape`).
+async fn get_bytes(
+    emulator: &MultiServiceRouter,
+    uri: &str,
+) -> (u16, http::HeaderMap, Vec<u8>) {
     let request = http::Request::builder()
         .method("GET")
         .uri(uri)
@@ -297,7 +302,8 @@ async fn get_bytes(emulator: &MultiServiceRouter, uri: &str) -> (u16, Vec<u8>) {
 
     let response = emulator.dispatch(request).await;
     let status = response.status().as_u16();
-    (status, response.into_body().to_vec())
+    let headers = response.headers().clone();
+    (status, headers, response.into_body().to_vec())
 }
 
 /// Export `api_id` with the query the case asks for: `(status, body as text)`.
@@ -307,9 +313,26 @@ pub(crate) async fn export_text(
     specification: &str,
     query: &str,
 ) -> (u16, String) {
-    let (status, bytes) =
+    let (status, _headers, text) = export_answer(emulator, api_id, specification, query).await;
+    (status, text)
+}
+
+/// [`export_text`] keeping the response HEADERS, for a case that reads the error SHAPE a
+/// failure named: this wire names it in `x-amzn-errortype` and carries the exception's own
+/// modelled members in the body (`crate::api_lifecycle::with_the_named_error_shape`).
+pub(crate) async fn export_answer(
+    emulator: &MultiServiceRouter,
+    api_id: &str,
+    specification: &str,
+    query: &str,
+) -> (u16, http::HeaderMap, String) {
+    let (status, headers, bytes) =
         get_bytes(emulator, &format!("/v2/apis/{api_id}/exports/{specification}?{query}")).await;
-    (status, String::from_utf8_lossy(&bytes).to_string())
+    (
+        status,
+        headers,
+        String::from_utf8_lossy(&bytes).to_string(),
+    )
 }
 
 /// The exported JSON document of `api_id`, asserted to have been served.
@@ -1268,13 +1291,16 @@ async fn an_export_request_outside_what_the_operation_serves_is_refused() {
     ];
 
     for (case, target, specification, expected_status, expected_code, expected_message) in rows {
-        let (status, body) = get_bytes(
+        let (status, headers, body) = get_bytes(
             &emulator,
             &format!("/v2/apis/{target}/exports/{specification}"),
         )
         .await;
         let text = String::from_utf8_lossy(&body).to_string();
         let parsed: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        // A failure of this wire names its error SHAPE in `x-amzn-errortype` and carries the
+        // exception's own modelled members in the body, so the class is read off the headers.
+        let parsed = crate::api_lifecycle::with_the_named_error_shape(&headers, parsed);
         assert_eq!(
             status, expected_status,
             "case {case:?}: expected {expected_status} from ExportApi, got {status} {text}"

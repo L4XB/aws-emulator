@@ -3420,6 +3420,13 @@ pub use reachability_trace::*;
 mod access_scope_analysis;
 pub use access_scope_analysis::*;
 mod nat_gateways_and_vpn_connections;
+/// The NAT configuration one transit gateway attachment carries — whether the gateway
+/// translates addresses for it, whether it installs routes for the translated ranges, and the
+/// rules it translates by — in a file of its own rather than as more lines beside the
+/// attachment record. Everything it declares is re-exported below, so a handler reaches it as
+/// `crate::state::TransitGatewayAttachmentNatConfiguration` like any primitive of this module.
+mod transit_gateway_attachment_nat;
+pub use transit_gateway_attachment_nat::*;
 /// The NitroTPM endorsement key one instance holds, and the two published forms
 /// `GetInstanceTpmEkPub` reports it in — in a file of its own rather than as more lines beside
 /// the instance record. Everything it declares is re-exported below, so a handler reaches it

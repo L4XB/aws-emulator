@@ -420,6 +420,9 @@ impl ComAmazonawsEc2Amazonec2State {
             valid_until,
             instance_tags: &instance_tags,
         });
+        // Every instance this scale-up launched is attributed to the fleet that launched it,
+        // through the same writer the create uses.
+        self.tag_fleet_launched_instances(fleet_id, &placed);
         let Some(record) = self.fleets.get_mut(fleet_id) else {
             return;
         };

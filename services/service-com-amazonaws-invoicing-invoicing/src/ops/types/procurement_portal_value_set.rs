@@ -6,11 +6,16 @@
 //! The values themselves are the model snapshot's
 //! ([`PROCUREMENT_PORTAL_NAME_VALUES`], rendered from
 //! `smithy-model/com-amazonaws-invoicing-invoicing.json` beside the other generated types),
-//! so a request naming a portal is read by the rendered shape and a refusal advertises the
-//! set the snapshot declares. What this module adds is the one distinction the enum's own
-//! documentation draws and no constraint trait can express: one of its values names NO
-//! portal, so the portal CATALOG and the identifier resolution built on it hold one entry
-//! fewer than the enum has values.
+//! so what the shared enum declares is read off the rendered shape. What this module adds
+//! is the one distinction the enum's own documentation draws and no constraint trait can
+//! express: one of its values names NO portal, so the portal CATALOG and the identifier
+//! resolution built on it hold one entry fewer than the enum has values.
+//!
+//! That distinction is also what the service SERVES: the portals are the values a request
+//! naming a portal is held to, which is why the create's boundary request is declared
+//! against them (`create_procurement_portal_preference_request.rs`, from the crate's overlay
+//! model) rather than against the shared enum — a refusal advertises the set the service
+//! serves, and the value that names no portal is served by no surface of this service.
 //!
 //! WHY it is declared HERE rather than beside the rendered values. Every file under
 //! `types/` that carries `@generated` is rewritten from the snapshot by a model update,
@@ -32,16 +37,21 @@ use crate::ops::types::*;
 /// (`smithy_query(query="doc", shape="CreateProcurementPortalPreferenceRequest",
 /// member="ProcurementPortalName")`), and the members that configure a portal CONNECTION
 /// are each documented as unsupported for it.
+///
+/// This service serves no portal for it, so no request of this service admits it: the
+/// create's boundary request is declared against [`PROCUREMENT_PORTAL_NAMES`] (see
+/// `create_procurement_portal_preference_request.rs`) and refuses it like any other value
+/// outside that set.
 pub const PROCUREMENT_PORTAL_NAME_WITHOUT_PORTAL: &str = "CUSTOM";
 
 /// Every procurement PORTAL this service serves: the values of `ProcurementPortalName`
-/// other than [`PROCUREMENT_PORTAL_NAME_WITHOUT_PORTAL`].
+/// other than [`PROCUREMENT_PORTAL_NAME_WITHOUT_PORTAL`], which are also the values a
+/// request naming a portal is held to.
 ///
-/// A preference may name any value of the enum. A PORTAL — something
-/// `ListProcurementPortals` reports ("the Amazon Web Services-supported procurement
-/// portals for e-invoice delivery and purchase order retrieval"),
-/// `ListProcurementPortalSuppliers` has allowlisted suppliers for, and a `PortalIdentifier`
-/// resolves to — is one of these.
+/// A PORTAL — something `ListProcurementPortals` reports ("the Amazon Web
+/// Services-supported procurement portals for e-invoice delivery and purchase order
+/// retrieval"), `ListProcurementPortalSuppliers` has allowlisted suppliers for, a
+/// `PortalIdentifier` resolves to, and a preference may name — is one of these.
 ///
 /// Stated as a list rather than filtered at run time, so it can be read in a `const`
 /// context the way the rendered value set can; the test below pins it against the enum, so

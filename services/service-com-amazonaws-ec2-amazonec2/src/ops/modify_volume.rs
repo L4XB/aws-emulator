@@ -408,6 +408,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             None
         };
 
+        // Each target figure is inside its target type's own published range by now; what is
+        // left is the RELATION between the size, the IOPS and the throughput the modification
+        // would leave the volume with, which no range expresses and which the crate holds
+        // every provisioning path to in one place
+        // ([`crate::state::volume_performance_refusal`]). A configuration AWS would never
+        // provision is refused rather than applied, exactly as it is on the create: the
+        // relation is a fact of the volume, so reaching it by modification cannot be served
+        // where creating it is not.
+        if let Some(refusal) = crate::state::volume_performance_refusal(
+            &target_type,
+            target_size,
+            target_iops,
+            target_throughput,
+        ) {
+            return Err(refusal);
+        }
+
         // "This parameter is supported with io1 and io2 volumes only"
         // (`ModifyVolumeRequest$MultiAttachEnabled`). The flag and the volume type are two
         // parameters that cannot hold together, so a target configuration that enables

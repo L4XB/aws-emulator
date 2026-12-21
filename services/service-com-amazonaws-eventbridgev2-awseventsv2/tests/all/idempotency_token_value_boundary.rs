@@ -9,8 +9,8 @@
 //! the member declares, and refused `400` `InvalidInputException` outside them, in AWS's
 //! constraint envelope naming the member, quoting the value as submitted and stating each
 //! requirement it broke. A request that states the member NOT AT ALL states no value for those
-//! constraints to hold and is refused for the MEMBER instead, which recorded behaviour requires
-//! on the wire (`crate::an_idempotency_token_is_required` spans that half). Every refusal
+//! constraints to hold and leaves out a member the model does not require, so it is SERVED
+//! (`crate::a_call_omitting_the_idempotency_token_is_served` spans that half). Every refusal
 //! here is decided from the request alone, so a create that earns it mints nothing.**
 //!
 //! The member's constraints are the source of every row:
@@ -27,7 +27,7 @@
 //!   plus one past each, so no row sits only where the recorded case sat;
 //! * more than one call that takes the member — the create of an event bus and the create of a
 //!   subscriber ON a bus — so the boundary is keyed to the member and not to one operation
-//!   (`crate::an_idempotency_token_is_required` spans the omitted half over
+//!   (`crate::a_call_omitting_the_idempotency_token_is_served` spans the omitted half over
 //!   every call that takes it, the rotation of a webhook credential included);
 //! * and what each answer left behind: the resource of a served row is readable afterwards,
 //!   the resource of a refused row was never minted.
@@ -55,11 +55,6 @@ const INVALID_INPUT_STATUS: u16 = 400;
 /// The dotted member path a constraint clause about the token names it by.
 const CLIENT_TOKEN_PATH: &str = "clientToken";
 
-/// The member as the model spells it on the wire, which is what the refusal of a request stating
-/// it not at all names.
-/// Source: `smithy_query(query="shape", shape="CreateEventBusRequest")`.
-const CLIENT_TOKEN_MEMBER: &str = "ClientToken";
-
 /// The shortest value the member can carry: its `@length` minimum.
 const CLIENT_TOKEN_MIN: usize = 1;
 
@@ -71,9 +66,6 @@ enum Answer {
     Served,
     /// The value is NOT VALID: AWS's constraint envelope over the clauses it broke.
     NotValid(Vec<String>),
-    /// The member is not stated at all, which is refused for the member itself: the whole
-    /// `Message` of that class names the member and quotes no value, there being none.
-    MemberRequired,
 }
 
 /// One row: how the request states the token, the value it states, and the answer that value
@@ -94,11 +86,11 @@ fn rows() -> Vec<Row> {
     vec![
         Row {
             // The member stated not at all: there is no value for its constraints to hold, and
-            // recorded behaviour requires the member on the wire, so the call is refused for the
-            // member itself (`crate::an_idempotency_token_is_required`).
+            // the model does not require the member, so the call is served
+            // (`crate::a_call_omitting_the_idempotency_token_is_served`).
             case: "the member omitted",
             token: None,
-            answer: Answer::MemberRequired,
+            answer: Answer::Served,
         },
         Row {
             // A stated value of zero length breaks BOTH constraints the member declares, so
@@ -182,17 +174,6 @@ fn assert_answer(case: &str, status: u16, body: &[u8], answer: &Answer) -> bool 
                 INVALID_INPUT_STATUS,
                 INVALID_INPUT_EXCEPTION,
                 Some(&constraint_envelope(clauses)),
-            );
-            false
-        }
-        Answer::MemberRequired => {
-            assert_refused(
-                case,
-                status,
-                body,
-                INVALID_INPUT_STATUS,
-                INVALID_INPUT_EXCEPTION,
-                Some(&format!("{CLIENT_TOKEN_MEMBER} is required")),
             );
             false
         }

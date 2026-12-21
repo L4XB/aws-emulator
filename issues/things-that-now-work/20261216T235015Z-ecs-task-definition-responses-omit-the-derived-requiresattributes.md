@@ -77,3 +77,36 @@ Per-cause replay detail, verbatim:
 3. Fixture ecs-register-task-definition-health-check-bounds, step task#8: RegisterTaskDefinition for a containerDefinition that carries a healthCheck. Read taskDefinition.requiresAttributes in the 200 response — the docker-remote-api.1.21 and 1.29 entries AWS derives are absent.
 4. Step task#10 calls DescribeTaskDefinition on the same revision: the same short list comes back, confirming the stored list is wrong rather than the serializer.
 5. Repeat for each fixture#step in trace_ids: restart-policy definitions lose 'ecs.capability.container-restart-policy', systemControls definitions lose docker-remote-api.1.24, enableFaultInjection definitions lose 'ecs.capability.fault-injection', and several of the same reads serve another revision's field values (essential, systemControls, restartAttemptPeriod).
+
+## Resolution
+
+Two gaps in the one derivation behind `TaskDefinition$requiresAttributes`, which both the write
+and the read path report off the stored revision:
+
+1. The container-runtime API version the CONTAINER-CREATE call Amazon ECS makes for a task's
+   containers is served at was derived from two single features only (a container's `extraHosts`
+   and a revision that accepts fault-injection requests), so every other revision reported it for
+   nothing. Recorded revisions carry it whatever they declare and whichever mode they run in — the
+   minimal revision of the ten-placement-constraints family carries it alone — so it is now derived
+   for every revision, once, after the containers' own features and before the capabilities the
+   revision as a whole needs.
+2. A container the agent PROBES contributed only the probing capability; the API version that
+   carries the probe it is created with was derived for the startup-ordering feature alone. Both
+   features now derive that one version, reported last as a recorded list carries it.
+
+The revision drift the same reads exposed (`essential`, `systemControls`, `restartPolicy.restart
+AttemptPeriod` belonging to a registration AWS refused) was closed on mainline by
+20261216T235015Z-ecs-registertaskdefinition-accepts-container-definitions-aws-refuses-so.md and
+replays `fixed` here.
+
+All ten causes replay clean: three of the seven fixtures replay with no divergence at all, and the
+other four diverge only at one 400 `ClientException` whose message tail differs — a refusal wording
+this report carries no key for and this fix did not touch (the recorded wording past its first 200
+characters is withheld by the replay; two reconstructions of the tail were tried and reverted).
+
+The clusters of the earlier, closed report
+20261213T144959Z-ecs-task-definition-responses-render-requiresattributes-with-docker.md recorded
+`awsvpc`/Fargate revisions WITHOUT this version, while the clusters here record `awsvpc` and Fargate
+revisions WITH it (`ecs-register-task-definition-refuses-success-dependency-on-essential-container`
+#task#3 is both). No feature of the definitions separates the two sets, so the derivation follows
+the recordings this report is derived from.

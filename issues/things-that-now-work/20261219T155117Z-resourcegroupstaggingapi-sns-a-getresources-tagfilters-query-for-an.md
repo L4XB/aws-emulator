@@ -9,6 +9,36 @@ Issue-Commit: a21b051c1de14de3855045ef93d9836f72d1a3fc
 
 # resourcegroupstaggingapi__sns: a GetResources TagFilters query for an SNS topic's create-time tag never settles — the check exhausts its whole 60 s budget
 
+## Resolution (cause declined: the emulator already answers every leg; the replay key is unreachable from the client side)
+
+The one cause is DECLINED, not implemented. Measured on the emulator a client actually dials —
+`build_router` with every service on one engine, and the STARTED binary over TLS with a real SigV4
+signature — `sns:CreateTopic(Name, Tags=[{K, V}])` followed immediately by
+`GetResources(TagFilters=[{Key: K, Values: [V]}])` answers 200 with the minted `TopicArn` and
+exactly that tag set on the FIRST read, with no token left to follow; a value the topic never
+carried selects nothing, and `sns:UntagResource` withdraws it from every form of that filter.
+Nothing is slow and nothing is missing.
+
+What the 60 s ceiling cuts is the scenario's own waiting: its helper polls for a NON-EMPTY page,
+and two of its three legs have the EMPTY page as their correct answer — a value of the key the
+topic never carried, and the key/value query after the untag ("If you specify a filter … the
+response returns only those resources that are currently tagged", `GetResourcesInput$TagFilters`)
+— so each burns its own poll budget before returning it, and those budgets sum past the ceiling.
+Making either answer non-empty would both contradict the model and fail the scenario's own "must
+not be returned" assertions, as the earlier record
+`20261215T170354Z-resourcegroupstaggingapi-sns-resourcegroupstaggingapi-getresources-never-returns-an-sns-topic-tagged.md`
+measured by instrumenting the handler.
+
+What the resolution adds is the one proof that was still missing: the owning crate's suites mount
+this API beside Amazon SNS on an engine of their own, so none of them could show that the
+ASSEMBLED emulator answers the same way. `core/router/tests/all/rgta_assembled_index_reports_an_sns_topics_own_tags.rs`
+walks one topic through the whole sequence on the production router — discovered by every filter
+form that names the pair it holds, excluded by every form that does not (each asserted to be the
+modelled success with an empty list and a walk that ends), withdrawn from all of them once
+`UntagResource` removes the key, with that service's own `ListTagsForResource` as the round trip —
+over a table spanning how the pair reached the topic, four Regions and the spellings a tag key and
+value admit.
+
 > _Note: this issue was identified against the code base at commit `a21b051c1de14de3855045ef93d9836f72d1a3fc`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation

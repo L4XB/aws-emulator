@@ -600,10 +600,12 @@ async fn every_reported_instant_carries_at_most_millisecond_resolution() {
             "records": [{
                 "requestIdentifier": "shaped-expiring",
                 "namespaces": ["support/facts/actor-3"],
-                "content": {"text": "expires in a week"},
+                "content": {"text": "expires in a month"},
                 "timestamp": 1_700_000_400,
             }],
-            "recordExpirySpecification": {"recordExpiryDurationDays": 7},
+            // `recordExpiryDurationDays` is `@range(min: 31)` — "The minimum is 31 days" —
+            // so 31 is the shortest expiry a batch may configure.
+            "recordExpirySpecification": {"recordExpiryDurationDays": 31},
         }),
     )
     .await;

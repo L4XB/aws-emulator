@@ -2,30 +2,40 @@
 
 //! WHERE a user pool domain's failover `Routing` may send traffic, over the wire:
 //! `CreateUserPoolDomain` and `UpdateUserPoolDomain` judge the Region a submitted
-//! `Routing.Failover.SecondaryRegion` names against the Regions the pool is
-//! ACTIVE in. Driven through the router exactly as an SDK drives it (`POST /`
+//! `Routing.Failover.SecondaryRegion` names against the Regions the pool HOLDS a
+//! replica in. Driven through the router exactly as an SDK drives it (`POST /`
 //! with `X-Amz-Target: AWSCognitoIdentityProviderService.<Op>`).
 //!
 //! The rule under test: a `Routing` is a failover configuration "for multi-region
 //! deployments" whose `SecondaryRegion` is "the secondary Amazon Web Services
 //! Region to use for failover when the primary region becomes unavailable"
-//! (`smithy_query(query="shape",shape="RoutingType,FailoverType")`), so a request
-//! that submits one for a Region the named pool reports no `ACTIVE` replica in —
-//! a Region it was never replicated to, one whose replica has not been activated,
-//! or one whose replica a caller deactivated — is refused with a 400
-//! `InvalidParameterException` whose message names THAT Region, and applies
-//! nothing of the request; a Region the pool reports `ACTIVE`
-//! (`ListUserPoolReplicas`: the pool's own Region, which holds the primary
-//! replica, and every secondary replica a caller has activated) takes the
-//! configuration, which is then stored and rendered by every later read. The
-//! Region is judged before the KIND of domain the name resolves to, so a prefix
-//! domain — which supports no routing at all — is still refused for the Region
-//! when the Region is the thing that is wrong.
+//! (`smithy_query(query="shape",shape="RoutingType,FailoverType")`), so the
+//! configuration is a standing instruction for a failover that happens later and
+//! what it needs is a COPY of the pool in that Region — not a copy already taking
+//! end-user traffic. A request naming a Region the pool holds a replica in is
+//! therefore served whatever status that replica reports (still `CREATING`,
+//! settled `INACTIVE`, activated, deactivated again, or the pool's own Region,
+//! which holds the primary replica), and the configuration is stored and rendered
+//! by every later read; a request naming a Region the pool holds NO replica in —
+//! one it was never replicated to, or one whose replica a delete has finished
+//! removing — is refused with a 400 `InvalidParameterException` whose message
+//! names THAT Region, and applies nothing of the request.
+//!
+//! The KIND of domain is the two operations' own business, and only
+//! `CreateUserPoolDomain.Routing` documents one: "The routing configuration is
+//! currently only supported for custom domains"
+//! (`smithy_query(query="doc",shape="CreateUserPoolDomainRequest",member="Routing")`),
+//! while `UpdateUserPoolDomain.Routing` states none — so a create is refused for
+//! a prefix domain and an update configures the failover of whichever kind of
+//! domain the pair resolved to. Either way the Region is judged FIRST, so a
+//! prefix-domain request naming a Region with no replica is refused for the
+//! Region.
 //!
 //! Each row names the case it asserts. The wire harness, the pool-with-a-
-//! customer-managed-key helper (a pool must hold one to be replicated at all) and
-//! the error readers are the ones `user_pool_replicas.rs` already builds for this
-//! service, reached through the test crate root rather than copied.
+//! customer-managed-key helper (a pool must hold one to be replicated at all),
+//! the replica wait and the error readers are the ones `user_pool_replicas.rs`
+//! already builds for this service, reached through the test crate root rather
+//! than copied.
 
 use serde_json::{json, Map, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -33,7 +43,9 @@ use smithy_server_runtime::MultiServiceRouter;
 use cognito_idp::state::{REPLICA_STATUS_ACTIVE, REPLICA_STATUS_INACTIVE};
 use service_com_amazonaws_cognitoidentityprovider_awscognitoidentityproviderservice as cognito_idp;
 
-use super::user_pool_replicas::{call, error_code, error_message, ok, pool_in_tier, router};
+use super::user_pool_replicas::{
+    call, error_code, error_message, ok, pool_in_tier, router, wait_for,
+};
 
 /// The Region the shared harness signs its requests for, so the Region every
 /// pool it creates lives in — the one holding the pool's PRIMARY replica.
@@ -51,13 +63,20 @@ const CERTIFICATE: &str =
 const CREATED_VERSION: i64 = 1;
 const UPDATED_VERSION: i64 = 2;
 
-/// The sentence AWS refuses a failover to an inactive Region with: fixed text
-/// around the Region the request named. Spelled out here rather than imported, so
-/// the suite pins the wording a client reads rather than whatever the emulator
-/// generates.
+/// The sentence AWS refuses a failover to a Region the pool holds no replica in
+/// with: fixed text around the Region the request named. Spelled out here rather
+/// than imported, so the suite pins the wording a client reads rather than
+/// whatever the emulator generates.
 fn region_not_active(region: &str) -> String {
     format!("Region {region} is not active for the user pool")
 }
+
+/// The sentence `CreateUserPoolDomain` refuses a `Routing` submitted for a
+/// PREFIX domain with — the refusal that operation's own documented restriction
+/// earns once the Region the configuration names is no longer the thing that is
+/// wrong with it.
+const ROUTING_NEEDS_A_CUSTOM_DOMAIN: &str =
+    "Routing is supported only for a custom domain, so CustomDomainConfig is required with it.";
 
 /// A failover routing configuration, whose two members are the ones
 /// `FailoverType` requires
@@ -77,40 +96,48 @@ enum Standing {
     /// The pool was never replicated there, so that Region holds no pool of this
     /// id at all.
     NoReplica,
-    /// The pool holds a replica there that no caller has activated: it comes up
-    /// `CREATING` and settles `INACTIVE`, neither of which is active.
-    ReplicaNeverActivated,
+    /// The pool holds a replica there that was only just created, so it is still
+    /// reported `CREATING`.
+    ReplicaCreating,
+    /// The pool holds a replica there that has settled `INACTIVE` and that no
+    /// caller has activated.
+    ReplicaSettledInactive,
     /// The pool holds a replica there that a caller ACTIVATED.
     ReplicaActivated,
     /// The pool holds a replica there that a caller activated and then
     /// deactivated.
     ReplicaDeactivated,
-    /// The Region is the pool's own, which holds its primary replica and which
-    /// `ListUserPoolReplicas` reports `ACTIVE`.
+    /// The pool held a replica there and a delete has finished removing it, so
+    /// the Region holds none again.
+    ReplicaRemoved,
+    /// The Region is the pool's own, which holds its primary replica.
     PrimaryRegion,
 }
 
 impl Standing {
-    /// Whether a pool standing this way in a Region is ACTIVE there, which is
+    /// Whether a pool standing this way HOLDS a replica in the Region, which is
     /// what decides whether a failover naming that Region is served.
-    fn is_active(self) -> bool {
-        matches!(self, Standing::ReplicaActivated | Standing::PrimaryRegion)
+    fn holds_a_replica(self) -> bool {
+        !matches!(self, Standing::NoReplica | Standing::ReplicaRemoved)
     }
 
-    /// Bring `user_pool_id`'s pool into this standing in `region`.
+    /// Bring `user_pool_id`'s pool into this standing in `region`. Every wait is
+    /// on the CONDITION the listing reports, never on the wall clock.
     async fn arrange(self, router: &MultiServiceRouter, user_pool_id: &str, region: &str) {
-        let statuses: &[&str] = match self {
-            Standing::NoReplica | Standing::PrimaryRegion => return,
-            Standing::ReplicaNeverActivated => &[],
-            Standing::ReplicaActivated => &[REPLICA_STATUS_ACTIVE],
-            Standing::ReplicaDeactivated => &[REPLICA_STATUS_ACTIVE, REPLICA_STATUS_INACTIVE],
-        };
+        if matches!(self, Standing::NoReplica | Standing::PrimaryRegion) {
+            return;
+        }
         ok(
             router,
             "CreateUserPoolReplica",
             &json!({ "UserPoolId": user_pool_id, "RegionName": region }),
         )
         .await;
+        let statuses: &[&str] = match self {
+            Standing::ReplicaActivated => &[REPLICA_STATUS_ACTIVE],
+            Standing::ReplicaDeactivated => &[REPLICA_STATUS_ACTIVE, REPLICA_STATUS_INACTIVE],
+            _ => &[],
+        };
         for status in statuses {
             ok(
                 router,
@@ -122,6 +149,38 @@ impl Standing {
                 }),
             )
             .await;
+        }
+        match self {
+            // The clock owes a created replica its `CREATING` -> `INACTIVE`
+            // move; the suite looks again until the listing reports it.
+            Standing::ReplicaSettledInactive => {
+                wait_for(
+                    router,
+                    "settling INACTIVE",
+                    user_pool_id,
+                    region,
+                    Some(REPLICA_STATUS_INACTIVE),
+                )
+                .await;
+            }
+            Standing::ReplicaRemoved => {
+                wait_for(
+                    router,
+                    "settling INACTIVE before the delete",
+                    user_pool_id,
+                    region,
+                    Some(REPLICA_STATUS_INACTIVE),
+                )
+                .await;
+                ok(
+                    router,
+                    "DeleteUserPoolReplica",
+                    &json!({ "UserPoolId": user_pool_id, "RegionName": region }),
+                )
+                .await;
+                wait_for(router, "the removal finishing", user_pool_id, region, None).await;
+            }
+            _ => {}
         }
     }
 }
@@ -136,18 +195,18 @@ struct RoutingCase {
     standing: Standing,
     /// Whether the domain the request is about is a CUSTOM one; a prefix domain
     /// supports no routing at all, which is what makes it the case that shows
-    /// WHICH refusal an inactive Region earns.
+    /// WHICH refusal each thing wrong with a request earns.
     custom: bool,
     health_check_id: &'static str,
 }
 
 /// The table. The rows differ along what the rule generalises over: the Region
 /// named (several Regions of the catalog `cognito_idp::state::AWS_REGIONS`, plus
-/// the pool's own), the pool's standing in it (never replicated, a replica that
-/// was never activated, one activated, one deactivated again, and the primary
-/// replica), the kind of domain the request is about, and the length of the
-/// health-check id (`HealthCheckIdType`'s modelled length starts at 0, so the
-/// empty id is inside the constraint).
+/// the pool's own), the pool's standing in it (never replicated, a replica still
+/// coming up, one settled INACTIVE, one activated, one deactivated again, one a
+/// delete has removed, and the primary replica), the kind of domain the request
+/// is about, and the length of the health-check id (`HealthCheckIdType`'s
+/// modelled length starts at 0, so the empty id is inside the constraint).
 fn routing_cases() -> Vec<RoutingCase> {
     vec![
         RoutingCase {
@@ -167,18 +226,26 @@ fn routing_cases() -> Vec<RoutingCase> {
             health_check_id: "11111111-2222-3333-4444-555555555555",
         },
         RoutingCase {
-            case: "a custom domain failing over to a replica nothing activated",
-            domain: "fo-custom-never-active",
+            case: "a custom domain failing over to a replica that settled INACTIVE",
+            domain: "fo-custom-inactive",
             secondary_region: "ap-southeast-2",
-            standing: Standing::ReplicaNeverActivated,
+            standing: Standing::ReplicaSettledInactive,
             custom: true,
             health_check_id: "",
         },
         RoutingCase {
-            case: "a prefix domain failing over to a replica nothing activated",
-            domain: "fo-prefix-never-active",
+            case: "a custom domain failing over to a replica that is still CREATING",
+            domain: "fo-custom-creating",
+            secondary_region: "ap-northeast-1",
+            standing: Standing::ReplicaCreating,
+            custom: true,
+            health_check_id: "55555555-6666-7777-8888-999999999999",
+        },
+        RoutingCase {
+            case: "a prefix domain failing over to a replica that settled INACTIVE",
+            domain: "fo-prefix-inactive",
             secondary_region: "eu-central-1",
-            standing: Standing::ReplicaNeverActivated,
+            standing: Standing::ReplicaSettledInactive,
             custom: false,
             health_check_id: "abcdef01-2345-6789-abcd-ef0123456789",
         },
@@ -205,6 +272,14 @@ fn routing_cases() -> Vec<RoutingCase> {
             standing: Standing::ReplicaActivated,
             custom: true,
             health_check_id: "",
+        },
+        RoutingCase {
+            case: "a custom domain failing over to a Region whose replica a delete removed",
+            domain: "fo-custom-removed",
+            secondary_region: "ca-central-1",
+            standing: Standing::ReplicaRemoved,
+            custom: true,
+            health_check_id: "66666666-7777-8888-9999-aaaaaaaaaaaa",
         },
         RoutingCase {
             case: "a custom domain failing over to the pool's own Region, where the primary is",
@@ -238,6 +313,24 @@ impl RoutingCase {
     fn routing(&self) -> Value {
         failover(self.secondary_region, self.health_check_id)
     }
+
+    /// The one sentence this row's UPDATE is refused with, or `None` when it is
+    /// served: an update judges the Region alone, so every row whose Region holds
+    /// a replica is served whichever kind of domain it is about.
+    fn expected_update_refusal(&self) -> Option<String> {
+        (!self.standing.holds_a_replica()).then(|| region_not_active(self.secondary_region))
+    }
+
+    /// The one sentence this row's CREATE is refused with, or `None` when it is
+    /// served: the Region is judged first, and that operation's own
+    /// custom-domain-only restriction once the Region is one the pool holds a
+    /// replica in.
+    fn expected_create_refusal(&self) -> Option<String> {
+        if !self.standing.holds_a_replica() {
+            return Some(region_not_active(self.secondary_region));
+        }
+        (!self.custom).then(|| ROUTING_NEEDS_A_CUSTOM_DOMAIN.to_string())
+    }
 }
 
 /// The stored domain `DescribeUserPoolDomain` renders for `domain`.
@@ -252,7 +345,7 @@ async fn describe(router: &MultiServiceRouter, domain: &str) -> Value {
 }
 
 #[tokio::test]
-async fn an_update_routes_a_domain_only_to_a_region_the_pool_is_active_in() {
+async fn an_update_routes_a_domain_only_to_a_region_the_pool_holds_a_replica_in() {
     for case in routing_cases() {
         let label = case.case;
         // Each row gets its own emulator and pool: a pool holds at most one
@@ -279,10 +372,10 @@ async fn an_update_routes_a_domain_only_to_a_region_the_pool_is_active_in() {
         let body = Value::Object(body);
         let (status, payload) = call(&router, "UpdateUserPoolDomain", &body).await;
 
-        if case.standing.is_active() {
+        let Some(expected) = case.expected_update_refusal() else {
             assert_eq!(
                 status, 200,
-                "case {label:?}: a failover to a Region the pool is active in is served, \
+                "case {label:?}: a failover to a Region the pool holds a replica in is served, \
                  got {status} with {payload}"
             );
             assert_eq!(
@@ -302,15 +395,14 @@ async fn an_update_routes_a_domain_only_to_a_region_the_pool_is_active_in() {
                  got {stored}"
             );
             continue;
-        }
+        };
 
         assert_eq!(
             (status, error_code(&payload)),
             (400, "InvalidParameterException"),
-            "case {label:?}: a failover to an inactive Region is a 400 \
-             InvalidParameterException, got {status} with {payload}"
+            "case {label:?}: a refused failover is a 400 InvalidParameterException, \
+             got {status} with {payload}"
         );
-        let expected = region_not_active(case.secondary_region);
         assert_eq!(
             error_message(&payload),
             expected,
@@ -330,8 +422,8 @@ async fn an_update_routes_a_domain_only_to_a_region_the_pool_is_active_in() {
             "case {label:?}: a refused update stores no routing, got {stored}"
         );
 
-        // The identical update WITHOUT the routing is served, so the Region the
-        // routing named is the only thing that was wrong with it.
+        // The identical update WITHOUT the routing is served, so the routing is
+        // the only thing that was wrong with it.
         let without_routing = ok(
             &router,
             "UpdateUserPoolDomain",
@@ -351,11 +443,12 @@ async fn an_update_routes_a_domain_only_to_a_region_the_pool_is_active_in() {
 }
 
 #[tokio::test]
-async fn a_create_stores_a_routing_only_for_a_region_the_pool_is_active_in() {
-    // The same rule on the operation that FIRST writes a domain's routing: the
-    // Region is judged against the pool's active Regions, and a create that
-    // names an inactive one stores no domain at all.
-    for case in routing_cases().into_iter().filter(|case| case.custom) {
+async fn a_create_stores_a_routing_only_for_a_region_the_pool_holds_a_replica_in() {
+    // The same Region rule on the operation that FIRST writes a domain's
+    // routing — judged before that operation's OWN custom-domain-only
+    // restriction — and a create that is refused for either reason stores no
+    // domain at all.
+    for case in routing_cases() {
         let label = case.case;
         let router = router();
         let (user_pool_id, _) = pool_in_tier(&router, "failover-routing-create", None).await;
@@ -373,11 +466,11 @@ async fn a_create_stores_a_routing_only_for_a_region_the_pool_is_active_in() {
         let body = Value::Object(body);
         let (status, payload) = call(&router, "CreateUserPoolDomain", &body).await;
 
-        if case.standing.is_active() {
+        let Some(expected) = case.expected_create_refusal() else {
             assert_eq!(
                 status, 200,
-                "case {label:?}: a create routing to an active Region is served, \
-                 got {status} with {payload}"
+                "case {label:?}: a create routing to a Region the pool holds a replica in is \
+                 served, got {status} with {payload}"
             );
             let stored = describe(&router, case.domain).await;
             assert_eq!(
@@ -385,15 +478,14 @@ async fn a_create_stores_a_routing_only_for_a_region_the_pool_is_active_in() {
                 "case {label:?}: the created domain stores the routing it was given, got {stored}"
             );
             continue;
-        }
+        };
 
         assert_eq!(
             (status, error_code(&payload)),
             (400, "InvalidParameterException"),
-            "case {label:?}: a create routing to an inactive Region is a 400 \
+            "case {label:?}: a refused create is a 400 \
              InvalidParameterException, got {status} with {payload}"
         );
-        let expected = region_not_active(case.secondary_region);
         assert_eq!(
             error_message(&payload),
             expected,
@@ -414,10 +506,12 @@ async fn a_create_stores_a_routing_only_for_a_region_the_pool_is_active_in() {
 }
 
 #[tokio::test]
-async fn activating_a_replica_is_what_opens_a_region_to_a_failover() {
-    // The rule reads the pool's CURRENT replica set, so the same request that
-    // was refused is served once the Region it names reports ACTIVE, and refused
-    // again once that replica is deactivated.
+async fn provisioning_a_replica_is_what_opens_a_region_to_a_failover() {
+    // The rule reads the pool's CURRENT replica set, so the same request that was
+    // refused is served from the moment the Region it names holds a replica —
+    // whatever status that replica reports, including the INACTIVE it settles
+    // into without any caller activating it — and refused again only once a
+    // delete has removed that replica.
     let router = router();
     let (user_pool_id, _) = pool_in_tier(&router, "failover-routing-sequence", None).await;
     let region = "eu-west-2";
@@ -440,51 +534,27 @@ async fn activating_a_replica_is_what_opens_a_region_to_a_failover() {
         "Routing": routing,
     });
 
-    // (case, the standing to put the Region in first, whether the update is then
-    // served)
-    for (label, standing, served) in [
-        ("before anything is replicated there", Standing::NoReplica, false),
+    // (case, what to do to the Region first, whether the update is then served)
+    for (label, step, served) in [
         (
-            "with a replica that was never activated",
-            Standing::ReplicaNeverActivated,
+            "before anything is replicated there",
+            Step::Nothing,
             false,
         ),
+        ("once a replica settles INACTIVE", Step::CreateAndSettle, true),
         (
             "once that replica is activated",
-            Standing::ReplicaActivated,
+            Step::SetStatus(REPLICA_STATUS_ACTIVE),
             true,
         ),
         (
             "once it is deactivated again",
-            Standing::ReplicaDeactivated,
-            false,
+            Step::SetStatus(REPLICA_STATUS_INACTIVE),
+            true,
         ),
+        ("once a delete has removed it", Step::DeleteAndSettle, false),
     ] {
-        // `ReplicaNeverActivated` creates the replica; the later rows only move
-        // the status of the replica that already exists.
-        match standing {
-            Standing::ReplicaNeverActivated => {
-                standing.arrange(&router, &user_pool_id, region).await;
-            }
-            Standing::ReplicaActivated | Standing::ReplicaDeactivated => {
-                let status = if standing == Standing::ReplicaActivated {
-                    REPLICA_STATUS_ACTIVE
-                } else {
-                    REPLICA_STATUS_INACTIVE
-                };
-                ok(
-                    &router,
-                    "UpdateUserPoolReplica",
-                    &json!({
-                        "UserPoolId": user_pool_id,
-                        "RegionName": region,
-                        "Status": status,
-                    }),
-                )
-                .await;
-            }
-            Standing::NoReplica | Standing::PrimaryRegion => {}
-        }
+        step.apply(&router, &user_pool_id, region).await;
 
         let (status, payload) = call(&router, "UpdateUserPoolDomain", &update).await;
         if served {
@@ -500,6 +570,66 @@ async fn activating_a_replica_is_what_opens_a_region_to_a_failover() {
                 (400, "InvalidParameterException", expected.as_str()),
                 "case {label:?}: expected {expected:?}, got {status} with {payload}"
             );
+        }
+    }
+}
+
+/// What one step of the sequence does to the Region before the failover is
+/// submitted again.
+#[derive(Debug, Clone, Copy)]
+enum Step {
+    /// Leave the Region as it is.
+    Nothing,
+    /// Create the replica and look again until the listing reports the status it
+    /// settles into.
+    CreateAndSettle,
+    /// Set the replica's status to this modelled value.
+    SetStatus(&'static str),
+    /// Delete the replica and look again until the listing no longer holds it.
+    DeleteAndSettle,
+}
+
+impl Step {
+    async fn apply(self, router: &MultiServiceRouter, user_pool_id: &str, region: &str) {
+        match self {
+            Step::Nothing => {}
+            Step::CreateAndSettle => {
+                ok(
+                    router,
+                    "CreateUserPoolReplica",
+                    &json!({ "UserPoolId": user_pool_id, "RegionName": region }),
+                )
+                .await;
+                wait_for(
+                    router,
+                    "settling INACTIVE",
+                    user_pool_id,
+                    region,
+                    Some(REPLICA_STATUS_INACTIVE),
+                )
+                .await;
+            }
+            Step::SetStatus(status) => {
+                ok(
+                    router,
+                    "UpdateUserPoolReplica",
+                    &json!({
+                        "UserPoolId": user_pool_id,
+                        "RegionName": region,
+                        "Status": status,
+                    }),
+                )
+                .await;
+            }
+            Step::DeleteAndSettle => {
+                ok(
+                    router,
+                    "DeleteUserPoolReplica",
+                    &json!({ "UserPoolId": user_pool_id, "RegionName": region }),
+                )
+                .await;
+                wait_for(router, "the removal finishing", user_pool_id, region, None).await;
+            }
         }
     }
 }

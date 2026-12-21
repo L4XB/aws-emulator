@@ -460,6 +460,11 @@ async fn a_filter_values_band_is_stated_at_the_values_member() {
 /// RULE 5: no `Filters` key narrows a document listing twice, with every tag filter counted
 /// under the one tag key the filter plane takes — and a listing narrowed by distinct keys is
 /// served.
+///
+/// The sentence names the key as the request spells it, which for a tag filter is the `tag:`
+/// prefix the tag's own name follows: it is the one sentence every listing of this service
+/// words a repeated filter key with (`all/patch_baseline_reference_and_filter_refusals.rs`
+/// pins it over the patch-baseline listing, whose keys carry no separator).
 #[tokio::test]
 async fn a_document_listing_refuses_a_filter_key_named_twice() {
     // (case, the filters the listing carries, the key the refusal names)
@@ -470,7 +475,7 @@ async fn a_document_listing_refuses_a_filter_key_named_twice() {
                 { "Key": "tag:Environment", "Values": ["Production"] },
                 { "Key": "tag:Project", "Values": ["Apollo"] },
             ]),
-            "tag",
+            "tag:",
         ),
         (
             "the SAME tag key twice",
@@ -478,7 +483,7 @@ async fn a_document_listing_refuses_a_filter_key_named_twice() {
                 { "Key": "tag:Environment", "Values": ["Production"] },
                 { "Key": "tag:Environment", "Values": ["Development"] },
             ]),
-            "tag",
+            "tag:",
         ),
         (
             "a tag key repeated after an Amazon Web Services-provided key",
@@ -487,7 +492,7 @@ async fn a_document_listing_refuses_a_filter_key_named_twice() {
                 { "Key": "Owner", "Values": ["Self"] },
                 { "Key": "tag:Project", "Values": ["Apollo"] },
             ]),
-            "tag",
+            "tag:",
         ),
         (
             "an Amazon Web Services-provided key named twice",
@@ -510,7 +515,7 @@ async fn a_document_listing_refuses_a_filter_key_named_twice() {
 
     for (case, filters, key) in rows {
         let stated = refusal(case, "ListDocuments", &json!({ "Filters": filters })).await;
-        let expected = format!("{key}: should not be specified more than one time.");
+        let expected = format!("{key} should not be specified more than one time.");
         assert_eq!(
             stated, expected,
             "case {case:?}: expected {expected:?}, got {stated:?}"

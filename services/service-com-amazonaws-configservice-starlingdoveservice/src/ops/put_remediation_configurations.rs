@@ -223,7 +223,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                                  parameter '{parameter}' with {wrong}; a \
                                  RemediationParameterValue selects either a static value or a \
                                  dynamic (resource) value",
-                                requested.config_rule_name.trim(),
+                                requested.config_rule_name,
                             )),
                         },
                     )
@@ -249,7 +249,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                                 "RemediationConfiguration for Config rule '{}' must provide the \
                                  role the remediation runs as: Parameters carries no value for \
                                  {}",
-                                requested.config_rule_name.trim(),
+                                requested.config_rule_name,
                                 accepted.join(" or "),
                             )),
                         },
@@ -282,7 +282,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         InvalidParameterValueException {
                             message: Some(
                                 crate::state::remediation_target_not_found_message(
-                                    requested.config_rule_name.trim(),
+                                    &requested.config_rule_name,
                                 ),
                             ),
                         },
@@ -300,7 +300,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ([`crate::state::unusable_remediation_configurations_message`]).
         let mut missing_parameters: Vec<String> = Vec::new();
         for requested in &input.remediation_configurations {
-            let name = requested.config_rule_name.trim().to_string();
+            let name = requested.config_rule_name.clone();
             if !missing_parameters.contains(&name)
                 && crate::state::misses_required_document_parameters(
                     ctx.callback(),
@@ -316,7 +316,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let store = state.lock();
             let mut unknown: Vec<String> = Vec::new();
             for requested in &input.remediation_configurations {
-                let name = requested.config_rule_name.trim().to_string();
+                let name = requested.config_rule_name.clone();
                 if !store.config_rules.contains_key(&name) && !unknown.contains(&name) {
                     unknown.push(name);
                 }
@@ -345,7 +345,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // nothing is left to report per item.
         let failed_batches: Vec<FailedRemediationBatch> = Vec::new();
         for requested in &input.remediation_configurations {
-            let name = requested.config_rule_name.trim();
+            // The configuration is keyed by the rule name the REQUEST carries, exactly as
+            // it carries it: that value is what names the rule it remediates and what a
+            // later read, delete or execution resolves it by, so it is neither rewritten
+            // here nor reported back rewritten.
+            let name = requested.config_rule_name.as_str();
 
             if let Some(existing) = store.remediation_configurations.get_mut(name) {
                 // An update keeps the id and ARN the configuration was created with.

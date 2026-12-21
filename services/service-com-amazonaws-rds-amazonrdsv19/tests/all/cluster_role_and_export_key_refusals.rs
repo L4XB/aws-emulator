@@ -267,7 +267,7 @@ fn source_rows() -> Vec<SourceRow> {
             source_arn: format!("arn:aws:rds:{REGION}:{ACCOUNT}:snapshot:emu-absent-snapshot"),
             status: 404,
             code: "DBSnapshotNotFound",
-            message: "DBSnapshot emu-absent-snapshot not found.".to_string(),
+            message: "Could not find snapshot with name emu-absent-snapshot".to_string(),
         },
         SourceRow {
             case: "a DB cluster snapshot that does not exist",

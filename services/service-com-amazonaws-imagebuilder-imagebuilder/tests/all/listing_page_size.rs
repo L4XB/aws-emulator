@@ -5,14 +5,15 @@
 //! The rule under test: the page size Image Builder accepts for `maxResults` has a ceiling
 //! per OPERATION, and each listing serves every size up to its own and refuses the first size
 //! past it with `InvalidParameterValueException` (HTTP 400) in this API's own parameter
-//! sentence, naming the member and the bound its value had to satisfy. Most listings stop at
-//! the maximum this API enforces (`crate::state::MAX_LIST_PAGE_SIZE`, carried by
-//! `RestrictedInteger` in this crate's overlay model `smithy-model/local-additions.json`, see
-//! `smithy-model/LOCAL-ADDITIONS.md`); the runtime-instance listing serves the range its own
-//! model states (`crate::state::MAX_WORKFLOW_EXECUTION_PAGE_SIZE`), which is the page size its
-//! recorded behaviour answers past the others' ceiling. So the rows are the LISTINGS with
-//! the ceiling each carries: a ceiling applied where that operation does not enforce one, or
-//! left off where it does, is the defect this suite exists to catch.
+//! sentence, naming the member and the bound its value had to satisfy. The listings whose
+//! recorded behaviour answers a page size against the PUBLISHED range are held to that range
+//! (`crate::state::MODELLED_MAX_LIST_PAGE_SIZE`, the maximum the snapshot declares on
+//! `RestrictedInteger`); the rest stop at the narrower ceiling the component listing's own
+//! recorded refusal names (`crate::state::MAX_LIST_PAGE_SIZE`, carried by `RestrictedInteger`
+//! in this crate's overlay model `smithy-model/local-additions.json`, see
+//! `smithy-model/LOCAL-ADDITIONS.md`). So the rows are the LISTINGS with the ceiling each
+//! carries: a ceiling applied where that operation does not enforce one, or left off where it
+//! does, is the defect this suite exists to catch.
 //!
 //! Where each clause comes from: `smithy_query(query="operation",operation="ListComponents")`
 //! reports the `maxResults` member every listing of this model carries, and
@@ -45,11 +46,10 @@ const MIN_PAGE_SIZE: i64 = 1;
 const MAX_PAGE_SIZE: i64 =
     service_com_amazonaws_imagebuilder_imagebuilder::state::MAX_LIST_PAGE_SIZE as i64;
 
-/// The largest page size the runtime-instance listing serves: the maximum its own model
-/// states, read from the one place this crate states it.
-const MAX_WORKFLOW_EXECUTION_PAGE_SIZE: i64 =
-    service_com_amazonaws_imagebuilder_imagebuilder::state::MAX_WORKFLOW_EXECUTION_PAGE_SIZE
-        as i64;
+/// The largest page size the listings held to the PUBLISHED range serve: the maximum the
+/// snapshot states, read from the one place this crate states it.
+const MODELLED_MAX_PAGE_SIZE: i64 =
+    service_com_amazonaws_imagebuilder_imagebuilder::state::MODELLED_MAX_LIST_PAGE_SIZE as i64;
 
 /// The error a refused parameter value carries.
 const INVALID_PARAMETER_VALUE: &str = "InvalidParameterValueException";
@@ -99,7 +99,7 @@ const LISTINGS: &[Listing] = &[
     Listing {
         operation: "ListContainerRecipes",
         selector: &[],
-        ceiling: MAX_PAGE_SIZE,
+        ceiling: MODELLED_MAX_PAGE_SIZE,
     },
     Listing {
         operation: "ListDistributionConfigurations",
@@ -174,12 +174,12 @@ const LISTINGS: &[Listing] = &[
     Listing {
         operation: "ListWorkflowExecutions",
         selector: &[("imageBuildVersionArn", IMAGE_BUILD_VERSION_ARN)],
-        ceiling: MAX_WORKFLOW_EXECUTION_PAGE_SIZE,
+        ceiling: MODELLED_MAX_PAGE_SIZE,
     },
     Listing {
         operation: "ListWorkflowStepExecutions",
         selector: &[("workflowExecutionId", WORKFLOW_EXECUTION_ID)],
-        ceiling: MAX_PAGE_SIZE,
+        ceiling: MODELLED_MAX_PAGE_SIZE,
     },
     Listing {
         operation: "ListWorkflows",
@@ -342,7 +342,7 @@ async fn the_rows_are_every_listing_that_takes_a_page_size() {
     // enforcing are the only ones a row may name.
     for listing in LISTINGS {
         assert!(
-            [MAX_PAGE_SIZE, MAX_WORKFLOW_EXECUTION_PAGE_SIZE].contains(&listing.ceiling),
+            [MAX_PAGE_SIZE, MODELLED_MAX_PAGE_SIZE].contains(&listing.ceiling),
             "case {:?}: a row's ceiling must be one this API enforces, got {}",
             listing.operation,
             listing.ceiling
@@ -350,13 +350,17 @@ async fn the_rows_are_every_listing_that_takes_a_page_size() {
     }
     let modelled: Vec<&str> = LISTINGS
         .iter()
-        .filter(|listing| listing.ceiling == MAX_WORKFLOW_EXECUTION_PAGE_SIZE)
+        .filter(|listing| listing.ceiling == MODELLED_MAX_PAGE_SIZE)
         .map(|listing| listing.operation)
         .collect();
     assert_eq!(
         modelled,
-        vec!["ListWorkflowExecutions"],
-        "expected the runtime-instance listing to be the one held to its modelled range, got \
-         {modelled:?}"
+        vec![
+            "ListContainerRecipes",
+            "ListWorkflowExecutions",
+            "ListWorkflowStepExecutions"
+        ],
+        "expected the listings recorded answering against the published range to be the ones \
+         held to it, got {modelled:?}"
     );
 }

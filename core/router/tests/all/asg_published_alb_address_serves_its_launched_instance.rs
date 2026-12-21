@@ -359,6 +359,10 @@ struct Deployed<'a> {
     group_name: String,
     /// The value the create answered as this load balancer's `DNSName`.
     published: String,
+    /// The address this emulator SERVES that load balancer at, which is what a row DIALS: the
+    /// published value itself where a client outside this process is handed one, and the address
+    /// its published name resolves to otherwise.
+    served: String,
     load_balancer: String,
 }
 
@@ -375,7 +379,7 @@ fn a_published_address_serves_the_guest_an_auto_scaling_group_launched() {
         .stack_size(BOOT_STACK_SIZE)
         .spawn(|| {
             let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
-            let mut router = build_router(engine);
+            let mut router = build_router(Arc::clone(&engine));
             router.set_request_authentication(false);
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -517,8 +521,9 @@ fn a_published_address_serves_the_guest_an_auto_scaling_group_launched() {
                 let load_balancer = element(&created, "LoadBalancerArn");
                 let published = element(&created, "DNSName");
                 // The FORM first: a value a client cannot address is the one thing a published
-                // address must never be, whatever else the data path then does with it.
-                assert_published_authority(case, &published);
+                // address must never be, whatever else the data path then does with it — and the
+                // address this emulator serves the load balancer at is what the row dials.
+                let served = assert_published_authority(case, &engine, &published);
 
                 elbv2_ok(
                     &router,
@@ -556,6 +561,7 @@ fn a_published_address_serves_the_guest_an_auto_scaling_group_launched() {
                     target_group,
                     group_name,
                     published,
+                    served,
                     load_balancer,
                 });
             }
@@ -587,7 +593,7 @@ fn a_published_address_serves_the_guest_an_auto_scaling_group_launched() {
                 let (reported, held, answered) = loop {
                     let reported = target_health(&router, &runtime, &entry.target_group);
                     let held = group_instances(&router, &runtime, &entry.group_name);
-                    let answered = dialled(&runtime, case, &entry.published, SERVED_PATH);
+                    let answered = dialled(&runtime, case, &entry.served, SERVED_PATH);
                     let settled = reported.len() == 1
                         && reported[0].state == HEALTHY
                         && held.len() == 1
@@ -700,7 +706,7 @@ fn a_published_address_serves_the_guest_an_auto_scaling_group_launched() {
                     "case {case:?}: a read must report the value the create published, got body \
                      {read}"
                 );
-                assert_published_authority(case, &entry.published);
+                assert_published_authority(case, &engine, &entry.published);
             }
         })
         .expect("the sized thread")

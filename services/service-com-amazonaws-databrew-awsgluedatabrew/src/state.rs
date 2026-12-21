@@ -26,6 +26,8 @@ use crate::ops::types::{
 /// The DATA PROFILE a run of a profile job computes from the rows it read, and the JSON
 /// document it is written as.
 pub mod data_profile;
+/// The `FormatOptions` a dataset's data is interpreted with, as its record holds them.
+pub mod dataset_format;
 /// What a recipe job RUN does: reads the dataset's object, applies the recipe version's
 /// steps and writes the result to the job's outputs.
 pub mod job_execution;
@@ -42,6 +44,7 @@ pub mod rulesets;
 /// resource carries.
 pub mod tagged_resources;
 
+pub use dataset_format::effective_format_options;
 pub use recipe_steps::recipe_step_error_message;
 pub use rulesets::{
     stored_rules, target_arn_not_a_dataset_message, targeted_dataset_name,
@@ -229,42 +232,6 @@ pub fn not_found_message_stated_by(operation: &str, kind: &str, identifier: &str
     stated_not_found(form, kind, identifier)
 }
 
-/// The run-addressing sites that resolve the request's RUN ID ahead of its job name, so
-/// the identifier their job-miss refusal reports is the run id rather than the job name
-/// ([`job_miss_identifier_stated_by`]).
-///
-/// The run STOP is recorded naming the run id it was asked to stop even when the job the
-/// request addressed is one this account holds nothing under; the run READ and the run
-/// LISTING are recorded naming the job name. A site off this list therefore reports the job
-/// name, and an operation added at a job's run collection states what the recording for it
-/// shows without a case of its own.
-const SITES_RESOLVING_THE_RUN_ID_FIRST: [&str; 1] = ["StopJobRun"];
-
-/// The identifier a site that addresses a job's RUNS names when the JOB does not resolve:
-/// the path label whose lookup that site performs FIRST.
-///
-/// A run has no identity of its own — it is addressed by its job's name AND the run id
-/// (model: `DescribeJobRun`/`StopJobRun` bind both `Name` and `RunId` as required path
-/// labels) — so a refusal names the identifier whose resolution failed, which is the one the
-/// site resolved first and not necessarily the one that names the kind the sentence is
-/// worded about. The order is a property of the SITE
-/// ([`SITES_RESOLVING_THE_RUN_ID_FIRST`]): the stop resolves the run id first, and the read
-/// and the listing resolve the job.
-///
-/// `operation` is the modelled operation name the refusal is stated by; `name` and `run_id`
-/// are the two path labels the request carried.
-pub fn job_miss_identifier_stated_by<'a>(
-    operation: &str,
-    name: &'a str,
-    run_id: &'a str,
-) -> &'a str {
-    if SITES_RESOLVING_THE_RUN_ID_FIRST.contains(&operation) {
-        run_id
-    } else {
-        name
-    }
-}
-
 /// The message a lookup that addressed a (recipe, VERSION) pair answers its
 /// `ResourceNotFoundException` with: the recipe name the request carried and the
 /// version identifier that was looked up, which is a different sentence from the
@@ -290,9 +257,8 @@ pub fn recipe_version_not_found_message(name: &str, version: &str) -> String {
 /// run id it asked for in the message.
 ///
 /// This is the sentence for a run of a job that EXISTS. A lookup whose JOB does not exist
-/// never gets as far as the pair: it is refused about the job, in the form that site words a
-/// job miss in ([`not_found_message_stated_by`]), naming the identifier that site resolved
-/// first ([`job_miss_identifier_stated_by`]).
+/// never gets as far as the pair: it is refused about the JOB NAME the request carried, in
+/// the form that site words a job miss in ([`not_found_message_stated_by`]).
 pub fn job_run_not_found_message(job_name: &str, run_id: &str) -> String {
     format!("Job Run with job name: {job_name} and runId: {run_id} was not found.")
 }
@@ -903,6 +869,10 @@ impl Audit {
 pub struct DatasetRecord {
     pub name: String,
     pub format: Option<String>,
+    /// The options this dataset's data is interpreted with, as
+    /// [`effective_format_options`] settled them from the definition the write carried: a
+    /// read reports the options that APPLY to the dataset rather than only the members a
+    /// write spelled out.
     pub format_options: Option<FormatOptions>,
     pub input: Input,
     pub path_options: Option<PathOptions>,
@@ -1558,8 +1528,9 @@ impl DatasetRecord {
     /// `UpdateDataset` `PUT /datasets/{Name}` with `Input` required), so each
     /// definition member is REPLACED by what the request carries: an optional member
     /// the request omits is cleared, not kept. `Source` is re-derived from the new
-    /// `Input`, and `Name`, the ARN, the tags and the create pair are not the
-    /// operation's to change.
+    /// `Input`, the format options are re-settled for the new definition
+    /// ([`effective_format_options`]), and `Name`, the ARN, the tags and the create pair are
+    /// not the operation's to change.
     pub fn apply_update(
         &mut self,
         format: Option<String>,
@@ -1570,8 +1541,8 @@ impl DatasetRecord {
         principal: String,
     ) {
         self.source = source_of(&input).map(str::to_string);
+        self.format_options = effective_format_options(format.as_deref(), &input, format_options);
         self.format = format;
-        self.format_options = format_options;
         self.input = input;
         self.path_options = path_options;
         self.audit.modified(at, principal);

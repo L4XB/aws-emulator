@@ -20,6 +20,11 @@ use agent_registry::*;
 /// their own for the same reason.
 mod devops_agent;
 use devops_agent::*;
+/// The AWS HealthImaging row, carried in a file of its own for the same reason.
+mod health_imaging;
+// That type's own name and the forms its identity is built on, beside the arm that provisions
+// the data store.
+use crate::state::provisioner::health_imaging_datastores;
 // The three DevOps Agent type names, under the module they live in beside the arms that
 // provision each resource.
 use crate::state::provisioner::devops_agent_resources;
@@ -2735,6 +2740,11 @@ pub(crate) fn return_values(
                 arn.clone(),
             );
             (arn, attributes)
+        }
+        // AWS HealthImaging's own control plane: the data store an
+        // `AWS::HealthImaging::Datastore` declares ([`health_imaging::datastore_stand_in`]).
+        health_imaging_datastores::HEALTH_IMAGING_DATASTORE => {
+            health_imaging::datastore_stand_in(name, region, attributes)
         }
         // AWS HealthLake's own control plane: the FHIR data store an
         // `AWS::HealthLake::FHIRDatastore` declares. "Ref returns the DatastoreId";

@@ -1422,46 +1422,21 @@ fn dns_suffix(account_id: &str, region: &str, name: &str) -> u64 {
     1_000_000_000 + value
 }
 
-/// The published Route 53 hosted zone id of the Elastic Load Balancing (Classic)
-/// endpoint in each region.
-///
-/// Source: the "Elastic Load Balancing endpoints and quotas" page of the AWS General
-/// Reference, which publishes one hosted zone id per region for Classic Load Balancers.
-const CLASSIC_ELB_HOSTED_ZONE_IDS: &[(&str, &str)] = &[
-    ("af-south-1", "Z268VQBMOI5EKX"),
-    ("ap-east-1", "Z3DQVH9N71FHZ0"),
-    ("ap-northeast-1", "Z14GRHDCWA56QT"),
-    ("ap-northeast-2", "ZWKZPGTI48KDX"),
-    ("ap-northeast-3", "Z5LXEXXYQ4HTP"),
-    ("ap-south-1", "ZP97RAFLXTNZK"),
-    ("ap-southeast-1", "Z1LMS91P8CMLE5"),
-    ("ap-southeast-2", "Z1GM3OXH4ZPM65"),
-    ("ca-central-1", "ZQSVJUPU6J1EY"),
-    ("eu-central-1", "Z215JYRZR1TBD5"),
-    ("eu-north-1", "Z23TAZ6LKFMNIO"),
-    ("eu-south-1", "Z3ULH7SSC9OV64"),
-    ("eu-west-1", "Z32O12XQLNTSW2"),
-    ("eu-west-2", "ZHURV8PSTC4K8"),
-    ("eu-west-3", "Z3Q77PNBQS71R4"),
-    ("me-south-1", "ZS929ML54UICD"),
-    ("sa-east-1", "Z2P70J7HTTTPLU"),
-    ("us-east-1", "Z35SXDOTRQ7X7K"),
-    ("us-east-2", "Z3AADJGX6KTTL2"),
-    ("us-west-1", "Z368ELLRRE2KJ0"),
-    ("us-west-2", "Z1H1FL5HABSF5"),
-];
-
 /// The hosted zone id to report for a load balancer in `region`.
 ///
-/// A region the published table above does not cover still gets a well-formed,
-/// region-stable id (`Z` + 13 upper-case alphanumerics), because every load balancer
-/// has exactly one hosted zone id and the field is not nullable in practice.
+/// The id itself is the workspace's one reading of the published table
+/// ([`::service_common::elb_hosted_zones`], whose `application` column is the Classic
+/// endpoint's own: "Application Load Balancers share their Region's zone with the Classic
+/// load balancers"), so the id this model reports, the one `elasticloadbalancingv2` reports
+/// for an Application Load Balancer and the one the DNS service resolves an alias target
+/// against cannot disagree.
+///
+/// A region that table does not cover still gets a well-formed, region-stable id
+/// (`Z` + 13 upper-case alphanumerics), because every load balancer has exactly one hosted
+/// zone id and the field is not nullable in practice.
 pub fn hosted_zone_id(region: &str) -> String {
-    if let Some((_, id)) = CLASSIC_ELB_HOSTED_ZONE_IDS
-        .iter()
-        .find(|(candidate, _)| *candidate == region)
-    {
-        return (*id).to_string();
+    if let Some(entry) = ::service_common::elb_hosted_zones::elb_hosted_zones(region) {
+        return entry.application.to_string();
     }
 
     // 13 base-36 digits taken from one 128-bit digest of the region (36^13 < 2^128), so

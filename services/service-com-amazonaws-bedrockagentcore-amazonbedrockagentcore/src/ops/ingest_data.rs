@@ -9,8 +9,9 @@
 //!
 //! Ingested content is NOT a short-term event, so it is kept beside a session's
 //! events rather than among them: `ListEvents` and `GetEvent` report only what
-//! `CreateEvent` stored, while `ListSessions` reports the session this call created
-//! (its `HAS_EVENTS` filter is what narrows a listing to the sessions holding events).
+//! `CreateEvent` stored, and so does `ListSessions` — a session that received only
+//! ingested content is no conversation the container had, so no listing of its
+//! sessions reports it.
 //!
 //! ## Shape of an operation
 //!
@@ -192,6 +193,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let memory_id = crate::state::normalize_memory_id(&input.memory_id);
 
+        // `ContentSource` models inline content only ("Only inline content is
+        // supported"), so the union has one member to take the payload from.
+        let ContentSource::Inline(inline) = &input.source;
+
+        // The same two bounds `CreateEvent` holds its payload to, for the same reason: the
+        // union member `Content$text` declares a `@length` the centralized request walk does
+        // not apply, and the memory plane bounds the DATA one request submits. Applied here,
+        // before the container is resolved and before anything is persisted.
+        if let Some(message) = crate::service::payload_bounds::ingest_payload_refusal(
+            "source.inline.payload",
+            &inline.payload,
+        ) {
+            return Err(IngestDataErrorModeled::ValidationException(ValidationException {
+                message,
+                reason: crate::service::validation::FIELD_VALIDATION_FAILED.to_string(),
+                field_list: None,
+            })
+            .into());
+        }
+
         // The same constraints `CreateEvent` applies to its `metadata`, for the same
         // reason: `MetadataMap`'s key shape and the union its values target declare
         // constraints the centralized request walk does not reach, so they are applied
@@ -240,6 +261,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         {
             return Err(IngestDataErrorModeled::ValidationException(ValidationException {
                 message,
+                reason: crate::service::validation::FIELD_VALIDATION_FAILED.to_string(),
+                field_list: None,
+            })
+            .into());
+        }
+
+        // Submitted content is read by LONG-TERM extraction and by nothing else, so a
+        // container with no memory strategy has nowhere for it to go: the submission is
+        // refused until the memory gains one, rather than absorbed into a container that
+        // will never extract it. Read off the component that owns strategies, before this
+        // service's own store is taken.
+        if !crate::state::memory_holds_a_strategy(&*self.engine, &input.memory_id) {
+            return Err(IngestDataErrorModeled::ValidationException(ValidationException {
+                message: crate::state::ingestion_without_a_strategy(&input.memory_id),
                 reason: crate::service::validation::FIELD_VALIDATION_FAILED.to_string(),
                 field_list: None,
             })

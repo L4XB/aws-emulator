@@ -63,8 +63,12 @@ const POLL_INTERVAL: Duration = Duration::from_millis(25);
 /// the node policy itself, which carries no Amazon ECR grant, and the read-only Amazon ECR
 /// policy that carries the calls a pull makes ("your nodes need permissions to pull images
 /// from Amazon ECR").
-const WORKER_NODE_POLICY: &str = "arn:aws:iam::aws:policy/AmazonEKSWorkerNodePolicy";
-const ECR_READ_POLICY: &str = "arn:aws:iam::aws:policy/AmazonEC2ContainerRegistryReadOnly";
+///
+/// Reachable from the sibling suites of this test binary, so a suite that stands a node
+/// group's data plane up names the same documents rather than a copy of them.
+pub(crate) const WORKER_NODE_POLICY: &str = "arn:aws:iam::aws:policy/AmazonEKSWorkerNodePolicy";
+pub(crate) const ECR_READ_POLICY: &str =
+    "arn:aws:iam::aws:policy/AmazonEC2ContainerRegistryReadOnly";
 
 /// The upstream registry the rules of this suite cache from, in the spelling
 /// `CreatePullThroughCacheRule$upstreamRegistryUrl` states for the public gallery.
@@ -76,7 +80,7 @@ const PLAIN_PREFIX: &str = "ptc-nodes";
 const NESTED_PREFIX: &str = "team/mirror";
 
 /// The container every pod of this suite declares.
-const CONTAINER: &str = "app";
+pub(crate) const CONTAINER: &str = "app";
 
 /// The node group every cluster of this suite runs its pods on.
 const NODEGROUP: &str = "runners";
@@ -85,7 +89,7 @@ const NODEGROUP: &str = "runners";
 /// — Amazon ECR, which holds the cache rules and the repositories, and IAM, which holds the
 /// documents in force on the node role — all over the SAME shared engine, with a handle on
 /// that engine for the instances the Amazon EC2 services report.
-fn emulator() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
+pub(crate) fn emulator() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
@@ -107,7 +111,11 @@ fn emulator() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
 
 /// One Amazon ECR call, as a client makes one: `awsJson1_1` with the target header that
 /// service's protocol names the operation in.
-async fn ecr(router: &MultiServiceRouter, operation: &str, body: &Value) -> (u16, Value) {
+pub(crate) async fn ecr(
+    router: &MultiServiceRouter,
+    operation: &str,
+    body: &Value,
+) -> (u16, Value) {
     let request = http::Request::builder()
         .method("POST")
         .uri(format!("https://ecr.{REGION}.amazonaws.com/"))
@@ -134,7 +142,7 @@ async fn ecr(router: &MultiServiceRouter, operation: &str, body: &Value) -> (u16
 /// Register the pull through cache rule `prefix` caches `UPSTREAM_REGISTRY_URL` into,
 /// through Amazon ECR's own operation, so the rule the pull is served through is the rule
 /// that service holds.
-async fn create_cache_rule(router: &MultiServiceRouter, prefix: &str) {
+pub(crate) async fn create_cache_rule(router: &MultiServiceRouter, prefix: &str) {
     let (status, body) = ecr(
         router,
         "CreatePullThroughCacheRule",
@@ -151,7 +159,7 @@ async fn create_cache_rule(router: &MultiServiceRouter, prefix: &str) {
 }
 
 /// The repository names `DescribeRepositories` reports for the account's registry.
-async fn described_repositories(router: &MultiServiceRouter) -> Vec<String> {
+pub(crate) async fn described_repositories(router: &MultiServiceRouter) -> Vec<String> {
     let (status, body) = ecr(router, "DescribeRepositories", &json!({})).await;
     assert_eq!(
         status, 200,
@@ -199,7 +207,7 @@ async fn described_tags(router: &MultiServiceRouter, repository: &str) -> Vec<St
 /// URL contains the account ID" (`AuthorizationData$proxyEndpoint`), with the scheme
 /// stripped, which is the host a pod's image reference carries. Read from that service
 /// rather than built here, exactly as a client that has just logged in writes one.
-async fn proxy_registry_host(router: &MultiServiceRouter) -> String {
+pub(crate) async fn proxy_registry_host(router: &MultiServiceRouter) -> String {
     let (status, body) = ecr(router, "GetAuthorizationToken", &json!({})).await;
     assert_eq!(
         status, 200,
@@ -218,7 +226,11 @@ async fn proxy_registry_host(router: &MultiServiceRouter) -> String {
 
 /// Create the role `name` with `policies` attached, through IAM's own operations, and
 /// answer its ARN — so the documents the pull is decided over are the ones IAM holds.
-async fn node_role(router: &MultiServiceRouter, name: &str, policies: &[&str]) -> String {
+pub(crate) async fn node_role(
+    router: &MultiServiceRouter,
+    name: &str,
+    policies: &[&str],
+) -> String {
     create_role(router, name, service_trust_policy("ec2.amazonaws.com")).await;
     for policy in policies {
         let (status, body) = query(
@@ -275,7 +287,7 @@ async fn poll_until_nodegroup_active(router: &MultiServiceRouter, cluster: &str,
 /// This is the estate the rows' pods run on, so it asserts the data plane it hands back:
 /// the group reports `ACTIVE` and the cluster reports its instance as a node whose `Ready`
 /// condition is `True`.
-async fn cluster_with_a_ready_node(
+pub(crate) async fn cluster_with_a_ready_node(
     router: &MultiServiceRouter,
     engine: &engine::InMemoryEngine,
     cluster: &str,

@@ -126,6 +126,7 @@ use std::io::Cursor;
 use image::{GrayImage, ImageFormat, Limits};
 
 use super::Unreadable;
+use super::MAX_DOCUMENT_PAGES;
 
 mod counters;
 mod glyphs;
@@ -849,6 +850,38 @@ pub fn raster_format(bytes: &[u8]) -> Option<ImageFormat> {
 /// the service does not process from bytes that are not a raster at all.
 pub fn declared_raster_format(bytes: &[u8]) -> Option<&'static str> {
     image::guess_format(bytes).ok().map(format_name)
+}
+
+/// How many PAGES the raster container `bytes` holds, as the container itself states: the
+/// FRAMES of a TIFF, and the one page of every other raster format Amazon Textract reads.
+///
+/// A fact about the submitted document rather than about its pixels, so it is established
+/// before a page is selected out of it: a TIFF is the one raster container that carries
+/// several pages, each as a frame of its own (its image file directories, chained one to the
+/// next), and a document of more pages than the operation reading it processes is refused for
+/// the pages it holds (`super::Reads`, `super::pages_within`).
+///
+/// `None` where the container states no page structure at all — bytes whose directory chain
+/// cannot be read — which says nothing about how many pages they hold; the decode that follows
+/// then refuses them for what they are.
+pub fn raster_pages(bytes: &[u8], format: ImageFormat) -> Option<usize> {
+    if format != ImageFormat::Tiff {
+        return Some(1);
+    }
+    // `tiff` is the decoder `image` itself reads a TIFF with; this walks the same directory
+    // chain for its length, which is the frame count, and decodes no pixel of any frame.
+    let mut decoder = ::tiff::decoder::Decoder::new(Cursor::new(bytes)).ok()?;
+    let mut pages = 1usize;
+    while decoder.more_images() {
+        if pages >= MAX_DOCUMENT_PAGES.saturating_add(1) {
+            // Past the most pages any path of this service reads, how many more the container
+            // states changes no verdict, and walking them is work a caller chose the length of.
+            break;
+        }
+        decoder.next_image().ok()?;
+        pages += 1;
+    }
+    Some(pages)
 }
 
 /// Read the text of one raster document.
@@ -4835,6 +4868,24 @@ mod dropped_strokes;
 /// Reading a page of letters a face draws as a stem and ONE STROKE MORE, drawn small and enlarged.
 #[cfg(test)]
 mod crossbarred_stems;
+
+/// Reading a character a face draws as another character and ONE STROKE MORE.
+#[cfg(test)]
+mod strokes_apart;
+
+/// Reading a page a renderer handed over as a PAGE: lines set LARGE on a sheet of its own.
+///
+/// TODO: this file belongs at `src/state/ocr/large_pages.rs`; see the note in it.
+#[cfg(test)]
+#[path = "ocr/zz_sheet_probe.rs"]
+mod large_pages;
+
+/// How many PAGES a submitted raster container states.
+///
+/// TODO: this file belongs at `src/state/ocr/container_pages.rs`; see the note in it.
+#[cfg(test)]
+#[path = "ocr/zz_large_probe.rs"]
+mod container_pages;
 
 #[cfg(test)]
 mod tests;

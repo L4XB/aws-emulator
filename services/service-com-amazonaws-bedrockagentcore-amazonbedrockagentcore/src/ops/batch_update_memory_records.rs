@@ -199,6 +199,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let memory_id = crate::state::normalize_memory_id(&input.memory_id);
         let now = ::std::time::SystemTime::now();
 
+        // The same floor `BatchCreateMemoryRecords` holds its expiry to, for the same reason:
+        // `RecordExpirySpecification`'s `recordExpiryDurationDays` member declares a `@range`
+        // the centralized request walk does not apply, so no record is ever updated to an
+        // expiry the service refuses to configure.
+        if let Some(specification) = input.record_expiry_specification.as_ref() {
+            if let Some(message) = crate::service::payload_bounds::record_expiry_refusal(
+                "recordExpirySpecification",
+                specification,
+            ) {
+                return Err(BatchUpdateMemoryRecordsErrorModeled::ValidationException(
+                    ValidationException {
+                        message,
+                        reason: crate::service::validation::FIELD_VALIDATION_FAILED.to_string(),
+                        field_list: None,
+                    },
+                )
+                .into());
+            }
+        }
+
         // `MemoryRecordMetadataMap`'s key shape and the union its values target declare
         // constraints the centralized request walk does not reach (it treats a map key as
         // a path segment and does not descend into an entry's value), so every entry of

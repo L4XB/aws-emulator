@@ -1012,6 +1012,14 @@ pub fn identity_is_service_assigned(resource_type: &str) -> bool {
         // that service answered.
         || resource_type == HEALTHLAKE_FHIR_DATASTORE
         || resource_type == HEALTHLAKE_DATA_TRANSFORMATION_PROFILE
+        // An AWS HEALTHIMAGING data store is one more: `CreateDatastore` takes the store's
+        // NAME and no identifier at all, and answers the `datastoreId` that service minted
+        // (`^[0-9a-z]{32}$`). That id is what the type's `Ref` returns and the handle every
+        // later call on a store takes — `GetDatastore`, `DeleteDatastore` and every image-set
+        // call address one by it — and no name CloudFormation decides is such an id, so the
+        // identity in force is the one that service answered.
+        || resource_type
+            == crate::state::provisioner::health_imaging_datastores::HEALTH_IMAGING_DATASTORE
         // The five AMAZON SES MAIL MANAGER types are five more: none of their creates takes
         // an identifier for the resource — a template declares an address list's name, an
         // archive's name and retention, a relay's destination and authentication, a rule

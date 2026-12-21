@@ -78,6 +78,39 @@ pub fn memory_strategy_ids<Eng: Send + Sync + 'static>(
     )
 }
 
+/// The METADATA KEYS the memory container `memory_id` names has an index for — "metadata
+/// keys to index for filtering" (source: smithy_query query="operation"
+/// operation="CreateMemory", member `indexedKeys`) — read off the component that OWNS the
+/// container's configuration.
+///
+/// A metadata filter is evaluated THROUGH that index, so a key the container does not index
+/// cannot be filtered on; the keys are read here rather than kept in a copy, so a key an
+/// update of the memory added is indexed for the very next read.
+///
+/// A READ of the control plane's store, taken and released BEFORE this service's own store,
+/// the lock order every reader of another plane's store in this crate keeps. An EMPTY list
+/// is a container that indexes nothing — including one the account does not hold and one
+/// whose plane cannot be reached, neither of which indexes anything either.
+#[must_use]
+pub fn memory_indexed_keys<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    memory_id: &str,
+) -> Vec<String> {
+    let Some(control) = control_plane::state::service_state(engine) else {
+        return Vec::new();
+    };
+    let store = control.lock();
+    let Some(memory) = store.memories.get(&normalize_memory_id(memory_id)) else {
+        return Vec::new();
+    };
+    memory
+        .indexed_keys
+        .iter()
+        .flatten()
+        .map(|indexed| indexed.key.clone())
+        .collect()
+}
+
 /// Why a container cannot take one entry of a batch create, with the sentence the entry's
 /// outcome reports and the status it reports under.
 #[derive(Debug, Clone, PartialEq, Eq)]

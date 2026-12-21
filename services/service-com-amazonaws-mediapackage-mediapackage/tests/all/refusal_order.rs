@@ -149,8 +149,8 @@ fn assert_answer(case: &str, status: u16, body: &Value, expect: Expect) {
             let requirement = role_requirement();
             assert_eq!(
                 body.pointer(&format!("/errors/{member}")),
-                Some(&json!(requirement)),
-                "case {case:?}: expected errors.{member} == {requirement:?}, got {body:?}"
+                Some(&json!([requirement])),
+                "case {case:?}: expected errors.{member} == [{requirement:?}], got {body:?}"
             );
             let sentence = format!("{member} {requirement}");
             assert_eq!(

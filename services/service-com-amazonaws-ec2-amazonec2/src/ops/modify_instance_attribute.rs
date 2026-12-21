@@ -1000,10 +1000,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(state::dry_run_operation());
         }
 
-        // The two attributes whose value lives on a record BESIDE the instance: an
+        // The attributes whose value lives on a record BESIDE the instance as well: an
         // attachment's `DeleteOnTermination` is held by the volume, which is the one place an
-        // attachment is recorded, and an instance's security groups by its primary network
-        // interface, which is where every reader of them looks.
+        // attachment is recorded, an instance's security groups by its primary network
+        // interface, which is where every reader of them looks, and its source/destination
+        // checking by that same interface, whose own attribute is what the interface read
+        // paths project.
         match &change {
             Change::Groups(groups) => {
                 let Some(interface) = primary_interface_id
@@ -1017,6 +1019,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     )));
                 };
                 interface.groups = Some(groups.clone());
+            }
+            // An instance's source/destination checking is its PRIMARY interface's: the
+            // instance-level attribute names the same setting the interface carries, so the
+            // change lands on that interface too and every read path of it — the interface's
+            // own describe, its attribute describe and the interface the instance reports —
+            // agrees with the instance-level answer.
+            Change::SourceDestCheck(value) => {
+                if let Some(interface) = primary_interface_id
+                    .as_deref()
+                    .and_then(|interface_id| store.network_interfaces.get_mut(interface_id))
+                {
+                    interface.source_dest_check = Some(*value);
+                }
             }
             Change::BlockDeviceMappings(entries) => {
                 for (volume_id, device, delete_on_termination) in entries {

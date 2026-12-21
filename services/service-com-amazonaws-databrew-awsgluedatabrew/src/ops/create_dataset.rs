@@ -189,7 +189,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let record = crate::state::DatasetRecord {
             name: input.name.clone(),
             format: input.format.clone(),
-            format_options: input.format_options.clone(),
+            // The options the dataset's data is interpreted with, settled from the
+            // definition this request carried: a dataset of a format whose options the
+            // service settles is read with them whether or not the request spelled them
+            // out, so its reads report them.
+            format_options: crate::state::effective_format_options(
+                input.format.as_deref(),
+                &input.input,
+                input.format_options.clone(),
+            ),
             input: input.input.clone(),
             path_options: input.path_options.clone(),
             source: Some(source.to_string()),

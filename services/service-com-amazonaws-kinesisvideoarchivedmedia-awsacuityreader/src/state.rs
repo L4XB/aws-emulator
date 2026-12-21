@@ -526,23 +526,24 @@ impl ResolvedStream<'_> {
     /// PERIOD reaches at `now`, read on `origin`.
     ///
     /// A stream retains "the data in the stream" for its
-    /// `DataRetentionInHours`, so the period reaches that far back from the
-    /// present instant — and no further, and never behind the stream's own
-    /// creation: a server timestamp is one THIS service stamped as it ingested,
-    /// and nothing was ingested into a stream that did not exist yet, so the
-    /// stretch of timeline a server-stamped read may ask a stream about begins
-    /// at the later of the two. The media the
-    /// archive still HOLDS is inside the period whatever the span says, because
-    /// media a read can still serve is media the stream still retains.
+    /// `DataRetentionInHours`, so the period reaches exactly that far back from
+    /// the present instant — the span is the whole of what the retention states,
+    /// and the stream's own creation does not shorten it. A stretch of that span
+    /// the stream did not exist over simply had nothing stamped into it, which is
+    /// the ABSENCE each read reports over an empty window rather than a stretch
+    /// the stream may not be asked about: a window inside the period is answered
+    /// from the archive whether or not the stream was there for all of it.
+    ///
+    /// The media the archive still HOLDS is inside the period whatever the span
+    /// says, because media a read can still serve is media the stream still
+    /// retains.
     #[must_use]
     pub fn retention_period_start_millis(&self, origin: TimestampOrigin, now: SystemTime) -> i64 {
         let retained_for_millis = self
             .data_retention_in_hours
             .max(0)
             .saturating_mul(MILLIS_PER_HOUR);
-        let start = epoch_millis(now)
-            .saturating_sub(retained_for_millis)
-            .max(self.creation_time_millis);
+        let start = epoch_millis(now).saturating_sub(retained_for_millis);
         self.fragments
             .iter()
             .map(|fragment| epoch_millis(origin.of(fragment)))
@@ -560,9 +561,7 @@ impl ResolvedStream<'_> {
     /// range alone: a server timestamp is an instant THIS service stamped as it
     /// ingested, so a window ending before the stream's retention period
     /// ([`Self::retention_period_start_millis`]) names a stretch of that
-    /// timeline the stream cannot be asked about at all — the stretch before the
-    /// stream existed included, since nothing was stamped into a stream that was
-    /// not there yet. That is a parameter
+    /// timeline no retention of this stream covers any more. That is a parameter
     /// restriction, and it carries [`out_of_retention_end_message`]. A range
     /// read on PRODUCER timestamps carries instants a producer stamped, which
     /// this service does not stamp and this period does not bound.
@@ -571,6 +570,9 @@ impl ResolvedStream<'_> {
     /// the clock either, but a window reaching there is a window the archive
     /// holds no fragment in, which each operation reports as the absence its
     /// `ResourceNotFoundException` documents rather than as an argument error.
+    /// For the same reason a window the period admits that reaches behind the
+    /// stream's own creation is that absence too: the period is the retention
+    /// span, not the stream's lifetime.
     #[must_use]
     pub fn out_of_retention_refusal(
         &self,
@@ -1580,8 +1582,7 @@ pub fn range_within_max_span(start_millis: i64, end_millis: i64) -> bool {
 /// retention period holds carries, worded with that end in epoch milliseconds.
 ///
 /// The retention period of a stream starts its `DataRetentionInHours` before the
-/// present instant, and never before the stream's own creation, so a range
-/// ending before it asks for a stretch of the
+/// present instant, so a range ending before it asks for a stretch of the
 /// stream's timeline no retention period covers
 /// ([`ResolvedStream::out_of_retention_refusal`], the one caller). The
 /// end the request stated is the one variable part of the sentence; the rest is

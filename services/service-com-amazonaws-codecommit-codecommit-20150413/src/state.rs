@@ -1609,6 +1609,21 @@ impl ComAmazonawsCodecommitCodecommit20150413State {
             .find_map(|repository| repository.pull_requests.get_mut(&pull_request_id))
     }
 
+    /// Whether a pull request was ever MINTED as this id in this account, which is
+    /// what tells an id the service has no record of apart from one it can no longer
+    /// serve.
+    ///
+    /// Ids are handed out from [`Self::pull_requests_created`] in order and are never
+    /// reused, so every id from the first through that counter named a pull request at
+    /// some point; one past it named none, and zero is no id at all. A minted id that
+    /// [`Self::pull_request`] no longer finds belonged to a pull request its repository
+    /// took with it when the repository was deleted — the case
+    /// [`pull_request_does_not_exist_message`] words differently.
+    #[must_use]
+    pub fn pull_request_was_minted(&self, pull_request_id: u64) -> bool {
+        pull_request_id != 0 && pull_request_id <= self.pull_requests_created
+    }
+
     /// The comment this `commentId` names, wherever it was posted.
     ///
     /// A comment id is addressable on its own — `GetComment` takes nothing else —
@@ -3255,17 +3270,45 @@ pub fn normalize_pull_request_id(raw: &str) -> Result<u64, PullRequestIdProblem>
         .map_err(|_| PullRequestIdProblem::Invalid)
 }
 
-/// `PullRequestDoesNotExistException`'s message, worded around the id the request
-/// carried: the refusal names the id that addressed no pull request of the repository
-/// the call was scoped to — the one piece of the failure a caller handling many pull
-/// requests cannot already see — and then where the ids that do exist are listed.
+/// `PullRequestDoesNotExistException`'s message for an id this account never minted
+/// a pull request as: a FIXED sentence triple — the failure, what the caller should
+/// check, and the operation that lists the ids that do exist. The service holds no
+/// record of such an id, so the wording has nothing of the request to name.
+pub const PULL_REQUEST_DOES_NOT_EXIST_MESSAGE: &str =
+    "The pull request ID does not exist. Verify that you provided a valid pull request ID, and \
+     then try your operation again. To get a list of pull request IDs, use ListPullRequests.";
+
+/// `PullRequestDoesNotExistException`'s message for the id a request carried, chosen
+/// by whether a pull request was ever MINTED as that id
+/// ([`ComAmazonawsCodecommitCodecommit20150413State::pull_request_was_minted`]).
+///
+/// The two wordings answer two different failures. An id the service never minted
+/// addresses no pull request anywhere and is refused with the fixed sentences of
+/// [`PULL_REQUEST_DOES_NOT_EXIST_MESSAGE`], which name nothing of the request. An id
+/// the service DID mint but can no longer serve — its repository was deleted, so the
+/// pull request went with it — is refused with the wording that names the id, because
+/// the service still knows the id was one of its own and a caller holding many pull
+/// requests needs to know which of them is gone.
+///
+/// Both arms are recorded behaviour, and the split is what reconciles them: the model
+/// fixes no text at all for this code (its doc is only "The pull request ID could not
+/// be found. Make sure that you have specified the correct repository name and pull
+/// request ID, and then try again." —
+/// `smithy_query(query="shape",shape="PullRequestDoesNotExistException")`). The calls
+/// recorded against an id nothing was minted as are answered with the fixed sentences;
+/// the call recorded after a repository holding an OPEN pull request was deleted — the
+/// pull request minted, then withdrawn with its repository — is answered with the
+/// sentence that names that id. Which of the two a request meets is read off this
+/// service's own state, never off the value the request carried.
 ///
 /// The one place this crate words that code, for the same reason
 /// [`repository_does_not_exist_message`] is the one place it words its own: every
-/// operation taking a `pullRequestId` refuses an id no pull request was minted as
-/// identically.
+/// operation taking a `pullRequestId` refuses an id naming no pull request identically.
 #[must_use]
-pub fn pull_request_does_not_exist_message(pull_request_id: &str) -> String {
+pub fn pull_request_does_not_exist_message(pull_request_id: &str, id_was_minted: bool) -> String {
+    if !id_was_minted {
+        return PULL_REQUEST_DOES_NOT_EXIST_MESSAGE.to_string();
+    }
     format!(
         "The following pull request ID does not exist in the specified repository: \
          {pull_request_id}. To get a list of valid pull requests for this repository, use \

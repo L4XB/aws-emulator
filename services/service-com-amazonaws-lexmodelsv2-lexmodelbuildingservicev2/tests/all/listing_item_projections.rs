@@ -219,7 +219,7 @@ async fn every_locale_reports_its_fallback_intent_under_the_identifier_the_servi
 }
 
 #[tokio::test]
-async fn a_slot_summary_reports_an_update_instant_only_once_the_slot_has_been_updated() {
+async fn a_slot_summary_reports_the_instant_its_definition_was_last_written() {
     let router = emulator();
     let bot_id = host_locale(&router, "SlotUpdateInstantBot", "en_US").await;
     let intent_id = create_intent(
@@ -308,18 +308,21 @@ async fn a_slot_summary_reports_an_update_instant_only_once_the_slot_has_been_up
         );
 
         let reported = member(&summary, "lastUpdatedDateTime");
+        let at = reported.as_f64();
         if updated {
             assert!(
-                reported.as_f64().is_some_and(|at| at >= created_at),
+                at.is_some_and(|at| at >= created_at),
                 "case {case:?}: an updated slot must report the instant it was updated at, \
                  got {summary:?}"
             );
         } else {
-            assert_eq!(
-                reported,
-                Value::Null,
-                "case {case:?}: a slot that has never been updated reports no update \
-                 instant, got {summary:?}"
+            // A created slot reports the instant its definition was written, which is the
+            // instant it was created at — the same member every other resource of this
+            // service reports from its create onwards.
+            assert!(
+                at.is_some_and(|at| (at - created_at).abs() < f64::EPSILON),
+                "case {case:?}: a created slot reports the instant it was written at \
+                 ({created_at}), got {summary:?}"
             );
         }
 

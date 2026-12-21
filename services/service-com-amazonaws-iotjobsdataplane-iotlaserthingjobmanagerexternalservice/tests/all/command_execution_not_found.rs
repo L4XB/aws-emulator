@@ -129,6 +129,7 @@ async fn a_missing_command_is_read_back_in_the_refusal() {
         );
     }
 
+    emulator.register_thing("laser-absent-registered");
     let (status, body) = emulator
         .start_command(&thing_arn("laser-absent-registered"), REGISTERED, None)
         .await;

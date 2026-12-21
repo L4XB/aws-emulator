@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! The two rules this module derives rather than stores, each over a SET of inputs: which
-//! of a queue's records each receive path serves, and where in the stream delivery begins —
-//! and how a batch entry words the refusal of a receipt handle the queue holds no record
-//! under. The same rules are pinned on the wire, through real requests, in the queue suites.
+//! of a queue's records each receive path serves, and where in the stream delivery begins.
+//! How a batch entry words the refusal of a receipt handle the queue holds no record under is
+//! one FIXED sentence ([`RECEIPT_HANDLE_NOT_VALID_MESSAGE`]), pinned on the wire — through
+//! real requests, over every batch operation and every shape of value — in the queue suites.
 
 use super::*;
 
@@ -176,76 +177,5 @@ fn delivery_begins_at_the_configured_position_raised_to_the_trim_horizon() {
             actual, expected,
             "case {case:?}: expected delivery to begin at {expected:?}, got {actual:?}"
         );
-    }
-}
-
-/// RULE: the sentence a batch entry carries for a receipt handle the queue holds no record under
-/// names the value back exactly when the value is WRITTEN as a handle this service hands out — one
-/// complete encoded token — and otherwise states the class alone, in the wording of the PATH the
-/// operation addressed.
-///
-/// The rows differ along what the rule generalises over: which path the entry was reported on, and
-/// how the value is written — a word, a word of the token alphabet whose encoding is unterminated,
-/// an encoding whose payload is no text, a value past the member's own length, and a handle of the
-/// form a receive hands out.
-#[test]
-fn an_entry_names_the_handle_back_exactly_when_it_is_written_as_one() {
-    // A handle of the form a receive hands out, for a delivery no queue of this store made: it is
-    // the same function the receive path mints one with, so the rule is read against this
-    // service's own form rather than against a value written beside it.
-    let minted = receipt_handle(
-        &queue_arn(DEFAULT_REGION, "q", anchor()),
-        &record_id(&stream_arn(DEFAULT_REGION, "s"), "shardId-000000000000", "1"),
-        1,
-    );
-    // Each row: the case, the value the entry carried, and whether the sentence names it back.
-    let rows: Vec<(&str, String, bool)> = vec![
-        ("a word that is no token", "not-a-handle".to_string(), false),
-        (
-            "a word carrying a character no token does",
-            "unissued_receipt_handle".to_string(),
-            false,
-        ),
-        (
-            "an unterminated group of the token alphabet",
-            "bm90LWlzc3VlZC1oZXJl".to_string(),
-            false,
-        ),
-        (
-            "a terminated encoding whose payload is no text",
-            ::aws_smithy_types::base64::encode([0xff_u8, 0xfe, 0xfd, 0xfc]),
-            false,
-        ),
-        (
-            "a value as long as the member admits",
-            "r".repeat(MAX_RECEIPT_HANDLE_LENGTH),
-            false,
-        ),
-        (
-            "a complete encoded token no receive handed out",
-            "bm90LWEtcmVjZWlwdC1oYW5kbGU=".to_string(),
-            true,
-        ),
-        ("a handle of the form a receive hands out", minted, true),
-    ];
-    for (case, handle, names_it) in rows {
-        for (path, class) in [
-            (QueueRecordPath::Queue, RECEIPT_HANDLE_IS_INVALID_MESSAGE),
-            (
-                QueueRecordPath::DeadLetter,
-                RECEIPT_HANDLE_NOT_VALID_MESSAGE,
-            ),
-        ] {
-            let expected = if names_it {
-                format!("The input receipt handle {handle:?} is not a valid receipt handle.")
-            } else {
-                class.to_string()
-            };
-            let actual = receipt_handle_entry_message(path, &handle);
-            assert_eq!(
-                actual, expected,
-                "case {case:?} on {path:?}: expected {expected:?}, got {actual:?}"
-            );
-        }
     }
 }

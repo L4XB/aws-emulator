@@ -71,6 +71,13 @@ pub const MAX_RUN_OUTPUT_BYTES: usize = 64 * 1024 * 1024;
 /// being used in the CSV file"; CSV is comma-separated by name).
 pub const DEFAULT_DELIMITER: u8 = b',';
 
+/// Whether the first record of a comma-separated dataset is taken as the header when its
+/// `FormatOptions` name nothing either way: "a variable that specifies whether the first row
+/// in the file is parsed as the header. If this value is false, column names are
+/// auto-generated" (model: `CsvOptions$HeaderRow`) — a dataset that says nothing is read
+/// with a header, which is what a CSV export carries.
+pub const DEFAULT_HEADER_ROW: bool = true;
+
 /// A table: the column names, and the rows of cells under them.
 ///
 /// Every row holds exactly one cell per column, which is what lets a step address a cell

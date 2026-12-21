@@ -28,7 +28,7 @@
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::harness::{error_with_message, pull_request_does_not_exist};
+use crate::harness::{error_with_message, PULL_REQUEST_DOES_NOT_EXIST};
 use crate::pull_request_comments::pull_request_on;
 use crate::repository_lifecycle::{emulator, ok};
 
@@ -602,7 +602,7 @@ async fn an_id_naming_no_pull_request_is_refused_with_the_message_naming_that_id
         );
         assert_eq!(
             message,
-            pull_request_does_not_exist(&unknown),
+            PULL_REQUEST_DOES_NOT_EXIST,
             "case {case:?}: expected the message CodeCommit words that code with, got \
              {message:?}"
         );

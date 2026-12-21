@@ -20,7 +20,8 @@
 //! the call is made under, are pinned in `gateway_rest_stage_relayed_failure.rs`.
 //!
 //! The rows span what the rule generalises over: the filter form (an exact path, a wildcard
-//! path, a path no filter names), the verb (one a filter admits and one it does not), the
+//! path, the path a wildcard is written about, a path no filter names), the verb (one a filter
+//! admits and one it does not), the
 //! name the tool takes (the method's `operationId`, an override's `name`, and a method that
 //! has neither, which contributes nothing), the parameters the method declares (none, and a
 //! required path-template parameter), and — for the calls — whether the gateway's role is
@@ -126,6 +127,14 @@ const API_METHODS: &[ApiMethod] = &[
         verb: "GET",
         operation_name: Some("listOpenOrders"),
         served: r#"{"served":"listOpenOrders"}"#,
+    },
+    // Named by the definition and sitting at the very path the `/orders/*` filter is written
+    // ABOUT, which that filter does not select: a wildcard names the paths UNDER one.
+    ApiMethod {
+        path: "/orders",
+        verb: "GET",
+        operation_name: Some("listOrders"),
+        served: r#"{"served":"listOrders"}"#,
     },
     ApiMethod {
         path: "/items/{itemId}",
@@ -642,10 +651,14 @@ async fn a_rest_api_stage_target_advertises_one_tool_per_exposed_operation() {
         "case {case:?}: expected exactly {expected:?}, got {advertised:?}"
     );
 
-    // The two methods that contribute nothing, each for its own reason.
+    // The three methods that contribute nothing, each for its own reason.
     for (case, absent) in [
         ("a method no filter selects", "listReports"),
         ("a filtered method the definition names no operation for", "audits"),
+        (
+            "a method at the very path a wildcard filter is written about",
+            "listOrders",
+        ),
     ] {
         let name = qualified(absent);
         assert!(

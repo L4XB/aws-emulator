@@ -702,10 +702,13 @@ pub struct LoadBalancerRecord {
     /// ([`Self::canonical_hosted_zone_id`]).
     pub region: String,
     /// What this load balancer PUBLISHES as its `DNSName` ("the public DNS name of the load
-    /// balancer"): the `host:port` this emulator SERVES it at ([`Self::served_authority`],
-    /// [`load_balancer_endpoint`], which states why the address rather than the name is what a
-    /// client is handed), and the NAME this service minted for it ([`Self::published_host`]) only
-    /// where this emulator could open it no socket at all.
+    /// balancer"), which is the ONE value a client is handed to reach it by: the NAME Elastic
+    /// Load Balancing's own form gives it ([`Self::published_host`]) for a load balancer every
+    /// client of which is one inside the emulated network ([`reached_only_from_inside`]) and for
+    /// one this emulator could open no socket at all for, and the `host:port` this emulator
+    /// SERVES it at ([`Self::served_authority`]) for one whose clients sit outside this process,
+    /// which resolve no name of this emulator's — [`load_balancer_endpoint`] states the reading
+    /// in full.
     pub dns_name: String,
     /// The host NAME Elastic Load Balancing's own form gives this load balancer for its family
     /// and scheme ([`load_balancer_dns_name`]).
@@ -1820,8 +1823,12 @@ pub fn load_balancer_dns_name(
     zone: &str,
 ) -> String {
     // Each part is written as ONE DNS label, so a value carrying a host or path delimiter
-    // cannot make the published name address an authority the caller chose.
-    let name = ::service_common::data_plane_addressing::dns_label(name);
+    // cannot make the published name address an authority the caller chose. The load
+    // balancer's own `Name` travels into the name AS THE CALLER WROTE IT — a DNS name is
+    // compared without regard to case (RFC 4343), and the published name carries the `Name`
+    // the account holds the load balancer under — while the Region label is the one the
+    // credential scope spells.
+    let name = ::service_common::data_plane_addressing::dns_label_as_written(name);
     let region = ::service_common::data_plane_addressing::dns_label(region);
     match family {
         LoadBalancerFamily::Application => {
@@ -1930,6 +1937,23 @@ pub fn load_balancer_attribute(key: &str) -> Option<&'static LoadBalancerAttribu
 /// The `Scheme` of a load balancer that is not reachable from the internet, from the
 /// model's `LoadBalancerSchemeEnum` (`internal`, `internet-facing`).
 pub const INTERNAL_SCHEME: &str = "internal";
+
+/// Whether every client of a load balancer of `scheme` is one INSIDE the emulated network.
+///
+/// `CreateLoadBalancerInput$Scheme` settles it: the nodes of an internal load balancer "have
+/// only private IP addresses", so "internal load balancers can route requests only from clients
+/// with access to the VPC for the load balancer", while an internet-facing one's nodes "have
+/// public IP addresses" and are reached from outside it.
+///
+/// It is what decides WHICH of the two values a load balancer has to publish as its `DNSName`
+/// ([`load_balancer_endpoint`], which states the reading in full): a load balancer every client
+/// of which resolves the names this emulator publishes is handed the NAME Elastic Load Balancing's
+/// form gives it, and one whose clients sit outside this process — which resolve no name of this
+/// emulator's — is handed the address this emulator serves it at.
+#[must_use]
+pub fn reached_only_from_inside(scheme: Option<&str>) -> bool {
+    scheme.is_some_and(|scheme| scheme.eq_ignore_ascii_case(INTERNAL_SCHEME))
+}
 
 /// The one IP address type `IpAddressType` documents for every load balancer family.
 pub const IPV4_ADDRESS_TYPE: &str = "ipv4";

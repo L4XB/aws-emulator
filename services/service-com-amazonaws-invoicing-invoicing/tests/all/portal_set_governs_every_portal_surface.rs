@@ -9,11 +9,11 @@
 //! RULE under test: **the `ProcurementPortalName` value set this service SERVES governs
 //! every surface that names a portal at once — a create admits exactly its values and
 //! refuses every other with HTTP 400 `ValidationException` advertising that same set, the
-//! portal catalog reports exactly one portal per value that NAMES a portal, and a
-//! `PortalIdentifier` resolves for exactly those portals and is `ResourceNotFoundException`
-//! for any other.** So a value the service does not serve is served by NO surface of it, a
-//! portal it serves is served by all of them, and the one value of the set that names no
-//! portal at all is admitted by a write while no portal surface reports it.
+//! portal catalog reports exactly one portal per value, and a `PortalIdentifier` resolves
+//! for exactly those portals and is `ResourceNotFoundException` for any other.** So a value
+//! the service does not serve is served by NO surface of it, and a portal it serves is
+//! served by all of them — including the one value the shared enum of the model snapshot
+//! declares beside the served set, which names no portal and which no surface serves.
 //!
 //! What this adds to the two suites beside it: `portal_value_set_advertised.rs` drives the
 //! correspondence between the advertised set and the accepted set without naming a value,
@@ -24,8 +24,8 @@
 //!
 //! The rows span what the rule generalises over: every served portal on the accepted side,
 //! and on the refused side the FORM of a value outside the set — a portal product nothing
-//! declares, and a served value with a suffix — beside the one value the set declares that
-//! names no portal, which belongs to neither side.
+//! declares, a served value with a suffix, and the value the shared enum declares that names
+//! no portal.
 
 use serde_json::{json, Value};
 
@@ -35,8 +35,7 @@ use service_com_amazonaws_invoicing_invoicing::ops::types::{
 };
 
 use crate::refused_procurement_portal_writes::{
-    arn_of, call, emulator_with_engine, error_code, get_preference, minimal_create,
-    minimal_custom_create, ok,
+    arn_of, call, emulator_with_engine, error_code, get_preference, minimal_create, ok,
 };
 
 /// The code a request refused for a value outside a modelled set carries
@@ -94,7 +93,7 @@ fn advertised(case: &str, message: &str) -> Vec<String> {
 
 /// The served set, sorted, to compare an advertised set against.
 fn served_sorted() -> Vec<String> {
-    let mut served: Vec<String> = PROCUREMENT_PORTAL_NAME_VALUES
+    let mut served: Vec<String> = PROCUREMENT_PORTAL_NAMES
         .iter()
         .map(|portal| (*portal).to_string())
         .collect();
@@ -210,35 +209,42 @@ async fn every_served_portal_is_admitted_catalogued_and_resolvable() {
     );
 }
 
-/// The one value of the set that names NO procurement portal: a write ADMITS it, because
-/// the enum declares it, and no portal surface reports it — the catalog holds no entry for
-/// it and the identifier it would derive resolves to nothing. So the partition between a
-/// value a preference may name and a portal the service connects to holds on every surface
-/// at once.
+/// The one value the model snapshot's shared enum declares that names NO procurement
+/// portal: no surface of this service serves it — a create refuses it like any other value
+/// outside the served set, the catalog holds no entry for it, and the identifier it would
+/// derive resolves to nothing. So the partition between the values this service serves and
+/// the shared enum's own declaration holds on every surface at once.
 #[tokio::test]
-async fn the_value_that_names_no_portal_is_admitted_and_catalogued_nowhere() {
+async fn the_value_that_names_no_portal_is_served_by_no_surface() {
     let (router, _engine) = emulator_with_engine();
     let case = PROCUREMENT_PORTAL_NAME_WITHOUT_PORTAL;
+    assert!(
+        PROCUREMENT_PORTAL_NAME_VALUES.contains(&case),
+        "case {case}: expected the shared enum {PROCUREMENT_PORTAL_NAME_VALUES:?} to declare \
+         the value this row is about"
+    );
 
-    let (status, created) = call(
+    let (status, body) = call(
         &router,
         "CreateProcurementPortalPreference",
-        &minimal_custom_create("no-portal-buyer", "no-portal-supplier"),
+        &minimal_create(case, "no-portal-buyer", "no-portal-supplier"),
     )
     .await;
     assert_eq!(
-        status, 200,
-        "case {case}: expected a declared value to be admitted by a write, got {status} \
-         {created}"
+        status, 400,
+        "case {case}: expected HTTP 400 for a value outside the served set, got {status} \
+         {body}"
     );
-    let preference = get_preference(&router, &arn_of(&created)).await;
     assert_eq!(
-        preference
-            .get("ProcurementPortalName")
-            .and_then(Value::as_str),
-        Some(case),
-        "case {case}: expected the preference to report the value it was created for, got \
-         {preference}"
+        error_code(&body),
+        VALIDATION_EXCEPTION,
+        "case {case}: expected {VALIDATION_EXCEPTION}, got {body}"
+    );
+    let message = refusal_text(&body);
+    assert_eq!(
+        advertised(case, &message),
+        served_sorted(),
+        "case {case}: expected the refusal to advertise the served set, got {message:?}"
     );
 
     let listed = catalog(&router).await;

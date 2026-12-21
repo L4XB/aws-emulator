@@ -6,18 +6,18 @@
 //! The rule under test: the catalog this operation reports is the modelled `InstanceType`
 //! enum's own value list (`smithy_query(query="shape",shape="InstanceType")`), and
 //! "by default, all instance types for the current Region are described"
-//! (`smithy_query(query="doc",shape="DescribeInstanceTypes")`) — so a request naming none
-//! reports EVERY type the model declares, and a request naming a family's types reports that
-//! family's whole ladder. A type the catalog holds no published hardware row for is still
-//! described, by the derivation over its name, rather than silently left out of the page: a
-//! client enumerating the catalog can see every type the model offers.
+//! (`smithy_query(query="doc",shape="DescribeInstanceTypes")`) — so FOLLOWING THE TOKEN CHAIN
+//! of a request naming none reports EVERY type the model declares, and a request naming a
+//! family's types reports that family's whole ladder. A type the catalog holds no published
+//! hardware row for is still described, by the derivation over its name, rather than silently
+//! left out of the page: a client enumerating the catalog can see every type the model offers.
 //!
 //! The rows span what the rule generalises over: the catalog as a whole, and three families
 //! named one by one — an accelerated family whose sizes carry local devices, a fractional-GPU
 //! one whose ladder is four sizes long, and the newest graphics one — each asked for as a
 //! named list and as a wildcard filter, which must report the same ladder.
 
-use super::ec2_query::{call, elements, filters, indexed};
+use super::ec2_query::{call, element, elements, filters, indexed};
 use service_com_amazonaws_ec2_amazonec2 as ec2;
 
 /// The Region every call here is signed for; the catalog is the same in each.
@@ -29,16 +29,32 @@ fn reported_types(body: &str) -> Vec<String> {
 }
 
 /// Rule: a request naming no instance type describes every type the model declares.
+///
+/// The catalogue is larger than one page, and this operation is paginated with a page size the
+/// model bounds (`DITMaxResults`, `range 5..100`), so the whole of it is read the way a client
+/// reads it: by following the `NextToken` chain to its end.
 #[tokio::test]
 async fn the_whole_modelled_catalog_is_described() {
     let (router, _engine) = super::ec2_query::emulator();
     let case = "the whole catalog";
-    let (status, body) = call(&router, REGION, "DescribeInstanceTypes", &[]).await;
-    assert_eq!(
-        status, 200,
-        "case {case:?}: expected HTTP 200, got {status} with body {body}"
-    );
-    let reported = reported_types(&body);
+    let mut reported: Vec<String> = Vec::new();
+    let mut token: Option<String> = None;
+    loop {
+        let params: Vec<(String, String)> = token
+            .as_deref()
+            .map(|token| vec![("NextToken".to_string(), token.to_string())])
+            .unwrap_or_default();
+        let (status, body) = call(&router, REGION, "DescribeInstanceTypes", &params).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected HTTP 200, got {status} with body {body}"
+        );
+        reported.extend(reported_types(&body));
+        token = element(&body, "nextToken");
+        if token.is_none() {
+            break;
+        }
+    }
     let missing: Vec<&str> = ec2::ops::types::INSTANCE_TYPE_VALUES
         .iter()
         .copied()

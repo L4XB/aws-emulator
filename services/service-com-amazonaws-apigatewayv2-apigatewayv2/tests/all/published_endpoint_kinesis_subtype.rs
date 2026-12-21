@@ -276,7 +276,15 @@ impl Emulator {
             .expect("the test request is well formed");
         let response = self.router.dispatch(request).await;
         let status = response.status().as_u16();
-        (status, parsed(&response.into_body()))
+        // This wire names a failure's error SHAPE in `x-amzn-errortype` and carries the
+        // exception's own modelled members in the body, so the class is recorded on the value
+        // from the headers (`crate::api_lifecycle::with_the_named_error_shape`).
+        let headers = response.headers().clone();
+        let body = crate::api_lifecycle::with_the_named_error_shape(
+            &headers,
+            parsed(&response.into_body()),
+        );
+        (status, body)
     }
 
     /// A role trusting `principal`, carrying `statements` as its inline identity policy —

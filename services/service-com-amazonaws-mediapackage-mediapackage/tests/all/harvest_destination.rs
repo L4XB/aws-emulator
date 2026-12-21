@@ -176,7 +176,7 @@ async fn assert_refused(
     );
     assert_eq!(
         body.pointer(&format!("/errors/{member}")),
-        Some(&json!(requirement)),
+        Some(&json!([requirement])),
         "case {case:?}: expected the refusal keyed by {member:?} stating {requirement:?}, got \
          {body:?}"
     );

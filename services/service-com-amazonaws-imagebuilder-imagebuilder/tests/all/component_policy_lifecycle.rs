@@ -499,10 +499,9 @@ async fn a_document_outside_the_modelled_length_is_refused_and_leaves_the_stored
     }
 
     // One character past either bound is refused, and the document stored by the last
-    // accepted write — the maximum-length one — survives. A value SHORTER than the member's
-    // `@length` minimum is refused in this service's own parameter sentence, naming the
-    // characters the value had to reach; the maximum is a class this service has not been
-    // seen to word, so it keeps the modelled-constraint walk's own refusal.
+    // accepted write — the maximum-length one — survives. Either bound of a STRING is refused
+    // in this service's own parameter sentence, naming the characters the value had to reach
+    // or stay within.
     for (case, document, code) in [
         (
             "an empty document, one character short of the modelled minimum",
@@ -512,7 +511,7 @@ async fn a_document_outside_the_modelled_length_is_refused_and_leaves_the_stored
         (
             "a document one character past the modelled maximum",
             padded_document(MAX_POLICY_LENGTH + 1),
-            "ValidationException",
+            "InvalidParameterValueException",
         ),
     ] {
         let (status, body) = put_policy(&router, region, &arn, &document).await;

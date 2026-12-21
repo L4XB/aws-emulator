@@ -311,13 +311,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let page = selected.get(from..).unwrap_or_default();
 
         // `MaxResults` carries the modelled `range 5..100`, so the boundary validator
-        // has already refused anything outside it. A request that names NO page size is
-        // not asking to page at all, so it is answered with every matching type at once
-        // — a set the catalog bounds, not the caller.
+        // has already refused anything outside it. A request that names NO page size
+        // still pages: it is answered with the service default page, and no page may
+        // ever exceed the modelled maximum, so a caller that omits the parameter gets
+        // the same bounded page it would get by asking for the largest one.
         let limit = input
             .max_results
             .and_then(|max_results| usize::try_from(max_results).ok())
-            .unwrap_or(usize::MAX);
+            .unwrap_or(DEFAULT_MAX_RESULTS)
+            .min(MAX_MAX_RESULTS);
 
         // "This value is null when there are no more items to return"
         // (`DescribeInstanceTypesResult$NextToken`): a token only when a type follows
@@ -333,6 +335,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })
     }
 }
+
+/// The largest page this operation may answer with, the maximum of the modelled
+/// `DescribeInstanceTypesRequest$MaxResults` range (`DITMaxResults`, range 5..100):
+///
+/// ```text
+/// smithy_query(query="shape",shape="DITMaxResults",model_path="services/service-com-amazonaws-ec2-amazonec2/smithy-model/com-amazonaws-ec2-amazonec2.json")
+/// ```
+const MAX_MAX_RESULTS: usize = 100;
+
+/// The page size a request that names none is answered with — the service default,
+/// which is the largest page the model permits.
+const DEFAULT_MAX_RESULTS: usize = MAX_MAX_RESULTS;
 
 /// The filter names this operation documents, from `DescribeInstanceTypesRequest$Filters`:
 ///

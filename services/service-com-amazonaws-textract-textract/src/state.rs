@@ -127,6 +127,8 @@
 pub mod completion_notification;
 /// What an IDENTITY document says: the normalized fields `AnalyzeID` reports.
 pub mod identity;
+/// What the LAYOUT of a page is: the `LAYOUT_*` blocks the `LAYOUT` feature answers with.
+mod layout;
 /// The document-intelligence control plane: projects, blueprints and the document
 /// insights jobs that run under them.
 pub mod intelligence;
@@ -1398,6 +1400,9 @@ pub struct FeatureSet {
     pub forms: bool,
     /// `TABLES`: add `TABLE` and `CELL` blocks.
     pub tables: bool,
+    /// `LAYOUT`: add the `LAYOUT_*` blocks that describe how the page is laid out
+    /// ([`layout`]).
+    pub layout: bool,
 }
 
 /// Why a `FeatureTypes` list cannot be served.
@@ -1413,8 +1418,8 @@ pub enum FeatureError {
 
 /// Read a `FeatureTypes` list.
 ///
-/// `FORMS`, `TABLES` and `QUERIES` are derived; the other modelled values (`SIGNATURES`,
-/// `LAYOUT`) are reported as [`FeatureError::NotDerived`] so the caller answers 501 rather
+/// `FORMS`, `TABLES`, `QUERIES` and `LAYOUT` are derived; the other modelled value
+/// (`SIGNATURES`) is reported as [`FeatureError::NotDerived`] so the caller answers 501 rather
 /// than a 200 that silently omits the blocks they asked for.
 ///
 /// `QUERIES` needs no flag of its own: the `QUERY` and `QUERY_RESULT` blocks come from the
@@ -1429,6 +1434,7 @@ pub fn parse_features(values: &[String]) -> Result<FeatureSet, FeatureError> {
         match value.as_str() {
             "FORMS" => features.forms = true,
             "TABLES" => features.tables = true,
+            "LAYOUT" => features.layout = true,
             QUERIES_FEATURE => {}
             // `FEATURE_TYPE_VALUES` is the FeatureType enum from the Smithy model.
             other if FEATURE_TYPE_VALUES.contains(&other) => {
@@ -1864,6 +1870,16 @@ pub async fn read_submitted_document(
     reads: Reads,
 ) -> DocumentRead {
     if reference.s3.is_none() {
+        // The page structure of the SUBMITTED container decides what this path can take the
+        // document on at all ([`pages_within`]), and it is a fact about the bytes rather than
+        // about what was read from them: a document already read as the one page a synchronous
+        // path takes is still a document of several pages when a synchronous path is handed it
+        // again.
+        if let Some(bytes) = inline.as_deref() {
+            if let Err(reason) = pages_within(bytes, reads) {
+                return DocumentRead::Unreadable(reason);
+            }
+        }
         if let Some(content) = state.lock().stored_content(&reference.identity_key()) {
             return DocumentRead::Read(content);
         }
@@ -1928,6 +1944,9 @@ pub fn read_content(
     // declared about them. A page the recogniser finds no text on is a page with no words,
     // not a document in an unsupported format.
     if let Some(format) = ocr::raster_format(bytes) {
+        // The pages the CONTAINER states, before a page is selected out of it: a document of
+        // more pages than this path reads is refused for the pages it holds ([`pages_within`]).
+        pages_within(bytes, reads)?;
         let page = ocr::read_raster(bytes, format)?;
         return Ok(DocumentContent {
             pages: bounded(vec![page.text])?,
@@ -2100,19 +2119,54 @@ impl Reads {
 /// document of many pages ([`MAX_DOCUMENT_PAGES`]), while a synchronous operation processes ONE
 /// page of a document — a multi-page document submitted to one is refused with
 /// `UnsupportedDocumentException`, the same refusal the service states for any document it
-/// does not process, so nothing of the request reaches the error surface. Only a document
-/// whose pages come as pages — a parsed PDF ([`pdf`]) — can be over that ceiling at all: a
-/// raster is one page of pixels.
+/// does not process, so nothing of the request reaches the error surface.
 ///
-/// The parse itself refuses such a document from its page tree, before a page of it is read
-/// (`pdf::read_pages`); this is the same verdict over text ALREADY read — the stored text of a
-/// document an asynchronous job read every page of, which a synchronous operation may then be
-/// handed.
+/// The verdict on the SUBMITTED container is [`pages_within`]'s, taken off the page structure
+/// the document itself states before any page of it is selected; this is the same verdict over
+/// text ALREADY read — the stored text of a document an asynchronous job read every page of,
+/// which a synchronous operation may then be handed.
 pub fn synchronously_readable(content: &DocumentContent) -> Result<(), Unreadable> {
     if content.pages.len() > Reads::OnePage.pages_at_most() {
         ::tracing::debug!(
             pages = content.pages.len(),
             "the document holds more pages than a synchronous operation reads"
+        );
+        return Err(Unreadable::UnsupportedFormat);
+    }
+    Ok(())
+}
+
+/// `Err` when the document `bytes` carry holds more PAGES than the path reading it processes,
+/// as the submitted container itself states them.
+///
+/// How many pages a document holds is a fact about the DOCUMENT, which its container states:
+/// the frames of a TIFF ([`ocr::raster_pages`], chained one to the next in its directories) and
+/// the page tree of a PDF ([`pdf::read_pages`], which refuses such a document from that tree
+/// itself). It is therefore established BEFORE a page is selected out of the document and
+/// before any page of it is decoded or recognised: reading the first page and asking afterwards
+/// how many there were answers for a one-page document whatever the caller submitted, which is
+/// how a multi-page document is answered as the page the reading happened to take.
+///
+/// A document of more pages than the path reads is refused with the one refusal Amazon Textract
+/// states for a document it does not process ([`Unreadable::UnsupportedFormat`],
+/// "Request has unsupported document format"), whose text names no part of the request: a
+/// synchronous operation takes a single-page document, and a document of more pages is the
+/// asynchronous path's work.
+///
+/// Bytes whose container states no page structure at all say nothing about how many pages they
+/// hold, and are left to the decode that follows to refuse for what they are.
+pub fn pages_within(bytes: &[u8], reads: Reads) -> Result<(), Unreadable> {
+    let Some(format) = ocr::raster_format(bytes) else {
+        return Ok(());
+    };
+    let Some(pages) = ocr::raster_pages(bytes, format) else {
+        return Ok(());
+    };
+    if pages > reads.pages_at_most() {
+        ::tracing::debug!(
+            pages,
+            reads = ?reads,
+            "the document holds more pages than this read path processes"
         );
         return Err(Unreadable::UnsupportedFormat);
     }
@@ -2863,11 +2917,19 @@ pub fn blocks(key: &str, content: &DocumentContent, features: FeatureSet) -> Vec
         } else {
             (Vec::new(), Vec::new())
         };
+        // The `LAYOUT_*` blocks describe how the page lays its own lines out, which is what
+        // the `LAYOUT` feature asks for ([`layout`]).
+        let (layout_blocks, layout_ids) = if features.layout {
+            layout::layout_blocks(key, page_index, page_number, &lines)
+        } else {
+            (Vec::new(), Vec::new())
+        };
 
         // A PAGE block's CHILD relationship lists every top-level block on the page.
         let mut children: Vec<String> = lines.iter().map(|l| l.id.clone()).collect();
         children.extend(form_ids);
         children.extend(table_ids);
+        children.extend(layout_ids);
 
         let mut page_block = new_block("PAGE", block_id(key, "PAGE", &[page_index]), page_number);
         // A PAGE block's `Geometry` says where the PAGE is, not where the ink on it is:
@@ -2902,6 +2964,7 @@ pub fn blocks(key: &str, content: &DocumentContent, features: FeatureSet) -> Vec
         out.extend(text_blocks);
         out.extend(form_blocks);
         out.extend(table_blocks);
+        out.extend(layout_blocks);
     }
     out
 }

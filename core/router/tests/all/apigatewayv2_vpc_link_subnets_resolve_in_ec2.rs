@@ -76,12 +76,20 @@ pub(crate) struct Reply {
 }
 
 impl Reply {
-    /// The wire error code (`__type` of the restJson1 error envelope), or `""` on success.
+    /// The wire error code a failure named, without the namespace a renderer may qualify it
+    /// with, or `""` on success.
+    ///
+    /// `restJson1` names a failure's error SHAPE in `x-amzn-errortype` and carries the
+    /// exception's own modelled members in the body, so the header is folded onto the document
+    /// under the member a body of the AWS JSON families would have named it in
+    /// ([`apigateway`]).
     pub(crate) fn error_code(&self) -> &str {
-        self.body
+        let named = self
+            .body
             .get("__type")
             .and_then(Value::as_str)
-            .unwrap_or_default()
+            .unwrap_or_default();
+        named.rsplit(['#', '/']).next().unwrap_or(named)
     }
 
     /// The error envelope's message, or `""` when there is none.
@@ -113,7 +121,19 @@ pub(crate) async fn apigateway(
         .expect("a well-formed request");
     let response = router.dispatch(request).await;
     let status = response.status().as_u16();
-    let body = serde_json::from_slice(response.body()).unwrap_or(Value::Null);
+    // The error SHAPE a `restJson1` failure names travels in `x-amzn-errortype`; it is folded
+    // onto the document so one accessor reads either place ([`Reply::error_code`]).
+    let named = response
+        .headers()
+        .get("x-amzn-errortype")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
+    let mut body: Value = serde_json::from_slice(response.body()).unwrap_or(Value::Null);
+    if let (Some(named), Value::Object(members)) = (named, &mut body) {
+        members
+            .entry("__type")
+            .or_insert_with(|| Value::String(named));
+    }
     Reply { status, body }
 }
 

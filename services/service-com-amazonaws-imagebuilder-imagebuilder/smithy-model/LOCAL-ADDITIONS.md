@@ -20,11 +20,14 @@ by `services/service-com-amazonaws-pcs-awsparallelcomputingservice`.
   `InvalidParameterValueException` (HTTP 400) in this API's own parameter sentence ("The
   value supplied for parameter 'maxResults' is not valid. maxResults must be smaller than or
   equal to 25"), and serves every page size from 1 to 25. The ceiling belongs to the
-  OPERATION that enforces it: the runtime-instance listing
-  (`ListWorkflowExecutions`) is recorded SERVING a page size past 25, so it keeps the
-  snapshot's range instead and its input is declared from the snapshot
-  (`src/ops/types/list_workflow_executions_types.rs`, with
-  `crate::state::MAX_WORKFLOW_EXECUTION_PAGE_SIZE` as the bound its handler clamps to).
+  OPERATION: the listings recorded ANSWERING a page size against the published range — the
+  runtime-instance listing (`ListWorkflowExecutions`, recorded serving a page size past 25),
+  the container-recipe listing (`ListContainerRecipes`) and a run's step-execution listing
+  (`ListWorkflowStepExecutions`), the last two recorded refusing a page size with the
+  published maximum in the sentence — keep the snapshot's range instead and their inputs are
+  declared from the snapshot (`src/ops/types/list_workflow_executions_types.rs`,
+  `list_container_recipes_types.rs`, `list_workflow_step_executions_types.rs`, with
+  `crate::state::MODELLED_MAX_LIST_PAGE_SIZE` as the bound their handlers clamp to).
 - **What the snapshot declares**: `@range(min: 1, max: 100)` on `RestrictedInteger`, the
   shape every listing's `maxResults` targets, with the member's documentation printing "The
   largest page size that you can request is 100 items." Held to it, the request walk serves a
@@ -44,9 +47,9 @@ Only the shapes those member lists target, and only as much of each as codegen r
 `PaginationToken`, `NonEmptyString`, `Boolean` (with the `@default` the snapshot gives it),
 `NullableBoolean`, `Ownership` with its five values IN THE ORDER the snapshot declares them
 (which is the order a refusal lists them in), the filter list, filter and filter-value
-shapes with their length and pattern traits, and the ARN and id shapes the eight listings
-addressed by a resource carry — each with the pattern the snapshot spells for it, because a
-refusal of such a value quotes that expression.
+shapes with their length and pattern traits, and the ARN and id shapes the listings held to
+the narrower ceiling and addressed by a resource carry — each with the pattern the snapshot
+spells for it, because a refusal of such a value quotes that expression.
 
 `tests/all/listing_page_size.rs` pins both halves on the wire over every listing, each with
 the ceiling IT enforces: the largest page size it serves, and the refusal of the first one

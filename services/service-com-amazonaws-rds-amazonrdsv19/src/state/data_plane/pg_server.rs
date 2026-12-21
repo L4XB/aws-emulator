@@ -260,12 +260,16 @@ fn configured_value(value: &str, class_memory_bytes: Option<u64>) -> String {
 
 /// `pg_settings.vartype` for a parameter the catalog publishes, from the data type and the
 /// shape of the values it admits: an enumeration of admitted strings is PostgreSQL's `enum`
-/// and a free string is `string`.
+/// and a free string is `string`. A setting that takes a LIST of keywords is a `string` to the
+/// engine too — the engine reads the list out of the text — and carries no enumeration of
+/// values, which is why it is not the `enum` its comma-separated `AllowedValues` would
+/// otherwise read as.
 fn vartype(spec: &ClusterParameterSpec) -> &'static str {
     match spec.data_type {
         "boolean" => "bool",
         "integer" => "integer",
         "float" => "real",
+        crate::state::DATA_TYPE_LIST => "string",
         _ if spec.allowed_values.contains(',') => "enum",
         _ => "string",
     }

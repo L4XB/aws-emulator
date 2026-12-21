@@ -152,7 +152,10 @@ pub(super) const PATH_VALUE: &::percent_encoding::AsciiSet = &::percent_encoding
 
 /// The characters a QUERY-STRING name or value is encoded away from: the delimiters of the
 /// query itself, plus the ones RFC 3986 does not admit in a URI at all.
-const QUERY_VALUE: &::percent_encoding::AsciiSet = &::percent_encoding::CONTROLS
+///
+/// `pub(super)` because the query a PASSTHROUGH target's forward carries is encoded under the
+/// same set ([`super::passthrough`]): one reading of what a query component may carry.
+pub(super) const QUERY_VALUE: &::percent_encoding::AsciiSet = &::percent_encoding::CONTROLS
     .add(b' ')
     .add(b'"')
     .add(b'#')
@@ -540,13 +543,15 @@ fn selects(
 }
 
 /// Whether a filter's `filterPath` matches `resource_path`: an exact path matches itself,
-/// and a path ending in the wildcard matches every path under the one it names.
+/// and a path ending in the wildcard matches every path UNDER the one it names — "wildcard
+/// paths (for example, `/pets/*` to match all paths under `/pets`)"
+/// (`ApiGatewayToolFilter$filterPath`). The path the wildcard is written ABOUT is not under
+/// itself, so `/pets/*` selects no method of `/pets`: a filter written over a collection's
+/// members exposes its members and not the collection, and a configuration meaning to expose
+/// both names both.
 fn path_matches(filter_path: &str, resource_path: &str) -> bool {
     match filter_path.strip_suffix(WILDCARD_SUFFIX) {
-        Some(prefix) => {
-            resource_path == prefix
-                || resource_path.starts_with(&format!("{prefix}/"))
-        }
+        Some(prefix) => resource_path.starts_with(&format!("{prefix}/")),
         None => filter_path == resource_path,
     }
 }
@@ -784,7 +789,9 @@ mod tests {
             ("a verb written in another case", "/inventory", "get", true),
             ("a path under a wildcard filter", "/orders/open", "GET", true),
             ("a deeper path under it", "/orders/open/today", "GET", true),
-            ("the path the wildcard is written about", "/orders", "GET", true),
+            // A wildcard names the paths UNDER the one it is written about, which that path
+            // is not one of.
+            ("the path the wildcard is written about", "/orders", "GET", false),
             ("a path under the wildcard, with a verb it does not admit", "/orders/open", "POST", false),
             ("a path no filter names", "/pets", "GET", false),
             ("a path whose prefix is an exact filter's path", "/inventoryx", "GET", false),

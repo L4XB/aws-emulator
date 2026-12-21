@@ -1043,6 +1043,30 @@ const MATRIX_PRAGMAS: &[&str] = &["braket_unitary_matrix", "braket_basis_rotatio
 /// publishes whichever of them the device computes.
 const WHOLE_STATE_RESULT_TYPES: &[&str] = &["StateVector", "DensityMatrix"];
 
+/// What a result type's value is arrived at FROM, which is what decides the shots a run
+/// asking for it may take.
+///
+/// A Braket run either takes shots — each shot one measurement of the register — or takes
+/// none, in which case the device reports what it computed from the whole state the program
+/// leaves. So a value that IS a measurement outcome needs at least one shot, a value that is
+/// a property of the whole state can only come from a run that takes none, and the values in
+/// between are estimated from the measurements when a run takes shots and computed exactly
+/// when it does not. Amazon Braket's developer guide states this per result type (the
+/// shot-less and shot-taking result-type lists of its result-types documentation), and it is
+/// what a published `supportedResultTypes` entry's `minShots`/`maxShots` state per device.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ResultTypeShots {
+    /// The value IS the measurement outcome, so a run asking for it takes at least one
+    /// shot: there is no measurement to report from a run that takes none.
+    Measured,
+    /// Estimated from the measurement outcomes of a run that takes shots, and computed
+    /// from the whole state by one that takes none — so either kind of run produces it.
+    MeasuredOrExact,
+    /// A property of the WHOLE state, which only a run that takes no shots reports, so no
+    /// number of shots produces it.
+    Exact,
+}
+
 /// One result type a device publishes in its action properties.
 struct ResultTypeSeed {
     /// The result-type name the Braket schemas publish; each one is the left half of
@@ -1051,52 +1075,104 @@ struct ResultTypeSeed {
     /// The observables it may be measured against; empty for the result types that
     /// take none.
     observables: &'static [&'static str],
-    /// Whether the device computes the value exactly from the full state rather than
-    /// sampling it, which is only possible on a shot-less run — so an exact result
-    /// type publishes `minShots`/`maxShots` of 0 and a sampled one the device's own
-    /// shot range.
-    exact: bool,
+    /// What the device arrives at the value from, which decides the shot range the
+    /// published entry states (see [`ResultTypeShots`] and [`supported_result_types`]).
+    shots: ResultTypeShots,
 }
 
-/// The result types a state-vector simulator computes: everything sampled, plus the
-/// exact state and gradient a full state vector makes available.
+/// The result types a state-vector simulator computes: the measured ones, the ones it can
+/// either measure or compute from the state, and the exact state and gradient a full state
+/// vector makes available.
 const STATE_VECTOR_RESULT_TYPES: &[ResultTypeSeed] = &[
-    ResultTypeSeed { name: "Sample", observables: OBSERVABLES, exact: false },
-    ResultTypeSeed { name: "Expectation", observables: OBSERVABLES, exact: false },
-    ResultTypeSeed { name: "Variance", observables: OBSERVABLES, exact: false },
-    ResultTypeSeed { name: "Probability", observables: &[], exact: false },
-    ResultTypeSeed { name: "Amplitude", observables: &[], exact: true },
-    ResultTypeSeed { name: "StateVector", observables: &[], exact: true },
-    ResultTypeSeed { name: "AdjointGradient", observables: OBSERVABLES, exact: true },
+    ResultTypeSeed { name: "Sample", observables: OBSERVABLES, shots: ResultTypeShots::Measured },
+    ResultTypeSeed {
+        name: "Expectation",
+        observables: OBSERVABLES,
+        shots: ResultTypeShots::MeasuredOrExact,
+    },
+    ResultTypeSeed {
+        name: "Variance",
+        observables: OBSERVABLES,
+        shots: ResultTypeShots::MeasuredOrExact,
+    },
+    ResultTypeSeed {
+        name: "Probability",
+        observables: &[],
+        shots: ResultTypeShots::MeasuredOrExact,
+    },
+    ResultTypeSeed { name: "Amplitude", observables: &[], shots: ResultTypeShots::Exact },
+    ResultTypeSeed { name: "StateVector", observables: &[], shots: ResultTypeShots::Exact },
+    ResultTypeSeed {
+        name: "AdjointGradient",
+        observables: OBSERVABLES,
+        shots: ResultTypeShots::Exact,
+    },
 ];
 
 /// The result types a density-matrix (noise) simulator computes: the density matrix
 /// stands in for the state vector, so no amplitude or state vector is published.
 const DENSITY_MATRIX_RESULT_TYPES: &[ResultTypeSeed] = &[
-    ResultTypeSeed { name: "Sample", observables: OBSERVABLES, exact: false },
-    ResultTypeSeed { name: "Expectation", observables: OBSERVABLES, exact: false },
-    ResultTypeSeed { name: "Variance", observables: OBSERVABLES, exact: false },
-    ResultTypeSeed { name: "Probability", observables: &[], exact: false },
-    ResultTypeSeed { name: "DensityMatrix", observables: &[], exact: true },
+    ResultTypeSeed { name: "Sample", observables: OBSERVABLES, shots: ResultTypeShots::Measured },
+    ResultTypeSeed {
+        name: "Expectation",
+        observables: OBSERVABLES,
+        shots: ResultTypeShots::MeasuredOrExact,
+    },
+    ResultTypeSeed {
+        name: "Variance",
+        observables: OBSERVABLES,
+        shots: ResultTypeShots::MeasuredOrExact,
+    },
+    ResultTypeSeed {
+        name: "Probability",
+        observables: &[],
+        shots: ResultTypeShots::MeasuredOrExact,
+    },
+    ResultTypeSeed { name: "DensityMatrix", observables: &[], shots: ResultTypeShots::Exact },
 ];
 
 /// The result types a tensor-network simulator computes: it never holds the whole
 /// state, so a single amplitude is the most it can report exactly.
 const TENSOR_NETWORK_RESULT_TYPES: &[ResultTypeSeed] = &[
-    ResultTypeSeed { name: "Sample", observables: OBSERVABLES, exact: false },
-    ResultTypeSeed { name: "Expectation", observables: OBSERVABLES, exact: false },
-    ResultTypeSeed { name: "Variance", observables: OBSERVABLES, exact: false },
-    ResultTypeSeed { name: "Probability", observables: &[], exact: false },
-    ResultTypeSeed { name: "Amplitude", observables: &[], exact: true },
+    ResultTypeSeed { name: "Sample", observables: OBSERVABLES, shots: ResultTypeShots::Measured },
+    ResultTypeSeed {
+        name: "Expectation",
+        observables: OBSERVABLES,
+        shots: ResultTypeShots::MeasuredOrExact,
+    },
+    ResultTypeSeed {
+        name: "Variance",
+        observables: OBSERVABLES,
+        shots: ResultTypeShots::MeasuredOrExact,
+    },
+    ResultTypeSeed {
+        name: "Probability",
+        observables: &[],
+        shots: ResultTypeShots::MeasuredOrExact,
+    },
+    ResultTypeSeed { name: "Amplitude", observables: &[], shots: ResultTypeShots::Exact },
 ];
 
-/// The result types a gate-model QPU computes: hardware only ever SAMPLES, so every
-/// row needs shots and none is exact.
+/// The result types a gate-model QPU computes: hardware MEASURES, so none of its result
+/// types is a property of a state anything holds — a value it does not measure directly is
+/// one it estimates from the measurements, over the shot range the hardware itself accepts.
 const QPU_RESULT_TYPES: &[ResultTypeSeed] = &[
-    ResultTypeSeed { name: "Sample", observables: OBSERVABLES, exact: false },
-    ResultTypeSeed { name: "Expectation", observables: OBSERVABLES, exact: false },
-    ResultTypeSeed { name: "Variance", observables: OBSERVABLES, exact: false },
-    ResultTypeSeed { name: "Probability", observables: &[], exact: false },
+    ResultTypeSeed { name: "Sample", observables: OBSERVABLES, shots: ResultTypeShots::Measured },
+    ResultTypeSeed {
+        name: "Expectation",
+        observables: OBSERVABLES,
+        shots: ResultTypeShots::MeasuredOrExact,
+    },
+    ResultTypeSeed {
+        name: "Variance",
+        observables: OBSERVABLES,
+        shots: ResultTypeShots::MeasuredOrExact,
+    },
+    ResultTypeSeed {
+        name: "Probability",
+        observables: &[],
+        shots: ResultTypeShots::MeasuredOrExact,
+    },
 ];
 
 /// The gate-model operations a program submitted to this inventory may use, in the
@@ -1885,17 +1961,25 @@ fn action_result_types(seed: &DeviceSeed, action_type: &str) -> Vec<&'static Res
 }
 
 /// `supportedResultTypes`: one entry per result type the device computes for this action,
-/// each with the observables it may be taken against and the shot range it needs — none
-/// for an exactly computed result type, the device's own range for a sampled one.
+/// each with the observables it may be taken against and the shot range a run may ask for
+/// it over.
+///
+/// The range is where the result type's own requirement ([`ResultTypeShots`]) and the
+/// device's published shot range meet. A value only a shot-less run reports is published
+/// over no shots at all; a value only a measurement produces starts at the first shot; and a
+/// value a run produces either way starts where the device's own range starts — at no shots
+/// on a device that runs shot-less, and at the first shot on hardware that cannot. The upper
+/// bound is the device's own, so no result type is published as askable over more shots than
+/// the device accepts.
 fn supported_result_types(seed: &DeviceSeed, action_type: &str) -> serde_json::Value {
     serde_json::Value::Array(
         action_result_types(seed, action_type)
             .into_iter()
             .map(|result_type| {
-                let (min_shots, max_shots) = if result_type.exact {
-                    (0, 0)
-                } else {
-                    (1.max(seed.shots_range.0), seed.shots_range.1)
+                let (min_shots, max_shots) = match result_type.shots {
+                    ResultTypeShots::Exact => (0, 0),
+                    ResultTypeShots::Measured => (1.max(seed.shots_range.0), seed.shots_range.1),
+                    ResultTypeShots::MeasuredOrExact => (seed.shots_range.0, seed.shots_range.1),
                 };
                 let mut entry = serde_json::Map::new();
                 entry.insert("name".to_string(), serde_json::json!(result_type.name));

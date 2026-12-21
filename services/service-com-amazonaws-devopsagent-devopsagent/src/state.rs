@@ -2697,12 +2697,12 @@ pub const INVALID_ASSET_FILE_TOKEN_MESSAGE: &str = "Invalid pagination token";
 /// The refusal message every OTHER listing of this service answers with when the
 /// `nextToken` it was given is not one this service issued.
 ///
-/// Wholly FIXED text, with no variable part: it names the member the token arrived
-/// in as the service words this class of refusal outside the asset plane, and
-/// echoes neither the offending token nor a constraint violation, so the refusal
-/// carries no `fieldList`. The asset plane words the same refusal its own way, in
-/// the words the constants above carry.
-pub const INVALID_PAGINATION_TOKEN_MESSAGE: &str = "Invalid `nextToken` provided.";
+/// Wholly FIXED text, with no variable part: it states that what the request
+/// carried is not in the form a pagination token of this service takes, echoing
+/// neither the offending token, nor the member it arrived in, nor a constraint
+/// violation, so the refusal carries no `fieldList`. The asset plane words the same
+/// refusal its own way, in the words the constants above carry.
+pub const INVALID_PAGINATION_TOKEN_MESSAGE: &str = "Invalid pagination token format";
 
 /// The hex width of the sequence a minted id carries, which is what tells a
 /// minted id from a value that merely starts with the same prefix.

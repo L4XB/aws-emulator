@@ -417,21 +417,27 @@ fn retry_run(
             .collect();
     let role_failure_reason =
         role_failure_reason.filter(|_| pipeline_role.is_some() && pipeline_role == role_now);
+    // The steps whose work is DONE: a step that already succeeded is not performed again, so
+    // the re-run resolves what it may dispatch against those very runs — the same reading the
+    // start makes against the steps a selective run reused.
+    let performed: Vec<crate::state::PipelineStepRun> = execution
+        .steps
+        .iter()
+        .filter(|run| run.status == crate::state::STEP_STATUS_SUCCEEDED)
+        .cloned()
+        .collect();
     // A run whose role resolves to NOTHING dispatches none of its steps — a step is
     // performed AS that role — so it hands no work over to any queue, exactly as the start
     // leaves such a run.
     let dispatch = match &role_failure_reason {
         Some(_) => crate::state::PipelineStepDispatch::nothing_dispatched(to_perform.len()),
-        None => crate::state::dispatch_after(
+        None => crate::state::dispatch_pipeline_steps(
             &to_perform,
             &parameter_values,
             execution_arn,
             &region,
             now,
-            &execution.steps.iter()
-                .filter(|run| run.status == crate::state::STEP_STATUS_SUCCEEDED)
-                .cloned()
-                .collect::<Vec<_>>(),
+            &performed,
         ),
     };
     execution.role_failure_reason = role_failure_reason;

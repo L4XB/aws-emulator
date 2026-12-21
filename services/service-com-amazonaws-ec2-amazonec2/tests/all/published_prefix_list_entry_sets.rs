@@ -50,9 +50,9 @@ struct EntrySet {
     blocks: &'static [&'static str],
 }
 
-/// The rows: a single-block list, a three-block Region estate and a seventeen-block service
-/// estate.
-const PUBLISHED: [EntrySet; 3] = [
+/// The rows: a single-block list, a three-block Region estate, a ten-block one, a seventeen-block
+/// service estate and a single-block IPv6 list.
+const PUBLISHED: [EntrySet; 5] = [
     // Carried as one small range per Region: the service reaches an instance from that one
     // block, which is why this list's entry set is a single entry. The block is the one the
     // recordings report for this list, in documentation space rather than in the service's own
@@ -65,6 +65,30 @@ const PUBLISHED: [EntrySet; 3] = [
     EntrySet {
         label: "dynamodb",
         blocks: &["35.71.64.0/22", "52.94.10.0/24", "52.94.28.0/23"],
+    },
+    // Amazon S3's blocks for this Region, from the same feed: ten of them, which is this
+    // list's own published cardinality and the contrast the three-block row above draws.
+    EntrySet {
+        label: "s3",
+        blocks: &[
+            "3.5.76.0/22",
+            "16.12.96.0/20",
+            "16.12.112.0/21",
+            "3.5.80.0/21",
+            "16.15.32.0/20",
+            "18.34.48.0/20",
+            "18.34.244.0/22",
+            "16.12.88.0/21",
+            "52.92.128.0/17",
+            "52.218.128.0/17",
+        ],
+    },
+    // Amazon S3 Express One Zone's IPv6 block for this Region: a published list of ONE block
+    // in the other address family, so the single-entry cardinality is not asserted on the IPv4
+    // row alone.
+    EntrySet {
+        label: "ipv6.s3express",
+        blocks: &["2600:1f68:4000::/39"],
     },
     // The Amazon Route 53 HEALTH CHECKERS' own addresses: the checkers' whole estate rather
     // than one Region's, so every Region's list reports the same set.

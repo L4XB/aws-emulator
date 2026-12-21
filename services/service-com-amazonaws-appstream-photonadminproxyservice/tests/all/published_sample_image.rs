@@ -17,17 +17,17 @@
 //!   reports an empty list;
 //! * a published application states only what an image publishes about it: it is no
 //!   `Application` resource of the account, so it carries no ARN, app block or description,
-//!   and its `Metadata` — the "additional attributes that describe the application" beside
-//!   its modelled members — carries no entry, the working directory included, which is a
-//!   modelled member of its own;
+//!   and what the image publishes about it beside its members — the directory it runs in —
+//!   travels in `Metadata`, the "additional attributes that describe the application",
+//!   keyed by the attribute names the model states;
 //! * the applications are the image's own, so every form of the read — unfiltered, by name,
 //!   by ARN, by visibility — reports the same ones, in every Region;
 //! * `ImageBuilderSupported` tells a client which published images an image builder can be
 //!   launched from: the operating-system base images, and not the sample image, which is
 //!   published ready to stream what it already carries;
-//! * the sample image is displayed under its PRODUCT name, which stays the same as the
-//!   image is republished, where a base image is displayed under the dated name it is
-//!   launched by.
+//! * every published image is displayed under the name AWS publishes it by, the sample
+//!   image's publications included, and the sample image states the description the catalog
+//!   publishes for it rather than one rendered from an operating system.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -35,7 +35,7 @@ use serde_json::{json, Value};
 
 use crate::applications::assert_icon_url;
 use crate::images::{
-    catalog, describe, is_sample_image, published_image_arn, reported_names, SAMPLE_IMAGE_NAME,
+    catalog, describe, is_sample_image, published_image_arn, reported_names,
 };
 use crate::stack_fleet_lifecycle::Emulator;
 
@@ -45,7 +45,7 @@ const ICON_BUCKET: &str = "appstream2-sample-image-assets";
 
 /// The description AWS publishes for the sample image (`SAMPLE_IMAGE_DESCRIPTION` in
 /// `src/state/images.rs`).
-const SAMPLE_IMAGE_DESCRIPTION: &str = "AppStream sample image with sample applications installed";
+const SAMPLE_IMAGE_DESCRIPTION: &str = "SampleApp Image";
 
 /// The members an image publishes about an application it ships: the modelled `Application`
 /// members a published application carries (`smithy_query(query="shape",
@@ -53,12 +53,17 @@ const SAMPLE_IMAGE_DESCRIPTION: &str = "AppStream sample image with sample appli
 /// none of the members an account's own `Application` resource adds.
 const PUBLISHED_MEMBERS: &[&str] = &["Enabled", "IconURL", "LaunchPath", "Metadata", "Name"];
 
-/// The `ApplicationAttribute` names the model declares (`APPLICATION_ATTRIBUTE_VALUES` in
-/// `src/ops/types/shared_types.rs`): the members `UpdateApplication.AttributesToDelete`
-/// clears, each a modelled member of `Application` in its own right — so none of them is an
-/// entry of `Application$Metadata`, the map of the attributes that describe an application
-/// BESIDE its members.
-const MODELLED_ATTRIBUTES: &[&str] = &["LAUNCH_PARAMETERS", "WORKING_DIRECTORY"];
+/// The `ApplicationAttribute` name of the working directory
+/// (`APPLICATION_ATTRIBUTE_VALUES` in `src/ops/types/shared_types.rs`,
+/// `smithy_query(query="shape", shape="ApplicationAttribute")`), the key a published
+/// application's `Metadata` carries the directory it runs in under.
+const WORKING_DIRECTORY_ATTRIBUTE: &str = "WORKING_DIRECTORY";
+
+/// The other `ApplicationAttribute` the model declares. The catalog publishes no launch
+/// arguments for the applications the sample image ships, so their attribute map carries no
+/// entry for it — the map follows the attributes the image publishes rather than standing
+/// on its own.
+const LAUNCH_PARAMETERS_ATTRIBUTE: &str = "LAUNCH_PARAMETERS";
 
 /// One application the sample image publishes.
 #[derive(Debug, Clone, Copy)]
@@ -78,7 +83,22 @@ impl PublishedApplication {
     fn launch_path(&self) -> String {
         format!("{}\\{}", self.install_directory, self.executable)
     }
+
+    /// The "additional attributes that describe the application" the image publishes about
+    /// it: the directory it runs in, which is the one its executable was installed to.
+    fn metadata(&self) -> Value {
+        json!({ WORKING_DIRECTORY_ATTRIBUTE: self.install_directory })
+    }
 }
+
+/// The directory the office suite's launchers are installed in, shared by every one of
+/// them because they are one installation (`OFFICE_SUITE_DIRECTORY` in
+/// `src/state/images.rs`).
+const OFFICE_SUITE_DIRECTORY: &str = r"C:\Program Files (x86)\OpenOffice 4\program";
+
+/// The launcher the office suite itself is started by, the row its document launchers
+/// follow in the published order.
+const SUITE_LAUNCHER: &str = "soffice";
 
 /// The applications the sample image publishes, as the published table in
 /// `src/state/images.rs` (`SAMPLE_IMAGE_APPLICATIONS`) states them: a browser, a text
@@ -103,46 +123,46 @@ const PUBLISHED_APPLICATIONS: &[PublishedApplication] = &[
         icon_key: "icons/eclipse.png",
     },
     PublishedApplication {
-        name: "soffice",
-        install_directory: r"C:\Program Files (x86)\OpenOffice 4\program",
+        name: SUITE_LAUNCHER,
+        install_directory: OFFICE_SUITE_DIRECTORY,
         executable: "soffice.exe",
         icon_key: "icons/openoffice.png",
     },
     PublishedApplication {
         name: "scalc",
-        install_directory: r"C:\Program Files (x86)\OpenOffice 4\program",
+        install_directory: OFFICE_SUITE_DIRECTORY,
         executable: "scalc.exe",
         icon_key: "icons/openoffice-calc.png",
     },
     PublishedApplication {
         name: "sdraw",
-        install_directory: r"C:\Program Files (x86)\OpenOffice 4\program",
+        install_directory: OFFICE_SUITE_DIRECTORY,
         executable: "sdraw.exe",
         icon_key: "icons/openoffice-draw.png",
     },
     PublishedApplication {
         name: "simpress",
-        install_directory: r"C:\Program Files (x86)\OpenOffice 4\program",
+        install_directory: OFFICE_SUITE_DIRECTORY,
         executable: "simpress.exe",
         icon_key: "icons/openoffice-impress.png",
     },
     PublishedApplication {
         name: "smath",
-        install_directory: r"C:\Program Files (x86)\OpenOffice 4\program",
+        install_directory: OFFICE_SUITE_DIRECTORY,
         executable: "smath.exe",
         icon_key: "icons/openoffice-math.png",
     },
     PublishedApplication {
-        name: "swriter",
-        install_directory: r"C:\Program Files (x86)\OpenOffice 4\program",
-        executable: "swriter.exe",
-        icon_key: "icons/openoffice-writer.png",
+        name: "sweb",
+        install_directory: OFFICE_SUITE_DIRECTORY,
+        executable: "sweb.exe",
+        icon_key: "icons/openoffice-web.png",
     },
     PublishedApplication {
-        name: "sbase",
-        install_directory: r"C:\Program Files (x86)\OpenOffice 4\program",
-        executable: "sbase.exe",
-        icon_key: "icons/openoffice-base.png",
+        name: "swriter",
+        install_directory: OFFICE_SUITE_DIRECTORY,
+        executable: "swriter.exe",
+        icon_key: "icons/openoffice-writer.png",
     },
 ];
 
@@ -207,12 +227,10 @@ fn assert_published_applications(case: &str, image: &Value) {
             // `Application$Enabled` is false only for an application a problem took out of
             // service, so every application the image ships is enabled.
             ("Enabled", json!(true)),
-            // "Additional attributes that describe the application": the attributes an
-            // image publishes BESIDE the application's modelled members. A published
-            // application states none, so the map is reported and empty — and in
-            // particular it carries no entry for a modelled member such as the working
-            // directory ([`MODELLED_ATTRIBUTES`]).
-            ("Metadata", json!({})),
+            // "Additional attributes that describe the application": what the image
+            // publishes about it beside the members above, which is the directory it runs
+            // in, keyed by the attribute name the model states.
+            ("Metadata", published.metadata()),
         ];
         for (member, expected) in rows {
             assert_eq!(
@@ -224,17 +242,21 @@ fn assert_published_applications(case: &str, image: &Value) {
         // this emulator and addresses the published icon object.
         assert_icon_url(&case, application, ICON_BUCKET, published.icon_key);
 
-        // Rows: every attribute name the model declares. Each of them is a member of the
-        // application in its own right, so none is reported as an entry of the map of the
-        // attributes that describe it BESIDE its members.
-        for attribute in MODELLED_ATTRIBUTES {
-            assert_eq!(
-                application["Metadata"][attribute],
-                Value::Null,
-                "case {case:?}: {attribute} is a modelled member and not a Metadata entry, \
-                 got {application}"
-            );
-        }
+        // The attribute map follows the attributes the image publishes: the directory the
+        // application runs in is one of them, and the launch arguments the catalog publishes
+        // none of are no entry of it.
+        assert_eq!(
+            application["Metadata"][WORKING_DIRECTORY_ATTRIBUTE].as_str(),
+            Some(published.install_directory),
+            "case {case:?}: expected the published working directory {:?}, got {application}",
+            published.install_directory
+        );
+        assert_eq!(
+            application["Metadata"][LAUNCH_PARAMETERS_ATTRIBUTE],
+            Value::Null,
+            "case {case:?}: the catalog publishes no launch arguments, so the map carries \
+             no entry for them, got {application}"
+        );
 
         let members: BTreeSet<String> = application
             .as_object()
@@ -259,6 +281,64 @@ async fn the_sample_image_publishes_the_applications_it_ships() {
         let emulator = Emulator::in_region(region);
         for (name, image) in sample_publications(&emulator).await {
             assert_published_applications(&format!("{region} {name}"), &image);
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_office_suite_s_launchers_are_published_together_and_in_name_order() {
+    // Rows: the Region the request is signed for, and within each of them every publication
+    // of the sample image. The launchers of ONE installed suite are published as one run of
+    // the application list — the suite's own launcher first and its document launchers after
+    // it in the order their names sort in — so a client that reads the catalog by position
+    // finds the suite's applications where the catalog publishes them.
+    for region in ["us-west-2", "us-east-1"] {
+        let emulator = Emulator::in_region(region);
+        for (name, image) in sample_publications(&emulator).await {
+            let case = format!("{region} {name}");
+            let reported = applications(&case, &image);
+            let suite: Vec<(usize, String)> = reported
+                .iter()
+                .enumerate()
+                .filter(|(_, application)| {
+                    application["Metadata"][WORKING_DIRECTORY_ATTRIBUTE].as_str()
+                        == Some(OFFICE_SUITE_DIRECTORY)
+                })
+                .map(|(index, application)| {
+                    (
+                        index,
+                        application["Name"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .to_string(),
+                    )
+                })
+                .collect();
+            assert!(
+                suite.len() > 2,
+                "case {case:?}: the sample image ships the suite's launchers, got {suite:?}"
+            );
+            assert!(
+                suite
+                    .windows(2)
+                    .all(|pair| pair[1].0 == pair[0].0 + 1),
+                "case {case:?}: one installation is published as one run of the list, \
+                 got {suite:?}"
+            );
+            let names: Vec<String> = suite.into_iter().map(|(_, name)| name).collect();
+            assert_eq!(
+                names.first().map(String::as_str),
+                Some(SUITE_LAUNCHER),
+                "case {case:?}: the suite's own launcher opens its run, got {names:?}"
+            );
+            let mut sorted: Vec<String> = names[1..].to_vec();
+            sorted.sort();
+            assert_eq!(
+                names[1..],
+                sorted[..],
+                "case {case:?}: the document launchers follow in the order their names sort \
+                 in, got {names:?}"
+            );
         }
     }
 }
@@ -296,10 +376,12 @@ async fn the_sample_image_states_what_it_publishes_rather_than_a_base_image_s_fa
 
     // Rows: every published image, grouped into the sample image's publications and the
     // operating-system base images. An image builder is launched from a base image and
-    // built up from there, so `ImageBuilderSupported` is what tells the two apart; the
-    // name to display is the dated published name of a base image and the product name of
-    // the sample image, which does not move as the image is republished.
-    let mut display_names: BTreeSet<String> = BTreeSet::new();
+    // built up from there, so `ImageBuilderSupported` is what tells the two apart; every
+    // published image is displayed under the name AWS publishes it by, and what the sample
+    // image states about itself is the catalog's own description of it rather than the
+    // launch sentence a base image carries.
+    let mut descriptions: BTreeSet<String> = BTreeSet::new();
+    let mut sample_publications = 0_usize;
     for (name, image) in &catalog {
         let sample = is_sample_image(name);
         assert_eq!(
@@ -308,43 +390,41 @@ async fn the_sample_image_states_what_it_publishes_rather_than_a_base_image_s_fa
             "case {name:?}: expected ImageBuilderSupported {}, got {image}",
             !sample
         );
+        assert_eq!(
+            image["DisplayName"].as_str(),
+            Some(name.as_str()),
+            "case {name:?}: a published image is displayed under the name it is published \
+             by, got {image}"
+        );
+        let description = image["Description"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {name:?}: every image states a Description, got {image}"))
+            .to_string();
         if !sample {
-            assert_eq!(
-                image["DisplayName"].as_str(),
-                Some(name.as_str()),
-                "case {name:?}: a base image is displayed under its own published name, \
-                 got {image}"
+            assert_ne!(
+                description, SAMPLE_IMAGE_DESCRIPTION,
+                "case {name:?}: a base image carries its own launch sentence, got {image}"
             );
             continue;
         }
+        sample_publications += 1;
         assert_eq!(
-            image["DisplayName"].as_str(),
-            Some(SAMPLE_IMAGE_NAME),
-            "case {name:?}: the sample image is displayed under its product name, got {image}"
-        );
-        assert_ne!(
-            image["DisplayName"].as_str(),
-            Some(name.as_str()),
-            "case {name:?}: the product name carries no publication date, got {image}"
-        );
-        assert_eq!(
-            image["Description"].as_str(),
-            Some(SAMPLE_IMAGE_DESCRIPTION),
+            description, SAMPLE_IMAGE_DESCRIPTION,
             "case {name:?}: expected the published description {SAMPLE_IMAGE_DESCRIPTION:?}, \
              got {image}"
         );
-        display_names.insert(
-            image["DisplayName"]
-                .as_str()
-                .unwrap_or_default()
-                .to_string(),
-        );
+        descriptions.insert(description);
     }
+    assert!(
+        sample_publications > 1,
+        "case \"the published catalog\": more than one publication of the sample image is \
+         published, got {sample_publications}"
+    );
     assert_eq!(
-        display_names.len(),
+        descriptions.len(),
         1,
-        "case \"the sample image\": every publication of it is displayed under the one \
-         product name, got {display_names:?}"
+        "case \"the sample image\": every publication of it states the one published \
+         description, got {descriptions:?}"
     );
 }
 

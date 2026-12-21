@@ -1068,6 +1068,10 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     "AWS::GuardDuty::Master",
     "AWS::GuardDuty::Member",
     "AWS::GuardDuty::ThreatIntelSet",
+    // AWS HealthImaging. The medical-imaging data store is created in the owning service
+    // (`super::provisioner::health_imaging_datastores`), which mints the `DatastoreId` every
+    // later call on a store takes.
+    crate::state::provisioner::health_imaging_datastores::HEALTH_IMAGING_DATASTORE,
     // AWS HealthLake. The FHIR data store and the data transformation profile are both
     // created in the owning service (`super::provisioner::healthlake_resources`), which mints
     // each resource's own identifier.

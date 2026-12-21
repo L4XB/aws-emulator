@@ -364,19 +364,42 @@ pub struct ImageApplication {
     /// "The path to the application executable in the instance"
     /// (`Application$LaunchPath`).
     pub launch_path: String,
-    /// "The working directory for the application" (`Application$WorkingDirectory`), and
-    /// `None` for an application whose image states none.
+    /// The directory the application runs in on the instance, and `None` for an
+    /// application the image publishes no working directory for.
     ///
-    /// The working directory is a MODELLED member of the application, so it is reported in
-    /// that member and not as an entry of `Application$Metadata`
-    /// ([`ImageApplication::reported`]), the way an account's own application reports the
-    /// one its create named ([`super::ApplicationRecord::to_application`]).
+    /// What a published image states about an application BESIDE the members above travels
+    /// in the "additional attributes that describe the application"
+    /// (`Application$Metadata`), keyed by the `ApplicationAttribute` name of the attribute
+    /// ([`ImageApplication::metadata`]) — the same keying an account's own application
+    /// reports the attributes it has under ([`super::ApplicationRecord::metadata`]).
     pub working_directory: Option<String>,
     /// The object the icon the read reports an address for is stored in.
     pub icon: S3Location,
 }
 
 impl ImageApplication {
+    /// The "additional attributes that describe the application" the image publishes about
+    /// it (`Application$Metadata`).
+    ///
+    /// Keyed by the names the modelled `ApplicationAttribute` enumeration states
+    /// (`APPLICATION_ATTRIBUTE_VALUES` in `ops/types/shared_types.rs`), the way an
+    /// account's own application reports the attributes it has
+    /// ([`super::ApplicationRecord::metadata`]): the map carries one entry per attribute
+    /// the image publishes a value for, so an application the catalog states a working
+    /// directory for carries that entry and one it states none for carries no entry at all.
+    pub fn metadata(&self) -> ::std::collections::HashMap<String, String> {
+        self.working_directory
+            .iter()
+            .filter(|directory| !directory.is_empty())
+            .map(|directory| {
+                (
+                    super::APPLICATION_ATTRIBUTE_WORKING_DIRECTORY.to_string(),
+                    directory.clone(),
+                )
+            })
+            .collect()
+    }
+
     /// Render the stored application as the modelled `Application` an image reports.
     ///
     /// The members are the ones an image publishes about an application it ships: no
@@ -391,18 +414,15 @@ impl ImageApplication {
             // An application the image was built with is one a session can launch:
             // `Application$Enabled` is false only for one a problem took out of service.
             enabled: Some(true),
-            // "The working directory for the application" is a member of the application,
-            // so it is reported there; an application whose image states none reports no
-            // working directory.
-            working_directory: reported_text(self.working_directory.as_deref()),
             // "Additional attributes that describe the application"
-            // (`Application$Metadata`): the attributes an image publishes about the
-            // application BESIDE the members above, which is what "additional" names — the
-            // working directory and the launch parameters are members of their own and are
-            // not entries of this map. A published image states no such attribute, so the
-            // map is reported and EMPTY rather than left out, so a reader never has to tell
-            // an absent map from one with no entries.
-            metadata: Some(::std::collections::HashMap::new()),
+            // (`Application$Metadata`): what the image publishes about the application
+            // beside the members above, keyed by the attribute names the model states
+            // ([`ImageApplication::metadata`]) — which is where a published image carries
+            // the directory its application runs in, rather than in the member of that
+            // name, which carries the one an account set on an `Application` resource of
+            // its own. The map is reported whether or not it has entries, so a reader never
+            // has to tell an absent map from one with none.
+            metadata: Some(self.metadata()),
             ..Application::default()
         }
     }
@@ -488,22 +508,14 @@ const GRAPHICS_ACCELERATORS: &[Accelerator] = &[
 /// than rendered from the family it belongs to.
 const SAMPLE_IMAGE_NAME: &str = "Amazon-AppStream2-Sample-Image";
 
-/// The name to display AWS publishes the sample image under: its PRODUCT name, which is
-/// [`SAMPLE_IMAGE_NAME`] without a publication date.
-///
-/// A base image is displayed under the published name it is launched by, date and all
-/// ([`PublishedImage::record`]). The sample image's name to display is the product's
-/// instead and does not move as the image is republished, so a picker that groups the
-/// catalog by name to display shows ONE sample image however many publications of it the
-/// catalog carries.
-const SAMPLE_IMAGE_DISPLAY_NAME: &str = SAMPLE_IMAGE_NAME;
-
 /// The description AWS publishes for the sample image.
 ///
 /// PUBLISHED TEXT, and not the launch sentence an operating-system base image carries
 /// ([`PublishedImage::description`]): the sample image is published to be STREAMED with the
-/// applications it ships rather than to be built on, so what it states is what it carries.
-const SAMPLE_IMAGE_DESCRIPTION: &str = "AppStream sample image with sample applications installed";
+/// applications it ships rather than to be built on, so what it states is the catalog's own
+/// wording for it rather than a sentence rendered from an operating system and an
+/// accelerator.
+const SAMPLE_IMAGE_DESCRIPTION: &str = "SampleApp Image";
 
 /// The bucket the catalog publishes the sample image's application icons in, the bucket of
 /// the `S3Location` each published application's reported `IconURL` addresses
@@ -539,7 +551,9 @@ struct PublishedApplication {
 /// in it, so WHICH applications it ships, and the path each of them is installed to, are
 /// published data of that image rather than anything an account installed — which is why
 /// the rows carry each application's own install directory and executable instead of
-/// rendering a path from its name.
+/// rendering a path from its name. The suite's rows are the launchers the catalog publishes
+/// for it, the suite's own launcher first and the document launchers after it in the order
+/// their names sort in, which is the order the catalog publishes them in.
 const SAMPLE_IMAGE_APPLICATIONS: &[PublishedApplication] = &[
     PublishedApplication {
         name: "firefox",
@@ -590,16 +604,16 @@ const SAMPLE_IMAGE_APPLICATIONS: &[PublishedApplication] = &[
         icon: "openoffice-math.png",
     },
     PublishedApplication {
+        name: "sweb",
+        install_directory: OFFICE_SUITE_DIRECTORY,
+        executable: "sweb.exe",
+        icon: "openoffice-web.png",
+    },
+    PublishedApplication {
         name: "swriter",
         install_directory: OFFICE_SUITE_DIRECTORY,
         executable: "swriter.exe",
         icon: "openoffice-writer.png",
-    },
-    PublishedApplication {
-        name: "sbase",
-        install_directory: OFFICE_SUITE_DIRECTORY,
-        executable: "sbase.exe",
-        icon: "openoffice-base.png",
     },
 ];
 
@@ -619,10 +633,11 @@ fn sample_applications() -> Vec<ImageApplication> {
                 "{}\\{}",
                 published.install_directory, published.executable
             ),
-            // The catalog publishes no working directory for the applications the sample
-            // image ships: what it publishes about each of them is the path its executable
-            // is installed to, which the launch path states.
-            working_directory: None,
+            // The directory the application runs in is the one its executable was
+            // installed to: an application the sample image ships is launched out of its
+            // own installation, which is what the catalog publishes about where it runs
+            // ([`ImageApplication::metadata`]).
+            working_directory: Some(published.install_directory.to_string()),
             icon: S3Location {
                 s3_bucket: SAMPLE_IMAGE_ASSET_BUCKET.to_string(),
                 s3_key: Some(format!(
@@ -1296,16 +1311,10 @@ impl PublishedImage {
         let name = self.name();
         let (recipe_name, recipe_revision) = self.recipe();
         ImageRecord {
-            // AWS publishes a base image under its own name, so the name to display for
-            // it is that name; the sample image is displayed under its product name
-            // ([`SAMPLE_IMAGE_DISPLAY_NAME`]).
-            display_name: Some(
-                match self.sample {
-                    true => SAMPLE_IMAGE_DISPLAY_NAME,
-                    false => name.as_str(),
-                }
-                .to_string(),
-            ),
+            // AWS publishes an image under its own name, so the name to display for it is
+            // that name — the sample image's included, which is published under a name of
+            // its own and displayed under that one, date and all.
+            display_name: Some(name.clone()),
             description: Some(self.description()),
             name,
             // Every Region and every account carries the published image, so its ARN is

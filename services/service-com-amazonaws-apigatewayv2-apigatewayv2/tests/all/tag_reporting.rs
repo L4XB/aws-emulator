@@ -163,11 +163,13 @@ fn bound_rows() -> Vec<Row> {
         },
         Row {
             // `Tags` is a map of `__string` to `StringWithLengthBetween1And1600`
-            // (`smithy_query(query="shape", shape="Tags")`), so 1600 characters is the
-            // modelled upper bound of a tag VALUE.
-            case: "a value at the modelled 1600-character upper bound",
+            // (`smithy_query(query="shape", shape="Tags")`), so the model bounds a value only
+            // at 1600 — but the resource-tagging layer in front of this plane bounds it at the
+            // 256 characters AWS publishes for a tag value, which is the longest value a
+            // resource can be holding (`tests/all/tag_entry_bound_refusals.rs`).
+            case: "a value at the 256-character maximum a tag value may carry",
             label: "value-at-bound",
-            tags: one_tag("notes", &"v".repeat(1600)),
+            tags: one_tag("notes", &"v".repeat(256)),
         },
     ]
 }

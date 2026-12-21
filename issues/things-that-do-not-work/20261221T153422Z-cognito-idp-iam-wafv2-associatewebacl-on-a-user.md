@@ -1,0 +1,35 @@
+Issue-Severity: MEDIUM
+Issue-Corpus: simparity-behavioral-aws-v1
+Issue-Corpus-Kind: behavioral
+Issue-Trace-Ids: cognito-idp__iam__wafv2.associate-web-acl-without-the-user-pool-permission-rejected-until-granted
+Issue-Key: cognito-idp__iam__wafv2.associate-web-acl-without-the-user-pool-permission-rejected-until-granted|run#29|AssertionError|assert (code, masked) == (
+Issue-Finder-Service: com.amazonaws.wafv2#AWSWAF_20190729
+Issue-Trace-Services: com.amazonaws.cognitoidentityprovider#AWSCognitoIdentityProviderService com.amazonaws.iam#AWSIdentityManagementV20100508 com.amazonaws.wafv2#AWSWAF_20190729
+Issue-Commit: 6a3abcfa3acf24bb6ac4e8040d9dfbecb0e6daff
+
+# cognito-idp__iam__wafv2: AssociateWebACL on a user pool is refused with WAF's own sentence instead of the relayed Cognito AccessDeniedException message
+
+> _Note: this issue was identified against the code base at commit `6a3abcfa3acf24bb6ac4e8040d9dfbecb0e6daff`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+AssociateWebACL
+
+## Description
+REOPENS 20261216T215422Z-cognito-idp-iam-wafv2-associatewebacl-and-getwebaclforresource-on.md: its fix left the call refused. The authorization check that issue asked for now exists and the refusal class is right (AccessDeniedException), but the refusal's message is not the sentence AWS answers, so the same check still fails on the refusal.
+
+Cause 1 of 1: the AccessDeniedException message omits WAF's leading permissions sentence and the relayed Cognito service clause.
+AWS: recorded behavior only — the WAFv2 Smithy model does not model AccessDeniedException for AssociateWebACL or its text. The recording shows that when a caller holds wafv2:AssociateWebACL/wafv2:GetWebACL on the web ACL but not cognito-idp:AssociateWebACL on the user pool, AssociateWebACL(WebACLArn, ResourceArn=<user pool arn>) is refused as AccessDeniedException with the message: "You don't have the permissions that are required to perform this operation. User: <caller> is not authorized to perform: cognito-idp:AssociateWebACL on resource: <user-pool-arn> because no identity-based policy allows the cognito-idp:AssociateWebACL action (Service: AWSCognitoIdentityProviderInternalService; Status Code: 400; Error Code: NotAuthorizedException; Request ID: <request-id>; Proxy: null)". Fixed text of that template: "You don't have the permissions that are required to perform this operation. User: ", " is not authorized to perform: ", " on resource: ", " because no identity-based policy allows the ", " action (Service: AWSCognitoIdentityProviderInternalService; Status Code: 400; Error Code: NotAuthorizedException; Request ID: ", "; Proxy: null)". Variable parts taken from the request and state: the caller's assumed-role session ARN, the action name (cognito-idp:AssociateWebACL), the target user pool ARN, and the relayed call's request id. Nothing else varies — in particular the relayed service name, the relayed 400 status and the relayed NotAuthorizedException error code are fixed for this error class, because WAF is reporting Cognito's own refusal back to the caller.
+Emulator: the same call is refused AccessDeniedException with only "User: <caller> is not authorized to perform: cognito-idp:AssociateWebACL on resource: <user-pool-arn> because no identity-based policy allows the cognito-idp:AssociateWebACL action" — WAF's leading "You don't have the permissions that are required to perform this operation. " sentence and the entire trailing "(Service: AWSCognitoIdentityProviderInternalService; Status Code: 400; Error Code: NotAuthorizedException; Request ID: ...; Proxy: null)" clause are absent. The emulator is authoring an IAM-style sentence of its own rather than wrapping the downstream Cognito refusal. The rest of the check's expectations hold: nothing attaches, and granting cognito-idp:AssociateWebACL makes the identical call succeed and attach.
+Why: this message is how a caller learns that the refusal came from the user pool and not from WAF. Operators and tooling that parse the relayed clause (service, status code, downstream error code) to route a least-privilege failure to the Cognito side see no such clause, and a test asserting AWS's wording fails against the emulator.
+Fix: the AssociateWebACL handler's authorization path for a Cognito user pool target — the construction of the AccessDeniedException message must wrap the downstream pool refusal in WAF's permissions sentence and append the relayed Cognito service/status/error-code/request-id clause, rather than emitting a bare IAM authorization sentence.
+Traces: cognito-idp__iam__wafv2.associate-web-acl-without-the-user-pool-permission-rejected-until-granted.
+
+## Evidence
+AssertionError: the WAF-only role was refused as 'AccessDeniedException': 'User: <caller> is not authorized to perform: cognito-idp:AssociateWebACL on resource: <user-pool-arn> because no identity-based policy allows the cognito-idp:AssociateWebACL action'
+
+Expected (code, message), with the caller ARN, pool ARN and request id masked by the check: ('AccessDeniedException', "You don't have the permissions that are required to perform this operation. User: <caller> is not authorized to perform: cognito-idp:AssociateWebACL on resource: <user-pool-arn> because no identity-based policy allows the cognito-idp:AssociateWebACL action (Service: AWSCognitoIdentityProviderInternalService; Status Code: 400; Error Code: NotAuthorizedException; Request ID: <request-id>; Proxy: null)").
+Actual: ('AccessDeniedException', 'User: <caller> is not authorized to perform: cognito-idp:AssociateWebACL on resource: <user-pool-arn> because no identity-based policy allows the cognito-idp:AssociateWebACL action').
+The error code matches; only the message diverges — the leading permissions sentence and the trailing relayed-service clause are missing.
+
+## Steps to Reproduce
+1. CreateUserPool and note its Id and Arn. 2. CreateWebACL (Scope=REGIONAL, DefaultAction=Allow, no rules); confirm the creator can AssociateWebACL/DisassociateWebACL it against the pool ARN. 3. CreateRole trusting the account root, and PutRolePolicy granting only wafv2:AssociateWebACL and wafv2:GetWebACL on the web ACL ARN (no cognito-idp:AssociateWebACL). 4. AssumeRole and build a wafv2 client from the returned credentials; confirm GetWebACL succeeds under that grant. 5. Call AssociateWebACL(WebACLArn=<acl arn>, ResourceArn=<user pool arn>) as that role. 6. Compare Error.Code and Error.Message to AWS's: the code is AccessDeniedException and the message must begin "You don't have the permissions that are required to perform this operation. " and end "(Service: AWSCognitoIdentityProviderInternalService; Status Code: 400; Error Code: NotAuthorizedException; Request ID: <id>; Proxy: null)". 7. PutRolePolicy adding cognito-idp:AssociateWebACL on the pool ARN and repeat step 5 — the association must now succeed and GetWebACLForResource must report that ACL.

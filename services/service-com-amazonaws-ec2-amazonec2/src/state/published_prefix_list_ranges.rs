@@ -21,6 +21,11 @@
 //! same kind of recorded, account-independent fact as the ids beside them
 //! ([`super::prefix_lists_and_dedicated_hosts`]'s published-id rows).
 //!
+//! A row's blocks are held in the ORDER AWS publishes them, which is the order the whole
+//! `cidrSet` of `DescribePrefixLists` is reported in rather than a sorted one; the paged entry
+//! report orders them on its own cursor
+//! ([`super::ServicePrefixList::to_prefix_list_entries`]).
+//!
 //! A list no row names keeps DERIVED ranges, which claim no address AWS answers on: blocks
 //! of the range IANA reserves for benchmarking (RFC 2544) and of the one reserved for
 //! documentation (RFC 3849), several per list and disjoint between lists. That is what the
@@ -96,6 +101,34 @@ const ROUTE53_HEALTH_CHECKER_RANGES: &[&str] = &[
 /// Region's own ranges, so the row below names the Region as well as the service.
 const DYNAMODB_US_WEST_2_RANGES: &[&str] = &["35.71.64.0/22", "52.94.10.0/24", "52.94.28.0/23"];
 
+/// The ranges Amazon S3 publishes in the US West (Oregon) Region, which that Region's `s3`
+/// prefix list — the other gateway-endpoint list a route table names — carries.
+///
+/// Published data: the service's blocks for that Region in AWS's public IP-range feed, in the
+/// ORDER that feed publishes them. A service estate takes many blocks, and how many is the
+/// list's own published fact: this one is ten, which is why a report of it is ten entries and
+/// not the handful a derivation would answer.
+const S3_US_WEST_2_RANGES: &[&str] = &[
+    "3.5.76.0/22",
+    "16.12.96.0/20",
+    "16.12.112.0/21",
+    "3.5.80.0/21",
+    "16.15.32.0/20",
+    "18.34.48.0/20",
+    "18.34.244.0/22",
+    "16.12.88.0/21",
+    "52.92.128.0/17",
+    "52.218.128.0/17",
+];
+
+/// The IPv6 range the US West (Oregon) Region's `ipv6.s3express` prefix list carries — the
+/// IPv6 list of Amazon S3 Express One Zone, the third gateway-endpoint service.
+///
+/// Published data: the service's IPv6 block for that Region. One block, like the EC2 Instance
+/// Connect list below and unlike the estates above — the cardinality is the list's own
+/// published fact.
+const S3EXPRESS_IPV6_US_WEST_2_RANGES: &[&str] = &["2600:1f68:4000::/39"];
+
 /// The range the US West (Oregon) Region's `ec2-instance-connect` prefix list carries.
 ///
 /// The one list of this catalogue that carries a SINGLE block: the EC2 Instance Connect service
@@ -143,6 +176,16 @@ static PUBLISHED_PREFIX_LIST_RANGES: &[PublishedRanges] = &[
         label: "dynamodb",
         region: Some("us-west-2"),
         cidrs: DYNAMODB_US_WEST_2_RANGES,
+    },
+    PublishedRanges {
+        label: "s3",
+        region: Some("us-west-2"),
+        cidrs: S3_US_WEST_2_RANGES,
+    },
+    PublishedRanges {
+        label: "ipv6.s3express",
+        region: Some("us-west-2"),
+        cidrs: S3EXPRESS_IPV6_US_WEST_2_RANGES,
     },
     PublishedRanges {
         label: "ec2-instance-connect",

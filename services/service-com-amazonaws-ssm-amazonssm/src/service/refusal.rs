@@ -51,9 +51,10 @@
 //!    belongs to the OPERATION: the same `Contains` is withheld by the managed-node
 //!    describe and quoted back by the inventory read, and in one of those operations a
 //!    value outside an enumerated type, an absent member and a number above its maximum are
-//!    all stated without a value. One of them words a REQUIREMENT of its own as well: the tag
-//!    WRITE judges the KIND of resource it addresses itself, so a type outside the set it
-//!    admits is stated as no resource type rather than against the schema's value set
+//!    all stated without a value. Two of them word a REQUIREMENT of their own as well: the tag
+//!    WRITE judges the KIND of resource it addresses itself and the document CREATE judges the
+//!    TYPE of document it writes, so a value outside either enumerated type is stated as none
+//!    of its kind rather than against the schema's value set
 //!    ([`stated_in_the_operations_own_words`]).
 //!
 //! 4. WHICH CONSTRAINTS of a member a refusal states, and WHICH EXPRESSION a
@@ -503,6 +504,19 @@ const LISTED_VALUE_ORDERS: &StatedEnumValueSets<'static> =
 ///   (`ssm-list-documents-filters-count-bound` step `task#4`, stated `Value at 'filters' …`
 ///   with no collection quoted either) — so the document plane's listing, sharing and
 ///   create withhold the value the tag write and the session plane withhold too.
+/// * The two document READS below, recorded in corpus `simparity-wire-aws-v1` over the `Name`
+///   each addresses its document by: a `DescribeDocument` whose `Name` is short of the
+///   expression the service publishes for an addressed document
+///   (`ssm-describe-document-name-and-version-pattern` step `task#2`) and a
+///   `ListDocumentVersions` whose `Name` carries a character that expression does not admit
+///   (`ssm-list-document-versions-name-pattern-edge` step `task#3`) are each stated
+///   `Value at 'name' failed to satisfy constraint: …` — so the document plane's two reads
+///   withhold the value its listing, sharing, create and update withhold too.
+/// * The READ of a maintenance-window task below, recorded in corpus
+///   `simparity-wire-aws-v1` over the window id it reaches the task through
+///   (`get-maintenance-window-task-ids-checked-against-their-patterns` step `task#1`, a
+///   `WindowId` outside its expression stated `Value at 'windowId' …`) — so the task READ
+///   withholds the value the task UPDATE below withholds too.
 /// * The UPDATE of a document, the sibling of the create above, recorded in corpus
 ///   `simparity-wire-aws-v1` over two constraint classes of one member: the `DisplayName` an
 ///   `UpdateDocument` gives a version, stated
@@ -559,6 +573,9 @@ const VALUELESS_OPERATIONS: &[&str] = &[
     "ModifyDocumentPermission",
     "ListDocuments",
     "UpdateDocument",
+    "DescribeDocument",
+    "ListDocumentVersions",
+    "GetMaintenanceWindowTask",
 ];
 
 /// Whether the clauses of a refusal of `operation` state no value: it is one of
@@ -750,22 +767,38 @@ const ADD_TAGS_TO_RESOURCE: &str = "AddTagsToResource";
 /// `ResourceType` targets `ResourceTypeForTagging`).
 const RESOURCE_TYPE_MEMBER: &str = "resourceType";
 
-/// The requirement the tag WRITE states for a resource type outside the set it admits: that
-/// the member is no resource type, naming neither the value submitted nor the set.
+/// Every (operation, member) whose value outside an enumerated type the OPERATION judges
+/// ITSELF: the refusal names the member and states that the value is none of its kind, where
+/// the schema's own clause would have listed the value set.
 ///
-/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
-/// `add-tags-resource-type-outside-enum-rejected` step `task#2`): an `AddTagsToResource`
+/// Keyed by the pair rather than by the member or the type, because the decision belongs to
+/// the OPERATION exactly as rule 3 of the header does: the tag WRITE judges the resource type
+/// itself while the sibling tag REMOVE's refusal lists the set, and the document CREATE judges
+/// the document type itself while every other refusal of an enumerated member of that create
+/// lists its set.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`): fixture
+/// `add-tags-resource-type-outside-enum-rejected` step `task#2`, where an `AddTagsToResource`
 /// whose `ResourceType` is outside the enumerated type is refused
 /// `1 validation error detected: Value at 'resourceType' failed to satisfy constraint: Member
-/// is not a valid resourceType` — the write judges the type itself, where the schema clause
-/// would have listed the value set, and the sibling tag REMOVE's refusal does list it, so the
-/// decision belongs to the OPERATION exactly as rule 3 above does.
-fn resource_type_requirement() -> String {
-    format!("Member is not a valid {RESOURCE_TYPE_MEMBER}")
+/// is not a valid resourceType`; and fixture `ssm-create-document-type-and-format-outside-enum`
+/// step `task#1`, where a `CreateDocument` whose `DocumentType` is outside the enumerated type
+/// is refused with the same clause over `documentType`, where the schema's clause would have
+/// enumerated the whole modelled set.
+const OPERATION_JUDGED_ENUM_MEMBERS: &[(&str, &str)] = &[
+    (ADD_TAGS_TO_RESOURCE, RESOURCE_TYPE_MEMBER),
+    ("CreateDocument", "documentType"),
+];
+
+/// The requirement an operation of [`OPERATION_JUDGED_ENUM_MEMBERS`] states for a value
+/// outside the enumerated type at `member`: that the member is none of its kind, naming
+/// neither the value submitted nor the set.
+fn not_a_valid_member_requirement(member: &str) -> String {
+    format!("Member is not a valid {member}")
 }
 
 /// `refused` with the clause about a member the OPERATION judges ITSELF restated in that
-/// operation's own words ([`resource_type_requirement`]), or `refused` unchanged when no
+/// operation's own words ([`not_a_valid_member_requirement`]), or `refused` unchanged when no
 /// clause of it is about one.
 ///
 /// The clause is replaced rather than the whole message rewritten, so a request that also
@@ -778,25 +811,35 @@ fn stated_in_the_operations_own_words(
     stated: &[Violation],
     refused: Refused,
 ) -> Refused {
-    if operation != Some(ADD_TAGS_TO_RESOURCE) {
-        return refused;
-    }
-    let Some(violation) = stated.iter().find(|violation| {
-        violation.path == RESOURCE_TYPE_MEMBER
-            && matches!(violation.kind, ViolationKind::EnumValue(_))
-    }) else {
+    let Some(operation) = operation else {
         return refused;
     };
-    let schema_clause = violation.message();
-    let Some((member_half, _)) = schema_clause.split_once(CLAUSE_SEPARATOR) else {
-        return refused;
-    };
-    let stated_clause =
-        format!("{member_half}{CLAUSE_SEPARATOR}{}", resource_type_requirement());
-    Refused {
-        message: refused.message.replace(&schema_clause, &stated_clause),
-        ..refused
+    let judged: Vec<&str> = OPERATION_JUDGED_ENUM_MEMBERS
+        .iter()
+        .filter(|(judging, _)| *judging == operation)
+        .map(|(_, member)| *member)
+        .collect();
+    let mut refused = refused;
+    for member in judged {
+        let Some(violation) = stated.iter().find(|violation| {
+            violation.path == member && matches!(violation.kind, ViolationKind::EnumValue(_))
+        }) else {
+            continue;
+        };
+        let schema_clause = violation.message();
+        let Some((member_half, _)) = schema_clause.split_once(CLAUSE_SEPARATOR) else {
+            continue;
+        };
+        let stated_clause = format!(
+            "{member_half}{CLAUSE_SEPARATOR}{}",
+            not_a_valid_member_requirement(member)
+        );
+        refused = Refused {
+            message: refused.message.replace(&schema_clause, &stated_clause),
+            ..refused
+        };
     }
+    refused
 }
 
 /// How a clause separates the member half the framework words from the requirement half — the
@@ -935,6 +978,36 @@ fn names_a_filter_key(path: &str) -> bool {
         })
 }
 
+/// The listing whose repeated filter KEY Patch Manager reports ahead of the length the model
+/// publishes for the filter LIST.
+const DESCRIBE_PATCH_BASELINES: &str = "DescribePatchBaselines";
+
+/// Whether `path` names the `Filters` LIST itself, as a violation about the list's own length
+/// spells it.
+fn names_the_filter_list(path: &str) -> bool {
+    path == "filters"
+}
+
+/// The keys the `Filters` of `submitted` carried, in the order the request listed them: the
+/// renderings the collecting walk recorded at each entry's `key`, read back by the position
+/// that walk reports an element at ([`names_a_filter_key`]).
+///
+/// The values are the ones the CALLER SUBMITTED, which is what a refusal about them is stated
+/// over; a request whose body no codec could read offers none, and the clause envelope stands.
+fn submitted_filter_keys(submitted: &Submitted) -> Vec<&str> {
+    let mut keys: Vec<(usize, &str)> = submitted
+        .values
+        .iter()
+        .filter(|(path, _)| names_a_filter_key(path))
+        .filter_map(|(path, value)| {
+            let position = path.trim_start_matches("filters.").split('.').next()?;
+            Some((position.parse::<usize>().ok()?, value.as_str()))
+        })
+        .collect();
+    keys.sort_by_key(|(position, _)| *position);
+    keys.into_iter().map(|(_, key)| key).collect()
+}
+
 /// The refusal the OPERATION words itself for one of `violations`, or `None` when the
 /// envelope of clauses states the whole refusal.
 ///
@@ -959,10 +1032,41 @@ fn names_a_filter_key(path: &str) -> bool {
 /// filter key at the published ceiling and one past it are refused with the same
 /// unknown-filter-key sentence, quoting the whole key either way.
 ///
+/// Patch Manager reads one more rule of its own ahead of a modelled bound: no key narrows a
+/// baseline listing twice, which is a rule about the filter LIST, and it is read before that
+/// list's own LENGTH — so a request repeating a key past the length the model admits is
+/// refused with one repeat sentence per filter it could drop
+/// (`crate::state::repeated_filter_keys_message`) rather than with the clause the
+/// schema would state about the list. The handler words the same refusal for a repeat inside
+/// that length (`crate::ops::describe_patch_baselines`), so one request cannot be refused in
+/// two voices for one repeat.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-describe-patch-baselines-max-results-101-refused` step `task#4`): a
+/// `DescribePatchBaselines` carrying six filters of one key — one past the length the model
+/// admits — is refused with five of those sentences, where the clause the schema states would
+/// have quoted the whole filter list and told the caller to shorten it.
+///
 /// The sentence is the WHOLE message when it applies, so a refusal is never half in this
 /// voice and half in the clause envelope's; the code is the one every refusal of this
 /// service travels with ([`VALIDATION_EXCEPTION`]).
-fn service_worded_refusal(operation: &str, violations: &[Violation]) -> Option<Refused> {
+fn service_worded_refusal(
+    operation: &str,
+    violations: &[Violation],
+    submitted: &Submitted,
+) -> Option<Refused> {
+    if operation == DESCRIBE_PATCH_BASELINES {
+        violations
+            .iter()
+            .find(|violation| names_the_filter_list(&violation.path))?;
+        return crate::state::repeated_filter_keys_message(
+            submitted_filter_keys(submitted),
+        )
+        .map(|message| Refused {
+            code: VALIDATION_EXCEPTION.to_string(),
+            message,
+        });
+    }
     if operation == DESCRIBE_AVAILABLE_PATCHES {
         let refused = violations.iter().find(|violation| {
             names_a_filter_key(&violation.path)
@@ -1016,7 +1120,7 @@ pub(super) fn validation_refusal_quoting_collections(
         .collect();
     // A member the OPERATION validates itself is refused in that operation's own words,
     // ahead of the clause envelope ([`service_worded_refusal`]).
-    if let Some(stated) = service_worded_refusal(operation, &quoting) {
+    if let Some(stated) = service_worded_refusal(operation, &quoting, submitted) {
         return Some(stated);
     }
     validation_refusal(Some(operation), &quoting, submitted)

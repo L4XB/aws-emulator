@@ -196,6 +196,35 @@ pub fn defaults_store_full_message() -> String {
 /// the same absent baseline are worded the same way.
 pub const PATCH_BASELINE_NOT_FOUND: &str = "Patch Baseline to be retrieved does not exist.";
 
+/// Whether `value`, carried at a `BaselineId` reaching `region`'s endpoint, names no patch
+/// baseline Systems Manager could AUTHORIZE a call against — so the call is refused for the
+/// value's form ([`super::INVALID_BASELINE_ARN`]) before anything is looked up.
+///
+/// A patch baseline is named by the id Patch Manager mints for one ([`is_baseline_id`]) or by
+/// the ARN carrying that id, and a resource-scoped call is authorized against the ARN the
+/// service builds from the value: a value whose id part is not of that published form is no
+/// name an ARN can be built from, whatever else it is spelled like. The two forms are the
+/// same reading every baseline lookup resolves a value through ([`parse_resource_query`]), so
+/// what this answers `true` for is exactly what that lookup would have to invent a baseline
+/// id for.
+///
+/// A BARE value outside the published form never reaches a handler — the grammar the service
+/// publishes for the member refuses it at the boundary — so what this catches is the ARN
+/// spelling of one, which that grammar admits by its prefix alone.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixtures
+/// `ssm-get-patch-baseline-id-length-129-refused` step `task#2` and
+/// `ssm-effective-patches-baseline-id-and-page-size-ceilings` step `task#4`): a `BaselineId`
+/// that is an ARN whose patch-baseline resource is not an id of the published form is refused
+/// 400 `AccessDeniedException` with that sentence, where reporting it as a baseline that does
+/// not exist would have told the caller to create one.
+#[must_use]
+pub fn unauthorizable_baseline_reference(region: &str, value: &str) -> bool {
+    parse_resource_query(value, ARN_PATCH_BASELINE_RESOURCE_PREFIX)
+        .filter(|query| query.names_this_endpoint(region))
+        .is_some_and(|query| !is_baseline_id(query.name))
+}
+
 /// How Patch Manager words the refusal of a baseline that would approve no patch at all.
 ///
 /// A baseline approves patches either by naming them (`ApprovedPatches`) or by a rule that

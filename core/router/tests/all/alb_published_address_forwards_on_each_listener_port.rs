@@ -64,7 +64,8 @@ use crate::alb_published_address_names_its_own_load_balancer::{
 // invites a suite standing it up for another rule to call them — including `dialled`, the ONE
 // hand-written raw HTTP/1.1 exchange on a published address.
 use crate::ecs_alb_serves_its_awsvpc_tasks_container::{
-    create_service, dialled, ecs_ok, elbv2, emulator, get, healthy_target, register_revision,
+    create_service, dialled, ecs_ok, elbv2, emulator_with_engine, get, healthy_target,
+    register_revision,
     reported_health, seed_network, Network, CLUSTER,
 };
 
@@ -236,7 +237,7 @@ struct Deployed<'a> {
 /// registration behind that row's listener, whatever `Port` that listener declares.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_published_address_is_served_whatever_port_its_listener_declares() {
-    let router = emulator();
+    let (router, engine) = emulator_with_engine();
     let network = seed_network(&router).await;
     ecs_ok(&router, "CreateCluster", json!({ "clusterName": CLUSTER })).await;
 
@@ -251,7 +252,7 @@ async fn the_published_address_is_served_whatever_port_its_listener_declares() {
         let (group, published) = front_door_on_its_listener_port(&router, &network, row).await;
         // The address is judged the moment the create answers it: a value no client could address
         // is the one thing a published address must never be, whatever the listener declares.
-        assert_published_authority(case, &published);
+        assert_published_authority(case, &engine, &published);
         create_service(
             &router,
             &network,
@@ -298,7 +299,7 @@ async fn the_published_address_is_served_whatever_port_its_listener_declares() {
             "case {case:?}: a read must report the value the create published ({:?}), got {read:?}",
             entry.published
         );
-        assert_published_authority(case, &read);
+        assert_published_authority(case, &engine, &read);
 
         // DIALLED, as the client handed that address does: a connection in the clear to the
         // authority itself.

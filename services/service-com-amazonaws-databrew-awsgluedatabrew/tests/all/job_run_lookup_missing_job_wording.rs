@@ -17,8 +17,8 @@
 //! nothing was ever created under, and one whose job was deleted) crossed with the paging
 //! arguments the listing carries (none, and each modelled `MaxResults100` bound), because
 //! none of those may change which sentence the miss is stated in. The neighbours that must
-//! NOT be reworded are asserted beside it: the run STOP's period-less form about the run id
-//! it resolves first, the (job, run) pair sentence, and the bare-kind sentence every lookup
+//! NOT be reworded are asserted beside it: the run STOP's period-less form about that same
+//! job name, the (job, run) pair sentence, and the bare-kind sentence every lookup
 //! of the job itself states.
 
 use serde_json::json;
@@ -180,8 +180,8 @@ async fn the_run_lookups_agree_and_the_neighbouring_sites_keep_their_sentences()
         listed.error_message()
     );
 
-    // The run STOP words the same miss without the terminating period and about the RUN ID
-    // it resolves first, so the listing's sentence is not its sentence.
+    // The run STOP words the same miss without the terminating period, about that same job
+    // name, so the listing's sentence is not its sentence.
     let stopped = emulator
         .call(
             "POST",
@@ -191,9 +191,9 @@ async fn the_run_lookups_agree_and_the_neighbouring_sites_keep_their_sentences()
         .await;
     assert_eq!(
         stopped.error_message(),
-        format!("The job {run_id} wasn't found"),
-        "case \"StopJobRun of a missing job\": expected the period-less form naming the run \
-         id, got {:?}",
+        format!("The job {absent} wasn't found"),
+        "case \"StopJobRun of a missing job\": expected the period-less form naming the job \
+         name, got {:?}",
         stopped.error_message()
     );
 

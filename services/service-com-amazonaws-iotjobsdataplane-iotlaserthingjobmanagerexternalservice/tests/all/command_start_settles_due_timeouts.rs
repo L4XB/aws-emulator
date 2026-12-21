@@ -108,6 +108,9 @@ async fn a_command_start_settles_the_retry_whether_it_is_served_or_refused() {
         command_arn: &'static str,
         /// The `parameters` the start carries, for the row whose refusal is about them.
         parameters: Option<Value>,
+        /// Whether the device the start targets is one the thing registry holds — false
+        /// for the row whose refusal is that it is not.
+        target_registered: bool,
         expect_status: u16,
         /// The error code of that answer, empty for the row that is served.
         expect_error: &'static str,
@@ -117,15 +120,18 @@ async fn a_command_start_settles_the_retry_whether_it_is_served_or_refused() {
     }
     // The rows span what the start is answered with: served, and each refusal this
     // operation makes AFTER the deadlines were materialised — a command that does not
-    // exist, one the control plane deprecated, and parameters supplied against a static
-    // payload. (Source: `smithy_query(query="operation",
-    // operation="StartCommandExecution")`, whose `ValidationException` is how this
-    // operation declines a request on the caller's side.)
+    // exist, one the control plane deprecated, parameters supplied against a static
+    // payload, and a target the thing registry does not hold. (Source:
+    // `smithy_query(query="operation", operation="StartCommandExecution")`, whose
+    // `ValidationException` is how this operation declines a request for what it says and
+    // whose `ResourceNotFoundException` is how it declines one naming a device the account
+    // does not hold.)
     let rows = vec![
         Row {
             case: "a start the service serves",
             command_arn: COMMAND_ARN,
             parameters: None,
+            target_registered: true,
             expect_status: 200,
             expect_error: "",
             expect_announcements: 2,
@@ -134,6 +140,7 @@ async fn a_command_start_settles_the_retry_whether_it_is_served_or_refused() {
             case: "a start naming a command that does not exist",
             command_arn: ABSENT_COMMAND_ARN,
             parameters: None,
+            target_registered: true,
             expect_status: 400,
             expect_error: "ValidationException",
             expect_announcements: 1,
@@ -142,6 +149,7 @@ async fn a_command_start_settles_the_retry_whether_it_is_served_or_refused() {
             case: "a start naming a command the control plane deprecated",
             command_arn: DEPRECATED_COMMAND_ARN,
             parameters: None,
+            target_registered: true,
             expect_status: 400,
             expect_error: "ValidationException",
             expect_announcements: 1,
@@ -150,8 +158,18 @@ async fn a_command_start_settles_the_retry_whether_it_is_served_or_refused() {
             case: "a start supplying parameters against a static payload",
             command_arn: STATIC_COMMAND_ARN,
             parameters: Some(json!({"mode": {"S": "pulse"}})),
+            target_registered: true,
             expect_status: 400,
             expect_error: "ValidationException",
+            expect_announcements: 1,
+        },
+        Row {
+            case: "a start naming a device the thing registry does not hold",
+            command_arn: COMMAND_ARN,
+            parameters: None,
+            target_registered: false,
+            expect_status: 404,
+            expect_error: "ResourceNotFoundException",
             expect_announcements: 1,
         },
     ];
@@ -169,6 +187,9 @@ async fn a_command_start_settles_the_retry_whether_it_is_served_or_refused() {
             vec![retry(FAILURE_TYPE_TIMED_OUT, 1)],
         );
         emulator.subscribe_to_announcements(thing);
+        if row.target_registered {
+            emulator.register_thing(thing);
+        }
         take_up_and_let_the_deadline_pass(&emulator, thing, job_id).await;
         let handed_out = emulator.announcements(thing);
         assert!(
@@ -365,6 +386,7 @@ async fn a_command_start_settles_a_deadline_that_passed_on_another_device() {
     );
     emulator.subscribe_to_announcements(timed_out);
     emulator.subscribe_to_announcements(started_on);
+    emulator.register_thing(started_on);
     take_up_and_let_the_deadline_pass(&emulator, timed_out, job_id).await;
     let drained = emulator.announcements(timed_out);
     assert!(

@@ -1,40 +1,79 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! DIRECTORY TEARDOWN: what `DeleteDirectory` takes away, and the one fact the account keeps
+//! DIRECTORY TEARDOWN: the chain `DeleteDirectory` starts, and the one fact the account keeps
 //! about an id it HAD.
 //!
-//! The teardown is finished by the call that ordered it. By the time the operation
-//! ([`crate::ops::delete_directory`]) hands its caller the id, this service has released
-//! everything the directory was given: the network interfaces its servers answered on and the
-//! domain controller security group they sat behind are deleted in the service that OWNS
-//! them, and the entry the Directory Service DATA plane reads is dropped from the shared
-//! inventory. Every call whose subject has to be a live directory is refused for the id from
-//! that instant, it counts towards no directory limit, it serves no DNS — and it is not one
-//! the account's reporting still names: `DescribeDirectories` answers the id the way it
-//! answers any other id the account no longer holds.
+//! A delete is ACCEPTED, not finished, by the call that orders it. The directory leaves
+//! SERVICE inside that call — it counts towards no directory limit and serves no DNS from
+//! that instant, the entry the Directory Service DATA plane reads is dropped, so that plane
+//! stops claiming the account holds it, and the network interfaces its servers answered on
+//! and the domain controller security group they sat behind are deleted in the service that
+//! OWNS them — but its RECORD stays readable while the teardown runs: the
+//! modelled `DirectoryStage` enum declares `Deleting` and then `Deleted`
+//! (`smithy_query(query="shape",shape="DirectoryStage")`) for exactly that, and a client
+//! confirms its own delete by polling `DescribeDirectories` until the stage it reports is one
+//! of them.
 //!
-//! Why nothing of the teardown is left to the clock, while a create's build chain is: a
-//! clock-owed stage stands for work whose outcome this service has not settled yet — a
-//! directory's servers are still coming up, and until they are up every operation on the
-//! directory is refused for the stage it is in. A delete settles its whole outcome inside the
-//! call, there being nothing left to come up or fall over, so a stage between the answered
-//! delete and the record going would gate nothing and would only hold back the first
-//! reporting call a delete-and-wait client makes.
+//! What the clock owes from the instant the delete was answered, which is why this teardown is
+//! a CHAIN and not one step:
 //!
-//! What the delete leaves behind is a single FACT: that this account HAD the id
+//! * the directory is reported [`STAGE_DELETING`] while what it was given is being released
+//!   ([`DIRECTORY_DELETING_SPAN`]);
+//! * it is reported [`STAGE_DELETED`] once that is done ([`DIRECTORY_DELETED_SPAN`]);
+//! * and the record itself then leaves the account's directories, with everything that
+//!   describes nothing without it.
+//!
+//! Why none of it is settled inside the call: a delete-and-wait client reads the PROGRESS of
+//! its teardown off the directory's stage, and a client that could only ever see the resource
+//! disappear cannot tell its own in-progress delete (do not take the VPC and the subnets away
+//! yet) from an id that was never its own. Both transient stages are therefore observable, on
+//! the same span every other clock-owed transition of this service uses, and every stage-gated
+//! operation is refused for them because the directory is no longer `Active`.
+//!
+//! What the final removal leaves behind is a single FACT: that this account HAD the id
 //! ([`ComAmazonawsDirectoryserviceDirectoryservice20150416State::remember_deleted_directory`]).
 //! That is what makes a later reporting call FILTERED by the id an empty page rather than a
 //! refusal, while an id this account was never issued stays refused — the distinction a
 //! delete-and-wait client reads the END of its deletion off.
 //!
-//! Everything that describes nothing without the directory goes with its record: the
-//! snapshots taken of it, the trusts it is one party to and the shares consumer accounts hold
-//! on it.
+//! Everything that describes nothing without the directory goes with its record: the snapshots
+//! taken of it, the trusts it is one party to and the shares consumer accounts hold on it.
 
 use super::*;
 
+/// The stage a directory is in while its teardown runs: the `Deleting` value of the modelled
+/// `DirectoryStage` enum (`smithy_query(query="shape",shape="DirectoryStage")`).
+///
+/// `DeleteDirectory` answers before the teardown is over, so this is the stage the FIRST
+/// reporting call after a delete reports — the one a delete-and-wait client reads "still
+/// tearing down" off.
+pub const STAGE_DELETING: &str = "Deleting";
+
+/// How long a directory is reported [`STAGE_DELETING`] before it reaches [`STAGE_DELETED`].
+///
+/// The FIRST leg of the chain a delete owes, and one whole [`TRANSITION_SPAN`] like every
+/// other clock-owed leg of this service: a leg shorter than the span a client's waiter waits
+/// between looks is a stage it reads straight past.
+pub const DIRECTORY_DELETING_SPAN: Duration = TRANSITION_SPAN;
+
+/// The stage a directory reaches once its teardown has run: the `Deleted` value of the same
+/// modelled enum.
+pub const STAGE_DELETED: &str = "Deleted";
+
+/// How long the record of a directory that has reached [`STAGE_DELETED`] is still reported
+/// before it leaves the account's directories.
+///
+/// The SECOND leg of the same chain, and its own whole [`TRANSITION_SPAN`] for the same
+/// reason: a terminal stage no client can read is one a delete-and-wait client cannot confirm
+/// the END of its own delete by.
+pub const DIRECTORY_DELETED_SPAN: Duration = TRANSITION_SPAN;
+
+/// The stages of the teardown chain: the ones a directory this service is taking away reports,
+/// and so the ones that say the account no longer holds a LIVE directory under the id.
+pub const DIRECTORY_TEARDOWN_STAGES: [&str; 2] = [STAGE_DELETING, STAGE_DELETED];
+
 /// What a directory's teardown has to release in the services that OWN the resources its
-/// create was given, read off the record as it left service.
+/// create was given, read off the record as it leaves service.
 ///
 /// Why it is answered rather than left on the record: the hops into the owner of network
 /// interfaces and security groups hold no lock on this store, so the delete takes the record
@@ -51,23 +90,88 @@ pub struct DirectoryTeardown {
 }
 
 impl ComAmazonawsDirectoryserviceDirectoryservice20150416State {
-    /// Take the directory `directory_id` away and answer what the caller must now release in
-    /// the services that own it — or `None` when no directory is stored under that id, which
-    /// is the caller's cue to refuse the request.
+    /// Start the teardown of the directory `directory_id` and answer what the caller must now
+    /// release in the services that own it — or `None` when the account holds no directory
+    /// the delete can take away under that id, which is the caller's cue to refuse the
+    /// request.
     ///
-    /// THE one place a delete is recorded. The record leaves [`Self::directories`] with
-    /// everything that describes nothing without it ([`Self::retire_directory`]); the id is
-    /// remembered as one this account HAD, so a repeated delete finds nothing to delete and
-    /// is refused the way a delete of an id that was never there is.
-    pub fn tear_down_directory(&mut self, directory_id: &str) -> Option<DirectoryTeardown> {
-        let directory = self.directories.get(directory_id)?;
+    /// THE one place a delete is recorded. The record is put OUT OF SERVICE here — the
+    /// transient [`STAGE_DELETING`], with the instant the next leg of the chain falls due
+    /// stored on it — and it leaves [`Self::directories`] when that chain runs out
+    /// ([`Self::advance_directory_teardowns`]), with everything that describes nothing without
+    /// it.
+    ///
+    /// A delete of a directory whose teardown is already running finds nothing left to take
+    /// away and is refused the way a delete of an id that was never there is: the id no longer
+    /// names a live directory, so the resources it was given are released exactly once.
+    pub fn tear_down_directory(
+        &mut self,
+        directory_id: &str,
+        now: SystemTime,
+    ) -> Option<DirectoryTeardown> {
+        let directory = self.directories.get_mut(directory_id)?;
+        if DIRECTORY_TEARDOWN_STAGES.contains(&directory.stage.as_str()) {
+            return None;
+        }
         let teardown = DirectoryTeardown {
             directory_id: directory.directory_id.clone(),
             security_group_id: directory.provisioned_security_group_id().map(str::to_string),
             network_interface_ids: directory.provisioned_network_interface_ids(),
         };
-        self.retire_directory(&teardown.directory_id);
+        // The stage is reached at the instant of the CALL and the next leg falls due a span
+        // after it, both stored here, so every later reader reports the same instants however
+        // long after the delete it looks.
+        directory.stage = STAGE_DELETING.to_string();
+        directory.stage_last_updated = now;
+        directory.stage_due_at = Some(now + DIRECTORY_DELETING_SPAN);
+        // The network this service provisioned for the directory's servers is released in the
+        // service that OWNS it by the caller this answers, so the record stops naming it from
+        // the same instant: a `SecurityGroupId` or a server address reported while the rest of
+        // the teardown is still being reported would name a resource EC2 no longer holds.
+        directory.forget_provisioned_network();
         Some(teardown)
+    }
+
+    /// Materialise every leg of a teardown chain the clock has already made due at `now`.
+    ///
+    /// Called from [`Self::advance_clock`], so a reporting call reports the leg the clock owed
+    /// whether or not anybody asked: the stage a directory in [`STAGE_DELETING`] reaches is
+    /// [`STAGE_DELETED`], and a record that has been [`STAGE_DELETED`] for a whole
+    /// [`DIRECTORY_DELETED_SPAN`] leaves the store.
+    ///
+    /// Each stage is reported as reached at the instant its leg fell DUE rather than at the
+    /// instant of the look, so reading a teardown late reports exactly what reading it on time
+    /// reported, and reading it twice at one instant changes nothing.
+    pub(crate) fn advance_directory_teardowns(&mut self, now: SystemTime) {
+        for directory in self.directories.values_mut() {
+            if directory.stage != STAGE_DELETING {
+                continue;
+            }
+            let Some(due) = directory.stage_due_at else {
+                continue;
+            };
+            if now < due {
+                continue;
+            }
+            directory.stage = STAGE_DELETED.to_string();
+            directory.stage_last_updated = due;
+            directory.stage_due_at = Some(due + DIRECTORY_DELETED_SPAN);
+        }
+        // The records whose chain has run out, collected before any is taken away: retiring
+        // one cascades into other maps of this store, so the pass decides WHAT to retire from
+        // one reading of the directories.
+        let retired: Vec<String> = self
+            .directories
+            .values()
+            .filter(|directory| {
+                directory.stage == STAGE_DELETED
+                    && directory.stage_due_at.is_some_and(|due| now >= due)
+            })
+            .map(|directory| directory.directory_id.clone())
+            .collect();
+        for directory_id in retired {
+            self.retire_directory(&directory_id);
+        }
     }
 
     /// Take the record of the directory `directory_id` away, with everything that describes

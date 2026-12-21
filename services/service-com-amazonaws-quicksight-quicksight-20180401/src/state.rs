@@ -17,6 +17,7 @@ mod asset_bundle_import_apply;
 mod authorization;
 mod connection_target;
 mod connection_test;
+mod custom_permissions;
 mod dashboard_snapshot_jobs;
 mod dashboards;
 pub(crate) mod lineage;
@@ -44,6 +45,7 @@ pub use asset_bundle_import_apply::*;
 pub use authorization::*;
 pub use connection_target::*;
 pub use connection_test::*;
+pub use custom_permissions::*;
 pub use dashboard_snapshot_jobs::*;
 pub use dashboards::*;
 pub use data_source_kind::*;
@@ -65,8 +67,8 @@ use std::time::{Duration, SystemTime};
 use ::aws_smithy_types::DateTime;
 
 use crate::ops::types::{
-    AccessDeniedException, AccountInfo, ColumnGroup, ColumnLevelPermissionRule,
-    CustomInstructions,
+    AccessDeniedException, AccountInfo, Capabilities, ColumnGroup, ColumnLevelPermissionRule,
+    CustomInstructions, CustomPermissions, Governance,
     DataPrepConfiguration, DataSet, DataSetSummary, DataSetUsageConfiguration, DataSource,
     User,
     DataSourceErrorInfo, DataSourceParameters, DatasetParameter, FieldFolder, Folder,
@@ -193,6 +195,11 @@ pub struct ComAmazonawsQuicksightQuicksight20180401State {
     /// held as the assets themselves, in the maps above, which is what makes an imported
     /// asset the asset every later read of this account reports.
     pub asset_bundle_import_jobs: HashMap<(String, String), AssetBundleImportJobRecord>,
+    /// Custom permissions profiles by `(AwsAccountId, CustomPermissionsName)`.
+    ///
+    /// The name alone identifies a profile inside its account: every operation of this
+    /// resource addresses it by the account and that name, and nothing else.
+    pub custom_permissions: HashMap<(String, String), CustomPermissionsRecord>,
     /// Dashboard snapshot jobs by `(AwsAccountId, DashboardId, SnapshotJobId)`.
     ///
     /// A snapshot job is a child of the dashboard it snapshots, and its `SnapshotJobId` is

@@ -31,10 +31,43 @@
 //!    service's OWN accessors ([`super::git_authorization::policies_in_force_on`],
 //!    where this crate's one reading of them lives).
 //! 3. **the decision and its wording** — [`::service_common::iam_authorization`], the
-//!    one shared evaluation of those documents against `(action, resource)` and the one
-//!    wording of the refusal that follows from it: an explicit `Deny` in a document
-//!    that can be read wins, otherwise an `Allow` about the request grants it, and with
-//!    neither the request falls to IAM's default deny.
+//!    one shared evaluation of those documents against `(action, resource)` and the
+//!    condition context the call publishes, and the one wording of the refusal that follows
+//!    from it: an explicit `Deny` in a document that can be read wins, otherwise an `Allow`
+//!    about the request grants it, and with neither the request falls to IAM's default
+//!    deny.
+//!
+//! ## The condition context a call publishes
+//!
+//! A SIGNED CALL of this API carries no value for the service's own
+//! `codecommit:References` key ([`super::git_authorization::REFERENCES_KEY`]): that key is
+//! published by the git transport's per-reference authorization alone
+//! ([`super::git_authorization::GitPrincipal::decide`]), where every step is about one
+//! reference, and an API call — a file write, a branch write, a merge — answers it with
+//! nothing, whichever branch the request names. The key is nevertheless DECLARED as one this
+//! service models, which is what makes its absence a fact rather than a gap: IAM's `Null` and
+//! `IfExists` readings of it are then decided for the call instead of leaving the statement
+//! undecided, so a `Deny` of the API writes conditioned on a reference being PRESENT
+//! (`"Null": {"codecommit:References": "false"}`, the guard such a policy carries to keep
+//! itself off the calls that name no reference) refuses nothing here, while the same `Deny`
+//! without that guard still refuses — the key being absent is exactly what an `IfExists`
+//! comparison holds on.
+//!
+//! WHY the API face answers that key with nothing, stated here so the question is not
+//! reopened from the policy's intent alone: a CAPTURED exchange of the service — a role
+//! granted `codecommit:*` and denied the branch writes under exactly that pair of clauses —
+//! has `PutFile` on the branch those clauses name SERVED rather than refused, and the capture
+//! is the account of the service that decides this seam. Publishing the branch the request
+//! names, in the fully qualified form and from every member that carries one, is the reading
+//! that policy's own wording suggests and it was tried first: it makes the clauses hold and
+//! the write refused, which is the answer that capture does NOT show. The guard itself is the
+//! hint — a condition that has to be fenced off from "the calls that carry no reference" is a
+//! condition written in a world where some of the actions it names carry none — and the
+//! protection the policy is about is unaffected, since the git face still refuses the PUSH of
+//! that same reference under the identical document
+//! (`tests/all/git_push_authorization.rs`). A reader asked to publish the branch here should
+//! replay that captured exchange first; unless it changes, the key stays valueless on this
+//! face, and `tests/all/api_reference_condition_key.rs` pins both halves of the rule.
 //!
 //! ## The resource a request is judged against
 //!
@@ -202,14 +235,23 @@ pub struct Caller {
 }
 
 impl Caller {
-    /// Whether the policies in force let this caller perform `action` on `resource`,
-    /// and WHICH of IAM's rules refused it when they do not.
+    /// Whether the policies in force let this caller perform `action` on `resource`, and
+    /// WHICH of IAM's rules refused it when they do not.
+    ///
+    /// The request carries NO value for [`super::git_authorization::REFERENCES_KEY`] and
+    /// DECLARES that key as one it models, which is the whole of this service's condition
+    /// context for a signed call (see the module docs): absence means the call carries no
+    /// reference rather than that this emulator does not know the key, so IAM's `Null` and
+    /// `IfExists` readings of it are decided here instead of leaving the statement
+    /// undecided.
     fn decide(&self, action: &str, resource: &str) -> Result<(), String> {
+        let published = [super::git_authorization::REFERENCES_KEY];
         // An identity-based document states no `Principal` element, so the decision
-        // rests on the action and the resource; this service publishes no
-        // resource-based policy of its own (the model declares no policy operation and
-        // no policy member), so the identity-based decision is the whole decision.
-        let request = iam::Request::new(action, resource, &[]);
+        // rests on the action, the resource and the condition context; this service
+        // publishes no resource-based policy of its own (the model declares no policy
+        // operation and no policy member), so the identity-based decision is the whole
+        // decision.
+        let request = iam::Request::new(action, resource, &[]).with_published_keys(&published);
         self.policies.decide(action, &request)
     }
 }

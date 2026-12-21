@@ -751,7 +751,7 @@ const CERTIFICATE_KEY: &str = "certs/private-ca.pem";
 /// The credential provider every target row configures, which `CreateGatewayTarget` requires
 /// a response to report.
 fn credential_providers() -> Value {
-    json!([{"credentialProviderType": "CALLER_IAM_CREDENTIALS"}])
+    json!([{"credentialProviderType": "GATEWAY_IAM_ROLE"}])
 }
 
 /// `CreateGatewayTarget` and `UpdateGatewayTarget` resolve every Amazon S3 object the target

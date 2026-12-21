@@ -51,7 +51,12 @@ const NAMESPACES: &[&str] = &[
 /// The namespaces whose value is a PARTITION KEY of the record being written: the one a
 /// metadata-extraction query derived and the one a data transformation returned beside the
 /// record. Both are values of the record, so both exist only where a record was placed.
-const PARTITION_KEY_NAMESPACES: &[&str; 2] = &["partitionKeyFromQuery", "partitionKeyFromLambda"];
+const PARTITION_KEY_NAMESPACES: &[&str; 2] = &["partitionKeyFromQuery", LAMBDA_NAMESPACE];
+
+/// The namespace whose values are the partition keys a LAMBDA data transformation returned
+/// beside the record, which is the one the delivery path reads those keys for
+/// ([`lambda_key_names`]).
+pub const LAMBDA_NAMESPACE: &str = "partitionKeyFromLambda";
 
 /// The namespace of the values Firehose supplies itself.
 const FIREHOSE_NAMESPACE: &str = "firehose";
@@ -92,6 +97,27 @@ pub fn invalid_prefix_expressions(config: &DestinationConfigKind) -> Option<Stri
 #[must_use]
 pub fn names_partition_key(prefix: &str) -> bool {
     expressions(prefix).is_ok_and(|carried| carried.iter().any(Expression::is_partition_key))
+}
+
+/// The partition keys `prefix` asks a Lambda data transformation for: the value of every
+/// `partitionKeyFromLambda` expression it carries, which are the names a transformation's
+/// returned keys are looked up under when the object's prefix is built
+/// ([`crate::state::delivery`]).
+///
+/// Empty for a prefix this service could not compile at all: the grammar is judged by
+/// [`invalid_prefix_expressions`] before the configuration carrying it is written, so such a
+/// prefix names no key here either.
+#[must_use]
+pub fn lambda_key_names(prefix: &str) -> ::std::collections::BTreeSet<String> {
+    expressions(prefix)
+        .map(|carried| {
+            carried
+                .iter()
+                .filter(|expression| expression.namespace == LAMBDA_NAMESPACE)
+                .map(|expression| expression.value.to_string())
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// Every pair of prefixes `config` carries — one pair per Amazon S3 location, in the order

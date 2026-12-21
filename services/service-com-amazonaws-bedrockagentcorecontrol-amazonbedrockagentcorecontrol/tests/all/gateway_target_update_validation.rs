@@ -198,7 +198,7 @@ async fn created_target(router: &MultiServiceRouter, gateway: &str, name: &str) 
             "description": "the target before any update",
             "targetConfiguration": openapi_configuration("{\"openapi\":\"3.0.0\"}"),
             "credentialProviderConfigurations": [
-                {"credentialProviderType": "CALLER_IAM_CREDENTIALS"}
+                {"credentialProviderType": "GATEWAY_IAM_ROLE"}
             ],
         })),
     )
@@ -323,7 +323,7 @@ async fn an_update_that_defines_no_credential_providers_is_refused() {
     let configured = json!({
         "targetConfiguration": openapi_configuration("{\"openapi\":\"3.1.0\"}"),
         "credentialProviderConfigurations": [
-            {"credentialProviderType": "CALLER_IAM_CREDENTIALS"}
+            {"credentialProviderType": "GATEWAY_IAM_ROLE"}
         ],
     });
     let bodyless = json!({
@@ -442,7 +442,7 @@ async fn an_update_that_defines_no_credential_providers_is_refused() {
     );
     assert_eq!(
         fetched["credentialProviderConfigurations"],
-        json!([{"credentialProviderType": "CALLER_IAM_CREDENTIALS"}]),
+        json!([{"credentialProviderType": "GATEWAY_IAM_ROLE"}]),
         "a refused update must leave the stored credential providers alone, got {}",
         fetched["credentialProviderConfigurations"]
     );
@@ -455,17 +455,21 @@ async fn an_update_that_defines_the_credential_providers_is_served() {
     let router = router();
     let gateway_id = settled_gateway(&router, "servedgate").await;
 
-    // One row per `CredentialProviderType` the enum declares
+    // One row per `CredentialProviderType` the enum declares that a target may
+    // authenticate to its endpoint WITH
     // (`smithy_query(query="shape",shape="CredentialProviderType")`), since the rule is
-    // about the member being DEFINED and not about which provider it names.
+    // about the member being DEFINED and not about which provider it names. The caller's own
+    // IAM credentials are not one of them — they name a credential of whoever called the
+    // gateway rather than one the gateway presents outbound, and a write that configures them
+    // is refused (`tests/all/gateway_target_outbound_credentials.rs`).
     let rows: [(&str, Value); 4] = [
         (
             "the gateway's own IAM role",
             json!([{"credentialProviderType": "GATEWAY_IAM_ROLE"}]),
         ),
         (
-            "the caller's IAM credentials",
-            json!([{"credentialProviderType": "CALLER_IAM_CREDENTIALS"}]),
+            "a JWT SVID",
+            json!([{"credentialProviderType": "JWT_SVID"}]),
         ),
         (
             "a JWT passed through",
@@ -541,7 +545,7 @@ async fn a_create_resolves_the_gateway_before_it_judges_the_name() {
     let gateway_id = settled_gateway(&router, "createprecedencegate").await;
 
     let configuration = openapi_configuration("{\"openapi\":\"3.0.0\"}");
-    let providers = json!([{"credentialProviderType": "CALLER_IAM_CREDENTIALS"}]);
+    let providers = json!([{"credentialProviderType": "GATEWAY_IAM_ROLE"}]);
 
     // (case, the gatewayIdentifier the path names, whether the body carries `name`,
     //  expected status, expected error code, expected message)

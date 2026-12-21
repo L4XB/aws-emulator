@@ -55,3 +55,27 @@ rds-catalog-describe-source-regions#task#1 — DescribeSourceRegions 200/200. So
 1. Replay fixture rds-catalog-describe-engine-default-cluster-parameters, step task#1: call DescribeEngineDefaultClusterParameters for the aurora-postgresql cluster parameter-group family and compare the Parameter list against the recorded one — the emulator serves three rds.* rows where the published set has 129.
 2. Replay fixture rds-catalog-describe-event-categories, step task#1: call DescribeEventCategories with no SourceType filter and look for db-cluster-group, integration-s3tables and db-cluster-group-snapshot.
 3. Replay fixture rds-catalog-describe-source-regions, step task#1: call DescribeSourceRegions and look for RegionName sa-west-1.
+
+## Resolution
+
+Not every cause of this bundle is served. What this report was filed for and what remains:
+
+* Cause 3 (DescribeSourceRegions) — FIXED. The report's roster is now the published Region
+  table: the Regions the wire's own closed Region vocabulary carries TOGETHER WITH the
+  published Regions it does not, so every Region of the partition the call was signed for is
+  named. The truststore bundles and the published address-range document are drawn from the
+  same roster. The fixture `rds-catalog-describe-source-regions` passes.
+* Cause 2 (DescribeEventCategories) — already FIXED when this was picked up: the source-type
+  table carries `db-cluster-group`, `integration-s3tables` and `db-cluster-group-snapshot`
+  with their published categories, and the crate's own tests pin all three. The fixture
+  `rds-catalog-describe-event-categories` passes.
+* Cause 1 (DescribeEngineDefaultClusterParameters) — STILL OPEN. The divergence is the
+  MEMBERSHIP of a published parameter table: the modelled contract (`EngineDefaults`'s family,
+  marker and parameter list, each row carrying its name, description, source, apply type, data
+  type, allowed values, modifiability and supported engine modes, in parameter-name order,
+  paginated) is already served, and the catalog behind it is documented in its own module
+  header as a SAMPLE of a list that runs to over a hundred rows per family and moves with every
+  engine release. This report reveals two of the recording's 129 parameter names and no
+  published record for any of them, so the rows beyond the sample cannot be served from
+  published data in this change — and filling them in from the one recording is the
+  emulator-authored catalog the report is about.

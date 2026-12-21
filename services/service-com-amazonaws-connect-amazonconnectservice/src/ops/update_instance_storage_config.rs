@@ -218,6 +218,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // And a replacement configuration stores the same resource type, so it has to
+        // name a storage type that stores that kind of data: the compatibility gate the
+        // association is held to holds a change to an association just as well.
+        if let Some(refusal) = crate::state::unsupported_storage_type_refusal(
+            &input.resource_type,
+            &input.storage_config,
+        ) {
+            return Err(
+                UpdateInstanceStorageConfigErrorModeled::InvalidRequestException(refusal).into(),
+            );
+        }
+
         // What this resource type's data is stored in from now on, which is what the
         // reads project. `ClientToken` deduplicates nothing here: the update writes the
         // configuration the request carries, so a retry of it leaves the very same

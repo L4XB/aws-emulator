@@ -68,15 +68,19 @@ const RESTATED_HERE: &[&str] = &[
 /// The rest of the overlay, pinned by the suites that own it
 /// (`all/command_filter_local_additions.rs`, `all/node_attribute_local_addition.rs`,
 /// `all/automation_execution_filter_local_addition.rs`,
-/// `all/compliance_filter_local_addition.rs` and
-/// `all/association_filter_local_addition.rs` and
+/// `all/compliance_filter_local_addition.rs`,
+/// `all/association_filter_local_addition.rs`,
+/// `all/document_read_name_local_addition.rs` and
 /// `all/instance_patch_states_page_size_local_addition.rs`): the two Run Command history
 /// reads' inputs, the
 /// aggregator a node summary groups by, the execution report's input, the compliance filter,
-/// the association listing's filter, the patch-state read's input
+/// the association listing's filter, the two document reads' inputs, the patch-state read's
+/// input
 /// and the shapes their members target. Named here so a shape added to the overlay that NO
 /// suite pins fails this check instead of drifting from the snapshot unnoticed.
 const RESTATED_ELSEWHERE: &[&str] = &[
+    "com.amazonaws.ssm#DescribeDocumentRequest",
+    "com.amazonaws.ssm#ListDocumentVersionsRequest",
     "com.amazonaws.ssm#ComplianceStringFilter",
     "com.amazonaws.ssm#ComplianceStringFilterKey",
     "com.amazonaws.ssm#ComplianceStringFilterValueList",

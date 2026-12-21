@@ -29,9 +29,7 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 use smithy_server_runtime::multi_service_router::MultiServiceRouter;
 
-use service_com_amazonaws_invoicing_invoicing::ops::types::{
-    PROCUREMENT_PORTAL_NAMES, PROCUREMENT_PORTAL_NAME_WITHOUT_PORTAL,
-};
+use service_com_amazonaws_invoicing_invoicing::ops::types::PROCUREMENT_PORTAL_NAMES;
 use service_com_amazonaws_invoicing_invoicing::state::ComAmazonawsInvoicingInvoicingState;
 
 /// Every procurement PORTAL a preference can route to, taken from the crate's own
@@ -40,7 +38,7 @@ use service_com_amazonaws_invoicing_invoicing::state::ComAmazonawsInvoicingInvoi
 /// which `src/ops/types/procurement_portal_value_set.rs` pins against
 /// `smithy_query(query="shape", shape="ProcurementPortalName")`) rather than restated
 /// here, so a table over the portals follows the model. The one value of that enum which
-/// names NO portal has member rules of its own, which
+/// names NO portal is served by no surface of this service, which
 /// `custom_procurement_portal_preference.rs` drives.
 pub(crate) const PORTAL_NAMES: &[&str] = PROCUREMENT_PORTAL_NAMES;
 
@@ -177,22 +175,6 @@ pub(crate) fn minimal_create(portal: &str, buyer: &str, supplier: &str) -> Value
         "EinvoiceDeliveryEnabled": true,
         "PurchaseOrderRetrievalEnabled": true,
         "Contacts": contact("Initial Contact"),
-    })
-}
-
-/// A create request like [`minimal_create`] for a preference naming the one value of
-/// `ProcurementPortalName` that names NO portal, stating the members the model marks
-/// required as that value's own documentation states them: purchase order retrieval "Must
-/// be `false`" for such a preference, and `Contacts` is omitted for it.
-pub(crate) fn minimal_custom_create(buyer: &str, supplier: &str) -> Value {
-    json!({
-        "ProcurementPortalName": PROCUREMENT_PORTAL_NAME_WITHOUT_PORTAL,
-        "BuyerDomain": "NetworkID",
-        "BuyerIdentifier": buyer,
-        "SupplierDomain": "NetworkID",
-        "SupplierIdentifier": supplier,
-        "EinvoiceDeliveryEnabled": true,
-        "PurchaseOrderRetrievalEnabled": false,
     })
 }
 

@@ -272,6 +272,16 @@ const ROWS: &[Row] = &[
 /// topology calls these rather than keeping a second copy of them, exactly as every awsQuery suite
 /// calls the one `all/query_wire.rs`.
 pub(crate) fn emulator() -> MultiServiceRouter {
+    emulator_with_engine().0
+}
+
+/// The same emulator beside the ENGINE it was built over, for a suite that has to read what a
+/// service PERSISTED rather than only what it answered — the address this emulator serves a load
+/// balancer at, which no API reports.
+///
+/// `pub(crate)` for the reason [`emulator`] is: one fixture for this topology, and a sibling
+/// suite that needs the store reads it off the same engine the router was built over.
+pub(crate) fn emulator_with_engine() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
@@ -288,7 +298,7 @@ pub(crate) fn emulator() -> MultiServiceRouter {
             Arc::clone(&engine),
         ),
     );
-    router
+    (router, engine)
 }
 
 /// One form body: the action, the version and the parameters.

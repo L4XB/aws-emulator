@@ -151,26 +151,35 @@ pub const ARN_NAMESPACE: &str = "xray";
 /// The model documents `ErrorCode` only as "The error that caused processing to
 /// fail" and publishes no value set, so the VALUES are X-Ray's own, as its
 /// recorded `PutTraceSegments` responses state them: a document that cannot be
-/// read is `ParseError`, and a required member that is absent is `Missing` plus
-/// that member's name in PascalCase (`MissingName` for an absent `name`). A
-/// member that is present but unusable — wrong JSON type, an `id` that is not
-/// of the 16-hexadecimal-digit form the operation documents, or a `trace_id`
-/// that is not a well-formed trace id — follows the same construction as
+/// read is `ParseError`, and a required member the service could read NO value
+/// for is `Missing` plus that member's name in PascalCase (`MissingName` for an
+/// absent `name`). A member whose value the service DID read but cannot use —
+/// an `id` that is not of the 16-hexadecimal-digit form the operation
+/// documents, a `trace_id` that is not a well-formed trace id, an instant no
+/// trace could have been recorded at — follows the same construction as
 /// `Invalid` plus the member name, and a document refused because its trace is
 /// full takes [`SEGMENT_ERROR_LIMIT_EXCEEDED`]. So the code is where the fault
 /// is named, and [`segment_member_code`] is the single place a member's code is
 /// built; the `Message` beside it RESTATES the code after the fixed text of the
 /// rejection's CLASS ([`INVALID_SEGMENT_MESSAGE_PREFIX`] or
 /// [`INVALID_ENTITY_MESSAGE_PREFIX`]).
+///
+/// Which of the two a member takes follows from whether a value could be READ
+/// at all: every member of the segment schema carries one JSON type (`trace_id`,
+/// `id` and `name` a string, `start_time` and `end_time` a number), and a value
+/// of any OTHER type is no value of that member, so the document is reported as
+/// if the member had not been there — `Missing<Member>`, not
+/// `Invalid<Member>`, which is reserved for a value of the member's own type
+/// whose FORM the member does not accept.
 pub const SEGMENT_ERROR_PARSE: &str = "ParseError";
 
 /// The fixed text a per-document rejection's `Message` leads with when the
 /// document was read AS a segment.
 ///
 /// That is every class but one: text the service could not read as JSON at all,
-/// a segment object one of whose members breaks a rule — absent where the
-/// operation documents it as required, of the wrong JSON type, or not of the form
-/// that member documents — and a document whose trace is full. The CODE that
+/// a segment object one of whose members breaks a rule — no value readable for a
+/// member the operation documents as required, or a value that is not of the
+/// form that member documents — and a document whose trace is full. The CODE that
 /// follows distinguishes those classes from one another, and nothing of the
 /// request reaches the sentence.
 ///
@@ -1966,14 +1975,16 @@ impl SegmentRejection {
         )
     }
 
-    /// A document missing a documented required member.
+    /// A document the service could read no value of a documented required
+    /// member from: the member is absent, null, or carries a JSON value of a
+    /// type that member cannot hold, which is no value of it either.
     fn missing(id: Option<&str>, member: &str) -> Self {
         Self::new(id, segment_member_code("Missing", member))
     }
 
-    /// A document whose member is present but unusable — the wrong JSON type, a
-    /// value that is not of the form the member documents, or an instant no
-    /// trace could have been recorded at.
+    /// A document whose member carries a value of the member's own type that the
+    /// member cannot take — a value that is not of the form the member
+    /// documents, or an instant no trace could have been recorded at.
     fn invalid(id: Option<&str>, member: &str) -> Self {
         Self::new(id, segment_member_code("Invalid", member))
     }
@@ -1987,35 +1998,39 @@ impl SegmentRejection {
 /// A JSON object's member, read as a string.
 type JsonObject = serde_json::Map<String, serde_json::Value>;
 
-/// A required string field, distinguishing "absent" from "wrong type".
+/// A required string field. A member that is absent, null, or of any JSON type
+/// but a string carries no string for the service to read, so all three are the
+/// same fault: the document named no value of the member
+/// ([`SegmentRejection::missing`]).
 fn required_string(
     object: &JsonObject,
     member: &str,
     id: Option<&str>,
 ) -> Result<String, SegmentRejection> {
     match object.get(member) {
-        None | Some(serde_json::Value::Null) => Err(SegmentRejection::missing(id, member)),
         Some(serde_json::Value::String(text)) => Ok(text.clone()),
-        Some(_) => Err(SegmentRejection::invalid(id, member)),
+        _ => Err(SegmentRejection::missing(id, member)),
     }
 }
 
-/// A required epoch-seconds field, distinguishing "absent" from "wrong type"
-/// and from an instant no trace could carry.
+/// A required epoch-seconds field, read the same way: only a JSON number is an
+/// instant the member can carry, so anything else — absent, null, or a value of
+/// another type — is no instant at all, while a number that names a time no
+/// trace could have been recorded at IS a value, of a form the member does not
+/// take.
 fn required_seconds(
     object: &JsonObject,
     member: &str,
     id: Option<&str>,
 ) -> Result<f64, SegmentRejection> {
     match object.get(member) {
-        None | Some(serde_json::Value::Null) => Err(SegmentRejection::missing(id, member)),
         Some(serde_json::Value::Number(number)) => {
             let seconds = number
                 .as_f64()
-                .ok_or_else(|| SegmentRejection::invalid(id, member))?;
+                .ok_or_else(|| SegmentRejection::missing(id, member))?;
             epoch_instant(id, member, seconds)
         }
-        Some(_) => Err(SegmentRejection::invalid(id, member)),
+        _ => Err(SegmentRejection::missing(id, member)),
     }
 }
 
@@ -2100,14 +2115,16 @@ pub fn parse_segment_document(document: &str) -> Result<(String, SegmentRecord),
     // records a segment that is neither closed nor declared open, so it is
     // refused per document for the `end_time` it did not carry. One that
     // declared itself in progress is stored open, to be overwritten by the
-    // complete segment when that arrives.
+    // complete segment when that arrives. An `end_time` that is no JSON number
+    // carries no instant, so it is the same as a document that did not name one
+    // — only a number past what a recorded time can be IS an instant, of a form
+    // the member does not take.
     let end_time = match object.get("end_time") {
-        None | Some(serde_json::Value::Null) => None,
         Some(serde_json::Value::Number(number)) => match number.as_f64() {
             Some(seconds) => Some(epoch_instant(id_ref, "end_time", seconds)?),
             None => None,
         },
-        Some(_) => return Err(SegmentRejection::invalid(id_ref, "end_time")),
+        _ => None,
     };
     let declared_in_progress = flag(object, "in_progress");
     if end_time.is_none() && !declared_in_progress {

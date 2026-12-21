@@ -3,15 +3,15 @@
 //! Next Generation firewall policies (the `…V2` operations), as persisted, and
 //! every projection from one onto a modelled shape.
 //!
-//! A Next Generation policy is a firewall policy: it carries the same
-//! `ResourceName` and `ResourceArn` shapes the first-generation one does, and a
-//! firewall names the policy it uses through the single
-//! `Firewall$FirewallPolicyArn` member whatever generation that policy belongs to
-//! ("the relationship of firewall to firewall policy is many to one"). So both
-//! generations share ONE `firewall-policy/<name>` ARN space and ONE name space
-//! here ([`ComAmazonawsNetworkfirewallNetworkfirewall20201112State::firewall_policy_name_taken`]):
-//! an ARN names at most one policy, which it could not if one name could be taken
-//! in both.
+//! A Next Generation policy is a resource of its OWN type: it carries the same
+//! `ResourceName` and `ResourceArn` shapes the first-generation policy does, but
+//! its ARN names the `firewall-policy-v2` resource type
+//! ([`super::ARN_TYPE_FIREWALL_POLICY_V2`]) where a first-generation policy's
+//! names `firewall-policy`, so no ARN can name a policy of both generations.
+//! This emulator still holds ONE policy NAME space across the two
+//! ([`ComAmazonawsNetworkfirewallNetworkfirewall20201112State::firewall_policy_name_taken`]),
+//! so a name identifies at most one policy whichever generation created it and
+//! the name a `…V2` operation resolves can never stand for two records.
 //!
 //! What the two generations do NOT share is the document: a
 //! `FirewallPolicyV2` is a firewall section and an IPS section of engine rule
@@ -28,7 +28,7 @@ use std::time::SystemTime;
 
 use super::{
     as_date_time, missing_arn_message, ComAmazonawsNetworkfirewallNetworkfirewall20201112State,
-    ARN_TYPE_FIREWALL_POLICY, REFERENCED_RULE_GROUP, RULE_GROUP_ENGINE_TYPES,
+    ARN_TYPE_FIREWALL_POLICY_V2, REFERENCED_RULE_GROUP, RULE_GROUP_ENGINE_TYPES,
 };
 use crate::ops::types::{
     EncryptionConfiguration, FirewallPolicyError, FirewallPolicyV2, FirewallPolicyV2Metadata,
@@ -53,7 +53,9 @@ pub const PAGE_KIND_CONTEXT_STORES: &str = "context-stores";
 pub struct FirewallPolicyV2Record {
     /// `FirewallPolicyV2Response.FirewallPolicyV2Name`.
     pub policy_name: String,
-    /// `FirewallPolicyV2Response.FirewallPolicyV2Arn`.
+    /// `FirewallPolicyV2Response.FirewallPolicyV2Arn`, carrying the
+    /// `firewall-policy-v2` resource type
+    /// ([`super::ARN_TYPE_FIREWALL_POLICY_V2`]).
     pub policy_arn: String,
     /// `FirewallPolicyV2Response.FirewallPolicyV2Id`.
     pub policy_id: String,
@@ -143,7 +145,8 @@ impl ComAmazonawsNetworkfirewallNetworkfirewall20201112State {
     /// Whether a firewall policy of EITHER generation already holds the name
     /// `name`.
     ///
-    /// One name space, because one ARN space: see this module's documentation.
+    /// One name space across the two generations: see this module's
+    /// documentation.
     pub fn firewall_policy_name_taken(&self, name: &str) -> bool {
         self.firewall_policies.contains_key(name) || self.firewall_policies_v2.contains_key(name)
     }
@@ -159,7 +162,7 @@ impl ComAmazonawsNetworkfirewallNetworkfirewall20201112State {
             name,
             name,
             arn,
-            &[ARN_TYPE_FIREWALL_POLICY],
+            &[ARN_TYPE_FIREWALL_POLICY_V2],
             |key| self.firewall_policies_v2.contains_key(key),
         )
     }

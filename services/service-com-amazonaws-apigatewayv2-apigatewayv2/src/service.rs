@@ -149,6 +149,27 @@
 //! client. What this service states is what the in-process front door (the inter-service
 //! callback path and the SDK connector, both of which serve `dispatch`'s response unchanged)
 //! delivers, and is pinned by `tests/all/empty_answer_framing.rs`.
+//!
+//! ## What the body of a FAILURE carries
+//!
+//! This service's wire is `restJson1`, which names a failure's error SHAPE in the
+//! `x-amzn-errortype` response header — so the BODY of a failure carries the exception's own
+//! modelled members and nothing else (`BadRequestException` declares exactly one, `Message`
+//! with the wire spelling `message`). The AWS JSON families' `__type` discriminator belongs to
+//! the protocols that have no such header, and a client generated from this model cannot read
+//! an unmodelled member out of the body at all.
+//!
+//! The framework's shared `restJson1` renderer writes that discriminator into every JSON error
+//! body it renders, and `vendor/` is read-only, so the correction is taken at the two seams
+//! this service owns over the answers it writes: [`ServerProtocol::serialize_error`] below, for
+//! what a modelled operation answers, and the generated entry wrapped in
+//! `service_common::error_type_locator::ServedErrorBodyDefinition`
+//! ([`EmulatedService::entry`]), for the responses the entry renders itself — a refusal decided
+//! before any handler ran, a routing failure, a transport failure detected up front. Both reach
+//! the one rewrite `service_common` owns, so no two failures of this service are enveloped
+//! differently. Nothing else about an answer changes: the status, every header including
+//! `x-amzn-errortype`, and the whole success path stay with the renderer that owns them, and
+//! the three data planes below frame and word their own answers.
 
 mod connections_endpoint;
 mod data_plane;
@@ -206,7 +227,8 @@ use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse}
 use aws_smithy_schema::Schema;
 use aws_smithy_schema_server::{ProtocolError, ServerProtocol, Violation, ViolationKind};
 use smithy_server_runtime::{
-    http, BoxFuture, ErasedOperation, OperationContext, Refusal, Refused, Service,
+    http, BoxFuture, ErasedOperation, ErasedServiceDefinition, OperationContext, Refusal, Refused,
+    Service,
 };
 use std::sync::Arc;
 
@@ -366,7 +388,15 @@ fn stated_violation(violation: &Violation) -> Option<String> {
 /// Generic over the engine type `Eng` so this file names no concrete engine; the
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
-    entry: crate::ServiceDefinition<Eng>,
+    /// The generated entry, with the error body of every response IT renders carrying the
+    /// exception's own modelled members and nothing else: a refusal rendered before any handler
+    /// ran, a routing failure, a transport failure detected up front. Those are rendered from
+    /// the model's own protocol rather than from the one [`Service::override_protocol`] serves,
+    /// so the correction the module docs state is taken for them here — one rule for every
+    /// failure this service renders, whichever layer rendered it.
+    entry: ::service_common::error_type_locator::ServedErrorBodyDefinition<
+        crate::ServiceDefinition<Eng>,
+    >,
     /// The one shared engine, held here because the two data planes ([`websocket`],
     /// [`invoke`]) are decided and served from seams the generated entry does not reach: a
     /// claim and a routing-error answer, both of which read this service's own records.
@@ -388,7 +418,9 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         // once, when this service is built. See [`connections_endpoint`].
         connections_endpoint::install(&*engine);
         Self {
-            entry: crate::ServiceDefinition::new(Arc::clone(&engine)),
+            entry: ::service_common::error_type_locator::ServedErrorBodyDefinition::new(
+                crate::ServiceDefinition::new(Arc::clone(&engine)),
+            ),
             data_plane: HttpApiDataPlane {
                 engine: Arc::clone(&engine),
             },
@@ -573,14 +605,21 @@ impl<Eng: Send + Sync + 'static> ServerProtocol for EmulatedService<Eng> {
         error_code: &str,
         http_status: u16,
     ) -> Result<RtResponse, ProtocolError> {
-        let mut response = self
+        let response = self
             .entry
             .protocol()
             .serialize_error(error, error_schema, error_code, http_status)?;
+        // The failure's error SHAPE travels in `x-amzn-errortype` alone, so the body carries
+        // the exception's own modelled members and nothing else — see the module docs. The
+        // shared renderer writes the AWS JSON families' discriminator into every JSON error
+        // body, and `vendor/` is read-only, so the correction is made here, at the one seam
+        // every modelled failure of this service passes through.
+        let mut response = ::service_common::error_type_locator::without_error_shape_in_body(response);
         // Every modelled failure of this service carries a JSON error envelope at a 4xx, so
         // nothing here carries an empty body to empty; the same call is made on both paths
         // rather than leaving one of them to answer differently, and it is what states the
-        // length of the envelope the refusal carries.
+        // length of the envelope the refusal carries — of the body as it goes out, which is
+        // why it is stated after the member above is dropped.
         frame_answer(&mut response);
         Ok(response)
     }

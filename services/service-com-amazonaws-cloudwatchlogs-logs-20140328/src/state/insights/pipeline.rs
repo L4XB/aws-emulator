@@ -39,7 +39,7 @@ use std::collections::BTreeMap;
 use super::expression::{self, Expr, Value};
 use super::{
     Budget, Execution, ExecutionFailure, GroupSelector, Record, Scan, DEFAULT_COLUMNS,
-    FIELD_MESSAGE, FIELD_PTR, FIELD_TIMESTAMP, MAX_RESULT_ROWS,
+    FIELD_MESSAGE, FIELD_PTR, MAX_RESULT_ROWS,
 };
 use crate::state::query_compile::{self, CompiledStage};
 use crate::state::QueryRecord;
@@ -706,24 +706,29 @@ fn parse_stage(rows: &mut Rows, arguments: &str, budget: &Budget) -> Result<(), 
 /// The regular expression one glob pattern stands for: every `*` captures the text it
 /// stands in for, and everything else matches itself.
 ///
-/// A `*` captures as LITTLE as it can, so the text between two literal parts of the pattern
-/// is the text between them; a trailing `*` has no literal part after it to stop at, so it
-/// captures the whole of the rest of the field.
+/// A `*` stands in for ONE RUN of the field's text, which is as far as the value it extracts
+/// reaches: the run ends where white space does, so a capture covers the value standing at that
+/// place in the text and never the text written after it — the words after a trailing `*`
+/// included. The pattern's literal parts are the only thing that can carry a space, so what a
+/// glob extracts is bounded by the pattern rather than by where the field happens to end.
+///
+/// A value a `*` may not cover is extracted by the OTHER form the command takes, the regular
+/// expression whose named groups say for themselves what each one matches.
 fn glob_to_pattern(glob: &str) -> String {
     let parts: Vec<&str> = glob.split('*').collect();
     let mut pattern = String::new();
     for (index, part) in parts.iter().enumerate() {
         if index > 0 {
-            if index + 1 == parts.len() {
-                pattern.push_str("(.*)");
-            } else {
-                pattern.push_str("(.*?)");
-            }
+            pattern.push_str(GLOB_WILDCARD);
         }
         pattern.push_str(&::regex::escape(part));
     }
     pattern
 }
+
+/// What one `*` of a glob pattern compiles to: a captured run of characters that carries no
+/// white space, which is the extent of one value in a field's text ([`glob_to_pattern`]).
+const GLOB_WILDCARD: &str = r"(\S*)";
 
 /// `eval`: define a field from an expression, as PPL writes it (`eval name = expression`).
 ///
@@ -1992,24 +1997,12 @@ impl Grouping {
     fn read(expression: &Expr) -> Result<Self, ExecutionFailure> {
         if let Expr::Call { name, args, .. } = expression {
             if name == BIN || name == SPAN {
-                let width = args
-                    .iter()
-                    .filter_map(|argument| match argument {
-                        Expr::Literal(value) => duration_ms(&value.rendered()),
-                        Expr::Field(field) => duration_ms(field),
-                        _ => None,
-                    })
-                    .next_back()
-                    .ok_or_else(|| {
-                        ExecutionFailure::new("a bin groups by a span of time, such as bin(5m)")
-                    })?;
-                let field = args
-                    .iter()
-                    .find_map(|argument| match argument {
-                        Expr::Field(field) if duration_ms(field).is_none() => Some(field.clone()),
-                        _ => None,
-                    })
-                    .unwrap_or_else(|| FIELD_TIMESTAMP.to_string());
+                // The field and the width are read the ONE way a span call is read
+                // ([`expression::span_arguments`]), so grouping by a span and computing one
+                // over a single record read the same call alike.
+                let (field, width) = expression::span_arguments(args).ok_or_else(|| {
+                    ExecutionFailure::new("a bin groups by a span of time, such as bin(5m)")
+                })?;
                 return Ok(Self::Bin { field, width });
             }
         }
@@ -2029,13 +2022,9 @@ impl Grouping {
             Self::Bin { field, width } => {
                 // A record whose timestamp field is absent, or carries text that is no
                 // instant, has no instant to be grouped by — so it carries no value for this
-                // key rather than the instant the epoch stands at.
-                let timestamp = record.get(field).and_then(super::parse_timestamp)?;
-                // A span names the whole multiple of its width the instant falls in; an
-                // instant no multiple of this width stands below names no span, and a width
-                // that is no positive span of time divides nothing.
-                let past = timestamp.checked_rem_euclid(*width)?;
-                timestamp.checked_sub(past).map(super::format_timestamp)
+                // key rather than the instant the epoch stands at. The span is read the ONE
+                // way an expression reads one ([`expression::span_bucket`]).
+                expression::span_bucket(record, field, *width).map(super::format_timestamp)
             }
         }
     }
@@ -2046,13 +2035,6 @@ const BIN: &str = "bin";
 
 /// The same grouping, as PPL writes it.
 const SPAN: &str = "span";
-
-/// The span of time a duration is written as, read by the ONE reading of a period this service
-/// has ([`expression::duration_ms`]), so a `bin` grouping and a `datefloor` of the same period
-/// bucket an instant alike.
-fn duration_ms(text: &str) -> Option<i64> {
-    expression::duration_ms(text)
-}
 
 /// Split a command's argument text on its TOP-LEVEL commas: the separator of a list of
 /// fields, aggregates or sort keys. A comma inside brackets, a quoted string or a

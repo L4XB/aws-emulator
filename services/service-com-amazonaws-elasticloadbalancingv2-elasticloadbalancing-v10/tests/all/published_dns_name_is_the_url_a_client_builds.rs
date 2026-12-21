@@ -58,7 +58,9 @@ use std::sync::Arc;
 use http::Uri;
 
 use crate::alb_desync_mitigation_and_forwarded_for::raw_exchange;
-use crate::load_balancer_dns_name_form::{is_reachable_authority, published_host, published_port};
+use crate::load_balancer_dns_name_form::{
+    dialable_address, is_reachable_authority, published_host, published_port,
+};
 use crate::provisioning_loop::emulator;
 use crate::published_address_by_family_and_scheme::{
     accepts_a_connection, body_of, deploy, Family, Published, Row,
@@ -128,11 +130,14 @@ const ROWS: &[Row] = &[
 /// Everything the URL is held to is held to here: it parses at all, its scheme is the one the
 /// client wrote, its authority is the published value UNCHANGED (so the value carried no scheme,
 /// no path and nothing a parser had to move), its path is the one the client asked for, and the
-/// host it carries is an interface this machine answers at with no name of this emulator's own to
-/// resolve first ([`is_reachable_authority`], the crate's one reading of such an address) — never
-/// a host of AWS's own, which resolves nowhere near this process or, worse, at genuine AWS
-/// infrastructure.
-fn url_host_and_port(case: &str, published: &str) -> (String, u16) {
+/// host it carries is never a host of AWS's own, which resolves nowhere near this process or,
+/// worse, at genuine AWS infrastructure. A value carrying a PORT is also held to being an
+/// interface this machine answers at with no name of this emulator's own to resolve first
+/// ([`is_reachable_authority`], the crate's one reading of such an address); a value carrying
+/// none is the NAME the load balancer publishes, which a client resolves before it dials.
+///
+/// Answers the host the URL carries and the port it names, where it names one.
+fn url_host_and_port(case: &str, published: &str) -> (String, Option<u16>) {
     let written = format!("{SCHEME}://{published}{ASKED_FOR}");
     let url: Uri = written.parse().unwrap_or_else(|error| {
         panic!("case {case:?}: expected {written:?} to be a URL a client can fetch, got {error}")
@@ -156,14 +161,17 @@ fn url_host_and_port(case: &str, published: &str) -> (String, u16) {
         ASKED_FOR,
         "case {case:?}: expected the path the client asked for in {written:?}"
     );
-    // The published value is an authority a client reaches with no name of this emulator's own to
-    // resolve: a name only this emulator's own resolvers answer leads a client outside this
-    // process nowhere, whatever zone it sits in.
-    assert!(
-        is_reachable_authority(&authority),
-        "case {case:?}: expected an authority a client reaches without resolving a name of this \
-         emulator's own, got {authority:?}"
-    );
+    // A published value carrying a PORT is an authority a client reaches with no name of this
+    // emulator's own to resolve: a name only this emulator's own resolvers answer leads a client
+    // outside this process nowhere, whatever zone it sits in.
+    let port = url.port_u16();
+    if port.is_some() {
+        assert!(
+            is_reachable_authority(&authority),
+            "case {case:?}: expected an authority a client reaches without resolving a name of \
+             this emulator's own, got {authority:?}"
+        );
+    }
     let host = url
         .host()
         .unwrap_or_else(|| panic!("case {case:?}: no host in {written:?}"))
@@ -172,14 +180,13 @@ fn url_host_and_port(case: &str, published: &str) -> (String, u16) {
         !addresses_an_aws_endpoint(&host),
         "case {case:?}: expected no host of AWS's own, got {host:?}"
     );
-    let port = url.port_u16().unwrap_or_else(|| {
-        panic!("case {case:?}: expected the port of this load balancer's own socket in {written:?}")
-    });
-    assert_eq!(
-        port,
-        published_port(published),
-        "case {case:?}: expected one reading of the port of {published:?}"
-    );
+    if let Some(port) = port {
+        assert_eq!(
+            port,
+            published_port(published),
+            "case {case:?}: expected one reading of the port of {published:?}"
+        );
+    }
     // An IPv6 literal is written in brackets inside an authority and dialled without them.
     let dialable = host.trim_matches(|bracket| bracket == '[' || bracket == ']');
     (dialable.to_string(), port)
@@ -229,27 +236,43 @@ async fn every_published_dns_name_is_the_authority_of_the_url_a_client_builds_fr
     for (row, published) in ROWS.iter().zip(deployed.iter()) {
         let case = row.case;
         let address = published.address.as_str();
-        assert!(
-            is_reachable_authority(address),
-            "case {case:?}: expected an address of this emulator a client dials as it stands, got \
-             {address:?}"
-        );
-        // The NAME Elastic Load Balancing's own form gives the load balancer is a value of its
-        // own, kept beside the address: it is never what the client's URL dials, not even as that
-        // URL's host.
+        // The NAME Elastic Load Balancing's own form gives the load balancer, which is the value
+        // itself for a load balancer every client of which is one inside the emulated network and
+        // a value of its own — never the URL's host — for one that publishes an address.
         let name = published_host(&engine, address);
-        assert_ne!(
-            name, address,
-            "case {case:?}: the name this load balancer is given and the address this emulator \
-             serves it at are two values"
+        assert!(
+            !name.is_empty(),
+            "case {case:?}: expected this load balancer to be given a name of its own"
+        );
+        let served = dialable_address(&engine, address);
+        assert!(
+            is_reachable_authority(&served),
+            "case {case:?}: expected this emulator to serve the load balancer at an address a \
+             client dials as it stands, got {served:?}"
         );
 
-        let (host, port) = url_host_and_port(case, address);
-        assert!(
-            !name.is_empty() && host != name,
-            "case {case:?}: expected the URL to carry an address rather than the name {name:?}, \
-             got {host:?}"
-        );
+        let (host, url_port) = url_host_and_port(case, address);
+        let port = published_port(&served);
+        match url_port {
+            Some(url_port) => {
+                assert!(
+                    host != name,
+                    "case {case:?}: expected the URL to carry an address rather than the name \
+                     {name:?}, got {host:?}"
+                );
+                assert_eq!(
+                    url_port, port,
+                    "case {case:?}: expected the URL to name the port this emulator serves the \
+                     load balancer on"
+                );
+            }
+            // The URL a client builds from a published NAME carries that name and no port: it
+            // resolves the name and dials the address this emulator serves the load balancer at.
+            None => assert_eq!(
+                host, name,
+                "case {case:?}: expected the URL to carry the name the load balancer publishes"
+            ),
+        }
         // The address the CORE bound for this load balancer is what the published port names: a
         // listener's own `Port` is the LISTENER's property, so no row's declared port decides the
         // address the control plane published.
@@ -257,7 +280,7 @@ async fn every_published_dns_name_is_the_authority_of_the_url_a_client_builds_fr
             port,
             bound_port(&engine, case, address),
             "case {case:?}: expected the port of the socket this emulator opened for this load \
-             balancer in {address:?}"
+             balancer in {served:?}"
         );
 
         match row.family {
@@ -268,12 +291,12 @@ async fn every_published_dns_name_is_the_authority_of_the_url_a_client_builds_fr
             // exchange on that value is the exchange with the host and port the URL recovered.
             Family::Application => {
                 let request = format!(
-                    "GET {ASKED_FOR} HTTP/1.1\r\nHost: {host}:{port}\r\nConnection: close\r\n\r\n"
+                    "GET {ASKED_FOR} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n"
                 );
-                let (status, raw) = raw_exchange(case, address, &request).await;
+                let (status, raw) = raw_exchange(case, &served, &request).await;
                 assert_eq!(
                     status, OK,
-                    "case {case:?}: expected HTTP {OK} from {host}:{port}, got {status} in {raw:?}"
+                    "case {case:?}: expected HTTP {OK} from {served}, got {status} in {raw:?}"
                 );
                 let answered = raw
                     .split_once("\r\n\r\n")

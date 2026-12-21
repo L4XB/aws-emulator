@@ -12,7 +12,10 @@
 //! For an API Gateway REST API stage that action is `apigateway:SetWebACL` on the stage
 //! itself, so a caller holding only WAF's own actions is refused with the AWS-common
 //! `AccessDeniedException` and the binding is left exactly as it was, while a caller
-//! holding the stage's own action is served.
+//! holding the stage's own action is served. Which action it is comes from the owning
+//! service, so a kind whose owner publishes one action per DIRECTION (an Amazon Cognito
+//! user pool's `cognito-idp:AssociateWebACL` and `cognito-idp:DisassociateWebACL`) is
+//! judged by the one for the call that was made.
 //!
 //! The decision is the real one: the principals below are IAM's OWN records, written
 //! through IAM's own operations over the same engine (`CreateRole` + `PutRolePolicy`,
@@ -38,17 +41,23 @@ const REGION: &str = "us-west-2";
 /// API stages, as this service's catalogue of protected-resource kinds carries it.
 const SET_WEB_ACL: &str = service_com_amazonaws_wafv2_awswaf_20190729::state::API_GATEWAY_SET_WEB_ACL_ACTION;
 
+/// The action Amazon Cognito publishes for putting a web ACL in front of one of its user
+/// pools, as this service's catalogue carries it — a kind whose owner publishes one action
+/// per direction rather than one covering both.
+const ASSOCIATE_WEB_ACL_ON_A_USER_POOL: &str =
+    service_com_amazonaws_wafv2_awswaf_20190729::state::COGNITO_ASSOCIATE_WEB_ACL_ACTION;
+
 /// The AWS-common error code an authorization refusal carries, and the status this
 /// endpoint answers it under.
-const ACCESS_DENIED_CODE: &str = "AccessDeniedException";
+pub(crate) const ACCESS_DENIED_CODE: &str = "AccessDeniedException";
 
 /// The status this `awsJson1_1` endpoint answers that refusal under, which is the status it
 /// answers every refusal of the caller under: the error class travels in the body's
 /// `__type`.
-const ACCESS_DENIED_STATUS: u16 = 400;
+pub(crate) const ACCESS_DENIED_STATUS: u16 = 400;
 
 /// Assert that `body` answered at `status` is this endpoint's authorization refusal.
-fn assert_access_denied(case: &str, status: u16, body: &Value) {
+pub(crate) fn assert_access_denied(case: &str, status: u16, body: &Value) {
     let code = body["__type"].as_str().unwrap_or_default();
     assert_eq!(
         status, ACCESS_DENIED_STATUS,
@@ -70,13 +79,13 @@ fn stage_arn(region: &str, rest_api_id: &str, stage_name: &str) -> String {
 
 /// A principal a call is signed as: the access key id it presents, and the ARN a refusal
 /// must blame it by.
-struct Principal {
-    access_key_id: String,
-    arn: String,
+pub(crate) struct Principal {
+    pub(crate) access_key_id: String,
+    pub(crate) arn: String,
 }
 
 /// One policy document allowing `actions` on `resources`.
-fn allow(actions: Value, resources: Value) -> String {
+pub(crate) fn allow(actions: Value, resources: Value) -> String {
     json!({
         "Version": "2012-10-17",
         "Statement": [{ "Effect": "Allow", "Action": actions, "Resource": resources }],
@@ -137,6 +146,66 @@ async fn iam(waf: &Waf, action: &str, params: &[(&str, String)]) -> String {
     text
 }
 
+/// Create a customer-managed policy carrying `document` and answer its ARN — IAM's own
+/// `CreatePolicy`, the other way an operator writes a grant.
+pub(crate) async fn create_policy(waf: &Waf, policy_name: &str, document: &str) -> String {
+    let created = iam(
+        waf,
+        "CreatePolicy",
+        &[
+            ("PolicyName", policy_name.to_string()),
+            ("PolicyDocument", document.to_string()),
+        ],
+    )
+    .await;
+    xml_element(&created, "Arn")
+        .unwrap_or_else(|| panic!("CreatePolicy answers the policy's Arn, got {created}"))
+}
+
+/// Attach the managed policy `policy_arn` to the role `role_name` — IAM's own
+/// `AttachRolePolicy`.
+pub(crate) async fn attach_role_policy(waf: &Waf, role_name: &str, policy_arn: &str) {
+    iam(
+        waf,
+        "AttachRolePolicy",
+        &[
+            ("RoleName", role_name.to_string()),
+            ("PolicyArn", policy_arn.to_string()),
+        ],
+    )
+    .await;
+}
+
+/// Put `document` in force on the role `role_name` as the inline policy `policy_name`, the
+/// way an operator grants a live role — IAM's own `PutRolePolicy`, which replaces whatever
+/// document that name held.
+pub(crate) async fn put_role_policy(waf: &Waf, role_name: &str, policy_name: &str, document: &str) {
+    iam(
+        waf,
+        "PutRolePolicy",
+        &[
+            ("RoleName", role_name.to_string()),
+            ("PolicyName", policy_name.to_string()),
+            ("PolicyDocument", document.to_string()),
+        ],
+    )
+    .await;
+}
+
+/// Delete the inline policy `policy_name` from the role `role_name`, the way an operator
+/// withdraws a grant — IAM's own `DeleteRolePolicy`.
+pub(crate) async fn delete_role_policy(waf: &Waf, role_name: &str, policy_name: &str) {
+    iam(
+        waf,
+        "DeleteRolePolicy",
+        &[
+            ("RoleName", role_name.to_string()),
+            ("PolicyName", policy_name.to_string()),
+        ],
+    )
+    .await;
+}
+
 /// Create an IAM role under `path` carrying `policies` as its inline policies, record a
 /// SESSION of it, and answer the credential that session is presented by.
 ///
@@ -150,7 +219,7 @@ async fn iam(waf: &Waf, action: &str, params: &[(&str, String)]) -> String {
 /// `path` is carried so the role is held under an ARN that is NOT its session's: an
 /// assumed-role session ARN carries no path, so a decision taken on the session ARN alone
 /// would find no document at all.
-async fn role_session(
+pub(crate) async fn role_session(
     waf: &Waf,
     engine: &::std::sync::Arc<::engine::InMemoryEngine>,
     role_name: &str,
@@ -221,7 +290,7 @@ async fn role_session(
 /// Create an IAM user carrying `policy` as its inline policy, mint a long-term access key
 /// for it, and answer that credential — the other kind of principal a signed call can
 /// speak for.
-async fn user(waf: &Waf, user_name: &str, policy: &str) -> Principal {
+pub(crate) async fn user(waf: &Waf, user_name: &str, policy: &str) -> Principal {
     let created = iam(waf, "CreateUser", &[("UserName", user_name.to_string())]).await;
     let arn = xml_element(&created, "Arn")
         .unwrap_or_else(|| panic!("CreateUser answers the user's Arn, got {created}"));
@@ -246,7 +315,7 @@ async fn user(waf: &Waf, user_name: &str, policy: &str) -> Principal {
 /// The web ACL `GetWebACLForResource` reports in front of `resource_arn`, read with the
 /// account's own credential so what a refused caller did or did not change is observed
 /// independently of that caller's own permissions.
-async fn web_acl_in_front_of(waf: &Waf, resource_arn: &str) -> Option<String> {
+pub(crate) async fn web_acl_in_front_of(waf: &Waf, resource_arn: &str) -> Option<String> {
     let reported = waf
         .ok(
             "GetWebACLForResource",
@@ -258,7 +327,7 @@ async fn web_acl_in_front_of(waf: &Waf, resource_arn: &str) -> Option<String> {
 
 /// The refusal IAM words an identity-based authorization failure with: who was refused,
 /// which action, on which resource, and which of IAM's rules refused it.
-fn not_authorized(principal: &str, action: &str, resource: &str, reason: &str) -> String {
+pub(crate) fn not_authorized(principal: &str, action: &str, resource: &str, reason: &str) -> String {
     format!(
         "User: {principal} is not authorized to perform: {action} on resource: {resource} \
          {reason}"
@@ -267,12 +336,12 @@ fn not_authorized(principal: &str, action: &str, resource: &str, reason: &str) -
 
 /// The clause IAM closes that sentence with when no readable statement allows the action —
 /// its DEFAULT deny.
-fn no_policy_allows(action: &str) -> String {
+pub(crate) fn no_policy_allows(action: &str) -> String {
     format!("because no identity-based policy allows the {action} action")
 }
 
 /// The clause IAM closes it with when a readable statement DENIES the action explicitly.
-const EXPLICIT_DENY: &str = "with an explicit deny in an identity-based policy";
+pub(crate) const EXPLICIT_DENY: &str = "with an explicit deny in an identity-based policy";
 
 /// RULE: detaching a web ACL from a protected resource is authorized by the OWNING
 /// service's set-web-ACL action on that resource — so a caller holding only WAF's own
@@ -554,10 +623,11 @@ async fn every_kind_of_principal_is_judged_on_its_own_policies() {
 }
 
 /// RULE: the action is the one the OWNING service publishes, read off the KIND of resource
-/// the request addresses — so a kind this catalogue carries no owner's action for is
-/// authorized against nothing here and the same WAF-only caller is served.
+/// the request addresses — so the same WAF-only caller is refused on a kind whose owner
+/// publishes an action, by IAM's sentence naming THAT action, and served on a kind this
+/// catalogue carries no owner's action for.
 #[tokio::test]
-async fn a_kind_with_no_published_action_is_not_refused() {
+async fn the_action_refused_on_is_the_one_the_owning_service_publishes() {
     let (waf, engine) = Waf::mounting_iam();
     let (_, web_acl_arn, _) = create_web_acl(&waf, "REGIONAL", "front-door", json!([])).await;
     let principal = role_session(
@@ -570,12 +640,13 @@ async fn a_kind_with_no_published_action_is_not_refused() {
     )
     .await;
 
-    // (case, the resource addressed, whether this gate refuses the call)
-    let rows: &[(&str, String, bool)] = &[
+    // (case, the resource addressed, the action its owner publishes for putting a web ACL in
+    // front of it, or `None` for a kind this catalogue carries none for)
+    let rows: &[(&str, String, Option<&str>)] = &[
         (
             "an API Gateway REST API stage",
             stage_arn(REGION, "a1b2c3d4e5", "prod"),
-            true,
+            Some(SET_WEB_ACL),
         ),
         (
             "an Application Load Balancer",
@@ -583,21 +654,21 @@ async fn a_kind_with_no_published_action_is_not_refused() {
                 "arn:aws:elasticloadbalancing:{REGION}:123456789012:loadbalancer/app/prod-alb/\
                  50dc6c495c0c9188"
             ),
-            false,
+            None,
         ),
         (
             "an AppSync GraphQL API",
             format!("arn:aws:appsync:{REGION}:123456789012:apis/abcdefghijklmnopqrstuvwxyz"),
-            false,
+            None,
         ),
         (
             "a Cognito user pool",
             format!("arn:aws:cognito-idp:{REGION}:123456789012:userpool/{REGION}_aBcDeFgHi"),
-            false,
+            Some(ASSOCIATE_WEB_ACL_ON_A_USER_POOL),
         ),
     ];
 
-    for (case, resource_arn, refused) in rows {
+    for (case, resource_arn, published) in rows {
         let (status, body) = waf
             .call_as(
                 &principal.access_key_id,
@@ -605,8 +676,18 @@ async fn a_kind_with_no_published_action_is_not_refused() {
                 json!({ "ResourceArn": resource_arn, "WebACLArn": &web_acl_arn }),
             )
             .await;
-        if *refused {
+        if let Some(action) = published {
             assert_access_denied(case, status, &body);
+            assert_eq!(
+                body["Message"].as_str().unwrap_or_default(),
+                not_authorized(
+                    &principal.arn,
+                    action,
+                    resource_arn,
+                    &no_policy_allows(action)
+                ),
+                "case {case:?}: expected IAM's sentence naming {action}, got {body}"
+            );
         } else {
             assert_eq!(
                 status, 200,

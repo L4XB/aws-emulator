@@ -250,6 +250,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(Scaffolded::dry_run_operation());
         }
 
+        // An instance's source/destination checking is its PRIMARY interface's: the
+        // instance-level attribute names the same setting the interface carries, so the
+        // default is restored on that interface too and the interface read paths cannot
+        // disagree with the instance-level answer. Written before the instance record is
+        // borrowed, the way every other attribute kept beside the instance is.
+        if attribute == INSTANCE_ATTRIBUTE_SOURCE_DEST_CHECK {
+            let primary_interface_id = store
+                .primary_network_interface_of_instance(&input.instance_id)
+                .and_then(|interface| interface.network_interface_id.clone());
+            if let Some(interface) = primary_interface_id
+                .as_deref()
+                .and_then(|interface_id| store.network_interfaces.get_mut(interface_id))
+            {
+                interface.source_dest_check = Some(DEFAULT_SOURCE_DEST_CHECK);
+            }
+        }
+
         let Some(instance) = store.instances.get_mut(&input.instance_id) else {
             return Err(Scaffolded::invalid_instance_id_not_found(&input.instance_id));
         };

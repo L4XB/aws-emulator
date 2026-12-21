@@ -219,6 +219,47 @@ pub const JSON_PARSE: &str = "jsonparse";
 /// ([`super::pipeline`]).
 pub const GROUPING_FUNCTIONS: [&str; 2] = ["bin", "span"];
 
+/// What a SPAN call names: the timestamp field it is taken over, and its width in milliseconds.
+///
+/// A span is written with its width alone (`bin(5m)`) or with the field it is taken over and
+/// then the width (`span(@timestamp, 1m)`), so the WIDTH is whichever argument is written as a
+/// span of time ([`duration_ms`]) and the field is whichever one names a field — the event's own
+/// instant for a call that names none. `None` for a call no argument of which is a span of time,
+/// which names no span to bucket by.
+///
+/// ONE reading serves the `stats` command that groups by a span and an expression that computes
+/// one over a single record, so the two cannot read the same call differently.
+pub fn span_arguments(args: &[Expr]) -> Option<(String, i64)> {
+    let width = args
+        .iter()
+        .filter_map(|argument| match argument {
+            Expr::Literal(value) => duration_ms(&value.rendered()),
+            Expr::Field(field) => duration_ms(field),
+            _ => None,
+        })
+        .next_back()?;
+    let field = args
+        .iter()
+        .find_map(|argument| match argument {
+            Expr::Field(field) if duration_ms(field).is_none() => Some(field.clone()),
+            _ => None,
+        })
+        .unwrap_or_else(|| super::FIELD_TIMESTAMP.to_string());
+    Some((field, width))
+}
+
+/// The span of `width` milliseconds `record` falls in, read off its `field`: the whole multiple
+/// of the width at or below that instant, in epoch milliseconds.
+///
+/// `None` for a record whose field is absent or carries text that is no instant — such a record
+/// has no instant to bucket, so it falls in no span rather than in the one the epoch stands at —
+/// and for a width that divides nothing.
+pub fn span_bucket(record: &Record, field: &str, width: i64) -> Option<i64> {
+    let instant = record.get(field).and_then(super::parse_timestamp)?;
+    let past = instant.checked_rem_euclid(width)?;
+    instant.checked_sub(past)
+}
+
 /// Whether `name` is a function this service can run: a scalar function, an aggregate or a
 /// grouping function.
 ///

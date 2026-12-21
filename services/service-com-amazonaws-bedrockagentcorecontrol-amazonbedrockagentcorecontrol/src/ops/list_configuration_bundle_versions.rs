@@ -175,6 +175,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
         let store = state.lock();
 
+        // The token is opaque on the wire: it carries the key the previous page
+        // ended on, hex-encoded, and the next page starts strictly after it. It is
+        // read BEFORE the bundle the page is OF is resolved: a continuation token
+        // this service never issued is a fault of the REQUEST, which this control
+        // plane reports whether or not the resource the page would be of exists.
+        let resume_after = match input.next_token.as_deref() {
+            None => None,
+            Some(token) => Some(crate::state::decode_page_token(token).ok_or_else(|| {
+                ListConfigurationBundleVersionsErrorModeled::ValidationException(
+                    crate::state::unissued_page_token(),
+                )
+            })?),
+        };
+
         // A version is addressed through the bundle it was committed to, so an
         // id naming no stored bundle is the family's modelled 404 rather than an
         // empty page.
@@ -186,20 +200,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     crate::state::configuration_bundle_not_found(),
                 )
             })?;
-
-        // The token is opaque on the wire: it carries the key the previous page
-        // ended on, hex-encoded, and the next page starts strictly after it. It is
-        // read once the bundle the page is OF has been resolved: a cursor selects a
-        // position inside that bundle's versions, so a bundle this service does not
-        // hold is reported whatever cursor the request carried.
-        let resume_after = match input.next_token.as_deref() {
-            None => None,
-            Some(token) => Some(crate::state::decode_page_token(token).ok_or_else(|| {
-                ListConfigurationBundleVersionsErrorModeled::ValidationException(
-                    crate::state::unissued_page_token(),
-                )
-            })?),
-        };
 
         // The versions of one bundle are held in commit order, so the page walks
         // them by that order — the same ascending-key rule every listing of this

@@ -270,14 +270,16 @@ async fn the_fields_a_parse_creates_are_the_results_columns() {
             ],
         ),
         (
-            "a glob parse naming one field, whose trailing star takes the rest of the line",
+            "a glob parse naming one field, whose star stands in for one run of the line",
             "filter @message like /lat=/ | parse @message \"lat=*\" as tail \
              | sort @timestamp asc"
                 .to_string(),
+            // The `*` covers the value standing at that place in the line, so what follows it
+            // in the text is no part of the field it extracts.
             vec![
-                carrying_only(&[("tail", "100 status=200")], &DEFAULT_COLUMNS),
-                carrying_only(&[("tail", "200 status=500")], &DEFAULT_COLUMNS),
-                carrying_only(&[("tail", "90 status=200")], &DEFAULT_COLUMNS),
+                carrying_only(&[("tail", "100")], &DEFAULT_COLUMNS),
+                carrying_only(&[("tail", "200")], &DEFAULT_COLUMNS),
+                carrying_only(&[("tail", "90")], &DEFAULT_COLUMNS),
             ],
         ),
         (

@@ -79,6 +79,9 @@ pub mod selection_expression;
 // The length a tag key a request writes has to fall in — one rule for every writer of a tag
 // collection.
 pub mod tag_key_bound;
+// The length a tag VALUE has to fall in, and the one report a collection breaking either side
+// of an entry is refused with — one rule for every writer of a tag collection.
+pub mod tag_entry_bounds;
 // How many tags the resource a request writes may be left carrying — one rule for every writer
 // of a tag collection.
 pub mod tag_set_bound;

@@ -25,8 +25,7 @@ use serde_json::{json, Value};
 use smithy_server_runtime::multi_service_router::MultiServiceRouter;
 
 use service_com_amazonaws_invoicing_invoicing::ops::types::{
-    ProcurementPortalPreference, PROCUREMENT_PORTAL_NAMES, PROCUREMENT_PORTAL_NAME_VALUES,
-    PROCUREMENT_PORTAL_NAME_WITHOUT_PORTAL,
+    ProcurementPortalPreference, PROCUREMENT_PORTAL_NAMES, PROCUREMENT_PORTAL_NAME_WITHOUT_PORTAL,
 };
 use service_com_amazonaws_invoicing_invoicing::state::{
     self, ComAmazonawsInvoicingInvoicingState, StoredProcurementPortalPreference,
@@ -684,7 +683,7 @@ async fn an_out_of_range_instant_is_answered_rather_than_faulting() {
 /// A well-formed `ProcurementPortalPreferenceArnString`
 /// (`^arn:aws:invoicing::[0-9]{12}:procurement-portal-preference/[-a-zA-Z0-9]+$`) for
 /// `id`, minted the way state mints one.
-fn preference_arn(id: &str) -> String {
+pub(crate) fn preference_arn(id: &str) -> String {
     engine::emulator_arn(
         "invoicing",
         "",
@@ -696,8 +695,10 @@ fn preference_arn(id: &str) -> String {
 ///
 /// A test that needs a preference to EXIST at a chosen ARN seeds the registry the
 /// validation flow reads — the same one copy `CreateProcurementPortalPreference` and
-/// `PutProcurementPortalPreference` write — so the ARN is the test's to name.
-fn seed_preference(engine: &Arc<engine::InMemoryEngine>, arn: &str, portal: &str) {
+/// `PutProcurementPortalPreference` write — so the ARN is the test's to name, and so does a
+/// test that needs a preference naming a value a create does not admit
+/// (`custom_procurement_portal_preference.rs`).
+pub(crate) fn seed_preference(engine: &Arc<engine::InMemoryEngine>, arn: &str, portal: &str) {
     let at = state::now();
     let stored = StoredProcurementPortalPreference {
         preference: ProcurementPortalPreference {
@@ -1003,24 +1004,9 @@ async fn portal_validation_accepts_only_the_code_it_issued() {
 
 /// The `CreateProcurementPortalPreference` request for `portal`, with every member the
 /// model marks required (`smithy_query(query="operation",
-/// operation="CreateProcurementPortalPreference")`).
-///
-/// The one value of the enum that names NO portal documents two of those members
-/// differently — purchase order retrieval "Must be `false`" for it and `Contacts` is
-/// omitted — so a request naming it states what its own documentation states, and what a
-/// row turns on stays the portal value alone.
+/// operation="CreateProcurementPortalPreference")`), so what a row turns on stays the
+/// portal value alone.
 fn create_preference_request(portal: &str) -> Value {
-    if portal == PROCUREMENT_PORTAL_NAME_WITHOUT_PORTAL {
-        return json!({
-            "ProcurementPortalName": portal,
-            "BuyerDomain": "NetworkID",
-            "BuyerIdentifier": "AN01234567890",
-            "SupplierDomain": "NetworkID",
-            "SupplierIdentifier": "AWS",
-            "EinvoiceDeliveryEnabled": false,
-            "PurchaseOrderRetrievalEnabled": false,
-        });
-    }
     json!({
         "ProcurementPortalName": portal,
         "BuyerDomain": "NetworkID",
@@ -1033,49 +1019,50 @@ fn create_preference_request(portal: &str) -> Value {
     })
 }
 
-/// RULE: a member typed as an enum accepts exactly the values the service's enum
-/// declares and refuses anything else with a `ValidationException` whose clause
+/// RULE: a member typed as an enum accepts exactly the values the shape the request is read
+/// against declares and refuses anything else with a `ValidationException` whose clause
 /// enumerates that same set — so the set the validator enforces and the set it reports
 /// are one set.
 #[tokio::test]
-async fn every_declared_procurement_portal_name_is_accepted_and_enumerated() {
+async fn every_served_procurement_portal_name_is_accepted_and_enumerated() {
     let router = emulator();
 
-    // A value the enum does not declare is refused, and the clause lists the whole set.
-    let (status, body) = call(
-        &router,
-        "CreateProcurementPortalPreference",
-        &create_preference_request("NOT_A_REAL_PORTAL"),
-    )
-    .await;
-    assert_eq!(
-        status, 400,
-        "case NOT_A_REAL_PORTAL: expected HTTP 400, got {status} {body}"
-    );
-    assert_eq!(
-        error_code(&body),
-        "ValidationException",
-        "case NOT_A_REAL_PORTAL: expected the modelled validation error, got {body}"
-    );
-    let message = error_message(&body);
-    let marker = "Member must satisfy enum value set: [";
-    let enumerated = message
-        .split_once(marker)
-        .and_then(|(_, rest)| rest.split_once(']'))
-        .map(|(set, _)| set.to_string())
-        .unwrap_or_else(|| panic!("case NOT_A_REAL_PORTAL: expected an enumerated set in {message:?}"));
-    let mut reported: Vec<&str> = enumerated.split(", ").collect();
-    reported.sort_unstable();
-    let mut expected: Vec<&str> = PROCUREMENT_PORTAL_NAME_VALUES.to_vec();
-    expected.sort_unstable();
-    assert_eq!(
-        reported, expected,
-        "case NOT_A_REAL_PORTAL: the clause must enumerate every declared portal, got {message:?}"
-    );
+    // Rows: a value no model declares, and the one the published snapshot's shared enum
+    // declares that this service does not serve. Each is refused, and the clause lists the
+    // whole served set.
+    for case in ["NOT_A_REAL_PORTAL", PROCUREMENT_PORTAL_NAME_WITHOUT_PORTAL] {
+        let (status, body) = call(
+            &router,
+            "CreateProcurementPortalPreference",
+            &create_preference_request(case),
+        )
+        .await;
+        assert_eq!(status, 400, "case {case}: expected HTTP 400, got {status} {body}");
+        assert_eq!(
+            error_code(&body),
+            "ValidationException",
+            "case {case}: expected the modelled validation error, got {body}"
+        );
+        let message = error_message(&body);
+        let marker = "Member must satisfy enum value set: [";
+        let enumerated = message
+            .split_once(marker)
+            .and_then(|(_, rest)| rest.split_once(']'))
+            .map(|(set, _)| set.to_string())
+            .unwrap_or_else(|| panic!("case {case}: expected an enumerated set in {message:?}"));
+        let mut reported: Vec<&str> = enumerated.split(", ").collect();
+        reported.sort_unstable();
+        let mut expected: Vec<&str> = PROCUREMENT_PORTAL_NAMES.to_vec();
+        expected.sort_unstable();
+        assert_eq!(
+            reported, expected,
+            "case {case}: the clause must enumerate every served portal, got {message:?}"
+        );
+    }
 
-    // And every declared value passes the enum constraint, so what matters here is that
+    // And every served value passes the enum constraint, so what matters here is that
     // the request is NOT refused for the value it carries.
-    for portal in PROCUREMENT_PORTAL_NAME_VALUES {
+    for portal in PROCUREMENT_PORTAL_NAMES {
         let (status, body) = call(
             &router,
             "CreateProcurementPortalPreference",
@@ -1084,12 +1071,12 @@ async fn every_declared_procurement_portal_name_is_accepted_and_enumerated() {
         .await;
         assert_ne!(
             status, 400,
-            "case {portal}: a declared portal name must not be refused, got {status} {body}"
+            "case {portal}: a served portal name must not be refused, got {status} {body}"
         );
         assert_ne!(
             error_code(&body),
             "ValidationException",
-            "case {portal}: a declared portal name must not be refused, got {body}"
+            "case {portal}: a served portal name must not be refused, got {body}"
         );
     }
 }

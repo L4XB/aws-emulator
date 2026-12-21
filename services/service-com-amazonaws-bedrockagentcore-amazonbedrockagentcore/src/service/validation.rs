@@ -26,6 +26,12 @@
 //! service has no recorded wording to replace it with, and a sentence invented here would
 //! be worse than the framework's consistent default.
 //!
+//! A constraint broken by the ELEMENTS of a collection is stated at the COLLECTION member —
+//! no element position and no `member` step — with the element shape's WHOLE declared
+//! constraint set nested inside it ([`crate::service::element_constraint_sets`]), so one
+//! offending collection is ONE validation error naming what every element of that member has
+//! to satisfy, however many of its elements broke however many of those constraints.
+//!
 //! Some surfaces of this service word a refusal their own way rather than in that envelope:
 //!
 //! * the PAYMENTS plane states one sentence naming the parameter as the request carries it
@@ -56,6 +62,7 @@
 //! a handler can report at all: a member whose OWN `@length` is narrower than its target
 //! shape's.
 
+use service_common::validation::unanchored;
 use service_common::validation_message::{self, in_hashed_enum_order};
 use smithy_server_runtime::{Refusal, Refused, Violation, ViolationKind};
 
@@ -406,9 +413,18 @@ pub(crate) fn refused(refusal: &Refusal) -> Option<Refused> {
         return None;
     }
     let stated: Vec<Violation> = violations.iter().map(as_this_service_states_it).collect();
-    validation_message::aws_validation_refusal_withholding_violations(
+    // A constraint broken by a collection's ELEMENTS is stated at the collection member with
+    // the element shape's whole declared set nested inside it
+    // ([`crate::service::element_constraint_sets`]); every other clause keeps the member path
+    // the walk reported and drops its value half for the classes above. The two rules compose:
+    // a grouped clause states no value either way.
+    validation_message::aws_validation_refusal_over_collections_stating_quoting_withholding_violations(
         &Refusal::Invalid(stated),
+        unanchored,
+        |_| None,
         withholds_value,
+        crate::service::element_constraint_sets::element_set,
+        |_| None,
     )
 }
 

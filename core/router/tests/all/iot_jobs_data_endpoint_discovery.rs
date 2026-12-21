@@ -184,6 +184,21 @@ fn a_discovered_iot_endpoint_address_serves_the_jobs_data_plane() {
                 // mounted there (not 404 UnknownService) and implemented (not 501
                 // NotImplemented) — and it must be the SAME store across calls,
                 // which is what the execution started here and read back proves.
+                // The DEVICE the data-plane leg starts a command on: a start is served only
+                // on a device the account's registry holds, so the control plane creates it
+                // first, at the same address.
+                let (status, rendered, _) = call(
+                    "POST",
+                    format!("https://{address}/things/{}", case.thing_name),
+                    "iot",
+                    "{}".to_string(),
+                );
+                assert_eq!(
+                    status, 200,
+                    "case {endpoint_type}: CreateThing must answer 200, got {status} with \
+                     {rendered}"
+                );
+
                 let (status, rendered, parsed) = call(
                     "POST",
                     format!("https://{address}/command-executions"),

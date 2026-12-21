@@ -12,6 +12,10 @@
 //! parameter, the value and the enumeration it is outside of for a parameter declaring
 //! `allowedValues`, and the parameter and the type it declares for a value that is not of
 //! that type. A value the declaration does admit is served.
+//!
+//! A start may supply several values its runbook does not admit, and the refusal names ONE
+//! parameter: the second rule under test is WHICH one — the first the request's own inputs are
+//! read in, whatever order the runbook declares its parameters in.
 
 use serde_json::{json, Value};
 
@@ -199,6 +203,103 @@ async fn a_parameter_value_the_runbook_does_not_admit_is_refused() {
                 refused.clone()
             ),
             "case {case:?}: expected the refusal {refused:?}, got {status} with {response}"
+        );
+    }
+}
+
+/// A runbook declaring `parameters` in the ORDER they are written here, whose one step waits
+/// out no span at all.
+///
+/// Written as text rather than through `json!`, because a JSON object built there is keyed by
+/// a map that orders its keys: what these rows need is the order the runbook DECLARES its
+/// parameters in, which is the order a document's own content carries.
+fn runbook_declaring(parameters: &str) -> String {
+    format!(
+        r#"{{"schemaVersion":"0.3","parameters":{{{parameters}}},"mainSteps":[{{"name":"only","action":"aws:sleep","inputs":{{"Duration":"PT0S"}}}}]}}"#
+    )
+}
+
+/// RULE: a start supplying values of the wrong type for SEVERAL of its runbook's parameters is
+/// refused naming ONE of them — the first its own inputs are read in, not the first the runbook
+/// declares.
+///
+/// The rows differ along the order the runbook declares the parameters in against the order the
+/// request's inputs are read in, along how many of the supplied values are of the wrong type,
+/// and along which types they are.
+#[tokio::test]
+async fn a_type_refusal_names_the_parameter_the_requests_own_inputs_reach_first() {
+    let router = router();
+
+    // (case, the parameters the runbook declares in that order, what the start supplies, the
+    //  parameter and type the refusal must name)
+    let rows: Vec<(&str, &str, Value, (&str, &str))> = vec![
+        (
+            "two wrong values, the runbook declaring the later-read one first",
+            r#""zulu":{"type":"Boolean"},"alpha":{"type":"Integer"}"#,
+            json!({ "zulu": ["neither"], "alpha": ["many"] }),
+            ("alpha", "Integer"),
+        ),
+        (
+            "two wrong values, the runbook declaring the earlier-read one first",
+            r#""alpha":{"type":"Integer"},"zulu":{"type":"Boolean"}"#,
+            json!({ "zulu": ["neither"], "alpha": ["many"] }),
+            ("alpha", "Integer"),
+        ),
+        (
+            "three wrong values, the runbook declaring them in reverse",
+            r#""mike":{"type":"StringMap"},"bravo":{"type":"MapList"},"yankee":{"type":"Boolean"}"#,
+            json!({
+                "mike": ["not-a-mapping"],
+                "bravo": ["not-a-list"],
+                "yankee": ["neither"],
+            }),
+            ("bravo", "MapList"),
+        ),
+        (
+            // Only the LATER-read value is wrong, so that one is named: the rule is about the
+            // order the inputs are read in, not about naming the first of them.
+            "one wrong value, read after a value the runbook admits",
+            r#""zulu":{"type":"Boolean"},"alpha":{"type":"Integer"}"#,
+            json!({ "zulu": ["neither"], "alpha": ["7"] }),
+            ("zulu", "Boolean"),
+        ),
+    ];
+
+    for (case, declared, supplied, (parameter, declared_type)) in rows {
+        let name = document_name("TypeOrder", case);
+        let (created, body) = call(
+            &router,
+            "CreateDocument",
+            &json!({
+                "Name": name,
+                "DocumentType": "Automation",
+                "Content": runbook_declaring(declared),
+            }),
+        )
+        .await;
+        assert_eq!(
+            created, 200,
+            "case {case:?}: the runbook must be created first, got {created} with {body}"
+        );
+
+        let (status, response) = call(
+            &router,
+            "StartAutomationExecution",
+            &json!({ "DocumentName": name, "Parameters": supplied }),
+        )
+        .await;
+        let expected = format!(
+            "Parameter type error. The value supplied for {parameter} is not a valid \
+             {declared_type}."
+        );
+        assert_eq!(
+            (status, error_code(&response), error_message(&response)),
+            (
+                400,
+                "InvalidAutomationExecutionParametersException".to_string(),
+                expected.clone()
+            ),
+            "case {case:?}: expected the refusal {expected:?}, got {status} with {response}"
         );
     }
 }

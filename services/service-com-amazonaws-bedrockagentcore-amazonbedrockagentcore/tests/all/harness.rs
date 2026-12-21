@@ -89,32 +89,69 @@ pub(crate) fn label(value: &str) -> String {
     utf8_percent_encode(value, UNRESERVED).to_string()
 }
 
-/// Create an AgentCore Memory container the way the CONTROL plane's `CreateMemory` does:
-/// by registering it in the ONE shared inventory in the engine, which is where this data
-/// plane — whose own API creates no container — resolves the parent of a write against.
+/// The memory strategy every container this harness stands up holds, unless a suite asks for
+/// its own: a container created through `CreateMemory` with one strategy, which is what gives
+/// it somewhere for long-term content to go.
+///
+/// The strategy carries no namespace template, so nothing is derived from the container's
+/// messages: what it adds is the strategy a long-term write needs the container to have, not
+/// an extraction pipeline.
+pub(crate) const FIXTURE_STRATEGY: &str = "fixtureStrategy-0123456789";
+
+/// The metadata keys every container this harness stands up INDEXES, unless a suite asks for
+/// its own: a container created through `CreateMemory` with `indexedKeys`, which is what lets
+/// a metadata filter be evaluated on them.
+pub(crate) const FIXTURE_INDEXED_KEYS: [&str; 4] = ["topic", "tags", "confidence", "observedAt"];
+
+/// Create an AgentCore Memory container the way the CONTROL plane's `CreateMemory` does: by
+/// registering it in the ONE shared inventory in the engine — which is where this data plane,
+/// whose own API creates no container, resolves the parent of a write against — and holding
+/// the container's own record in the plane that OWNS it, with one memory strategy
+/// ([`FIXTURE_STRATEGY`]) and the metadata keys it indexes ([`FIXTURE_INDEXED_KEYS`]).
 pub(crate) fn create_memory(engine: &engine::InMemoryEngine, memory_id: &str) {
-    engine
-        .state::<AgentCoreResourceInventory>()
-        .lock()
-        .register_memory(memory_id);
+    create_memory_configured(engine, memory_id, &[FIXTURE_STRATEGY], &FIXTURE_INDEXED_KEYS);
 }
 
-/// Create an AgentCore Memory container WITH memory strategies, the way the CONTROL plane's
-/// `CreateMemory` does when the request asks for some: the container is registered in the
-/// shared inventory AND the plane that OWNS strategies holds its record, so a strategy a
-/// data-plane write names resolves to one the container has.
+/// Create an AgentCore Memory container WITH memory strategies of a suite's own choosing,
+/// the way the CONTROL plane's `CreateMemory` does when the request asks for some: a strategy
+/// a data-plane write names resolves to one the container has, and no other strategy does.
 ///
 /// The strategies carry no namespace template, so nothing is derived from the container's
-/// messages: what this fixture adds is the strategy ASSOCIATION a record may be grouped
+/// messages: what this fixture chooses is the strategy ASSOCIATION a record may be grouped
 /// under, not an extraction pipeline.
 pub(crate) fn create_memory_with_strategies(
     engine: &engine::InMemoryEngine,
     memory_id: &str,
     strategy_ids: &[&str],
 ) {
+    create_memory_configured(engine, memory_id, strategy_ids, &FIXTURE_INDEXED_KEYS);
+}
+
+/// Create an AgentCore Memory container indexing the metadata keys a suite names and nothing
+/// else — the fixture for the rule that a metadata filter is evaluated through the
+/// container's own index.
+pub(crate) fn create_memory_indexing(
+    engine: &engine::InMemoryEngine,
+    memory_id: &str,
+    indexed_keys: &[&str],
+) {
+    create_memory_configured(engine, memory_id, &[FIXTURE_STRATEGY], indexed_keys);
+}
+
+/// The one write behind the three fixtures above: the container in the shared inventory, and
+/// its record — strategies, indexed keys and all — in the plane that owns containers.
+fn create_memory_configured(
+    engine: &engine::InMemoryEngine,
+    memory_id: &str,
+    strategy_ids: &[&str],
+    indexed_keys: &[&str],
+) {
     use service_com_amazonaws_bedrockagentcorecontrol_amazonbedrockagentcorecontrol as control;
 
-    create_memory(engine, memory_id);
+    engine
+        .state::<AgentCoreResourceInventory>()
+        .lock()
+        .register_memory(memory_id);
     let state = control::state::service_state(engine).expect("the control plane state");
     let now = std::time::SystemTime::now();
     let mut store = state.lock();
@@ -146,7 +183,19 @@ pub(crate) fn create_memory_with_strategies(
                 .collect(),
             creating_strategy_ids: std::collections::BTreeSet::new(),
             deleting_strategy_ids: std::collections::BTreeMap::new(),
-            indexed_keys: None,
+            // `MetadataValueType`'s values are STRING | STRINGLIST | NUMBER (source:
+            // smithy_query query="shape" shape="MetadataValueType"); which of them a key is
+            // indexed as decides nothing this plane reads, so every fixture key is indexed as
+            // a string.
+            indexed_keys: Some(
+                indexed_keys
+                    .iter()
+                    .map(|key| control::ops::types::IndexedKey {
+                        key: (*key).to_string(),
+                        r#type: "STRING".to_string(),
+                    })
+                    .collect(),
+            ),
             namespace_keys: None,
             stream_delivery_resources: None,
             tags: std::collections::BTreeMap::new(),

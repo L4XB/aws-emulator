@@ -563,13 +563,25 @@ pub fn validate_known_setting(
                 spec.allowed_values
             )
         } else {
-            format!(
-                "Invalid parameter value: {value} for: {name} allowed values are: {}",
-                spec.allowed_values
-            )
+            invalid_parameter_value_message(value, name, spec.allowed_values)
         });
     }
     Ok(())
+}
+
+/// How Amazon RDS refuses a value that is not one of the values a parameter publishes: it
+/// states the rejected value, the parameter the request named and the parameter's published
+/// `AllowedValues`, in that order, so the caller can fix the request from the text alone.
+///
+/// Everything but those three is fixed text, and all three come from the request and from that
+/// parameter's own catalog entry. The caller answers it with the Query API's
+/// `InvalidParameterValue`.
+///
+/// `value` is what fell outside the published set, which for a parameter whose value is a LIST
+/// of published values is the ELEMENT that is not one of them rather than the whole list: it is
+/// that element the caller has to change, and the sentence is the same either way.
+pub fn invalid_parameter_value_message(value: &str, name: &str, allowed: &str) -> String {
+    format!("Invalid parameter value: {value} for: {name} allowed values are: {allowed}")
 }
 
 /// How this front door refuses a value a parameter whose published `DataType` is

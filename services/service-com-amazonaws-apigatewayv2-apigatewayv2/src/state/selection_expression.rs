@@ -394,17 +394,78 @@ fn validate_expression_variables(expression: &str, variables: &[&str]) -> Result
 /// [`validate_route_selection_expression`]).
 pub const WEBSOCKET_ROUTE_SELECTION_REFERENCE_PREFIX: &str = "request.body.";
 
+/// The parts of a call a reference may OPEN but not stop at, lowercased for comparison:
+/// each holds many values rather than being one.
+///
+/// A selection expression yields ONE key, so every documented reference names a value inside
+/// the part of the call it reads: `$request.body.action` and `$request.body.meta.kind` name a
+/// field of the message (`CreateApi$RouteSelectionExpression`,
+/// `Route$ModelSelectionExpression`), `$request.header.x-api-key` names a header
+/// (`Api$ApiKeySelectionExpression`), `$context.<key>` a context variable and
+/// `$stageVariables.<name>` a stage variable. A reference that stops at one of these — the
+/// bare body, the bare header collection, a bare namespace — names the collection itself,
+/// which is no key at all. The rows are the namespaces of
+/// [`SELECTION_EXPRESSION_VARIABLES`] and the collections inside `$request` those documented
+/// forms reach into; `$request.method` and `$request.path` are values of the request
+/// themselves and so are absent from it.
+const SELECTION_COLLECTION_REFERENCES: &[&str] = &[
+    "request",
+    "request.body",
+    "request.header",
+    "request.multivalueheader",
+    "request.querystring",
+    "request.multivaluequerystring",
+    "context",
+    "stagevariables",
+];
+
+/// `Ok(())`, or why a reference of `expression` names no value of the call — the message for
+/// the operation's `BadRequestException`, in the one wording this service refuses an
+/// unselectable variable with ([`unexpected_selection_variable_message`]), echoing the
+/// reference as the request wrote it.
+///
+/// A reference names a value when it names something INSIDE the part of the call it reads: it
+/// carries a name under one of [`SELECTION_COLLECTION_REFERENCES`], and every segment of the
+/// path it spells is a name rather than nothing (so a path broken off after a separator
+/// names no value either).
+fn validate_references_select_a_value(expression: &str) -> Result<(), String> {
+    for reference in selection_expression_references(expression) {
+        if !names_a_selectable_value(&reference) {
+            return Err(unexpected_selection_variable_message(&format!(
+                "${reference}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Whether `reference` names ONE value of a call rather than a part of it holding many; see
+/// [`validate_references_select_a_value`] for the rule this reads.
+fn names_a_selectable_value(reference: &str) -> bool {
+    let lowercased = reference.to_ascii_lowercase();
+    !SELECTION_COLLECTION_REFERENCES.contains(&lowercased.as_str())
+        && reference
+            .split(BODY_PATH_SEPARATOR)
+            .all(|segment| !segment.is_empty())
+}
+
 /// `Ok(())`, or why this `RouteSelectionExpression` cannot be stored on an api of this
 /// `ProtocolType` — the message for the operation's `BadRequestException`.
 ///
-/// One rule, whatever the protocol: the expression names only namespaces the service
-/// evaluates ([`validate_selection_expression`]). An expression that names one of them but
-/// reaches a part of a call the api cannot read when it selects a route is NOT refused: "The
-/// $default route … acts as a catch-all" (`CreateApi$RouteKey`) is what serves a message whose
-/// route selection expression evaluates to nothing, so such an api routes to `$default`
-/// rather than being impossible to create. On a WEBSOCKET api that is every expression naming
-/// anything but a field of the message body ([`WEBSOCKET_ROUTE_SELECTION_REFERENCE_PREFIX`],
-/// the reference its data plane resolves per message).
+/// Two rules, whatever the protocol. The expression names only namespaces the service
+/// evaluates ([`validate_selection_expression`]), and every reference it makes names a VALUE
+/// of the call rather than stopping at a part of it that holds many
+/// ([`validate_references_select_a_value`]): a route key is one value, so a reference that
+/// names the whole message body or a whole header collection names nothing a route could be
+/// matched against.
+///
+/// An expression whose references DO name values, but values a message need not carry, is
+/// NOT refused: "The $default route … acts as a catch-all" (`CreateApi$RouteKey`) is what
+/// serves a message whose route selection expression evaluates to nothing, so an api whose
+/// expression names a part of a call its frames do not have (a header, the method) is stored
+/// as the request described it and routes to `$default`. The reference its data plane does
+/// resolve per message is a field of the body
+/// ([`WEBSOCKET_ROUTE_SELECTION_REFERENCE_PREFIX`]).
 ///
 /// "For HTTP APIs, the routeSelectionExpression must be ${request.method} ${request.path}. If
 /// not provided, this will be the default for HTTP APIs"
@@ -422,6 +483,7 @@ pub fn validate_route_selection_expression(
     expression: &str,
 ) -> Result<(), String> {
     validate_selection_expression(expression)?;
+    validate_references_select_a_value(expression)?;
     // "For HTTP APIs, the routeSelectionExpression must be ${request.method}
     // ${request.path}" (`CreateApi$RouteSelectionExpression`): an HTTP api routes on the
     // method and the path of the request and on nothing else, so that expression is the only
@@ -645,6 +707,50 @@ mod tests {
             "case {:?}: expected one past the bound to evaluate to nothing",
             "one reference past the bound"
         );
+    }
+
+    /// RULE: a reference of a `RouteSelectionExpression` names ONE value of a call — a
+    /// namespace the service evaluates with a name inside the part of the call it reads —
+    /// while one that stops at a part holding MANY values names no key, whatever protocol the
+    /// api carries.
+    #[test]
+    fn a_route_selection_expression_names_a_value_rather_than_a_collection() {
+        // (the expression, the reference the refusal names or None for one that is stored):
+        // rows span each collection a reference may stop at, each spelling of one, a path
+        // broken off after its separator, the values of the request that are values
+        // themselves, and a reference naming a name inside each namespace.
+        let cases: &[(&str, Option<&str>)] = &[
+            ("$request.body.action", None),
+            ("${request.body.meta.kind}", None),
+            ("$request.header.x-action", None),
+            ("$request.method", None),
+            ("$context.routeKey", None),
+            ("$stageVariables.action", None),
+            ("$request.body", Some("$request.body")),
+            ("${request.body}", Some("$request.body")),
+            ("$Request.Body", Some("$Request.Body")),
+            ("$request.body.", Some("$request.body.")),
+            ("$request.header", Some("$request.header")),
+            ("$request.querystring", Some("$request.querystring")),
+            ("$request", Some("$request")),
+            ("$context", Some("$context")),
+            ("$stageVariables", Some("$stageVariables")),
+            ("$request.body.action $context", Some("$context")),
+            // A namespace the service evaluates nothing from is refused by the namespace
+            // rule, which names the namespace alone.
+            ("$message.action", Some("$message")),
+        ];
+        for (expression, refused) in cases {
+            let weighed = validate_route_selection_expression(WEBSOCKET_PROTOCOL_TYPE, expression);
+            let expected = match refused {
+                None => Ok(()),
+                Some(reference) => Err(unexpected_selection_variable_message(reference)),
+            };
+            assert_eq!(
+                weighed, expected,
+                "case {expression:?}: expected {expected:?}, got {weighed:?}"
+            );
+        }
     }
 
     /// RULE: one scan of an expression costs what the expression's LENGTH costs, whatever `$`

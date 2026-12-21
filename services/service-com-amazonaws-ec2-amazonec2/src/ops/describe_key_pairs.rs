@@ -7,9 +7,11 @@
 //! (`DescribeKeyPairs`) — narrowed by `KeyNames`, `KeyPairIds` and the filters the operation
 //! publishes, in `KeyPairId` order.
 //!
-//! A value given as a key pair id that is no key pair id at all is `InvalidParameterValue`,
-//! read BEFORE anything is looked up; a name or a WELL-FORMED id the account holds no key
-//! pair under is `InvalidKeyPair.NotFound` rather than an absent row, a filter name the
+//! A value given as a key pair id that this service cannot DECODE as one is
+//! `InvalidParameterValue`, read BEFORE anything is looked up — a value outside the printed id
+//! form, and a long form whose identifier sits outside the space this service's mints allot
+//! from ([`crate::state::key_pair_id_is_readable`]); a name or a readable id the account holds
+//! no key pair under is `InvalidKeyPair.NotFound` rather than an absent row, a filter name the
 //! operation does not publish is `InvalidParameterValue`, and `DryRun` reports whether the
 //! request WOULD have succeeded.
 //! "The public key material" is reported only when `IncludePublicKey` asks for it
@@ -242,13 +244,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // absent from this one — the ordering and the wording every other operation taking a
         // key pair id keeps ([`crate::state::key_pair_selector`], which
         // `crate::state::invalid_key_pair_id_value` is shared with), so one unreadable id
-        // earns one refusal wherever it is named. That is also what leaves
-        // `InvalidKeyPair.NotFound` to mean a WELL-FORMED id the account holds no key pair
-        // under, so a caller can tell a value that is no key pair id from a key pair that is
-        // gone or another account's.
+        // earns one refusal wherever it is named. What this REPORT reads as a key pair id is
+        // the DECODING reading of the id ([`crate::state::key_pair_id_is_readable`]): the long
+        // form carries an identifier this service decodes before it resolves anything, and one
+        // outside the space its mints allot from was issued to nothing, so it is no key pair id
+        // however well its printed form reads. That is also what leaves
+        // `InvalidKeyPair.NotFound` to mean an id the service could have issued that the
+        // account holds no key pair under, so a caller can tell a value that is no key pair id
+        // from a key pair that is gone or another account's.
         if let Some(malformed) = requested_ids
             .iter()
-            .find(|id| !crate::state::key_pair_id_is_well_formed(id))
+            .find(|id| !crate::state::key_pair_id_is_readable(id))
         {
             return Err(crate::state::invalid_key_pair_id_value(malformed));
         }

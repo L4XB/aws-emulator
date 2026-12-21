@@ -109,6 +109,10 @@ async fn an_execution_starts_only_for_a_command_that_exists() {
     ];
 
     for (case, thing, command_arn, exists) in rows {
+        // The device exists in every row: what this table varies is the COMMAND, so the
+        // target is registered as `iot:CreateThing` leaves it (a start is served only on a
+        // device the registry holds — `command_execution_target_registry.rs`).
+        emulator.register_thing(thing);
         let (status, body) = emulator
             .start_command(&thing_arn(thing), command_arn, None)
             .await;
@@ -293,6 +297,7 @@ async fn an_unsupported_target_is_read_back_in_the_refusal() {
 
     // The supported type is accepted, so the refusal is about what the value
     // names and not about the ARN's shape.
+    emulator.register_thing("laser-target-ok");
     let (status, body) = emulator
         .start_command(&thing_arn("laser-target-ok"), COMMAND_ARN, None)
         .await;
@@ -374,6 +379,7 @@ async fn a_thing_arn_naming_no_addressable_thing_is_read_back_in_the_refusal() {
         ("every character class the name admits", "Laser:bay_9-a".to_string()),
     ];
     for (case, thing_name) in accepted {
+        emulator.register_thing(&thing_name);
         let (status, body) = emulator
             .start_command(&thing_arn(&thing_name), COMMAND_ARN, None)
             .await;
@@ -410,6 +416,7 @@ async fn a_missing_execution_reports_the_job_and_the_thing_it_was_asked_for() {
 
     // A thing that DOES hold an execution, so a missing job on a known thing is
     // covered as well as one on a thing nobody has ever targeted.
+    emulator.register_thing("laser-known");
     let (status, started) = emulator
         .start_command(&thing_arn("laser-known"), COMMAND_ARN, None)
         .await;
@@ -624,6 +631,7 @@ async fn a_command_admits_only_the_starts_its_payload_and_lifecycle_allow() {
             serde_json::from_str(parameters)
                 .unwrap_or_else(|why| panic!("case {case:?}: the row's parameters must be JSON: {why}"))
         });
+        emulator.register_thing(thing);
         let (status, body) = emulator
             .start_command(&thing_arn(thing), command_arn, parameters.as_ref())
             .await;
@@ -801,6 +809,7 @@ async fn a_deprecated_command_is_read_back_in_the_refusal() {
     );
 
     // The command that was never deprecated is still one an execution starts for.
+    emulator.register_thing("laser-retired-live");
     let (status, body) = emulator
         .start_command(&thing_arn("laser-retired-live"), LIVE, None)
         .await;

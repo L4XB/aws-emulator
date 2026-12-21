@@ -6,8 +6,13 @@
 //! RULE: the Health API is served only to an account holding a qualifying Amazon Web
 //! Services Support plan; a call from an account without one is refused with HTTP 400
 //! and the error code `SubscriptionRequiredException`, for EVERY operation the service
-//! binds and before the request's input is validated, before any stored event is
-//! looked up, and without changing anything the next caller reads.
+//! binds and before any stored event is looked up, and without changing anything the
+//! next caller reads.
+//!
+//! What the gate does NOT precede is the model's own rules about the request: a request
+//! breaking one is refused for THAT, with the same 400 `ValidationException` a subscribed
+//! account gets (`src/service/constraint_precedence/tests.rs` states that rule and its
+//! sentence over every class of rule). This suite pins which refusal fronts which.
 //!
 //! Source of the rule: this service's own documentation
 //! (`smithy_query(query="doc",shape="AWSHealth_20160804")`) — "You must have a
@@ -18,9 +23,9 @@
 //!
 //! Each suite asserts that rule over a SET of inputs: the operation (every one the
 //! service binds — implemented readers and stubs alike), the shape of the input
-//! (complete, empty, outside a modelled bound, naming an event that does not exist),
-//! and the plan the account holds (every plan the documentation names, in several
-//! spellings, plus the plans that do not qualify).
+//! (complete, naming an event that does not exist, carrying a token nobody issued), and
+//! the plan the account holds (every plan the documentation names, in several spellings,
+//! plus the plans that do not qualify).
 
 use std::sync::Arc;
 
@@ -195,41 +200,17 @@ async fn a_qualifying_plan_reaches_every_bound_operation() {
     }
 }
 
-/// RULE: the gate precedes input validation and the catalog lookup, so the refusal
-/// does not depend on the input being well formed or on the event named existing.
-/// Rows differ along the shape of the input: complete, empty (so a required member is
-/// absent), a member outside its modelled bound, a locale this service does not serve,
-/// a pagination token nobody issued, and an event ARN the catalog does not hold.
+/// RULE: the gate precedes the catalog lookup, so the refusal does not depend on the
+/// event named existing or on the token presented having been issued. Rows differ along
+/// the shape of the input: complete, a locale this service does not serve, a pagination
+/// token nobody issued, and an event ARN the catalog does not hold — each of them well
+/// formed, because a request that breaks a rule the model declares is refused for that
+/// instead (the rows below it).
 #[tokio::test]
-async fn the_refusal_precedes_input_validation_and_the_catalog_lookup() {
+async fn the_refusal_precedes_the_catalog_lookup() {
     let (router, _engine) = health_with_plan(None);
     let rows = [
         ("complete input", "DescribeEvents", json!({})),
-        (
-            "the required filter absent",
-            "DescribeAffectedEntities",
-            json!({}),
-        ),
-        (
-            "the required aggregateField absent",
-            "DescribeEventAggregates",
-            json!({}),
-        ),
-        (
-            "aggregateField outside the modelled enum",
-            "DescribeEventAggregates",
-            json!({ "aggregateField": "notAField" }),
-        ),
-        (
-            "maxResults below the modelled range of 10..100",
-            "DescribeEventTypes",
-            json!({ "maxResults": 1 }),
-        ),
-        (
-            "eventArns longer than the modelled maximum of 10",
-            "DescribeEventDetails",
-            json!({ "eventArns": vec![ABSENT_EVENT_ARN; 11] }),
-        ),
         (
             "a locale this service does not serve",
             "DescribeEvents",
@@ -246,14 +227,70 @@ async fn the_refusal_precedes_input_validation_and_the_catalog_lookup() {
             json!({ "eventArns": [ABSENT_EVENT_ARN] }),
         ),
         (
-            "an eventArn that is not even of the documented shape",
+            "an aggregate over an event the catalog does not hold",
             "DescribeEntityAggregates",
-            json!({ "eventArns": ["not-an-arn"] }),
+            json!({ "eventArns": [ABSENT_EVENT_ARN] }),
         ),
     ];
     for (case, operation, input) in rows {
         let (status, body) = call(&router, operation, input).await;
         assert_refused(&format!("{operation}: {case}"), status, &body);
+    }
+}
+
+/// RULE: the other way round for the request's OWN faults — a value outside a modelled
+/// bound, a member outside its value set, a member the shape requires and the request
+/// omits are refused as invalid INPUT, not as a plan the account does not hold, whether
+/// or not the account holds one. Rows differ along the class of rule broken.
+#[tokio::test]
+async fn a_request_breaking_a_modelled_rule_is_not_a_subscription_refusal() {
+    for plan in [None, Some("basic"), Some(SUBSCRIBED_PLAN)] {
+        let (router, _engine) = health_with_plan(plan);
+        let rows = [
+            (
+                "the required filter absent",
+                "DescribeAffectedEntities",
+                json!({}),
+            ),
+            (
+                "the required aggregateField absent",
+                "DescribeEventAggregates",
+                json!({}),
+            ),
+            (
+                "aggregateField outside the modelled enum",
+                "DescribeEventAggregates",
+                json!({ "aggregateField": "notAField" }),
+            ),
+            (
+                "maxResults below the modelled range of 10..100",
+                "DescribeEventTypes",
+                json!({ "maxResults": 1 }),
+            ),
+            (
+                "eventArns longer than the modelled maximum of 10",
+                "DescribeEventDetails",
+                json!({ "eventArns": vec![ABSENT_EVENT_ARN; 11] }),
+            ),
+            (
+                "an eventArn that is not even of the documented shape",
+                "DescribeEntityAggregates",
+                json!({ "eventArns": ["not-an-arn"] }),
+            ),
+        ];
+        for (case, operation, input) in rows {
+            let (status, body) = call(&router, operation, input).await;
+            let case = format!("plan {plan:?}, {operation}: {case}");
+            assert_eq!(
+                status, 400,
+                "case {case:?}: a broken input rule is a 400, got {status} {body}"
+            );
+            assert_eq!(
+                error_code(&body),
+                "ValidationException",
+                "case {case:?}: expected the input refusal, got {status} {body}"
+            );
+        }
     }
 }
 

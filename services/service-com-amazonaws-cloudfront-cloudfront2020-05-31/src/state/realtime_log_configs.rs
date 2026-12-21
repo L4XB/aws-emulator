@@ -488,6 +488,8 @@ pub fn realtime_log_config_arn(name: &str) -> String {
 /// ([`sampling_rate_out_of_range_message`]) and the two lists that have to name something
 /// ([`empty_list_parameter_message`]) — rather than a sentence of this emulator's, while the
 /// bounds that are this emulator's OWN are worded as such ([`invalid_realtime_log_config`]).
+/// An endpoint whose stream type is not the supported one is refused with that parameter's own
+/// sentence too ([`unsupported_stream_type_message`]).
 pub fn realtime_log_config_refusal(
     sampling_rate: i64,
     end_points: &[EndPoint],
@@ -525,11 +527,9 @@ pub fn realtime_log_config_refusal(
     // Only now walked, so the per-endpoint work is bounded by the length checked above.
     for end_point in end_points {
         if end_point.stream_type != KINESIS_STREAM_TYPE {
-            return Some(invalid_realtime_log_config(&format!(
-                "the only valid EndPoint StreamType is {KINESIS_STREAM_TYPE} but the request \
-                 submits {}",
-                end_point.stream_type
-            )));
+            return Some(InvalidArgument {
+                message: Some(unsupported_stream_type_message(&end_point.stream_type)),
+            });
         }
         if end_point.kinesis_stream_config.is_none() {
             return Some(invalid_realtime_log_config(&format!(
@@ -539,6 +539,24 @@ pub fn realtime_log_config_refusal(
         }
     }
     None
+}
+
+/// The sentence CloudFront refuses an endpoint whose `StreamType` is not the one value the
+/// member admits with, on the wire.
+///
+/// `EndPoint$StreamType` is "the type of data stream where you are sending real-time log data.
+/// The only valid value is `Kinesis`", so any other value names a destination kind the service
+/// does not support. The service words that refusal by naming the MEMBER the value arrived in
+/// and the value itself — "The parameter EndPoint " and " is not a supported stream type." are
+/// the fixed text of the condition, and the only variable part is the submitted `StreamType`,
+/// copied verbatim from the request. The sentence names neither the value that IS supported nor
+/// anything else the request carried.
+///
+/// One producer for every operation that submits a real-time log configuration
+/// ([`realtime_log_config_refusal`] is its only caller), so a create and a later update cannot
+/// word this one refusal differently.
+pub fn unsupported_stream_type_message(stream_type: &str) -> String {
+    format!("The parameter EndPoint {stream_type} is not a supported stream type.")
 }
 
 /// The sentence CloudFront refuses a list parameter submitted with no entries with, on the

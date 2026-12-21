@@ -252,14 +252,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // A page carries at most `maxResults` entries, held to the maximum THIS listing serves
-        // ([`crate::state::MAX_WORKFLOW_EXECUTION_PAGE_SIZE`], the range its own model states),
-        // and at most the documented default when the request names no page size: "if you
-        // don't specify a value, Image Builder returns up to 25 items".
+        // ([`crate::state::MODELLED_MAX_LIST_PAGE_SIZE`], the range its own model states), and
+        // at most the documented default when the request names no page size: "if you don't
+        // specify a value, Image Builder returns up to 25 items".
         let page_size = input
             .max_results
             .and_then(|requested| usize::try_from(requested).ok())
             .unwrap_or(crate::state::DEFAULT_LIST_PAGE_SIZE)
-            .clamp(1, crate::state::MAX_WORKFLOW_EXECUTION_PAGE_SIZE);
+            .clamp(1, crate::state::MODELLED_MAX_LIST_PAGE_SIZE);
 
         // A pure read: the guard is taken, this page of the build's own runtime instances is
         // copied out as modelled metadata, and nothing is written. The instances are held in

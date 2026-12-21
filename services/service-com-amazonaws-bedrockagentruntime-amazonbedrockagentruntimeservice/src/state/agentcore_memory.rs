@@ -358,6 +358,11 @@ pub fn remembered_records<Eng: Send + Sync + 'static>(
             (prefix, memory_filters(config))
         })
         .collect();
+    // Which metadata keys the container INDEXES, read off the plane that owns its
+    // configuration: a metadata filter is evaluated through that index, so a read filtering on
+    // a key the container does not index is refused by the owning plane's own rule rather than
+    // answered from a scan a real filter would not have made.
+    let indexed_keys = memory_state::memory_indexed_keys(engine, memory_id);
     for (prefix, filters) in &scopes {
         memory_state::MemoryRecordSelection {
             namespace: None,
@@ -365,7 +370,7 @@ pub fn remembered_records<Eng: Send + Sync + 'static>(
             memory_strategy_id: None,
             metadata_filters: filters,
         }
-        .checked()
+        .checked(&indexed_keys)
         .map_err(MemoryRefusal::UnevaluableSelection)?;
     }
 

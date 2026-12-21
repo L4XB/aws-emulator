@@ -56,9 +56,9 @@
 //! declare it: a request stating a value the member cannot carry — outside its `@length` 1..64
 //! or its `@pattern` — is refused here by the member's OWN constraints, in the constraint
 //! envelope every other bad value is stated in, while a request stating the member NOT AT ALL
-//! is refused by the handler that takes it, which is where the rule about that member lives
-//! ([`super::idempotency_token`]) and where the token a request does state decides replay
-//! (`crate::state::idempotency_token_of`).
+//! leaves out a member the input shape does not require and is delegated to the handler that
+//! takes it, where the token a request does state decides replay
+//! ([`super::idempotency_token`], `crate::state::idempotency_token_of`).
 
 use aws_smithy_runtime_api::http::{Request as WireRequest, Response as RtResponse};
 use aws_smithy_schema_server::constraints::Violation;
@@ -358,9 +358,8 @@ pub(super) fn refusal_table<Eng: Send + Sync + 'static>(
     }
     // Every operation the model declares, each served through the same front door, which states
     // that operation's modelled rules and nothing besides them — so a request omitting a member
-    // the input shape leaves optional is delegated to the handler, which is where a rule about
-    // such a member lives (the idempotency token among them,
-    // [`super::idempotency_token`]).
+    // the input shape leaves optional is delegated to the handler (the idempotency token among
+    // them, [`super::idempotency_token`]).
     register!(
         create_event_bus::CreateEventBus,
         create_event_source::CreateEventSource,

@@ -420,7 +420,7 @@ const METADATA_EXTRACTION_STACK_BYTES: usize = 16 * 1024 * 1024;
 const MAX_PROGRAM_DEPTH: usize = 32;
 
 /// The most tokens a metadata-extraction program may carry, counted over its text before
-/// it is parsed. Together with [`MAX_PROGRAM_CONSTRUCTIONS`] this is what bounds the VALUE
+/// it is parsed. Together with [`MAX_PROGRAM_VALUE_GROWTH`] this is what bounds the VALUE
 /// one run can build — see [`admissible_program`].
 const MAX_PROGRAM_TOKENS: usize = 128;
 
@@ -430,9 +430,22 @@ const MAX_PROGRAM_TOKENS: usize = 128;
 /// One, because a `MetadataExtractionQuery` produces ONE object of partition keys, and
 /// because construction is the only way a jq program makes a value LARGER than the one it
 /// was given: a construction holding `n` copies of its input grows it `n`-fold, so a chain
-/// of `k` of them grows it `n^k`-fold. With `k` fixed at one and `n` bounded by the token
-/// count, the largest value a run can build is bounded — see [`admissible_program`].
+/// of `k` of them grows it `n^k`-fold. The factor each construction contributes is charged
+/// as the program is read ([`MAX_PROGRAM_VALUE_GROWTH`]), so the value a run can build is
+/// bounded by that PRODUCT whatever this count admits — see [`admissible_program`].
 const MAX_PROGRAM_CONSTRUCTIONS: usize = 1;
+
+/// The most a metadata-extraction program may multiply the record it is handed: the PRODUCT
+/// of the element counts of the containers it constructs, since a construction collecting
+/// `n` elements — each of which may be the whole input — grows that input `n`-fold and a
+/// chain of them multiplies those factors together.
+///
+/// Charged over the program's TEXT as each construction closes, so a program past it is
+/// refused before anything is parsed and before a value is built. It admits a program
+/// deriving the most partition keys a delivery takes ([`MAX_PARTITION_KEYS`]) — one object
+/// with that many members, which is what a `MetadataExtractionQuery` is for — and keeps one
+/// run's value at that multiple of [`MAX_EXTRACTED_RECORD_BYTES`].
+const MAX_PROGRAM_VALUE_GROWTH: usize = MAX_PARTITION_KEYS;
 
 /// How many ITERATIONS (`.a[]`, the empty-bracket form) a metadata-extraction program may
 /// carry.
@@ -451,7 +464,7 @@ const MAX_PROGRAM_ITERATIONS: usize = 1;
 /// above, since what a run can build is a multiple of what it is given. A record past it
 /// has no partition keys derived and goes to the error output, like any other record whose
 /// extraction did not succeed. Generous for the JSON document a partition key is read out
-/// of, while keeping one run's values at [`MAX_PROGRAM_TOKENS`] times this.
+/// of, while keeping one run's values at [`MAX_PROGRAM_VALUE_GROWTH`] times this.
 const MAX_EXTRACTED_RECORD_BYTES: usize = 128 * 1024;
 
 /// How many metadata-extraction programs may be running at once in this process.
@@ -645,9 +658,9 @@ impl DeliveryFailure {
 /// The failure of a record whose PARTITION KEYS could not be determined: the
 /// `MetadataExtraction` program derived none for it (a program that does not compile, an
 /// output that is not an object of scalars), or the destination's prefix names a key nothing
-/// produced — including a `partitionKeyFromLambda` key, which only the metadata a Lambda data
-/// transformation returns beside a record supplies and which this expansion reads no value
-/// from ([`expand_prefix`]).
+/// produced — a `partitionKeyFromQuery` key the program derived no value for, or a
+/// `partitionKeyFromLambda` key the data transformation returned none for
+/// ([`expand_prefix`]).
 const METADATA_EXTRACTION_FAILED: DeliveryFailure = DeliveryFailure {
     output_type: "metadata-extraction-failed",
     error_code: "DynamicPartitioning.MetadataExtractionFailed",
@@ -2884,7 +2897,7 @@ fn search_error_prefix(target: &S3Target, now: SystemTime) -> Result<String, Del
     };
     expand_prefix(
         &error_output_template(&configured),
-        &BTreeMap::new(),
+        &PartitionKeys::default(),
         Some(SEARCH_FAILED_OUTPUT_TYPE),
         now,
         target.time_zone,
@@ -3115,41 +3128,35 @@ async fn objects_of<Eng: Send + Sync + 'static>(
         // ([`de_aggregation`]). Declared first, because the groups below borrow from it.
         let records =
             de_aggregation::sub_records(&delivery.records, target.de_aggregation.as_ref()).await;
-        // The prefix each object of this location is written under, with the records that
-        // go in it. A group whose own prefix cannot be resolved — the prefix names a
-        // partition key the query derived no value for — joins the failed records, which
-        // is what the error output prefix is for: it is never dropped.
-        let mut writing: Vec<(String, Vec<&StoredRecord>)> = Vec::new();
         let mut failed: BTreeMap<DeliveryFailure, Vec<&StoredRecord>> = BTreeMap::new();
         let (groups, extraction_faults) = grouped(target, records.as_ref()).await?;
-        for group in groups {
-            match group.keys {
-                GroupKeys::Derived(keys) => {
-                    match expand_prefix(&target.prefix, &keys, None, now, target.time_zone) {
-                        Ok(prefix) => writing.push((prefix, group.records)),
-                        Err(failure) => failed.entry(failure).or_default().extend(group.records),
-                    }
-                }
-                GroupKeys::Failed(failure) => {
-                    failed.entry(failure).or_default().extend(group.records);
-                }
-            }
-        }
+        // The keys this location's own `Prefix` asks a data TRANSFORMATION for, which are the
+        // names a record's returned keys are looked up under: a key no expression of the
+        // prefix names places no object of its own, so it is no part of the partition the
+        // record falls in ([`partitioned`]).
+        let lambda_key_names = crate::state::prefix_expression::lambda_key_names(&target.prefix);
         // Each object of this location, with the bytes it carries: a delivered one holds
         // what the destination's processing left of its records' data — in the format its
         // conversion configuration asks for, where one is in force — and an error-output
         // one holds the error document of each record that could not be placed, including
         // one the processing itself could not read.
-        let mut bodies: Vec<(String, ObjectBody)> = Vec::with_capacity(writing.len());
+        let mut bodies: Vec<(String, ObjectBody)> = Vec::new();
         // Why one particular record failed, by its record id: the data format conversion
         // reads each record against the bound columns, so what failed is a statement about
         // THAT record (its own failure class, and the column and the value it carried there)
         // rather than one wording for every record of the group — and so is a record whose
         // own bytes the partition-key extraction could not read ([`grouped`]).
         let mut faults: BTreeMap<String, RecordFault> = extraction_faults;
-        for (prefix, records) in writing {
+        for group in groups {
+            let derived = match group.keys {
+                GroupKeys::Derived(keys) => keys,
+                GroupKeys::Failed(failure) => {
+                    failed.entry(failure).or_default().extend(group.records);
+                    continue;
+                }
+            };
             let (processed, unprocessable) =
-                processed_records(&records, target, &mut inflation_budget).await;
+                processed_records(&group.records, target, &mut inflation_budget).await;
             if !unprocessable.is_empty() {
                 failed
                     .entry(PROCESSING_FAILED)
@@ -3163,55 +3170,81 @@ async fn objects_of<Eng: Send + Sync + 'static>(
             // output under the code that says so. An invocation that reached no verdict at
             // all leaves the whole delivery owed again rather than writing the bytes the
             // function was asked to replace.
-            let processed = match target.lambda.as_ref() {
-                None => processed,
+            let (processed, returned_keys) = match target.lambda.as_ref() {
+                None => (processed, BTreeMap::new()),
                 Some(transform) => {
                     let transformed =
                         lambda_processor::transform(hop, delivery, transform, processed).await?;
                     for (record, failure) in transformed.failed {
                         failed.entry(failure).or_default().push(record);
                     }
-                    transformed.records
+                    (transformed.records, transformed.partition_keys)
                 }
             };
-            let Some(conversion) = target.conversion.as_ref() else {
-                let body = concatenated(&processed, target.append_delimiter);
-                // A group whose every record the processing dropped or could not read leaves
-                // no object behind: an empty object is not something a delivery writes.
-                if !body.is_empty() {
-                    bodies.push((prefix, ObjectBody::Records(body)));
-                }
-                continue;
-            };
-            match format_conversion::convert(engine, conversion, &processed).await {
-                format_conversion::Converted::Rows {
-                    body,
-                    failed: unconvertible,
-                } => {
-                    if !unconvertible.is_empty() {
-                        let records = failed.entry(FORMAT_CONVERSION_FAILED).or_default();
-                        for (record, rejection) in unconvertible {
-                            faults
-                                .insert(record.record_id.clone(), conversion_fault(&rejection));
-                            records.push(record);
+            // The partitions these records fall in: the transformation is made BEFORE they
+            // are partitioned, because the keys it returns are keys of the record it returned
+            // them for, so one group's records go to as many objects as the keys they carry
+            // between them name.
+            let (partitions, over_quota) =
+                partitioned(&derived, &returned_keys, &lambda_key_names, processed);
+            for (record, failure) in over_quota {
+                failed.entry(failure).or_default().push(record);
+            }
+            for (keys, processed) in partitions {
+                // A partition whose own prefix cannot be resolved — the prefix names a
+                // partition key nothing derived a value for — joins the failed records,
+                // which is what the error output prefix is for: it is never dropped.
+                let prefix =
+                    match expand_prefix(&target.prefix, &keys, None, now, target.time_zone) {
+                        Ok(prefix) => prefix,
+                        Err(failure) => {
+                            failed
+                                .entry(failure)
+                                .or_default()
+                                .extend(processed.iter().map(|(record, _)| *record));
+                            continue;
+                        }
+                    };
+                let Some(conversion) = target.conversion.as_ref() else {
+                    let body = concatenated(&processed, target.append_delimiter);
+                    // A partition whose every record the processing dropped or could not read
+                    // leaves no object behind: an empty object is not something a delivery
+                    // writes.
+                    if !body.is_empty() {
+                        bodies.push((prefix, ObjectBody::Records(body)));
+                    }
+                    continue;
+                };
+                match format_conversion::convert(engine, conversion, &processed).await {
+                    format_conversion::Converted::Rows {
+                        body,
+                        failed: unconvertible,
+                    } => {
+                        if !unconvertible.is_empty() {
+                            let records = failed.entry(FORMAT_CONVERSION_FAILED).or_default();
+                            for (record, rejection) in unconvertible {
+                                faults
+                                    .insert(record.record_id.clone(), conversion_fault(&rejection));
+                                records.push(record);
+                            }
+                        }
+                        if !body.is_empty() {
+                            bodies.push((prefix, ObjectBody::Converted(body)));
                         }
                     }
-                    if !body.is_empty() {
-                        bodies.push((prefix, ObjectBody::Converted(body)));
+                    // No schema to convert against: every record of the partition is a failed
+                    // record, so the whole of it goes to the error output rather than being
+                    // delivered unconverted.
+                    format_conversion::Converted::NoSchema => {
+                        failed
+                            .entry(FORMAT_CONVERSION_SCHEMA_MISSING)
+                            .or_default()
+                            .extend(processed.iter().map(|(record, _)| *record));
                     }
+                    // What this emulator cannot serialize is not a record it drops or
+                    // mislabels: the whole delivery is owed again instead.
+                    format_conversion::Converted::Unwritable => return None,
                 }
-                // No schema to convert against: every record of the group is a failed
-                // record, so the whole group goes to the error output rather than being
-                // delivered unconverted.
-                format_conversion::Converted::NoSchema => {
-                    failed
-                        .entry(FORMAT_CONVERSION_SCHEMA_MISSING)
-                        .or_default()
-                        .extend(processed.iter().map(|(record, _)| *record));
-                }
-                // What this emulator cannot serialize is not a record it drops or
-                // mislabels: the whole delivery is owed again instead.
-                format_conversion::Converted::Unwritable => return None,
             }
         }
         for (failure, records) in failed {
@@ -3318,7 +3351,7 @@ fn error_output_prefix(
 ) -> Result<String, DeliveryFailure> {
     expand_prefix(
         &error_output_template(&target.error_output_prefix),
-        &BTreeMap::new(),
+        &PartitionKeys::default(),
         Some(failure.output_type),
         now,
         target.time_zone,
@@ -3357,15 +3390,106 @@ pub(crate) fn error_output_template(configured: &str) -> String {
 enum GroupKeys {
     /// The partition keys every record of the group derived. EMPTY for a destination
     /// without dynamic partitioning, where the whole buffer is one group.
-    Derived(BTreeMap<String, String>),
+    Derived(PartitionKeys),
     /// How the delivery of every record in the group failed.
     Failed(DeliveryFailure),
+}
+
+/// The partition keys ONE record is placed by, each namespace's keys kept apart.
+///
+/// Dynamic partitioning derives a record's keys in two ways — "based on partition keys"
+/// (`DynamicPartitioningConfiguration`) a `MetadataExtraction` query reads out of the record,
+/// and the keys a Lambda data transformation returns beside it — and a prefix names which of
+/// the two it wants of each key, so the two sets are looked up apart and never stand in for
+/// each other ([`expand_prefix`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
+struct PartitionKeys {
+    /// The keys the destination's `MetadataExtractionQuery` derived from the record, which
+    /// `!{partitionKeyFromQuery:<name>}` is expanded from.
+    from_query: BTreeMap<String, String>,
+    /// The keys the destination's data transformation returned beside the record, which
+    /// `!{partitionKeyFromLambda:<name>}` is expanded from.
+    from_lambda: BTreeMap<String, String>,
+}
+
+impl PartitionKeys {
+    /// The keys a `MetadataExtraction` query derived, before any transformation has returned
+    /// one of its own.
+    fn from_query(from_query: BTreeMap<String, String>) -> Self {
+        Self {
+            from_query,
+            from_lambda: BTreeMap::new(),
+        }
+    }
 }
 
 /// One object's worth of records.
 struct RecordGroup<'r> {
     keys: GroupKeys,
     records: Vec<&'r StoredRecord>,
+}
+
+/// The records of ONE partition, each beside what the destination's processing left of its
+/// data — the pair every step of an object's assembly reads ([`concatenated`],
+/// [`format_conversion::convert`]).
+type PartitionRecords<'r> = Vec<(&'r StoredRecord, Vec<u8>)>;
+
+/// The partitions one group's records fall in, by the keys that name each ([`partitioned`]).
+type Partitions<'r> = BTreeMap<PartitionKeys, PartitionRecords<'r>>;
+
+/// The records a partitioning placed in no partition, each beside the failure that says why.
+type UnplacedRecords<'r> = Vec<(&'r StoredRecord, DeliveryFailure)>;
+
+/// The PARTITIONS one group's records fall in, each with the records written under it, and —
+/// beside them — the records of a partition beyond the quota a stream may hold open, each with
+/// the failure that says so ([`active_partitions`]).
+///
+/// A record's partition is what it is PLACED by: the keys the group's `MetadataExtraction`
+/// query derived, which every record of the group shares, together with the keys the data
+/// transformation returned for THAT record (`returned`, by record id) — narrowed to the names
+/// the destination's prefix asks the transformation for (`named`), because a key no expression
+/// of the prefix names places no object of its own and so is no part of the partition.
+///
+/// The records keep their arrival order within a partition, and the partitions are built in a
+/// deterministic order whatever order the records arrived in, so one flush writes the same
+/// objects whichever way its buffer was filled.
+fn partitioned<'r>(
+    derived: &PartitionKeys,
+    returned: &BTreeMap<String, BTreeMap<String, String>>,
+    named: &::std::collections::BTreeSet<String>,
+    processed: PartitionRecords<'r>,
+) -> (Partitions<'r>, UnplacedRecords<'r>) {
+    let keys_of = |record: &StoredRecord| PartitionKeys {
+        from_query: derived.from_query.clone(),
+        from_lambda: returned
+            .get(record.record_id.as_str())
+            .map(|returned| {
+                returned
+                    .iter()
+                    .filter(|(name, _)| named.contains(name.as_str()))
+                    .map(|(name, value)| (name.clone(), value.clone()))
+                    .collect()
+            })
+            .unwrap_or_default(),
+    };
+    // The quota is charged over the partitions these records OPEN, in their arrival order,
+    // exactly as it is over the ones a query derives: a partition is created by the first
+    // record that falls in it, whichever of the two derived its keys.
+    let admitted = active_partitions::within_quota(
+        processed
+            .iter()
+            .map(|(record, _)| GroupKeys::Derived(keys_of(record)))
+            .collect(),
+    );
+    let mut partitions: Partitions<'r> = BTreeMap::new();
+    let mut over_quota = Vec::new();
+    for ((record, data), keys) in processed.into_iter().zip(admitted) {
+        match keys {
+            GroupKeys::Derived(keys) => partitions.entry(keys).or_default().push((record, data)),
+            GroupKeys::Failed(failure) => over_quota.push((record, failure)),
+        }
+    }
+    (partitions, over_quota)
 }
 
 /// The records of one delivery, grouped into the objects they are written as, with what
@@ -3386,7 +3510,7 @@ async fn grouped<'r>(
     let Some(query) = target.metadata_extraction_query.clone() else {
         return Some((
             vec![RecordGroup {
-                keys: GroupKeys::Derived(BTreeMap::new()),
+                keys: GroupKeys::Derived(PartitionKeys::default()),
                 records: records.iter().collect(),
             }],
             BTreeMap::new(),
@@ -3550,8 +3674,9 @@ async fn partition_keys(query: String, records: &[StoredRecord]) -> Option<Vec<G
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Bracket {
     /// A container construction — `{…}`, or a `[…]` that does not follow something
-    /// indexable. A `,` inside one separates the elements that container collects, so it
-    /// grows the value by the factor [`MAX_PROGRAM_CONSTRUCTIONS`] already bounds.
+    /// indexable. A `,` inside one separates the elements that container collects, so each
+    /// of them is one more copy of what the construction is given: the factor those elements
+    /// multiply the value by is charged against [`MAX_PROGRAM_VALUE_GROWTH`].
     Construction,
     /// A group (`(…)`) or an index / slice bracket. A `,` inside one is jq's generator: it
     /// yields two values and a pipe re-applies everything after it once per value.
@@ -3594,7 +3719,11 @@ enum Bracket {
 /// * it carries more than [`MAX_PROGRAM_CONSTRUCTIONS`] container constructions, counted
 ///   with every `{` and with every `[` that does not follow something INDEXABLE — a
 ///   keyword is not indexable, so the `[` of `if . then [., .] else . end` is counted as
-///   the construction the engine reads it as rather than as an index;
+///   the construction the engine reads it as rather than as an index — or constructions
+///   whose element counts MULTIPLY to more than [`MAX_PROGRAM_VALUE_GROWTH`], charged as
+///   each of them closes: a construction collecting `n` elements, each of which may be the
+///   whole input, grows that input `n`-fold, and the growth of a chain of them is the
+///   product of their widths rather than their number;
 /// * it carries more than [`MAX_PROGRAM_ITERATIONS`] iterations — a `[]` where an index
 ///   would go, which is jq's GENERATOR over a value's elements — or jq's recursive descent
 ///   `..`, which generates one output per sub-value at every depth, or a `,` anywhere but
@@ -3614,25 +3743,36 @@ enum Bracket {
 /// one expression whose outputs are many — so a program is STRAIGHT-LINE over at most the
 /// elements of ONE value: it either takes the input APART (a path, an index, a slice, one
 /// iteration, a comparison, `if`, `//`, `|`) or CONSTRUCTS one container from it. A
-/// construction holding `n` copies of its input grows it `n`-fold and a chain of `k`
-/// constructions grows it `n^k`-fold — so with `k` capped at one, the generators capped at
-/// one (whose outputs together are no larger than the input they came out of) and `n`
-/// bounded by the token count, the largest value one run can build is at most
-/// [`MAX_PROGRAM_TOKENS`] times [`MAX_EXTRACTED_RECORD_BYTES`], and at most
-/// [`MAX_RUNNING_METADATA_EXTRACTIONS`] runs hold one at a time. The steps it takes are
-/// bounded the same way: a straight-line walk of at most [`MAX_PROGRAM_TOKENS`] tokens over
-/// a value of at most that size.
+/// construction collecting `n` elements grows its input `n`-fold and a chain of `k` of them
+/// grows it by the PRODUCT of their widths — so with that product capped
+/// ([`MAX_PROGRAM_VALUE_GROWTH`], charged as each construction closes), the generators
+/// capped at one (whose outputs together are no larger than the input they came out of) and
+/// the input itself capped ([`MAX_EXTRACTED_RECORD_BYTES`]), the largest value one run can
+/// build is at most [`MAX_PROGRAM_VALUE_GROWTH`] times [`MAX_EXTRACTED_RECORD_BYTES`], and
+/// at most [`MAX_RUNNING_METADATA_EXTRACTIONS`] runs hold one at a time. The steps it takes
+/// are bounded the same way: a straight-line walk of at most [`MAX_PROGRAM_TOKENS`] tokens
+/// over a value of at most that size. What the run then HANDS BACK is read off the engine's
+/// own value before it is materialised as a document ([`extract_partition_keys`]), so a
+/// program whose output is not already the small object of scalars a partition is read out
+/// of costs no copy of it either.
 ///
 /// A program this refuses is a program whose records go to the error output, which is what
 /// Firehose does with a query whose metadata extraction does not succeed.
 fn admissible_program(query: &str) -> Result<(), &'static str> {
     // The brackets open right now, innermost last — which is what tells a `,` that SEPARATES
-    // the elements of one container from one that GENERATES two values. Its length is the
-    // nesting depth, and the depth bound below is enforced as it grows, so it holds at most
-    // [`MAX_PROGRAM_DEPTH`] entries however long the text is.
-    let mut brackets: Vec<Bracket> = Vec::new();
+    // the elements of one container from one that GENERATES two values — each beside how many
+    // ELEMENTS it has collected so far, which is the factor a construction multiplies the
+    // value it is given by. Its length is the nesting depth, and the depth bound below is
+    // enforced as it grows, so it holds at most [`MAX_PROGRAM_DEPTH`] entries however long
+    // the text is.
+    let mut brackets: Vec<(Bracket, usize)> = Vec::new();
     let mut tokens = 0usize;
     let mut constructions = 0usize;
+    // How much the constructions read so far multiply the record between them: the PRODUCT of
+    // their element counts, since each element of a construction may be the whole input and a
+    // construction applied to another's output multiplies their widths. Charged as each one
+    // closes, so nothing past the bound is read.
+    let mut growth = 1usize;
     // How many GENERATORS the program carries: an iteration (`[]` where an index would go)
     // yields one output per element of its value, and a pipe re-applies what follows it once
     // per output, so these multiply where a construction merely scales.
@@ -3769,7 +3909,7 @@ fn admissible_program(query: &str) -> Result<(), &'static str> {
                     // pipe re-applies what follows once per value.
                     Bracket::Generating
                 };
-                brackets.push(bracket);
+                brackets.push((bracket, 1));
                 if brackets.len() > MAX_PROGRAM_DEPTH {
                     // The ONE place the depth bound lives, applied as the nesting grows:
                     // nothing is read past it, and the stack above cannot hold more than it
@@ -3782,7 +3922,15 @@ fn admissible_program(query: &str) -> Result<(), &'static str> {
                 indexable = false;
             }
             ')' | ']' | '}' => {
-                brackets.pop();
+                // A construction that has closed is one whose width is now known, so the
+                // factor it multiplies its input by is charged here — before anything further
+                // is read, and whatever the construction count admits.
+                if let Some((Bracket::Construction, elements)) = brackets.pop() {
+                    growth = growth.saturating_mul(elements);
+                    if growth > MAX_PROGRAM_VALUE_GROWTH {
+                        return Err("it builds a value larger than this emulator runs");
+                    }
+                }
                 tokens += 1;
                 if character == ']' && inside_empty_bracket {
                     iterations += 1;
@@ -3829,15 +3977,24 @@ fn admissible_program(query: &str) -> Result<(), &'static str> {
             // groups multiplies that per link — the growth the accounting below is written
             // to exclude. Inside a construction it only separates the elements that
             // construction collects, which is what `{dept:.dept,region:.region}` needs.
-            ',' if brackets.last() != Some(&Bracket::Construction) => {
+            ',' if brackets.last().map(|(bracket, _)| *bracket) != Some(Bracket::Construction) => {
                 return Err("it generates more than one value")
             }
-            // The punctuation a program needs to take a JSON record apart: the pipe, the
-            // comma, an object key separator, a binding's `$`, and the two halves of a
+            // Inside a construction it is the separator of the elements that construction
+            // collects, so it widens by one more element the value this program builds.
+            ',' => {
+                if let Some((_, elements)) = brackets.last_mut() {
+                    *elements += 1;
+                }
+                tokens += 1;
+                indexable = false;
+            }
+            // The punctuation a program needs to take a JSON record apart: the pipe, an
+            // object key separator, a binding's `$`, and the two halves of a
             // comparison. Everything else is refused below rather than charged one
             // ordinary token, so an operator this accounting was never taught cannot slip
             // through it.
-            '|' | ',' | ':' | '$' | '<' | '>' | '!' => {
+            '|' | ':' | '$' | '<' | '>' | '!' => {
                 tokens += 1;
                 indexable = false;
             }
@@ -3978,11 +4135,43 @@ fn extract_partition_keys(
                     .run((Ctx::new([], &inputs), Val::from(value)))
                     .next()?
                     .ok()?;
+                // Read off the ENGINE's own value first: a program whose output is not
+                // already the small object of scalars a partition is read out of derives no
+                // keys, so it is answered here rather than by materialising that output as a
+                // JSON document and measuring it afterwards. The engine shares a container
+                // behind a reference count where the document would be a tree of its own, so
+                // this is the check that keeps a large output from being copied at all.
+                if !is_scalar_object(&output) {
+                    return None;
+                }
                 scalar_object(&::serde_json::Value::from(output))
             })();
-            derived.map_or_else(|| failed.clone(), GroupKeys::Derived)
+            derived.map_or_else(|| failed.clone(), |keys| {
+                GroupKeys::Derived(PartitionKeys::from_query(keys))
+            })
         })
         .collect()
+}
+
+/// Whether `output` is already the shape a partition is read out of — an object of at most
+/// [`MAX_PARTITION_KEYS`] members, none of which is a container — asked of the ENGINE's own
+/// value, before anything is materialised from it.
+///
+/// The engine holds a container behind a reference count, so asking this of its value costs
+/// nothing but a walk of the object's members; the JSON document [`scalar_object`] reads is a
+/// tree of its own, so it is built only for an output that is already small. Everything this
+/// answers `false` for is a record whose partition keys could not be determined, which is the
+/// same answer [`scalar_object`] gives such an output.
+fn is_scalar_object(output: &::jaq_json::Val) -> bool {
+    use ::jaq_json::Val;
+
+    let Val::Obj(members) = output else {
+        return false;
+    };
+    members.len() <= MAX_PARTITION_KEYS
+        && members
+            .values()
+            .all(|value| !matches!(value, Val::Arr(_) | Val::Obj(_)))
 }
 
 /// `value` as a partition-key map: an object whose every value is a scalar, each rendered
@@ -4387,7 +4576,8 @@ fn object_name(delivery: &PendingDelivery, now: SystemTime, zone: DeliveryTimeZo
 ///
 /// The namespaces a prefix may carry, with what each expands to here:
 ///
-/// * `partitionKeyFromQuery:<name>` — the value `keys` holds for `<name>`; a name the
+/// * `partitionKeyFromQuery:<name>` — the value `keys` holds for `<name>` among the keys the
+///   destination's `MetadataExtractionQuery` derived; a name the
 ///   query derived no value for makes the whole prefix unresolvable, which is a record
 ///   whose metadata extraction failed. A partition key is not available for an ERROR OUTPUT
 ///   prefix — a record is written there BECAUSE its keys could not be placed — so there the
@@ -4398,11 +4588,11 @@ fn object_name(delivery: &PendingDelivery, now: SystemTime, zone: DeliveryTimeZo
 ///   `<pattern>` ([`format_timestamp`]).
 /// * `firehose:error-output-type` — why the record is in the error output.
 /// * `firehose:random-string` — a value unique to this object.
-/// * `partitionKeyFromLambda:<name>` — the keys a Lambda data transformation returned
-///   beside a record. The transformation this delivery runs
-///   ([`lambda_processor`]) reads no partition keys out of its answer, so there are none
-///   and the record's partition keys could not be determined, rather than it landing under
-///   a prefix with a value invented for it — and in an error output prefix, as above, it is
+/// * `partitionKeyFromLambda:<name>` — the value `keys` holds for `<name>` among the keys a
+///   Lambda data transformation returned beside the record ([`lambda_processor`]); a name the
+///   transformation returned no value for makes the whole prefix unresolvable, which is a
+///   record whose partition keys could not be determined, rather than it landing under a
+///   prefix with a value invented for it — and in an error output prefix, as above, it is
 ///   carried through as written.
 ///
 /// "The \"YYYY/MM/DD/HH\" time format prefix is automatically used for delivered Amazon S3
@@ -4413,7 +4603,7 @@ fn object_name(delivery: &PendingDelivery, now: SystemTime, zone: DeliveryTimeZo
 /// failed.
 fn expand_prefix(
     prefix: &str,
-    keys: &BTreeMap<String, String>,
+    keys: &PartitionKeys,
     error_output_type: Option<&str>,
     now: SystemTime,
     zone: DeliveryTimeZone,
@@ -4451,10 +4641,10 @@ fn expand_prefix(
             // expression falls through to the arm that carries an unevaluated namespace
             // through as written, which is what keeps the error output writable.
             ("partitionKeyFromQuery", name) if error_output_type.is_none() => {
-                expanded.push_str(keys.get(name).ok_or(METADATA_EXTRACTION_FAILED)?);
+                expanded.push_str(keys.from_query.get(name).ok_or(METADATA_EXTRACTION_FAILED)?);
             }
-            ("partitionKeyFromLambda", _) if error_output_type.is_none() => {
-                return Err(METADATA_EXTRACTION_FAILED)
+            ("partitionKeyFromLambda", name) if error_output_type.is_none() => {
+                expanded.push_str(keys.from_lambda.get(name).ok_or(METADATA_EXTRACTION_FAILED)?);
             }
             ("timestamp", pattern) => {
                 expanded.push_str(

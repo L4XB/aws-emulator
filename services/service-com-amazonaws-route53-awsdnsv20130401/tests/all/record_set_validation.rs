@@ -1136,13 +1136,27 @@ async fn a_latency_record_set_is_refused_in_two_stages() {
 /// them.
 const GLOBAL_ACCELERATOR_ZONE: &str = "Z2BJ6XQ5FK7U4H";
 
-/// A target zone whose id a caller reads off the RESOURCE instead — a load
-/// balancer's `CanonicalHostedZoneId`, per the same documentation — so no domain
-/// is fixed with it and a target naming it is not checked against one.
+/// A target zone whose id a caller reads off the RESOURCE instead — an API
+/// Gateway regional custom domain's `regionalHostedZoneId`, "the region-specific
+/// Amazon Route 53 Hosted Zone ID of the regional endpoint", per the same
+/// documentation — so no domain is fixed with it, it names no one service's
+/// resources, and a target naming it is not checked against either.
 ///
 /// `pub(crate)` so a sibling suite writing an alias that is about something OTHER
 /// than where its target lies names the same zone rather than a second copy of it.
-pub(crate) const RESOURCE_ZONE: &str = "Z35SXDOTRQ7X7K";
+pub(crate) const RESOURCE_ZONE: &str = "Z1UJRXOUMOOFQ8";
+
+/// The id Elastic Load Balancing publishes for one Region and family — the
+/// `us-east-1` Application Load Balancers, which a caller reads off the load
+/// balancer (`CanonicalHostedZoneId`) and that service publishes per Region. That
+/// zone's contents ARE decidable: the names it holds are the load balancers of
+/// that Region, which lie under the domain the service publishes them in.
+const LOAD_BALANCER_ZONE_US_EAST_1: &str = "Z35SXDOTRQ7X7K";
+
+/// The id published for the Network Load Balancers of another Region
+/// (`eu-west-1`), so the rule is exercised over more than one entry of that
+/// table and over both of its columns.
+const NETWORK_LOAD_BALANCER_ZONE_EU_WEST_1: &str = "Z2IFOLAFXWLO4F";
 
 /// One alias target and the zone it names, with what the service must do with
 /// it.
@@ -1164,17 +1178,21 @@ async fn an_alias_target_must_lie_within_the_hosted_zone_it_names() {
     // names it by the hosted zone it lives in plus its name INSIDE that zone, so
     // a change writing an alias whose target lies outside the zone it names is
     // refused `InvalidChangeBatch`. The zones this is decidable for are the ones
-    // whose id the owning service FIXES — CloudFront's and Global Accelerator's,
-    // the two `AliasTarget$HostedZoneId` states by id — because the domain their
-    // names lie in is fixed with the id; a zone id read off a resource fixes no
-    // domain, so a target naming one is accepted whatever it is.
+    // whose id the owning service PUBLISHES — CloudFront's and Global
+    // Accelerator's, the two `AliasTarget$HostedZoneId` states by id, and the
+    // Elastic Load Balancing zones it states one of per Region and family —
+    // because the domain their names lie in is published with the id; a zone id
+    // read off a resource that names no published zone fixes no domain, so a
+    // target naming one is accepted whatever it is.
     //
-    // The rows span what the rule generalises over: the two fixed zones, a
-    // target inside the zone and one outside it, the case and trailing dot it is
-    // written in, a name whose last labels only LOOK like the zone's, a name that
-    // merely ends with the zone's text inside a longer label, each fixed zone
-    // against the OTHER one's domain, a target that names the address an endpoint
-    // of this emulator is published at, and a zone id no domain is fixed with.
+    // The rows span what the rule generalises over: the fixed zones and the
+    // per-Region load balancing ones, a target inside the zone and one outside it,
+    // the case and trailing dot it is written in, a name whose last labels only
+    // LOOK like the zone's, a name that merely ends with the zone's text inside a
+    // longer label, each published zone against another one's domain, another
+    // Region's resource under a Region's own zone, a target that names the address
+    // an endpoint of this emulator is published at, and a zone id no domain is
+    // fixed with.
     let router = router();
     let zone_id = create_zone_ok(&router, ZONE, "alias-target-zone").await;
 
@@ -1251,6 +1269,45 @@ async fn an_alias_target_must_lie_within_the_hosted_zone_it_names() {
             target: "my-lb-123456.us-east-1.elb.amazonaws.com",
             reported: "my-lb-123456.us-east-1.elb.amazonaws.com.",
             refused: false,
+        },
+        AliasZoneCase {
+            // The load balancing zones are published one per Region and family,
+            // and the names they hold are that Region's load balancers.
+            label: "a load balancer's own name under its Region's published zone",
+            zone: LOAD_BALANCER_ZONE_US_EAST_1,
+            target: "my-lb-123456.us-east-1.elb.amazonaws.com",
+            reported: "my-lb-123456.us-east-1.elb.amazonaws.com.",
+            refused: false,
+        },
+        AliasZoneCase {
+            label: "a name in the caller's own domain under a published load balancing zone",
+            zone: LOAD_BALANCER_ZONE_US_EAST_1,
+            target: "app.example.net",
+            reported: "app.example.net.",
+            refused: true,
+        },
+        AliasZoneCase {
+            label: "another Region's load balancer under that zone",
+            zone: LOAD_BALANCER_ZONE_US_EAST_1,
+            target: "my-lb-123456.eu-west-1.elb.amazonaws.com",
+            reported: "my-lb-123456.eu-west-1.elb.amazonaws.com.",
+            refused: true,
+        },
+        AliasZoneCase {
+            // A Network Load Balancer's name puts the `elb` label ahead of the
+            // Region, which is the same Region's published zone.
+            label: "a network load balancer's own name under its Region's published zone",
+            zone: NETWORK_LOAD_BALANCER_ZONE_EU_WEST_1,
+            target: "my-nlb-1234567890abcdef.elb.eu-west-1.amazonaws.com",
+            reported: "my-nlb-1234567890abcdef.elb.eu-west-1.amazonaws.com.",
+            refused: false,
+        },
+        AliasZoneCase {
+            label: "a distribution's domain under a published load balancing zone",
+            zone: NETWORK_LOAD_BALANCER_ZONE_EU_WEST_1,
+            target: "d111111abcdef8.cloudfront.net",
+            reported: "d111111abcdef8.cloudfront.net.",
+            refused: true,
         },
     ];
 

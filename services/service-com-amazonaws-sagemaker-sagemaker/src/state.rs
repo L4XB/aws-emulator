@@ -122,6 +122,18 @@ pub use pipeline_condition::*;
 pub mod pipeline_execution_parameters;
 pub use pipeline_execution_parameters::*;
 
+/// The PARAMETER TYPE slice of a pipeline definition: the type each declared parameter
+/// holds its values to, and the refusals of a value that is not one of them. See
+/// `state/pipeline_parameter_types.rs`.
+pub mod pipeline_parameter_types;
+pub use pipeline_parameter_types::*;
+
+/// The SELECTIVE EXECUTION slice of a pipeline run: what a run may select, which source run
+/// it may reuse, and the step rows it reports for the steps it did not re-run. See
+/// `state/pipeline_selective_execution.rs`.
+pub mod pipeline_selective_execution;
+pub use pipeline_selective_execution::*;
+
 /// The PIPELINE VARIABLE slice of a pipeline run: the one reading of the schema's
 /// `{"Get": "<reference>"}` form, and the substitution a run makes of it before it performs
 /// anything. See `state/pipeline_variables.rs`.
@@ -2105,6 +2117,12 @@ pub struct PipelineExecution {
     /// stopped, and for a stop that found nothing awaiting an answer, which the clock takes
     /// to [`PIPELINE_EXECUTION_STATUS_STOPPED`] because the stop is then what ended it.
     pub stop_awaited_an_answer: bool,
+    /// The `ClientRequestToken` of the `StopPipelineExecution` call that was ACCEPTED for
+    /// this run, so a retry of that very call "completes no more than once" as the member
+    /// documents: it answers what that call answered, while a stop presenting any other
+    /// token is a second stop of a run that is already winding down. `None` for a run
+    /// nobody has stopped.
+    pub stop_requested_by: Option<String>,
     /// The `ClientRequestToken` of the `RetryPipelineExecution` call that last re-ran this
     /// run, so a retry of that very call "completes no more than once" as the member
     /// documents: it answers what that call answered instead of re-running the run again.

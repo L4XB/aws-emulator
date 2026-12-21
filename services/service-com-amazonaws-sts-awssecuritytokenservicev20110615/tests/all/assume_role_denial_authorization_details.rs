@@ -378,6 +378,22 @@ async fn a_refused_assume_states_its_sentence_and_nothing_after_it() {
             signer: Signer::GrantedRoleSession,
             expect: Expect::SentenceAlone(ASSUME),
         },
+        // The same shape with the trust policy naming ANOTHER PRINCIPAL OF THE ACCOUNT and the
+        // caller holding a document of its own spelling the assume — a caller the trust policy
+        // does not name is refused the same way whether or not it was granted the call elsewhere.
+        Row {
+            case: "another principal's role assumed by a caller whose own policy spells the \
+                   assume",
+            trust: Some(document(&[statement(
+                "Allow",
+                &format!("{{\"AWS\":\"arn:aws:iam::{account}:user/somebody-else\"}}"),
+                &[ASSUME],
+                None,
+            )])),
+            extra: Vec::new(),
+            signer: Signer::GrantedRoleSession,
+            expect: Expect::SentenceAlone(ASSUME),
+        },
         // ... and by a caller whose policy reaches the assume only through a wildcard over this
         // service's namespace: a grant about everything the holder may do is not one about this
         // call, so that refusal states its sentence alone.

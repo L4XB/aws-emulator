@@ -248,9 +248,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             match &reported.selective_execution_config {
                 // `SelectiveExecutionConfig$SelectedSteps` is "a list of pipeline
                 // steps to run", so a selective run performs those steps and no
-                // other: the steps it did not select have no step execution in THIS
-                // run. The selection was resolved against this same definition when
-                // the run started, so every name in it declares a step.
+                // other — but it REPORTS a row for every step of its definition
+                // whose result it reused from its source run as well, which is what
+                // `SelectiveExecutionResult` names. A step it neither selected nor
+                // reused has no step execution in THIS run. The selection was
+                // resolved against this same definition when the run started, so
+                // every name in it declares a step.
                 Some(selective) => {
                     let selected: ::std::collections::BTreeSet<&str> = selective
                         .selected_steps
@@ -259,7 +262,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         .collect();
                     declared
                         .into_iter()
-                        .filter(|step| selected.contains(step.name.as_str()))
+                        .filter(|step| {
+                            selected.contains(step.name.as_str())
+                                || reported.step_run(&step.name).is_some()
+                        })
                         .collect()
                 }
                 None => declared,
@@ -350,10 +356,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                                 None => run.metadata.clone(),
                             },
                             // No `CacheHitResult`: this run performed the step rather than
-                            // reusing another run's result. The same goes for
-                            // `SelectiveExecutionResult` and a `ForEach` step's
-                            // `IterationContext`, which only a reused or an iterated step
-                            // has.
+                            // reusing another run's result from the step cache. A
+                            // `SelectiveExecutionResult` names the run a SELECTIVE start
+                            // reused this step's result from, which only a row the run did
+                            // not perform itself carries; a `ForEach` step's
+                            // `IterationContext` only an iterated step has.
+                            selective_execution_result: run.reused_from.as_ref().map(|source| {
+                                SelectiveExecutionResult {
+                                    source_pipeline_execution_arn: Some(source.clone()),
+                                }
+                            }),
                             ..Default::default()
                         },
                         None => PipelineExecutionStep {

@@ -13,7 +13,16 @@
 //! A name already taken in that catalog is refused with the modelled
 //! `AlreadyExistsException`, a `CatalogId` this emulator does not hold with
 //! `InvalidInputException`, and a catalog at its connection ceiling with
-//! `ResourceNumberLimitExceededException`; none of the three writes anything.
+//! `ResourceNumberLimitExceededException`; none of the three writes anything. So is a create
+//! whose INLINE credentials are keyed by a key the connector of its type does not publish
+//! ([`crate::state::unpublished_credential_keys`]), which is refused with
+//! `InvalidInputException` and leaves no secret behind either.
+//!
+//! Credentials stated inline are held in a Secrets Manager secret GLUE OWNS
+//! ([`crate::state::mint_connection_credentials_secret`]) and the connection reports that
+//! secret as its `SecretArn`, which is the only handle to them a later read has; a create that
+//! names a secret of the CALLER's own instead carries no credentials inline, and that secret is
+//! read and never written.
 //!
 //! Members this handler stores but does not act on: `ValidateCredentials` and
 //! `ValidateForComputeEnvironments` ask Glue to CONNECT to the data source with the
@@ -189,16 +198,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
+        let region = crate::state::request_region(ctx.parts());
         // A `CatalogId` this emulator does not hold must not be conjured into existence
         // by the create, exactly as on `CreateDatabase`: any id but its own account's
         // names another account's catalog, reachable only through that catalog's own
         // resource policy, so authorization is decided here (see
         // `crate::state::foreign_catalog_refusal`).
-        if let Some(message) = crate::state::foreign_catalog_refusal(
-            &catalog_id,
-            &crate::state::request_region(ctx.parts()),
-            Self::NAME,
-        ) {
+        if let Some(message) =
+            crate::state::foreign_catalog_refusal(&catalog_id, &region, Self::NAME)
+        {
             return Err(CreateConnectionErrorModeled::AccessDeniedException(
                 AccessDeniedException {
                     message: Some(message),
@@ -207,58 +215,113 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
         let name = input.connection_input.name.clone();
+        let configuration = input.connection_input.authentication_configuration.as_ref();
+        // The credentials a create states INLINE are keyed by the keys the connector of the
+        // connection's type defines, which the catalog publishes per connector: a key outside
+        // that set is a member of the request object the connector has no place for, so the
+        // create is refused and nothing — no definition and no secret — is written.
+        if let Some(configuration) = configuration {
+            let outside = crate::state::unpublished_credential_keys(
+                &input.connection_input.connection_type,
+                configuration,
+            );
+            if !outside.is_empty() {
+                return Err(CreateConnectionErrorModeled::InvalidInputException(
+                    InvalidInputException {
+                        message: Some(crate::state::messages::credential_keys_not_allowed(
+                            &outside,
+                        )),
+                        from_federation_source: None,
+                    },
+                )
+                .into());
+            }
+        }
 
-        let mut store = state.lock();
-        // Read the existing catalog rather than `entry(..).or_default()`: a refused create
-        // must leave nothing behind.
-        let existing = store.catalogs.get(&catalog_id);
-        if existing.is_some_and(|catalog| catalog.connections.contains_key(&name)) {
-            return Err(CreateConnectionErrorModeled::AlreadyExistsException(
-                AlreadyExistsException {
-                    // The service states the collision over the member the create named
-                    // the connection in, not the value, so the requested name is
-                    // withheld.
-                    message: Some(
-                        crate::state::messages::CONNECTION_ALREADY_EXISTS.to_string(),
+        // Everything the store decides about this create is decided under ONE guard, which is
+        // released before the secret below is minted: a store guard is never held across a
+        // call to another service.
+        let refusal = {
+            let store = state.lock();
+            // Read the existing catalog rather than `entry(..).or_default()`: a refused create
+            // must leave nothing behind.
+            let existing = store.catalogs.get(&catalog_id);
+            if existing.is_some_and(|catalog| catalog.connections.contains_key(&name)) {
+                Some(CreateConnectionErrorModeled::AlreadyExistsException(
+                    AlreadyExistsException {
+                        // The service states the collision over the member the create named
+                        // the connection in, not the value, so the requested name is
+                        // withheld.
+                        message: Some(crate::state::messages::CONNECTION_ALREADY_EXISTS.to_string()),
+                    },
+                ))
+            } else if existing.is_some_and(|catalog| !catalog.can_store_connection()) {
+                // The store is resident memory and this create is reachable by any caller, so
+                // the number of records one process will hold is bounded.
+                Some(
+                    CreateConnectionErrorModeled::ResourceNumberLimitExceededException(
+                        ResourceNumberLimitExceededException {
+                            message: Some(format!(
+                                "Catalog {catalog_id} already holds the maximum of {} connections",
+                                crate::state::MAX_CONNECTIONS_PER_CATALOG
+                            )),
+                        },
                     ),
-                },
-            )
-            .into());
-        }
-        // The store is resident memory and this create is reachable by any caller, so the
-        // number of records one process will hold is bounded.
-        if existing.is_some_and(|catalog| !catalog.can_store_connection()) {
-            return Err(
-                CreateConnectionErrorModeled::ResourceNumberLimitExceededException(
-                    ResourceNumberLimitExceededException {
-                        message: Some(format!(
-                            "Catalog {catalog_id} already holds the maximum of {} connections",
-                            crate::state::MAX_CONNECTIONS_PER_CATALOG
-                        )),
-                    },
                 )
-                .into(),
-            );
+            } else if !store.can_store_connection() {
+                // The same bound store-wide: the per-catalog ceiling alone, multiplied by the
+                // number of catalogs, would still let a caller grow the store past what one
+                // process should hold.
+                Some(
+                    CreateConnectionErrorModeled::ResourceNumberLimitExceededException(
+                        ResourceNumberLimitExceededException {
+                            message: Some(format!(
+                                "This account already holds the maximum of {} connections",
+                                crate::state::MAX_STORED_CONNECTIONS
+                            )),
+                        },
+                    ),
+                )
+            } else {
+                None
+            }
+        };
+        if let Some(refusal) = refusal {
+            return Err(refusal.into());
         }
 
-        // The same bound store-wide: the per-catalog ceiling alone, multiplied by the
-        // number of catalogs, would still let a caller grow the store past what one
-        // process should hold.
-        if !store.can_store_connection() {
-            return Err(
-                CreateConnectionErrorModeled::ResourceNumberLimitExceededException(
-                    ResourceNumberLimitExceededException {
-                        message: Some(format!(
-                            "This account already holds the maximum of {} connections",
-                            crate::state::MAX_STORED_CONNECTIONS
-                        )),
-                    },
+        // Credentials stated inline have nowhere to live on the connection — no read of one
+        // has a member for them — so Glue holds them in a secret of its OWN and the
+        // connection reports that secret. A create that names a secret of the caller's own
+        // instead carries none inline: that secret is the caller's, read and never written.
+        let inline_credentials = configuration
+            .filter(|configuration| configuration.secret_arn.is_none())
+            .and_then(crate::state::credentials_document);
+        let glue_owned_secret_arn = match inline_credentials {
+            Some(document) => Some(
+                crate::state::mint_connection_credentials_secret(
+                    &*self.engine,
+                    ctx,
+                    &region,
+                    &name,
+                    &document,
                 )
-                .into(),
-            );
-        }
+                .await
+                .map_err(|message| {
+                    // The credentials could not be stored, so there is no connection to
+                    // report: `GlueEncryptionException` is the modelled failure of this
+                    // create's own handling of a credential.
+                    CreateConnectionErrorModeled::GlueEncryptionException(
+                        GlueEncryptionException {
+                            message: Some(message),
+                        },
+                    )
+                })?,
+            ),
+            None => None,
+        };
 
-        let entry = crate::state::ConnectionEntry::from_input(
+        let mut entry = crate::state::ConnectionEntry::from_input(
             &input.connection_input,
             // `Connection$LastUpdatedBy` is "the user, group, or role that last updated
             // this connection definition" — the identity this emulator's credentials speak
@@ -267,24 +330,72 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.tags.as_ref(),
             ::std::time::SystemTime::now(),
         );
-        // The catalog container is created here if this store does not hold it yet, and
-        // only if there is room for another one: the number of containers is bounded too,
-        // not just what each one holds.
-        let Some(catalog) = store.catalog_mut_for_create(&catalog_id) else {
-            return Err(
-                CreateConnectionErrorModeled::ResourceNumberLimitExceededException(
-                    ResourceNumberLimitExceededException {
-                        message: Some(format!(
-                            "This account already holds the maximum of {} Data Catalogs",
-                            crate::state::MAX_CATALOGS
-                        )),
+        if let Some(secret_arn) = glue_owned_secret_arn.as_ref() {
+            entry.holds_credentials_in(secret_arn);
+        }
+
+        // The store's guard is taken for the write alone and released before anything else:
+        // the outcome says what is left to do once it is, because a guard is never held
+        // across a call to another service.
+        let stored: Result<Option<String>, CreateConnectionErrorModeled> = {
+            let mut store = state.lock();
+            // The guard was released while the secret was minted, so the name is checked
+            // once more: a create that lost the race leaves the store as it found it, and
+            // the secret it had already minted is retired below rather than left holding
+            // credentials nothing reports.
+            if store
+                .catalogs
+                .get(&catalog_id)
+                .is_some_and(|catalog| catalog.connections.contains_key(&name))
+            {
+                Err(CreateConnectionErrorModeled::AlreadyExistsException(
+                    AlreadyExistsException {
+                        message: Some(
+                            crate::state::messages::CONNECTION_ALREADY_EXISTS.to_string(),
+                        ),
                     },
-                )
-                .into(),
-            );
+                ))
+            } else {
+                // The catalog container is created here if this store does not hold it yet,
+                // and only if there is room for another one: the number of containers is
+                // bounded too, not just what each one holds.
+                match store.catalog_mut_for_create(&catalog_id) {
+                    Some(catalog) => {
+                        let status = entry.definition.status.clone();
+                        catalog.connections.insert(name.clone(), entry);
+                        Ok(status)
+                    }
+                    None => Err(
+                        CreateConnectionErrorModeled::ResourceNumberLimitExceededException(
+                            ResourceNumberLimitExceededException {
+                                message: Some(format!(
+                                    "This account already holds the maximum of {} Data Catalogs",
+                                    crate::state::MAX_CATALOGS
+                                )),
+                            },
+                        ),
+                    ),
+                }
+            }
         };
-        let status = entry.definition.status.clone();
-        catalog.connections.insert(name.clone(), entry);
+        let status = match stored {
+            Ok(status) => status,
+            Err(refusal) => {
+                // Nothing was stored, so a secret minted for this create reports to nothing:
+                // it is retired rather than left behind holding credentials.
+                if let Some(secret_arn) = glue_owned_secret_arn.as_ref() {
+                    crate::state::retire_connection_credentials_secret(
+                        &*self.engine,
+                        ctx,
+                        &region,
+                        &name,
+                        secret_arn,
+                    )
+                    .await;
+                }
+                return Err(refusal.into());
+            }
+        };
         ::tracing::info!(
             operation = "CreateConnection",
             catalog_id = %catalog_id,

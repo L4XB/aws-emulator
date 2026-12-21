@@ -164,10 +164,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
 
-        // `MaxResults` is the page bound; absent, the documented default applies.
-        let page_size = usize::try_from(input.max_results.unwrap_or(DEFAULT_PAGE_SIZE))
-            .unwrap_or(1)
-            .max(1);
+        // The page bound, read under the ONE rule every listing of this service shares
+        // ([`crate::state::page_bound`]): `MaxResults`, or this listing's documented
+        // default.
+        let page_size = crate::state::page_bound(input.max_results, DEFAULT_PAGE_SIZE);
 
         // Where this listing resumes, read under the ONE token rule every listing of
         // this service shares ([`crate::state::PageTokenCodec::resume_after`]); the only

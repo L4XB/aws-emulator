@@ -330,7 +330,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         slot.obfuscation_setting = input.obfuscation_setting;
         slot.multiple_values_setting = input.multiple_values_setting;
         slot.sub_slot_setting = sub_slot_setting;
-        slot.last_updated_date_time = Some(::std::time::SystemTime::now());
+        slot.last_updated_date_time = ::std::time::SystemTime::now();
 
         // The response is read back off the record that was just stored, so what this
         // call reports is what a later read reports.
@@ -346,7 +346,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             locale_id: Some(slot.locale_id.clone()),
             intent_id: Some(slot.intent_id.clone()),
             creation_date_time: Some(crate::state::to_date_time(slot.creation_date_time)),
-            last_updated_date_time: slot.last_updated_date_time.map(crate::state::to_date_time),
+            last_updated_date_time: Some(crate::state::to_date_time(
+                slot.last_updated_date_time,
+            )),
             multiple_values_setting: slot.multiple_values_setting.clone(),
             sub_slot_setting: slot.sub_slot_setting.clone(),
         })

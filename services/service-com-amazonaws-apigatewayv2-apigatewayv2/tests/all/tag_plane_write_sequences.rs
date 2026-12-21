@@ -99,10 +99,13 @@ fn key_pool() -> Vec<String> {
     ]
 }
 
-/// The lengths a generated VALUE is drawn at: the modelled lower bound (1), the modelled
-/// upper bound (1600) — both from `StringWithLengthBetween1And1600` — an ordinary short
-/// value, and the 256 characters the recorded unit paired with its 128-character key.
-const VALUE_LENGTHS: &[usize] = &[1, 7, 256, 1600];
+/// The lengths a generated VALUE is drawn at: the modelled lower bound (1), an ordinary short
+/// value, and the 256 characters AWS publishes as the maximum a tag value carries — the window
+/// the resource-tagging layer in front of this plane holds a value to, far inside the
+/// `StringWithLengthBetween1And1600` the member's own shape declares
+/// (`tests/all/tag_entry_bound_refusals.rs` pins what a value past it is refused with, and what
+/// a value of no characters at all is stored as).
+const VALUE_LENGTHS: &[usize] = &[1, 7, 256];
 
 /// One call of a generated sequence.
 #[derive(Debug, Clone)]

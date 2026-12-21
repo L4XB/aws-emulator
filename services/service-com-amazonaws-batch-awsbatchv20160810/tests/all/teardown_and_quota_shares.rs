@@ -1043,7 +1043,9 @@ fn tagged_requests(tag_map: Value) -> Vec<(&'static str, &'static str, Value)> {
 
 /// RULE: a `tags` map past the maximum `TagrisTagsMap` declares is refused on EVERY
 /// operation of Batch's own control plane that takes one — under the `ClientException` those
-/// operations declare, stating the count rule that frontend words inside its envelope — and a
+/// operations declare, stating the count rule that frontend words inside its envelope, except
+/// on the consumable-resource plane's create, whose map the TAGGING layer judges and refuses
+/// in its own code and words (`tag_ceiling_refusal_layer.rs` owns that split) — and a
 /// map at the maximum, or an EMPTY map, is accepted, so the refusal is the ceiling and not
 /// the member.
 ///
@@ -1066,6 +1068,25 @@ async fn an_out_of_bounds_tag_map_is_refused_with_the_tag_count_sentence() {
                 status, 400,
                 "case {operation} with {count} tags: expected 400, got {status} {refused}"
             );
+            // The consumable-resource plane hands its create's map to the TAGGING layer,
+            // which answers its own code over its resultant-set sentence
+            // (`tag_ceiling_refusal_layer.rs` owns that split); every other create of
+            // Batch's own frontend states the count rule inside that frontend's envelope.
+            if operation == "CreateConsumableResource" {
+                assert_eq!(
+                    error_code(&refused),
+                    "BadRequestException",
+                    "case {operation} with {count} tags: expected the tagging layer's \
+                     BadRequestException, got {refused}"
+                );
+                assert_eq!(
+                    error_message(&refused),
+                    state::tag_set_limit_message(),
+                    "case {operation} with {count} tags: expected {:?}, got {refused}",
+                    state::tag_set_limit_message()
+                );
+                continue;
+            }
             assert_eq!(
                 error_code(&refused),
                 "ClientException",

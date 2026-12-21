@@ -381,17 +381,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .ok_or_else(internal_error)?
             .register_web_authn_credential(credential);
 
-        // The challenge this response answered is SPENT: a challenge is the nonce the
-        // ceremony is bound to, and a Relying Party rejects a response that does not carry
-        // the challenge it is still waiting on (W3C Web Authentication Level 2 §7.1, step 8),
-        // which is what makes a captured registration response unreplayable. So the started
-        // registration is retired here, and a later response presenting the same challenge
-        // resolves no registration at all and is refused
-        // `WebAuthnChallengeNotFoundException` — the one refusal a challenge that cannot be
-        // answered carries, which this emulator also answers for a challenge it never handed
-        // out and one the clock has taken past its window
-        // ([`crate::state::ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::web_authn_registration`]).
-        guard.complete_web_authn_registration(&presented.challenge);
+        // The challenge STAYS answerable: `WebAuthnChallengeNotFoundException` is "thrown
+        // when the challenge from StartWebAuthn registration has expired" (this service's
+        // model), which is the one ground this service refuses a challenge on, and the
+        // recorded wire of this ceremony serves a second response presenting the same
+        // challenge rather than refusing it. So the registration is left where it stands and
+        // the CLOCK is what retires it, after
+        // [`crate::state::WEB_AUTHN_REGISTRATION_TIMEOUT`]
+        // ([`crate::state::ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::web_authn_registration`]);
+        // a response presenting a credential the user already holds re-registers it rather
+        // than adding a second copy of it (above), so answering twice leaves the user holding
+        // what the responses presented.
 
         Ok(CompleteWebAuthnRegistrationOutput {})
     }

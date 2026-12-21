@@ -207,7 +207,10 @@ impl SnapshotEncryption {
 ///
 /// * a request naming its own key encrypts the new snapshot under THAT key, whether or not
 ///   it starts from a parent — the child of an encrypted parent is re-encrypted under the
-///   key the request named;
+///   key the request named, and a request that names a key while SPECIFYING `Encrypted` as
+///   `false` asks for two opposite things and is refused before it gets here
+///   ([`ENCRYPT_FALSE_WITH_KMS_KEY_ARN_MESSAGE`]), so every request this decides for either
+///   left `Encrypted` unset or asked for encryption;
 /// * otherwise a snapshot started from a parent has the parent's encryption WHOLE — whether
 ///   it is encrypted, its type and its key together — which is why SPECIFYING `Encrypted`
 ///   beside a parent is refused at all, whatever value it carries
@@ -1272,6 +1275,20 @@ pub fn too_many_tags_message() -> String {
 /// which is not the spelling the input member carries.
 pub const PARENT_SNAPSHOT_ID_AND_ENCRYPT_MESSAGE: &str =
     "ParentSnapshotId and Encrypt cannot be specified together";
+
+/// The message `StartSnapshot` answers with when a request names a `KmsKeyArn` while
+/// SPECIFYING `Encrypted` as `false`: naming a key is asking for the snapshot to be
+/// encrypted under it, so the two state opposite intents about the same snapshot and the
+/// request is refused rather than one of them being quietly dropped
+/// ([`snapshot_encryption`] decides the encryption of the requests that are admitted).
+///
+/// FIXED and request-independent: the sentence names the two input members and
+/// interpolates nothing — not the key, not the volume size, not any other value the request
+/// carried, since the contradiction is the same whichever key was named. `Encrypted` is
+/// named as the service names it in this refusal, which is not the spelling the input member
+/// carries, exactly as it is in [`PARENT_SNAPSHOT_ID_AND_ENCRYPT_MESSAGE`].
+pub const ENCRYPT_FALSE_WITH_KMS_KEY_ARN_MESSAGE: &str =
+    "Encrypt cannot be false when KmsKeyArn is specified";
 
 /// The message `PutSnapshotBlock` answers with when `DataLength` is not the block size
 /// this service writes.

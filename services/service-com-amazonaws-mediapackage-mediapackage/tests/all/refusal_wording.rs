@@ -715,7 +715,7 @@ async fn a_value_outside_a_declared_enum_is_refused_with_the_services_value_list
             assert_sentence(&case, status, &refusal, &sentence);
             assert_eq!(
                 refusal.pointer(&format!("/errors/{}", member.path)),
-                Some(&json!(requirement.clone())),
+                Some(&json!([requirement.clone()])),
                 "case {case:?}: the refusal must be keyed by {:?} and state \
                  {requirement:?}, got {refusal:?}",
                 member.path
@@ -810,7 +810,7 @@ async fn a_member_the_request_did_not_supply_is_refused_as_not_specified() {
             assert_sentence(&case, status, &refusal, &sentence);
             assert_eq!(
                 refusal.pointer(&format!("/errors/{}", state::CMAF_HLS_MANIFESTS_MEMBER)),
-                Some(&json!(state::MUST_BE_SPECIFIED)),
+                Some(&json!([state::MUST_BE_SPECIFIED])),
                 "case {case:?}: the refusal must be keyed by {:?} and state \
                  {:?}, got {refusal:?}",
                 state::CMAF_HLS_MANIFESTS_MEMBER,

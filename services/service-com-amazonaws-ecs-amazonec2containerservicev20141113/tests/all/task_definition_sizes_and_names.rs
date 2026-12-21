@@ -50,9 +50,8 @@ const IMAGE: &str = "public.ecr.aws/docker/library/nginx:1.27";
 /// The Amazon ECS container-agent capability names this suite asserts on, as the agent
 /// publishes them.
 const DOCKER_1_18: &str = "com.amazonaws.ecs.capability.docker-remote-api.1.18";
-/// The API version the agent creates a task's containers' networking through on the
-/// container runtime's OWN (virtualized) network stack, which the `bridge` mode the rows
-/// below run in gives a task.
+/// The version the container-create call Amazon ECS makes for a task's containers is served at,
+/// which every revision requires whatever it declares.
 const DOCKER_1_21: &str = "com.amazonaws.ecs.capability.docker-remote-api.1.21";
 const DOCKER_1_22: &str = "com.amazonaws.ecs.capability.docker-remote-api.1.22";
 const TASK_ENI: &str = "ecs.capability.task-eni";
@@ -333,7 +332,7 @@ async fn linux_parameter_mounts_require_the_docker_api_version_that_carries_them
                     },
                 }),
             )],
-            expected: vec![DOCKER_1_22, DOCKER_1_18, TASK_ENI],
+            expected: vec![DOCKER_1_22, DOCKER_1_21, DOCKER_1_18, TASK_ENI],
         },
     ];
 

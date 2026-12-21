@@ -23,10 +23,13 @@
 //! - `override_operation` — serve a request the model's routing key cannot name
 //!   correctly. THIS SERVICE USES IT as the account-level Amazon Web Services Support
 //!   subscription gate: an account whose plan does not qualify is refused there, ahead
-//!   of every operation's input validation and state access.
-//! - `override_refusal` — how this service words a request the framework refused
-//!   before any handler ran. The default returns `None`, keeping the framework's
-//!   wording. See the inline note on that method for how to reword.
+//!   of every operation's state access — but NOT ahead of the rules the model declares
+//!   about the request's own input, which that gate answers first (see
+//!   [`constraint_precedence`]).
+//! - `override_refusal` — EDITED HERE. A request refused for breaking a rule the model
+//!   declares about its input is stated the way AWS states it, through the shared
+//!   renderer every service on a JSON protocol words such a refusal with. Both refusal
+//!   paths — the centralized walk and the subscription gate below — come through it.
 //! - `override_routing_error` — how this service words a request that reached it
 //!   but named no modeled operation. The default returns `None`, so the entry
 //!   renders the protocol-correct default (query -> 400 InvalidAction, awsJson ->
@@ -41,10 +44,15 @@
 //! and is reached, not edited, through the one `definition` method below. You
 //! do not write it; editing the entry would let this file drift from the model.
 
+mod constraint_precedence;
+
+use aws_smithy_runtime_api::http::Request as RtRequest;
 use aws_smithy_schema::serde::{SerdeError, SerializableStruct, ShapeSerializer};
 use aws_smithy_schema::{Schema, ShapeId, ShapeType};
+use aws_smithy_schema_server::ProtocolError;
 use smithy_server_runtime::{
-    http, BoxFuture, ErasedOperation, OperationContext, Refusal, Refused, Service,
+    http, BoxFuture, ErasedOperation, OperationContext, Refusal, Refused, ServerHttpProtocol,
+    Service, Violation,
 };
 use std::sync::Arc;
 
@@ -120,11 +128,18 @@ impl SerializableStruct for SubscriptionRequiredException {
 /// operation of this API.
 ///
 /// It is an operation rather than a line in each handler because the check precedes the
-/// request entirely: the service documentation gates the API, not one call, so a
-/// request from an account with no qualifying plan is refused before its input is
-/// deserialized or validated and before any stored event is looked up. Served through
-/// [`Service::override_operation`], the one dispatch-path seam that can answer a
-/// request without running the operation the routing key names.
+/// request's own state access: the service documentation gates the API, not one call, so
+/// a request from an account with no qualifying plan is refused before any stored event
+/// is looked up. Served through [`Service::override_operation`], the one dispatch-path
+/// seam that can answer a request without running the operation the routing key names.
+///
+/// What it does NOT precede is the model's own rules about the request: a request
+/// carrying a value outside a declared bound, or missing a member its input shape
+/// requires, is refused for THAT — the 400 `ValidationException` naming the member and
+/// the rule — because the fault is in the request rather than in the account. Those
+/// violations are collected by [`constraint_precedence`] through the framework's own
+/// boundary walk, so a gated call and an ungated one are refused for the same reason in
+/// the same words.
 ///
 /// It declares no auth schemes of its own, so the modeled operation the request names
 /// still decides how the request must be signed: an unsigned call is refused as
@@ -135,7 +150,15 @@ impl SerializableStruct for SubscriptionRequiredException {
 /// plan is read from this service's single store and the decision is the same for every
 /// caller: there is no second account here to hold a different plan, and nothing in the
 /// request selects one.
-struct SubscriptionGate;
+struct SubscriptionGate {
+    /// Every modelled rule a request breaks, for the operation its routing key names —
+    /// [`constraint_precedence::violations`] instantiated for this service's engine.
+    ///
+    /// Held as a function pointer so this gate names no engine type: the operation types
+    /// the walk reads a request against are generic over the engine, while the gate
+    /// itself is a plain [`ErasedOperation`] the dispatch path hands a `&dyn Service`.
+    violations: fn(&str, &dyn ServerHttpProtocol, &RtRequest) -> Vec<Violation>,
+}
 
 impl ErasedOperation for SubscriptionGate {
     fn run<'r>(
@@ -144,12 +167,31 @@ impl ErasedOperation for SubscriptionGate {
         req: &'r aws_smithy_runtime_api::http::Request,
         ctx: &'r OperationContext<'r>,
     ) -> BoxFuture<'r, aws_smithy_runtime_api::http::Response> {
-        // Neither the request nor its context can change the answer: the refusal is
-        // about the ACCOUNT, so every operation and every input gets the same one. The
-        // request is handed to the error renderer below so the refusal closes the
-        // envelope of the protocol this request is served in.
+        // The context carries request metadata only; the two refusals below read the
+        // request itself and the protocol it is served in.
         let _ = ctx;
         Box::pin(async move {
+            // The request's OWN faults first. A value outside a declared bound, or an
+            // absent required member, is answered as the refusal it is — in the envelope
+            // the framework renders every such refusal in, through this service's own
+            // refusal-wording seam, so this path and the centralized sequence's cannot
+            // word one differently.
+            let wire = svc.definition().wire_protocol(req);
+            let protocol = wire.protocol();
+            let routing_key = protocol.routing_key(req).unwrap_or_default();
+            let violations = (self.violations)(routing_key, protocol, req);
+            if !violations.is_empty() {
+                let chosen = svc.override_refusal(&Refusal::Invalid(violations.clone()));
+                return svc.definition().refusal_response(
+                    ProtocolError::Invalid(violations),
+                    chosen,
+                    req,
+                );
+            }
+            // Nothing else about the request can change the answer: the refusal is about
+            // the ACCOUNT, so every operation and every well-formed input gets the same
+            // one. The request is handed to the error renderer below so the refusal
+            // closes the envelope of the protocol this request is served in.
             let payload = SubscriptionRequiredException {
                 message: SUBSCRIPTION_REQUIRED_MESSAGE,
             };
@@ -193,7 +235,11 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         Self {
             entry: crate::ServiceDefinition::new(Arc::clone(&engine)),
             engine,
-            subscription_gate: SubscriptionGate,
+            subscription_gate: SubscriptionGate {
+                // The one place the engine type is pinned onto the gate: the walk reads a
+                // request against the input shape of an operation generic over it.
+                violations: constraint_precedence::violations::<Eng>,
+            },
         }
     }
 }
@@ -222,8 +268,10 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
     ) -> Option<&dyn ErasedOperation> {
         // THE SUBSCRIPTION GATE. Every operation of the Health API is served only to
         // an account whose Amazon Web Services Support plan qualifies; the check is on
-        // the account, so it belongs here — ahead of input validation and ahead of any
-        // handler's filtering, aggregation or pagination — rather than in each handler.
+        // the account, so it belongs here — ahead of any handler's filtering,
+        // aggregation or pagination — rather than in each handler. It does not precede
+        // the model's own rules about the request: the gate answers a request that
+        // breaks one for THAT first (see `SubscriptionGate`).
         //
         // Only a request that names an operation this service BINDS is gated: one that
         // names none is answered by the routing-error path, as it is for a subscribed
@@ -260,17 +308,23 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
-        // The centralized walk calls this on a framework-level refusal (an absent
-        // required member, or a value outside a declared bound) to let this
-        // service reword it. Returning `None` keeps the framework's default
-        // wording. To state a refusal the way the emulated service states it,
-        // replace this body with a `match refusal { .. }` that returns
-        // `Some(Refused { code, message })` for the cases you reword and `None`
-        // for the rest. Replace BOTH the code and the message: a client branches
-        // on the code, so a message without its matching code is worse than
-        // leaving both alone.
-        let _ = refusal;
-        None
+        // Both refusal paths of this service come through here — the centralized walk
+        // for a subscribed account, and `SubscriptionGate` for every other one — so the
+        // sentence a broken input rule is stated in is written once.
+        //
+        // The code and the envelope are the framework's (400 `ValidationException`, then
+        // `<N> validation error(s) detected: ` over one clause per rule); what the shared
+        // renderer changes are the two renderings AWS does differently from the
+        // framework's default, both of them cross-service rather than this service's: a
+        // `@pattern` requirement is quoted WITHOUT the whole-value anchors the model
+        // wraps it in — a client that lifts the expression out of the message gets the
+        // one the service advertises — and a collection that broke its `@length` is
+        // stated with no value, a list having no scalar rendering to quote. The rules
+        // CHECKED are untouched: only the words are.
+        //
+        // Anything that is not a constraint refusal (an unauthenticated caller) keeps the
+        // framework's wording, which the renderer signals by answering `None`.
+        service_common::validation_message::aws_validation_refusal(refusal)
     }
 
     fn override_routing_error(

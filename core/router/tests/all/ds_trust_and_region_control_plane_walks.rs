@@ -80,6 +80,9 @@ const POLL_INTERVAL: Duration = Duration::from_millis(25);
 /// The stages of the modelled `DirectoryStage` enum these walks read
 /// (`smithy_query(query="shape", shape="DirectoryStage")`).
 const STAGE_ACTIVE: &str = "Active";
+/// The first stage of the chain a delete starts, which the record reports while the teardown
+/// is being carried out.
+const STAGE_DELETING: &str = "Deleting";
 
 /// The states of the modelled `TrustState` enum the walk below reads
 /// (`smithy_query(query="shape", shape="TrustState")`).
@@ -492,9 +495,9 @@ async fn a_refused_region_removal_is_inert_and_delete_directory_takes_the_direct
         );
 
         // The operation the documentation names instead is what takes the directory away. The
-        // directory leaves the account inside the call — everything it was given is released in
-        // the services that own it before the answer, and its record goes with them — so the
-        // FIRST read after the delete already reports the account holding nothing under the id
+        // directory leaves SERVICE inside the call — everything it was given is released in the
+        // services that own it before the answer — and its record then walks the stages the
+        // teardown owes, `Deleting` and `Deleted`, before the account stops naming it at all
         // (the rule is the owning crate's: `src/ops/delete_directory.rs`,
         // `src/state/directory_deletion.rs`).
         let deleted = ds_ok(
@@ -510,9 +513,25 @@ async fn a_refused_region_removal_is_inert_and_delete_directory_takes_the_direct
             "case {case:?}: expected the delete to report the id it was asked about, got \
              {deleted}"
         );
-        // The FIRST read after the delete, with nothing waited for: no record at all, which is
-        // what a client that reads the directory straight after the call observes.
-        let gone = stage(&router, directory_id, case).await;
+        // The FIRST read after the delete, with nothing waited for: the record is still there,
+        // in the first stage of its teardown, which is what tells a client reading the
+        // directory straight after the call that its own delete is being carried out.
+        let tearing_down = stage(&router, directory_id, case).await;
+        assert_eq!(
+            tearing_down.as_deref(),
+            Some(STAGE_DELETING),
+            "case {case:?}: expected the first read after the delete to report the teardown's \
+             own first stage, got stage {tearing_down:?}"
+        );
+        // And once the chain has run out the account holds no record for the id: polled for,
+        // because the end of the teardown is owed by the clock rather than by this read.
+        let gone = poll_until(
+            case,
+            &format!("{directory_id} to leave the account's records"),
+            || stage(&router, directory_id, case),
+            Option::is_none,
+        )
+        .await;
         assert_eq!(
             gone, None,
             "case {case:?}: expected the account to hold no record for the deleted directory, \

@@ -829,6 +829,10 @@ fn elements(
     let features = FeatureSet {
         forms: true,
         tables: true,
+        // The layout of a page is no granularity level this operation reports
+        // ([`ELEMENT_BLOCK_TYPES`]), so deriving its blocks here would be work for a block
+        // type nothing asks for.
+        layout: false,
     };
     for block in super::blocks(key, content, features) {
         let block_type = block.block_type.clone().unwrap_or_default();

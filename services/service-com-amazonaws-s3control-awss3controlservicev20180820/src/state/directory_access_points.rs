@@ -32,6 +32,17 @@
 //!   against the whole scope before any of it is stored
 //!   ([`scope_refusal`]).
 //!
+//! * the NAME a request may ADDRESS it by. A general purpose access point is
+//!   reached at an alias host of its own, so its name is held to S3's rules for
+//!   that host before the path is parsed at all
+//!   ([`crate::state::addressable_access_point_name`]); an access point of a
+//!   directory bucket carries no such alias — "a base name that you provide and
+//!   suffix that includes the `ZoneID` … followed by `--xa-s3`"
+//!   (`CreateAccessPointRequest$Name`) is its own, longer form — so on the SCOPE
+//!   routes the name the path carries is RESOLVED against this service's state
+//!   rather than held to a shape: whatever its text, it either names an access
+//!   point the account owns or it names none ([`no_such_access_point`]).
+//!
 //! The refusal the SCOPE surface answers for an access point that is not there
 //! lives here too ([`no_such_access_point`]): it names both identities the
 //! request addressed the access point by, the account and the name.

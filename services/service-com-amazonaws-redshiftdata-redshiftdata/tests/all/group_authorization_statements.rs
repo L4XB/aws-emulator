@@ -257,7 +257,10 @@ async fn the_group_keyword_is_read_as_this_dialect_reads_it() {
     for (case, sql) in [
         (
             "the clause that spells the same word",
-            "CREATE TABLE sales (region VARCHAR(8), amount INT)",
+            // Wide enough for every literal below: a character column's declared
+            // width is a number of bytes the warehouse holds a value to, which
+            // is not what this suite is about.
+            "CREATE TABLE sales (region VARCHAR(64), amount INT)",
         ),
         (
             "a row of it",

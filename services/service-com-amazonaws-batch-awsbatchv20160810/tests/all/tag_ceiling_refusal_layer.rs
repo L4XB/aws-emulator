@@ -13,7 +13,11 @@
 //! plane: it owns the RESULTANT tag set of the resource, and refuses one past the ceiling under
 //! its own `BadRequestException` with its own sentence about that set, bare.** Recorded
 //! evidence: `CreateComputeEnvironment` carrying 51 tags answers `ClientException` with
-//! `Error executing request, Exception : Number of tags exceeds 50., RequestId: <id>`.
+//! `Error executing request, Exception : Number of tags exceeds 50., RequestId: <id>`, while a
+//! `CreateConsumableResource` carrying 51 answers the TAGGING layer's `BadRequestException`
+//! over the resultant-set sentence: that plane's create hands its map to the tagging layer, so
+//! which layer judges a create's map is a fact of the plane the create belongs to
+//! (`src/service.rs`'s `TAG_LAYER_JUDGED_OPERATIONS`).
 //!
 //! Why it matters: a client branches on the code, and an SDK built from this model cannot match
 //! a shape the operation's error set does not declare — a `BadRequestException` from a create
@@ -136,6 +140,33 @@ async fn the_tag_ceiling_is_refused_by_the_layer_that_was_called() {
         let case = format!("TagResource carrying {count} tags");
         let (status, refused) = tag(&batch, &environment, many_tags(count)).await;
         assert_tagging_refusal(&case, status, &refused);
+
+        // The consumable-resource plane's create, whose map that same layer judges: the
+        // ceiling is one rule, and which layer weighs a create's map is the plane's.
+        let name = format!("tag-layer-resource-{count}");
+        let case = format!("CreateConsumableResource carrying {count} tags");
+        let (status, refused) = batch
+            .call(
+                "/v1/createconsumableresource",
+                json!({
+                    "consumableResourceName": &name,
+                    "totalQuantity": 1,
+                    "tags": many_tags(count),
+                }),
+            )
+            .await;
+        assert_tagging_refusal(&case, status, &refused);
+        let (status, described) = batch
+            .call(
+                "/v1/describeconsumableresource",
+                json!({"consumableResource": &name}),
+            )
+            .await;
+        assert_ne!(
+            status, 200,
+            "case {case:?}: a refused create must store no consumable resource, got {status} \
+             {described}"
+        );
     }
 
     // The other side of the rule: a map AT the ceiling is accepted by the create, so what is

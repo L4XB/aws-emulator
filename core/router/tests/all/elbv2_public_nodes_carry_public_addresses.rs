@@ -27,14 +27,15 @@
 //!   association, and neither do a Gateway Load Balancer's: "You can't specify a scheme for a
 //!   Gateway Load Balancer".
 //! * THE NAME IT PUBLISHES. `LoadBalancer$DNSName` is "the public DNS name of the load
-//!   balancer" — the address a client then sends traffic to — so a load balancer publishes an
-//!   address a client ON THIS MACHINE can dial, the `host:port` of the socket this emulator
-//!   opened for it. Every family and EITHER scheme: `Scheme` decides which clients may reach
-//!   the load balancer in a real network, and in this emulator every such client reaches it at
-//!   the one address the emulator serves it on. The whole table of host FORMS is the ELBv2
-//!   crate's `tests/all/load_balancer_dns_name_form.rs`; what this suite adds is that a
-//!   published address really ACCEPTS a connection, beside the addresses the same load
-//!   balancer's nodes carry.
+//!   balancer" — the address a client then sends traffic to. A load balancer every client of
+//!   which is one INSIDE the emulated network (`Scheme` `internal`, whose nodes "have only
+//!   private IP addresses") publishes the NAME Elastic Load Balancing's own form gives it, which
+//!   such a client resolves; any other publishes an address a client ON THIS MACHINE dials as it
+//!   stands, the `host:port` of the socket this emulator opened for it. Either way this emulator
+//!   serves that load balancer at an address of its own. The whole table of host FORMS is the
+//!   ELBv2 crate's `tests/all/load_balancer_dns_name_form.rs`; what this suite adds is that the
+//!   address really ACCEPTS a connection, beside the addresses the same load balancer's nodes
+//!   carry.
 //!
 //! The rows span what the rules generalise over: every family the model's
 //! `LoadBalancerTypeEnum` names against both schemes its `LoadBalancerSchemeEnum` names, and
@@ -48,6 +49,7 @@ use std::sync::Arc;
 use aws_emulator_router::{build_router, InMemoryEngine};
 use smithy_server_runtime::MultiServiceRouter;
 
+use crate::alb_published_address_names_its_own_load_balancer::served_authority;
 use crate::elbv2_network_resolution::{attach_internet_gateway, ec2_ok, elbv2, BOOT_STACK_SIZE};
 use crate::query_wire::{element, elements, opt_element};
 
@@ -68,7 +70,9 @@ struct Row {
     /// Whether its nodes carry PUBLIC addresses, which is what each interface then holds an
     /// association with.
     public_nodes: bool,
-    /// Whether the name it publishes is an address a client on this machine can dial.
+    /// Whether the value it publishes is an address a client on this machine dials AS IT STANDS.
+    /// A load balancer every client of which is one inside the emulated network publishes its own
+    /// NAME instead, which such a client resolves to the address this emulator serves it at.
     dialable: bool,
 }
 
@@ -89,7 +93,7 @@ const ROWS: &[Row] = &[
         scheme: Some("internal"),
         subnets: 2,
         public_nodes: false,
-        dialable: true,
+        dialable: false,
     },
     Row {
         case: "an internet-facing network load balancer in one subnet",
@@ -107,7 +111,7 @@ const ROWS: &[Row] = &[
         scheme: Some("internal"),
         subnets: 2,
         public_nodes: false,
-        dialable: true,
+        dialable: false,
     },
     Row {
         case: "a gateway load balancer, whose nodes carry no scheme at all",
@@ -201,7 +205,7 @@ fn a_load_balancers_nodes_carry_the_addresses_its_scheme_gives_them() {
         .stack_size(BOOT_STACK_SIZE)
         .spawn(|| {
             let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
-            let mut router = build_router(engine);
+            let mut router = build_router(Arc::clone(&engine));
             router.set_request_authentication(false);
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -263,7 +267,7 @@ fn a_load_balancers_nodes_carry_the_addresses_its_scheme_gives_them() {
                 );
                 let dns_name = element(&created.text, "DNSName");
 
-                // The name it published is an address a client can dial, and the address
+                // The value it published, and the address this emulator SERVES it at, which
                 // really ACCEPTS a connection. What each family then serves on it, over a
                 // dialled connection, is `elbv2_serves_an_instance_targets_own_response.rs`;
                 // what is under test here is the address.
@@ -275,17 +279,20 @@ fn a_load_balancers_nodes_carry_the_addresses_its_scheme_gives_them() {
                     row.case,
                     row.dialable
                 );
-                match port {
-                    Some(port) => assert!(
-                        accepts_a_connection(&runtime, port),
-                        "case {:?}: the published address {dns_name} accepted no connection",
+                let served = served_authority(row.case, &engine, &dns_name);
+                let dialled_at = port.or_else(|| dialable_port(&served)).unwrap_or_else(|| {
+                    panic!(
+                        "case {:?}: expected this emulator to serve the load balancer at an \
+                         address of its own, got {served:?} for {dns_name:?}",
                         row.case
-                    ),
-                    None => panic!(
-                        "case {:?}: expected an address of this emulator, got {dns_name:?}",
-                        row.case
-                    ),
-                }
+                    )
+                });
+                assert!(
+                    accepts_a_connection(&runtime, dialled_at),
+                    "case {:?}: the address {served} this emulator serves {dns_name} at accepted \
+                     no connection",
+                    row.case
+                );
 
                 // And its nodes: one interface per subnet, each with a private address out of
                 // that subnet, and a public one exactly where the scheme gives it one.

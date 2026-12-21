@@ -13,7 +13,7 @@
 //!   `Invalid value '<value>' for keyPairId.` — whatever the account holds;
 //! * a key pair NAME outside the bounds EC2 publishes for one ("up to 255 ASCII characters",
 //!   `CreateKeyPairRequest$KeyName`) is refused the same way, naming the bound it broke;
-//! * only a WELL-FORMED selector the account holds no key pair under is
+//! * only a selector this operation CAN read that the account holds no key pair under is
 //!   `InvalidKeyPair.NotFound`, worded for the member the request gave it — the id form
 //!   `The keyPairId '<id>' does not exist`, which spells the member as the wire carries it,
 //!   or the name form `The key pair '<name>' does not exist`.
@@ -141,19 +141,28 @@ async fn held_ids(case: &str, router: &MultiServiceRouter) -> Vec<String> {
     elements(&body, "keyPairId")
 }
 
-/// A well-formed key pair id the account holds no key pair under, in the long form this
-/// service mints — 17 lowercase hexadecimal digits.
-const ABSENT_LONG_ID: &str = "key-0fedcba987654321f";
+/// A key pair id the account holds no key pair under that this service CAN read, in the long
+/// form it mints — 17 lowercase hexadecimal digits carrying an identifier inside the space its
+/// mints allot from ([`ec2::state::HIGHEST_ALLOTTED_IDENTIFIER`]).
+const ABSENT_LONG_ID: &str = "key-0000000fedcba9876";
 
 /// A well-formed key pair id in the SHORT form EC2 also issued ids in — 8 lowercase
 /// hexadecimal digits — which the account holds no key pair under either.
 const ABSENT_SHORT_ID: &str = "key-1a2b3c4d";
 
-/// The values a request may give as a `KeyPairIds` entry that are NOT key pair ids, each a
-/// different way the form fails: the digit count, the digit alphabet, the letter case, the
-/// prefix, and a value that is a key pair NAME rather than an id.
-const MALFORMED_IDS: [(&str, &str); 9] = [
+/// The values a request may give as a `KeyPairIds` entry that this operation cannot read as
+/// key pair ids, each a different way the reading fails: the digit count, the digit alphabet,
+/// the letter case, the prefix, a value that is a key pair NAME rather than an id, and a value
+/// inside the printed long form whose identifier no mint of this service could have allotted.
+const MALFORMED_IDS: [(&str, &str); 10] = [
     ("too few digits", "key-123"),
+    (
+        // Inside the printed long form, outside the identifier space this service's mints
+        // allot from: a value composed by hand rather than issued, which the decode this
+        // operation makes of a long-form id reads as no key pair id at all.
+        "an identifier above every one this service could allot",
+        "key-0fedcba987654321f",
+    ),
     ("one digit short of the long form", "key-0fedcba987654321"),
     ("one digit past the long form", "key-0fedcba987654321fa"),
     ("a digit outside hexadecimal", "key-0fedcba98765432zz"),

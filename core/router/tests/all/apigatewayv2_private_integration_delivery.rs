@@ -200,7 +200,21 @@ async fn apigatewayv2(
         .expect("a well-formed request");
     let response = router.dispatch(request).await;
     let status = response.status().as_u16();
-    (status, serde_json::from_slice(response.body()).unwrap_or(Value::Null))
+    // `restJson1` names a failure's error SHAPE in `x-amzn-errortype` and carries the
+    // exception's own modelled members in the body, so the header is folded onto the value under
+    // the member a body of the AWS JSON families would have named it in.
+    let named = response
+        .headers()
+        .get("x-amzn-errortype")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
+    let mut document: Value = serde_json::from_slice(response.body()).unwrap_or(Value::Null);
+    if let (Some(named), Value::Object(members)) = (named, &mut document) {
+        members
+            .entry("__type")
+            .or_insert_with(|| Value::String(named));
+    }
+    (status, document)
 }
 
 /// One API Gateway v2 control-plane call that must answer `expected`.

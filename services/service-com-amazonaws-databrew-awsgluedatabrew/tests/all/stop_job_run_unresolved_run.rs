@@ -175,7 +175,7 @@ async fn stopping_a_run_the_job_does_not_hold_answers_the_id_and_records_nothing
     );
 
     // The JOB is what has to resolve: a stop against a job nobody created is refused, and
-    // names the identifier the stop resolves first — the run id it was asked to stop.
+    // names the job name whose lookup failed.
     let absent_job = emulator
         .call(
             "POST",
@@ -196,8 +196,8 @@ async fn stopping_a_run_the_job_does_not_hold_answers_the_id_and_records_nothing
     );
     assert_eq!(
         absent_job.error_message(),
-        format!("The job {own_run} wasn't found"),
-        "case \"a job nothing created\": the refusal must name the run id asked for, got {:?}",
+        "The job no-such-job wasn't found".to_string(),
+        "case \"a job nothing created\": the refusal must name the job name addressed, got {:?}",
         absent_job.error_message()
     );
 }

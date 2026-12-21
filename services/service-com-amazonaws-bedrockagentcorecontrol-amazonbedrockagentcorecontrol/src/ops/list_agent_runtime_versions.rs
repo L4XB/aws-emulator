@@ -162,7 +162,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store.expire_deleted_agent_runtimes(now);
 
         // The token is opaque on the wire: it carries the version key the previous
-        // page ended on, and the next page starts strictly after it.
+        // page ended on, and the next page starts strictly after it. It is read BEFORE
+        // the runtime the page is OF is resolved: a continuation token this service
+        // never issued is a fault of the REQUEST, which this control plane reports
+        // whether or not the resource the page would be of exists.
+        let resume_after = match input.next_token.as_deref() {
+            None => None,
+            Some(token) => Some(crate::state::decode_page_token(token).ok_or_else(|| {
+                ListAgentRuntimeVersionsErrorModeled::ValidationException(
+                    crate::state::unissued_page_token(),
+                )
+            })?),
+        };
+
         // A version is addressed only THROUGH its runtime, so a listing for a runtime
         // this account does not hold is the modelled 404 — never an empty page, which
         // would say the runtime is there and has published nothing. This operation
@@ -173,18 +185,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::agent_runtime_not_found_without_version(&input.agent_runtime_id),
             )
         })?;
-
-        // The token is read once the runtime the page is OF has been resolved: a cursor
-        // selects a position inside that runtime's versions, so a runtime this account
-        // does not hold is reported whatever cursor the request carried.
-        let resume_after = match input.next_token.as_deref() {
-            None => None,
-            Some(token) => Some(crate::state::decode_page_token(token).ok_or_else(|| {
-                ListAgentRuntimeVersionsErrorModeled::ValidationException(
-                    crate::state::unissued_page_token(),
-                )
-            })?),
-        };
 
         // `maxResults` has the modelled range 1..100; absent, a page holds that same
         // documented maximum. The page walk is `crate::state`'s, so every listing of

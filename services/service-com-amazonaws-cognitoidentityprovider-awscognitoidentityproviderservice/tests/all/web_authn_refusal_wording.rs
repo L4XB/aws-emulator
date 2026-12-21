@@ -553,11 +553,11 @@ async fn every_unanswerable_challenge_is_reported_with_the_same_sentence() {
         );
     }
 
-    // The OTHER side of the rule, read where it is strongest: a challenge the emulator DID hand
-    // out to this very user earns the same refusal once a response has ANSWERED it — the
-    // ceremony it named is over, so the challenge names no answerable registration either, and
-    // the response that presents it again registers nothing.
-    let case = "a challenge an answered registration was spent on";
+    // The OTHER side of the rule, read where it is strongest: a challenge the emulator DID
+    // hand out to this very user is still answerable once a response has answered it — the
+    // ceremony is answerable for its WINDOW — so a second response presenting it is served
+    // and registers the credential it presents.
+    let case = "a challenge an answered registration was minted for";
     let challenge = register(&router, &mine, CREDENTIAL_ID, case).await;
     let second_credential_id = "YS1zZWNvbmQtY3JlZGVudGlhbC1pZA";
     let (status, payload) = complete(
@@ -567,22 +567,15 @@ async fn every_unanswerable_challenge_is_reported_with_the_same_sentence() {
     )
     .await;
     assert_eq!(
-        (status, error_code(&payload)),
-        (400, "WebAuthnChallengeNotFoundException"),
-        "case {case:?}: a spent challenge names no answerable registration, got {status} with \
+        status, 200,
+        "case {case:?}: a live challenge still answers its ceremony, got {status} with \
          {payload}"
-    );
-    assert_eq!(
-        error_message(&payload),
-        CHALLENGE_NOT_FOUND_MESSAGE,
-        "case {case:?}: the one sentence for an unanswerable challenge, got {:?}",
-        error_message(&payload)
     );
     let stored = stored_ids(&engine, &fixture.user_pool_id, "ana");
     assert_eq!(
         stored,
-        vec![CREDENTIAL_ID.to_string()],
-        "case {case:?}: the user holds only the credential the answered response registered, \
+        vec![CREDENTIAL_ID.to_string(), second_credential_id.to_string()],
+        "case {case:?}: the user holds the credential each served response registered, \
          got {stored:?}"
     );
 }

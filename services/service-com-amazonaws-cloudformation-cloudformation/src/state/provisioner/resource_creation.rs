@@ -1738,6 +1738,12 @@ impl Provisioner {
             Self::HealthLakeDataTransformationProfile => {
                 create_data_transformation_profile(ctx, region, resource, propagated).await
             }
+            // `AWS::HealthImaging::Datastore` publishes `Tags` as the MAP `CreateDatastore`'s
+            // own `tags` member takes, so a data store a stack creates carries the tags
+            // CloudFormation gives it beside the ones its declaration asks for.
+            Self::HealthImagingDatastore => {
+                create_health_imaging_datastore(ctx, region, resource, propagated).await
+            }
             // `AWS::SSMQuickSetup::ConfigurationManager` publishes `Tags` as a MAP, which is
             // the shape `CreateConfigurationManager`'s own `Tags` member takes, so a manager a
             // stack creates carries the tags CloudFormation gives it beside the ones the
@@ -2478,6 +2484,12 @@ impl Provisioner {
                 // `UntagResource` alike, in the one check its own crate's tag validation makes
                 // — so each of those objects carries the stack's own tags without the three.
                 | Self::NetworkManagerResource(_)
+                // AWS HealthImaging refuses a tag key in the reserved namespace on every call
+                // that takes tags: its `TagKey` shape is modelled with that prefix excluded
+                // (`^(?!aws:)…$`), which is the one check `CreateDatastore`'s own `tags` map
+                // and its `TagResource` run — so a data store carries the stack's own tags
+                // without the three.
+                | Self::HealthImagingDatastore
         );
         // ...and a type whose registry SCHEMA states that it does not take CloudFormation's own
         // system tags is in the same position for a different reason: a resource type's schema

@@ -1992,6 +1992,22 @@ pub fn connection_did_not_reach_the_source(connection_type: &str) -> String {
     format!("Unable to connect to the {connection_type} data source.")
 }
 
+/// A create or update of a connection whose INLINE credentials are keyed by a key the
+/// connector of its type does not publish ([`crate::state::unpublished_credential_keys`]).
+///
+/// The keys of `AuthenticationConfigurationInput$CustomAuthenticationCredentials` are the ones
+/// "the connector itself defines", which the catalog publishes per connector and a read of the
+/// type answers — so a key outside that set is a member of the request object the connector has
+/// no place for, and the refusal states exactly that, naming the keys it could not place and
+/// nothing else of the request.
+///
+/// RECORDED template: the brackets, the plural verb and the closing sentence are the service's
+/// own wording, and its one variable part is the list of keys the request carried that the
+/// connector does not publish, in the order a request's own credential map is read in.
+pub fn credential_keys_not_allowed(keys: &[String]) -> String {
+    format!("[{} are not allowed in the request object.]", keys.join(", "))
+}
+
 /// The member a clause about the name of the CONNECTION a call addresses names: the
 /// connection's own `name`, lower-camel cased the way every clause of this envelope spells a
 /// member — the member of the addressed RESOURCE whose value was missing, not the wire

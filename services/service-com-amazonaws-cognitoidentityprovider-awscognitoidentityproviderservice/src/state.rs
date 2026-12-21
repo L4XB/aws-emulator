@@ -2247,18 +2247,15 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
     }
 
     /// The passkey registration `challenge` resolves as of `now`, or `None` when
-    /// this emulator handed out no such challenge, the clock has taken it past
-    /// [`WebAuthnRegistration::expires_at`], or a completing response has already
-    /// ANSWERED it.
+    /// this emulator handed out no such challenge or the clock has taken it past
+    /// [`WebAuthnRegistration::expires_at`].
     ///
-    /// A challenge is answered ONCE: "a challenge" is the nonce a registration
-    /// ceremony is bound to, and the Relying Party "MUST" reject a response that does
-    /// not carry the challenge it is still waiting on (W3C Web Authentication Level 2
-    /// §7.1, step 8, and §13.4.3 on challenge randomness — the nonce is what makes a
-    /// captured response unreplayable). So a registration that has been completed is
-    /// taken out of the store by the completing call
-    /// ([`Self::complete_web_authn_registration`]) and resolves nothing afterwards,
-    /// while one nothing answered stays answerable until the clock retires it.
+    /// A challenge is answerable for its WINDOW, not for one response:
+    /// `WebAuthnChallengeNotFoundException` is "thrown when the challenge from
+    /// StartWebAuthn registration has expired" (this service's model), which is the one
+    /// ground a challenge is refused on, so a response that answers a registration leaves it
+    /// where it stands and a later response presenting the same challenge is served against
+    /// it. The CLOCK is what retires it.
     ///
     /// A PURE read: an expired registration is refused where it stands rather
     /// than swept, so asking changes nothing a later caller sees.
@@ -2270,19 +2267,6 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
         self.web_authn_registrations
             .get(challenge)
             .filter(|registration| registration.expires_at > now)
-    }
-
-    /// Retire the passkey registration `challenge` names: the completing call has
-    /// answered it, so it answers nothing further ([`Self::web_authn_registration`]).
-    ///
-    /// Answers the registration that was retired, and `None` when the challenge named
-    /// none — so the caller that registers a credential and the one that finds nothing
-    /// to register against read the same store.
-    pub fn complete_web_authn_registration(
-        &mut self,
-        challenge: &str,
-    ) -> Option<WebAuthnRegistration> {
-        self.web_authn_registrations.remove(challenge)
     }
 
     /// The token record for `token`, or `None` when this emulator never issued it.

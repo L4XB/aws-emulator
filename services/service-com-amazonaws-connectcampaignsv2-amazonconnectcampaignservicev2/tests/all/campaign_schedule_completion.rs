@@ -14,9 +14,9 @@
 //! * reporting that state WRITES NOTHING: repeated reads agree and the campaign's
 //!   stored schedule is untouched;
 //! * every operation gated on the campaign's state judges the clock-derived one, so
-//!   a campaign whose run window has closed is past dialling
-//!   (`PutOutboundRequestBatch`), past reconfiguration (the `Update*`/`Delete*`
-//!   configuration operations) and past every lifecycle action — each HTTP 409, under
+//!   a campaign whose run window has closed is past dialling (both batch operations),
+//!   past reconfiguration (every `Update*`/`Delete*` configuration operation) and past
+//!   every lifecycle action — each HTTP 409, under
 //!   the error the model gives that gate: `ConflictException` naming the campaign and
 //!   `COMPLETED` for a campaign ACTION, and `InvalidCampaignStateException` naming
 //!   `Completed` for a CONFIGURATION change.
@@ -59,6 +59,17 @@ fn telephony_config() -> Value {
             "outboundMode": {"agentless": {}},
             "defaultOutboundConfig": {"connectContactFlowId": "flow-0001"}
         }
+    })
+}
+
+/// One profile outbound request body: `clientToken` and `profileId` are the members
+/// `ProfileOutboundRequest` requires, and the id is within that member's modelled
+/// `^[a-f0-9]{32}$` pattern.
+fn profile_request(client_token: &str) -> Value {
+    json!({
+        "clientToken": client_token,
+        "profileId": "0123456789abcdef0123456789abcdef",
+        "expirationTime": "2099-01-01T00:00:00Z"
     })
 }
 
@@ -225,19 +236,49 @@ struct StateCase {
     expected: &'static str,
 }
 
-/// One state-gated operation: how it is addressed, the body it takes and which of
-/// this service's two state refusals it answers with.
+/// One state-gated operation: how it is addressed, the body it takes and which of this
+/// service's three campaign-state gates it resolves its campaign through — the gate is
+/// what decides the refusal, so a row carries none of its own.
 struct Gated {
     operation: &'static str,
     method: &'static str,
     suffix: &'static str,
     body: fn() -> Value,
-    refusal: StateRefusal,
+    gate: Gate,
+}
+
+/// Which of this service's three campaign-state gates an operation passes through.
+///
+/// Each gate is one rule living once on the store, and which refusal a gated call is
+/// answered with is a property of the GATE rather than of the operation — so this is
+/// what a row states, and [`Gate::refusal`] is what the drive asserts against.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Gate {
+    /// The dialability gate (`dialable_campaign`): a batch of outbound requests.
+    Dial,
+    /// The configuration-change gate (`configurable_campaign`): a change to a part of
+    /// the campaign's configuration.
+    Configure,
+    /// The lifecycle gate (`act_on_campaign`): a transition between campaign states.
+    Act,
+}
+
+impl Gate {
+    /// The refusal this gate answers a campaign it will not let through with: a campaign
+    /// ACTION the state does not permit is a conflict with the current state of the
+    /// resource, while a CONFIGURATION change to a campaign that will never run again is
+    /// the campaign-state error.
+    fn refusal(self) -> StateRefusal {
+        match self {
+            Gate::Dial | Gate::Act => StateRefusal::Conflict,
+            Gate::Configure => StateRefusal::CampaignState,
+        }
+    }
 }
 
 /// Which refusal a state gate answers with.
 ///
-/// The two gates are different rules, and the model gives each operation the error for
+/// The gates are different rules, and the model gives each operation the error for
 /// the rule it applies: a campaign ACTION the state does not permit — a lifecycle
 /// transition, a batch of outbound requests — is a conflict with the current state of
 /// the resource, while a CONFIGURATION change to a campaign that will never run again
@@ -560,12 +601,14 @@ async fn get_campaign_state_reports_completed_once_the_run_window_has_closed() {
 }
 
 /// Every operation gated on a campaign's state judges the clock-derived one: a
-/// campaign whose run window has closed refuses each of them with HTTP 409
-/// `InvalidCampaignStateException` naming `Completed`, while the same campaign with an
-/// open window takes them all.
+/// campaign whose run window has closed refuses each of them with HTTP 409, under the
+/// error the model gives the gate that refused it — `ConflictException` naming the
+/// campaign and `COMPLETED` for a campaign ACTION (a lifecycle transition or a batch of
+/// outbound requests), `InvalidCampaignStateException` naming `Completed` for a
+/// CONFIGURATION change — while the same campaign with an open window takes them all.
 ///
-/// The rows are the gated operations themselves — the dialling path, the
-/// configuration path and every lifecycle action.
+/// The rows are the gated operations themselves, all fifteen of them: both dialling
+/// paths, all nine configuration writers and all four lifecycle actions.
 #[tokio::test]
 async fn a_campaign_past_its_window_refuses_every_state_gated_operation() {
     let region = "eu-west-1";
@@ -579,7 +622,14 @@ async fn a_campaign_past_its_window_refuses_every_state_gated_operation() {
             method: "PUT",
             suffix: "/outbound-requests",
             body: || json!({"outboundRequests": [telephony_request("token-1")]}),
-            refusal: StateRefusal::Conflict,
+            gate: Gate::Dial,
+        },
+        Gated {
+            operation: "PutProfileOutboundRequestBatch",
+            method: "PUT",
+            suffix: "/profile-outbound-requests",
+            body: || json!({"profileOutboundRequests": [profile_request("token-1")]}),
+            gate: Gate::Dial,
         },
         Gated {
             operation: "UpdateCampaignCommunicationLimits",
@@ -592,7 +642,7 @@ async fn a_campaign_past_its_window_refuses_every_state_gated_operation() {
                     ]
                 }}})
             },
-            refusal: StateRefusal::CampaignState,
+            gate: Gate::Configure,
         },
         Gated {
             operation: "UpdateCampaignCommunicationTime",
@@ -605,7 +655,7 @@ async fn a_campaign_past_its_window_refuses_every_state_gated_operation() {
                     "localTimeZoneConfig": {"defaultTimeZone": "America/New_York"}
                 }})
             },
-            refusal: StateRefusal::CampaignState,
+            gate: Gate::Configure,
         },
         Gated {
             operation: "DeleteCampaignCommunicationLimits",
@@ -614,14 +664,14 @@ async fn a_campaign_past_its_window_refuses_every_state_gated_operation() {
             // (source: `COMMUNICATION_LIMITS_CONFIG_TYPE_VALUES`).
             suffix: "/communication-limits?config=ALL_CHANNEL_SUBTYPES",
             body: || Value::Null,
-            refusal: StateRefusal::CampaignState,
+            gate: Gate::Configure,
         },
         Gated {
             operation: "DeleteCampaignCommunicationTime",
             method: "DELETE",
             suffix: "/communication-time?config=TELEPHONY",
             body: || Value::Null,
-            refusal: StateRefusal::CampaignState,
+            gate: Gate::Configure,
         },
         Gated {
             operation: "UpdateCampaignFlowAssociation",
@@ -631,44 +681,115 @@ async fn a_campaign_past_its_window_refuses_every_state_gated_operation() {
                 json!({"connectCampaignFlowArn":
                     "arn:aws:connect:eu-west-1:000000000000:instance/i-1/flow/f-1"})
             },
-            refusal: StateRefusal::CampaignState,
+            gate: Gate::Configure,
+        },
+        Gated {
+            operation: "UpdateCampaignSchedule",
+            method: "POST",
+            suffix: "/schedule",
+            // A window that is still OPEN, so the call served on the campaign inside its
+            // window leaves that campaign exactly where the clock had it: the one
+            // configuration writer that could itself move a campaign to `Completed` is
+            // driven here against the very gate it writes the window of.
+            body: || {
+                json!({"schedule": {
+                    "startTime": instant(-60.0),
+                    "endTime": instant(7_200.0)
+                }})
+            },
+            gate: Gate::Configure,
+        },
+        Gated {
+            operation: "UpdateCampaignSource",
+            method: "POST",
+            suffix: "/source",
+            body: || {
+                json!({"source": {"customerProfilesSegmentArn":
+                    "arn:aws:profile:eu-west-1:000000000000:segment/gate-census"}})
+            },
+            gate: Gate::Configure,
+        },
+        Gated {
+            operation: "UpdateCampaignEntryLimits",
+            method: "POST",
+            suffix: "/entry-limits",
+            body: || {
+                json!({"entryLimitsConfig": {
+                    "maxEntryCount": 4,
+                    "minEntryInterval": "PT45M"
+                }})
+            },
+            gate: Gate::Configure,
+        },
+        Gated {
+            operation: "DeleteCampaignEntryLimits",
+            method: "DELETE",
+            suffix: "/entry-limits",
+            body: || Value::Null,
+            gate: Gate::Configure,
         },
         Gated {
             operation: "StartCampaign",
             method: "POST",
             suffix: "/start",
             body: || Value::Null,
-            refusal: StateRefusal::Conflict,
+            gate: Gate::Act,
         },
         Gated {
             operation: "PauseCampaign",
             method: "POST",
             suffix: "/pause",
             body: || Value::Null,
-            refusal: StateRefusal::Conflict,
+            gate: Gate::Act,
         },
         Gated {
             operation: "ResumeCampaign",
             method: "POST",
             suffix: "/resume",
             body: || Value::Null,
-            refusal: StateRefusal::Conflict,
+            gate: Gate::Act,
         },
         Gated {
             operation: "StopCampaign",
             method: "POST",
             suffix: "/stop",
             body: || Value::Null,
-            refusal: StateRefusal::Conflict,
+            gate: Gate::Act,
         },
     ];
+
+    // The census is COMPLETE: every operation this service gates on a campaign's state
+    // is a row. The gates are the three entry points a handler resolves its campaign
+    // through, and the handlers that reach them are two dialling paths, nine
+    // configuration writers and four lifecycle actions (source: the calls to
+    // `dialable_campaign`, `configurable_campaign` and `act_on_campaign` in this crate's
+    // `src/ops/`, which the store's own statement of each gate enumerates beside it).
+    for (gate, expected) in [(Gate::Dial, 2), (Gate::Configure, 9), (Gate::Act, 4)] {
+        let rows = gated.iter().filter(|row| row.gate == gate).count();
+        assert_eq!(
+            rows, expected,
+            "case \"the census\": expected {expected} rows through {gate:?}, got {rows}"
+        );
+    }
+    let mut named: Vec<&str> = gated.iter().map(|row| row.operation).collect();
+    named.sort_unstable();
+    let distinct = {
+        let mut distinct = named.clone();
+        distinct.dedup();
+        distinct.len()
+    };
+    assert_eq!(
+        distinct,
+        named.len(),
+        "case \"the census\": expected every row to name a different operation, got {named:?}"
+    );
 
     for Gated {
         operation,
         method,
         suffix,
         body,
-        refusal,
+        gate,
     } in gated
     {
         // A campaign started while its window was open, whose window has since
@@ -705,7 +826,7 @@ async fn a_campaign_past_its_window_refuses_every_state_gated_operation() {
             status, 409,
             "case {case:?}: expected HTTP 409, got {status} {refused}"
         );
-        assert_state_refusal(*refusal, &refused, &closed, "Completed", &case);
+        assert_state_refusal(gate.refusal(), &refused, &closed, "Completed", &case);
         // The refusal wrote nothing: the campaign is still Completed.
         assert_eq!(
             state_of(&router, region, &closed, &case).await,
@@ -749,7 +870,7 @@ async fn a_campaign_past_its_window_refuses_every_state_gated_operation() {
             "case {open_case:?}: expected HTTP {expected_status}, got {status} {served}"
         );
         if expected_status == 409 {
-            assert_state_refusal(*refusal, &served, &open, "Running", &open_case);
+            assert_state_refusal(gate.refusal(), &served, &open, "Running", &open_case);
         }
     }
 }

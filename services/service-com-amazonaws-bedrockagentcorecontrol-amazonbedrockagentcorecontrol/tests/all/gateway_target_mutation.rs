@@ -221,7 +221,7 @@ fn baseline_create_body(name: &str) -> Value {
         "name": name,
         "description": "the target before the update",
         "targetConfiguration": openapi_configuration("{\"openapi\":\"3.0.0\"}"),
-        "credentialProviderConfigurations": [{"credentialProviderType": "CALLER_IAM_CREDENTIALS"}],
+        "credentialProviderConfigurations": [{"credentialProviderType": "JWT_PASSTHROUGH"}],
         "metadataConfiguration": {
             "allowedRequestHeaders": ["x-before"],
             "allowedQueryParameters": ["before"],

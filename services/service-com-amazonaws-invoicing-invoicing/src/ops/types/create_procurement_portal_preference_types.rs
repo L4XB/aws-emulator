@@ -11,28 +11,13 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-invoicing-invoicing.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.invoicing#CreateProcurementPortalPreferenceRequest")]
-#[derive(Debug, Clone, Default)]
-pub struct CreateProcurementPortalPreferenceInput {
-    pub procurement_portal_name: String,
-    pub buyer_domain: String,
-    pub buyer_identifier: String,
-    pub einvoice_delivery_email: Option<String>,
-    pub supplier_domain: String,
-    pub supplier_identifier: String,
-    pub selector: Option<ProcurementPortalPreferenceSelector>,
-    pub procurement_portal_shared_secret: Option<String>,
-    pub procurement_portal_instance_endpoint: Option<String>,
-    pub test_env_preference: Option<TestEnvPreferenceInput>,
-    pub einvoice_delivery_enabled: bool,
-    pub einvoice_delivery_preference: Option<EinvoiceDeliveryPreference>,
-    pub purchase_order_retrieval_enabled: bool,
-    pub marketplace_punch_out_enabled: Option<bool>,
-    pub marketplace_punch_out_preference: Option<MarketplacePunchOutPreference>,
-    pub contacts: Option<Vec<Contact>>,
-    pub resource_tags: Option<Vec<ResourceTag>>,
-    pub client_token: Option<String>,
-}
+// `CreateProcurementPortalPreferenceInput` is NOT declared here: the operation's input is
+// generated from the crate's overlay model `smithy-model/local-additions.json` (see
+// `smithy-model/LOCAL-ADDITIONS.md`), which restates
+// `CreateProcurementPortalPreferenceRequest` against the `ProcurementPortalName` value set
+// this service serves on this request. The declaration lives in the hand-written
+// `types/create_procurement_portal_preference_request.rs`, loaded through
+// `types_local/mod.rs`, so a refresh of the snapshot neither overwrites nor deletes it.
 
 #[smithy_macros::smithy(shape = "com.amazonaws.invoicing#CreateProcurementPortalPreferenceResponse")]
 #[derive(Debug, Clone, Default)]

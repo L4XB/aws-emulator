@@ -7,7 +7,7 @@
 //! service for the words (`Service::override_refusal`). The
 //! envelope, the clause and every requirement sentence are the shared AWS rendering
 //! (`service_common::validation_message`), so nothing about them is spelled twice; this
-//! module decides only the three things that are this service's own:
+//! module decides only the four things that are this service's own:
 //!
 //! * the member is named as the REQUEST names it — the model's own member name
 //!   ([`modelled_member_path`]), not the lowerCamel spelling the framework's walk builds
@@ -23,7 +23,10 @@
 //! * a `@pattern` requirement quotes the expression WITHOUT the `^`…`$` pair the model
 //!   writes around it (`service_common::validation::unanchored`): what the service
 //!   advertises is the expression, and the anchoring is how the model makes the match
-//!   total.
+//!   total;
+//! * the clauses of ONE member are stated with that member's `@pattern` ahead of every
+//!   bound on the same value ([`stated_order`]), rather than in the order the walk happens
+//!   to run its checks in.
 //!
 //! # The body such a refusal is carried in
 //!
@@ -52,7 +55,7 @@ use std::marker::PhantomData;
 
 use ::service_common::validation::{refusing_violations, unanchored};
 use ::service_common::validation_message::{
-    aws_validation_refusal_withholding_violations_with, requirement,
+    aws_validation_refusal_withholding_violations_with, in_pattern_first_order, requirement,
 };
 use smithy_server_runtime::{
     BoxFuture, ErasedOperation, Operation, Refusal, Refused, Service, Violation, ViolationKind,
@@ -131,10 +134,30 @@ pub fn constraint_refusal(refusal: &Refusal) -> Option<Refused> {
     let Refusal::Invalid(violations) = refusal else {
         return None;
     };
-    constraint_message(violations).map(|message| Refused {
+    constraint_message(&stated_order(violations)).map(|message| Refused {
         code: ValidationException::shape_name().to_string(),
         message,
     })
+}
+
+/// The violations of one refusal in the order this service states them: the members in the
+/// order the validating walk found them, and within ONE member the `@pattern` it must match
+/// ahead of every bound on that same value
+/// ([`service_common::validation_message::in_pattern_first_order`]).
+///
+/// The expression is the SHAPE of the value and a `@length` bound is a measure of it, so a
+/// value failing both is stated as outside the expression first and as outside the bound
+/// behind it — for either bound, since a value past its ceiling and a value under its floor
+/// are both measured against an expression that already does not admit them. The walk
+/// itself reports a member's bounds before its expression, which is the order of the checks
+/// rather than the order of the statement.
+///
+/// Only the ORDER changes: the clause, the member path and the requirement stay the shared
+/// rendering's, and both halves of the answer — the `Message` envelope and the `FieldList`
+/// entries — are built from THIS one list, so the index a code sits at and the clause at
+/// that position in the sentence cannot disagree.
+fn stated_order(violations: &[Violation]) -> Vec<&Violation> {
+    in_pattern_first_order(violations)
 }
 
 /// The `Message` a refusal of `violations` carries: the AWS envelope
@@ -142,8 +165,8 @@ pub fn constraint_refusal(refusal: &Refusal) -> Option<Refused> {
 /// member as the request names it and stating what it had to satisfy.
 ///
 /// `None` for a refusal carrying no violation at all.
-fn constraint_message(violations: &[Violation]) -> Option<String> {
-    let named = Refusal::Invalid(violations.iter().map(as_named).collect());
+fn constraint_message(violations: &[&Violation]) -> Option<String> {
+    let named = Refusal::Invalid(violations.iter().copied().map(as_named).collect());
     aws_validation_refusal_withholding_violations_with(&named, unanchored, withholds_value)
         .map(|refused| refused.message)
 }
@@ -155,17 +178,20 @@ fn constraint_message(violations: &[Violation]) -> Option<String> {
 /// Every violation contributes an entry, because `FieldList` carries "every field that
 /// failed, not just the first": the member as the request names it, the requirement it
 /// broke, and the `ValidationExceptionFieldCode` naming that constraint class
-/// ([`field_code`]). `Reason` is [`crate::state::VALIDATION_REASON_FIELD_VALIDATION_FAILED`]
+/// ([`field_code`]). The entries and the clauses of `Message` are both taken from ONE
+/// ordered list ([`stated_order`]), so the code at an index and the clause at that position
+/// in the sentence always report the same violation. `Reason` is [`crate::state::VALIDATION_REASON_FIELD_VALIDATION_FAILED`]
 /// — every violation the boundary walk reports is attributable to a member of the request,
 /// which is what that reason states.
 ///
 /// `None` when there is nothing to state, so the generated walk answers instead.
 pub fn boundary_exception(violations: &[Violation]) -> Option<ValidationException> {
-    let message = constraint_message(violations)?;
+    let ordered = stated_order(violations);
+    let message = constraint_message(&ordered)?;
     Some(ValidationException {
         message,
         reason: Some(crate::state::VALIDATION_REASON_FIELD_VALIDATION_FAILED.to_string()),
-        field_list: Some(violations.iter().map(field).collect()),
+        field_list: Some(ordered.into_iter().map(field).collect()),
     })
 }
 
@@ -375,6 +401,136 @@ mod tests {
                 "case {case:?}: expected {expected:?}, got {:?}",
                 refused.message
             );
+        }
+    }
+
+    /// RULE: within one member the `@pattern` clause is stated before every bound on the
+    /// same value, with the members left in the order the walk found them.
+    #[test]
+    fn a_members_pattern_is_stated_before_its_other_requirements() {
+        let about = |path: &str, kind: ViolationKind| Violation {
+            path: path.to_string(),
+            kind,
+            value: Some("whatever the caller sent".to_string()),
+            sensitive: false,
+        };
+        /// One case: its name, the violations as the walk reports them, and the clause
+        /// order they are stated in, each clause as (member, constraint class).
+        type Case = (&'static str, Vec<Violation>, Vec<(&'static str, &'static str)>);
+
+        let rows: [Case; 5] = [
+            (
+                "a length floor broken with the pattern",
+                vec![
+                    about("searchText", ViolationKind::MinLength(1)),
+                    about("searchText", ViolationKind::Pattern("^[^x]+$".to_string())),
+                ],
+                vec![("SearchText", "pattern"), ("SearchText", "minLength")],
+            ),
+            (
+                "a length ceiling broken with the pattern",
+                vec![
+                    about("identifier", ViolationKind::MaxLength(18)),
+                    about(
+                        "identifier",
+                        ViolationKind::Pattern("^tmpl-[0-9a-z]{13}$".to_string()),
+                    ),
+                ],
+                vec![("Identifier", "pattern"), ("Identifier", "maxLength")],
+            ),
+            (
+                "both bounds broken with the pattern",
+                vec![
+                    about("identifier", ViolationKind::MinLength(18)),
+                    about("identifier", ViolationKind::MaxLength(18)),
+                    about("identifier", ViolationKind::Pattern("^t$".to_string())),
+                ],
+                vec![
+                    ("Identifier", "pattern"),
+                    ("Identifier", "minLength"),
+                    ("Identifier", "maxLength"),
+                ],
+            ),
+            (
+                "two members, one of them broken twice",
+                vec![
+                    about("maxResults", ViolationKind::MaxValue("100".to_string())),
+                    about("nextToken", ViolationKind::MinLength(1)),
+                    about("nextToken", ViolationKind::Pattern("^.+$".to_string())),
+                ],
+                vec![
+                    ("MaxResults", "maxValue"),
+                    ("NextToken", "pattern"),
+                    ("NextToken", "minLength"),
+                ],
+            ),
+            (
+                "one member broken once, which nothing moves",
+                vec![about(
+                    "catalog",
+                    ViolationKind::EnumValue(vec!["AWS".to_string()]),
+                )],
+                vec![("Catalog", "enumValue")],
+            ),
+        ];
+        for (case, violations, expected) in rows {
+            let stated: Vec<(String, &str)> = stated_order(&violations)
+                .into_iter()
+                .map(|violation| {
+                    (
+                        modelled_member_path(&violation.path),
+                        match violation.kind {
+                            ViolationKind::Pattern(_) => "pattern",
+                            ViolationKind::MinLength(_) => "minLength",
+                            ViolationKind::MaxLength(_) => "maxLength",
+                            ViolationKind::MaxValue(_) => "maxValue",
+                            ViolationKind::EnumValue(_) => "enumValue",
+                            _ => "other",
+                        },
+                    )
+                })
+                .collect();
+            let actual: Vec<(&str, &str)> = stated
+                .iter()
+                .map(|(member, class)| (member.as_str(), *class))
+                .collect();
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+            // And the FieldList entries of the same refusal sit in that same order, so a
+            // code's index and the clause at that position in the sentence agree.
+            let exception = boundary_exception(&violations)
+                .unwrap_or_else(|| panic!("case {case:?}: expected a stated exception"));
+            let entries: Vec<(&str, &str)> = exception
+                .field_list
+                .as_deref()
+                .unwrap_or_default()
+                .iter()
+                .map(|entry| (entry.name.as_str(), entry.message.as_str()))
+                .collect();
+            for (position, (member, message)) in entries.iter().enumerate() {
+                let clause = format!("Value at '{member}' failed to satisfy constraint: {message}");
+                let before = exception.message.find(&clause).unwrap_or_else(|| {
+                    panic!(
+                        "case {case:?}: expected the clause {clause:?} in {:?}",
+                        exception.message
+                    )
+                });
+                let later: Vec<usize> = entries[position + 1..]
+                    .iter()
+                    .filter_map(|(member, message)| {
+                        exception.message.find(&format!(
+                            "Value at '{member}' failed to satisfy constraint: {message}"
+                        ))
+                    })
+                    .collect();
+                assert!(
+                    later.iter().all(|at| *at > before),
+                    "case {case:?}: the entry at {position} is stated out of order in {:?}",
+                    exception.message
+                );
+            }
         }
     }
 

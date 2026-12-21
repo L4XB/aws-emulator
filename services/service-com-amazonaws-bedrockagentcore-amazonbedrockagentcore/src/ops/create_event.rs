@@ -197,6 +197,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let memory_id = crate::state::normalize_memory_id(&input.memory_id);
 
+        // `PayloadTypeList` carries a union whose `Content$text` member declares a `@length`
+        // the centralized request walk does not apply, and the memory plane bounds the DATA
+        // one request submits; both are applied HERE, before the container is resolved and
+        // before anything is persisted, which is where the request boundary would have
+        // refused the call.
+        if let Some(message) =
+            crate::service::payload_bounds::event_payload_refusal("payload", &input.payload)
+        {
+            return Err(
+                CreateEventErrorModeled::ValidationException(ValidationException {
+                    message,
+                    reason: crate::service::validation::FIELD_VALIDATION_FAILED.to_string(),
+                    field_list: None,
+                })
+                .into(),
+            );
+        }
+
         // `MetadataMap`'s key shape and the union its values target both declare
         // constraints the centralized request walk does not reach (it treats a map key as
         // a path segment and does not descend into an entry's value), so they are applied

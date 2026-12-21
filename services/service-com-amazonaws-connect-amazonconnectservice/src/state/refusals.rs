@@ -120,6 +120,23 @@ pub fn storage_config_not_found() -> ResourceNotFoundException {
     }
 }
 
+/// Connect's refusal for a storage configuration whose `StorageType` does not store the
+/// resource type it was offered for: the modelled `InvalidRequestException` (HTTP 400)
+/// carrying `Storage type not supported for ResourceType: ` plus that resource type.
+///
+/// Fixed text plus one variable part — the `ResourceType` the REQUEST carried — and
+/// nothing else: it names neither the storage type it refused nor the ones that resource
+/// type does admit, and it quotes nothing of the instance's own state, since the request
+/// is invalid however that instance is configured.
+pub fn storage_type_not_supported(resource_type: &str) -> InvalidRequestException {
+    InvalidRequestException {
+        message: Some(format!(
+            "Storage type not supported for ResourceType: {resource_type}"
+        )),
+        reason: None,
+    }
+}
+
 /// Connect's refusal, on a METRIC REPORT endpoint, for an `InstanceId` the calling account
 /// does not hold: the modelled `ResourceNotFoundException` (HTTP 404) carrying
 /// `AWS account: <accountId> doesn't own instance <instanceId>`.

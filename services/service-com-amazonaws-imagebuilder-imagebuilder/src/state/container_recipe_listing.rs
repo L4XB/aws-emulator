@@ -21,10 +21,15 @@ pub const LIST_CONTAINER_RECIPES_OPERATION: &str = "ListContainerRecipes";
 
 /// The members `ListContainerRecipes` filters on, as its own `filters` member documents them
 /// (`smithy_query(query="doc",shape="ListContainerRecipesRequest",member="filters")`: "Use the
-/// following filters to streamline results: containerType, name, parentImage, platform"), in
-/// the order it states them.
+/// following filters to streamline results: containerType, name, parentImage, platform").
+///
+/// Held in the order a refusal STATES them, which is the order AWS's own recorded
+/// unsupported-filter refusal of this operation lists them in rather than the alphabetical
+/// order the member's documentation happens to use — the same split the component listing's
+/// own set carries ([`super::COMPONENT_FILTER_NAMES`]); membership is what every other reader
+/// asks of this set, and order does not change it.
 pub const CONTAINER_RECIPE_FILTER_NAMES: &[&str] =
-    &["containerType", "name", "parentImage", "platform"];
+    &["name", "platform", "parentImage", "containerType"];
 
 impl ContainerRecipeRecord {
     /// This record as the modelled `ContainerRecipeSummary` one listed page entry carries: the

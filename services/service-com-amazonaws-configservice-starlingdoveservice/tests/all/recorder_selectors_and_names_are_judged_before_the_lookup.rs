@@ -5,10 +5,11 @@
 //!
 //! The rules pinned here, each over a TABLE of inputs rather than one recorded call:
 //!
-//! 1. a value at a member carrying a Config RULE NAME is held to the characters Config
-//!    writes rule names with, and one written with anything else is a request-validation
-//!    refusal quoting the value at that member — never a rule this account does not hold —
-//!    wherever such a member travels;
+//! 1. a value at a member carrying a Config RULE NAME is held to the member's OWN rule and
+//!    to nothing beyond it, so a value written with any characters at all reaches the
+//!    lookup the operation performs and is answered exactly as a value nothing is held
+//!    under — never as a malformed request quoting a character rule — wherever such a
+//!    member travels;
 //! 2. the configuration-HISTORY read answers about the resource KEY it was given: a
 //!    resource type it holds no configuration item under is a resource it has not
 //!    discovered, whatever that type name is, rather than a value set it refuses;
@@ -27,10 +28,6 @@ use serde_json::{json, Value};
 use service_com_amazonaws_configservice_starlingdoveservice::state;
 
 use crate::config_setup_and_rule_loop::{recorder_request, Emulator, ROLE_ARN};
-
-/// The expression Config advertises for a member carrying a Config rule name, written out
-/// here rather than read from the service's own constant so this suite PINS it.
-const RULE_NAME_EXPRESSION: &str = "[A-Za-z0-9_-]+";
 
 /// A resource type the modelled `ResourceType` value set carries
 /// (`smithy_query(query="shape", shape="ResourceType")`).
@@ -61,22 +58,12 @@ async fn refusal(emulator: &Emulator, operation: &str, body: &Value) -> (u16, St
     (status, code, message)
 }
 
-/// The envelope and clause a request-validation refusal of `name` at `configRuleName`
-/// carries, written out here so this suite pins the template rather than restating it.
-fn rule_name_clause(name: &str) -> String {
-    format!(
-        "1 validation error detected: Value '{name}' at 'configRuleName' failed to satisfy \
-         constraint: Member must satisfy regular expression pattern: {RULE_NAME_EXPRESSION}"
-    )
-}
-
-/// One request per operation that names ONE Config rule by a `ConfigRuleName` member and
-/// judges that name BEFORE its lookup (`smithy_query(query="operation", operation=<each
-/// below>)`: every one of them declares the member against the `ConfigRuleName` shape).
+/// One request per operation that names ONE Config rule by a `ConfigRuleName` member
+/// (`smithy_query(query="operation", operation=<each below>)`: every one of them declares
+/// the member against the `ConfigRuleName` shape).
 ///
-/// `StartRemediationExecution` is NOT among them: it resolves the rule's remediation
-/// configuration and answers a name it holds none for with the precondition its model
-/// documents, which `remediation_execution` drives.
+/// `StartRemediationExecution` is NOT among them: `remediation_execution` drives that one,
+/// against the same rule.
 fn requests_naming_a_rule(name: &str) -> Vec<(&'static str, Value)> {
     // The resource-key shape the remediation-exception operations take, with the member
     // names its own shape declares (`smithy_query(query="shape",
@@ -130,40 +117,63 @@ fn requests_naming_a_rule(name: &str) -> Vec<(&'static str, Value)> {
 }
 
 #[tokio::test]
-async fn a_rule_name_outside_configs_character_set_is_refused_before_the_lookup() {
+async fn a_rule_name_the_member_admits_reaches_the_lookup() {
     let emulator = Emulator::new();
 
-    // Rows differ along HOW the name misses the character rule: an embedded space,
-    // leading padding, trailing padding, padding on both sides, a dot, a colon, a slash
-    // and a non-ASCII letter. The model's own `@pattern` (`\S`) admits every one of them,
-    // so each is refused by the rule the service applies rather than by the boundary.
+    // The answer every operation gives for a WELL-FORMED name this account holds nothing
+    // under: the baseline each row below is compared against, so the rule is stated as
+    // "the same answer as a name nothing is held under" rather than as a sentence per
+    // operation.
+    let mut baseline: Vec<(&'static str, u16, String)> = Vec::new();
+    for (operation, body) in requests_naming_a_rule("well-formed_rule-1") {
+        let (status, code, message) = refusal(&emulator, operation, &body).await;
+        assert!(
+            !message.contains("regular expression pattern"),
+            "case {operation:?} carrying a well-formed name: a name earns no pattern clause, \
+             got {status} {code} with {message:?}"
+        );
+        baseline.push((operation, status, code));
+    }
+
+    // Rows differ along WHAT the admitted value is written with: an interior space,
+    // leading padding, trailing padding, padding on both sides, a dot, a colon, a slash,
+    // the ARN of a rule sent where its name belongs, a non-ASCII letter, and the longest
+    // value the member's own `@length` admits. The member's own rule (`@length(1, 128)`
+    // and `@pattern("\S")`) admits every one of them, so every one reaches the lookup.
+    let longest = "x".repeat(128);
     for name in [
-        "my rule", " rule", "rule ", "  rule  ", "norule.dotted", "rule:one", "rule/one", "règle",
+        "my rule",
+        " rule",
+        "rule ",
+        "  rule  ",
+        "norule.dotted",
+        "rule:one",
+        "rule/one",
+        "arn:aws:config:us-west-2:000000000000:config-rule/config-rule-abc123",
+        "règle",
+        longest.as_str(),
     ] {
-        let expected = rule_name_clause(name);
-        for (operation, body) in requests_naming_a_rule(name) {
+        let refused_for_its_characters = "failed to satisfy constraint: Member must satisfy \
+                                          regular expression pattern";
+        for ((operation, body), (same, expected_status, expected_code)) in
+            requests_naming_a_rule(name).into_iter().zip(&baseline)
+        {
+            assert_eq!(
+                operation, *same,
+                "the baseline and the row must name the same operation"
+            );
             let case = format!("{operation} carrying {name:?}");
             let (status, code, message) = refusal(&emulator, operation, &body).await;
             assert_eq!(
-                (status, code.as_str(), message.as_str()),
-                (400, "ValidationException", expected.as_str()),
-                "case {case:?}: expected the request-validation refusal {expected:?}, got \
-                 {status} {code} with {message:?}"
+                (status, code.as_str()),
+                (*expected_status, expected_code.as_str()),
+                "case {case:?}: expected the answer a name nothing is held under gets \
+                 ({expected_status} {expected_code}), got {status} {code} with {message:?}"
             );
-        }
-    }
-
-    // The control: a WELL-FORMED name no rule exists under reaches the lookup, which
-    // answers about the rule rather than about the characters — so the rows above are
-    // refused for what they were written with.
-    for name in ["well-formed_rule-1", "RULE1"] {
-        for (operation, body) in requests_naming_a_rule(name) {
-            let case = format!("{operation} carrying {name:?}");
-            let (status, code, message) = refusal(&emulator, operation, &body).await;
             assert!(
-                !message.contains("regular expression pattern"),
-                "case {case:?}: a well-formed name earns no pattern clause, got {status} \
-                 {code} with {message:?}"
+                !message.contains(refused_for_its_characters),
+                "case {case:?}: a value the member admits earns no pattern clause, got \
+                 {status} {code} with {message:?}"
             );
         }
     }

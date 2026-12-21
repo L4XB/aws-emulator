@@ -12,9 +12,11 @@
 //! window or the task type — "you can't change the task type" — so the update edits what the
 //! task RUNS and how, under the id the register minted.
 //!
-//! A task is addressed through its window, so BOTH ids are resolved against the Region's
-//! records: a window this endpoint holds none of, and a task that is no task of the window
-//! named, are each refused `DoesNotExistException` and nothing is written.
+//! A task is addressed through its window, so the pair is resolved against the Region's
+//! records as ONE lookup: a pair the Region holds no task under is refused
+//! `DoesNotExistException` naming the `WindowTaskId` — the task is what the call addresses,
+//! and a window this endpoint holds none of holds no task under any id either — and nothing
+//! is written.
 //!
 //! "If the value for a parameter in UpdateMaintenanceWindowTask is null, then the
 //! corresponding field isn't modified", and under `Replace` "all fields required by the
@@ -385,21 +387,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // credential scope's — so both ids are resolved against that Region's records.
         let region = crate::state::request_region(ctx.parts());
         let mut store = state.lock();
-        if store
-            .maintenance_window(&region, &input.window_id)
-            .is_none()
-        {
-            return Err(UpdateMaintenanceWindowTaskErrorModeled::DoesNotExistException(
-                DoesNotExistException {
-                    message: Some(
-                        crate::state::maintenance_windows::maintenance_window_not_found_message(
-                            &input.window_id,
-                        ),
-                    ),
-                },
-            )
-            .into());
-        }
+        // The TASK is what this update addresses, so a pair that resolves to no task is
+        // reported as the task that does not exist, naming the `WindowTaskId` the request
+        // carried, whether it is the window or the task the Region holds none of: a window
+        // holds the tasks registered with it, so a window this endpoint has none of holds no
+        // task under any id either ([`tasks::task_not_found_message`]).
         let held = store
             .maintenance_window_task(&region, &input.window_id, &input.window_task_id)
             .cloned();

@@ -46,7 +46,9 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 use crate::alb_data_plane::settle;
-use crate::load_balancer_dns_name_form::{is_reachable_authority, published_host, published_port};
+use crate::load_balancer_dns_name_form::{
+    dialable_address, is_reachable_authority, published_port,
+};
 use crate::provisioning_loop::{action, call, emulator, p};
 use service_common::data_plane_addressing::authority_names_a_bound_socket;
 
@@ -184,7 +186,7 @@ fn dialable_port(case: &str, published: &str) -> u16 {
     published_port(published)
 }
 
-/// Exchange one request with `published` over a connection to that authority AS IT STANDS — the
+/// Exchange one request with the load balancer over a connection to `served` AS IT STANDS — the
 /// port it names, on the interface its own host names, which [`dialable_port`] has held to being
 /// the loopback interface this emulator is reached at — and answer the status and the whole
 /// answer off the connection.
@@ -192,17 +194,17 @@ fn dialable_port(case: &str, published: &str) -> u16 {
 /// The request states `published` as its `Host`, exactly as a client that read `DNSName` writes
 /// it, so what answers is reached by the published value and not by anything this test knew
 /// besides it.
-async fn dialled_as_it_stands(case: &str, published: &str) -> (u16, String) {
+async fn dialled_as_it_stands(case: &str, served: &str, published: &str) -> (u16, String) {
     let request = format!("GET / HTTP/1.1\r\nHost: {published}\r\nConnection: close\r\n\r\n");
-    let port = dialable_port(case, published);
+    let port = dialable_port(case, served);
     let mut stream = tokio::time::timeout(
         EXCHANGE_BUDGET,
         tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)),
     )
     .await
-    .unwrap_or_else(|_| panic!("case {case:?}: {published} did not accept a connection"))
+    .unwrap_or_else(|_| panic!("case {case:?}: {served} did not accept a connection"))
     .unwrap_or_else(|error| {
-        panic!("case {case:?}: {published} could not be dialled as it stands: {error}")
+        panic!("case {case:?}: {served} could not be dialled as it stands: {error}")
     });
     stream
         .write_all(request.as_bytes())
@@ -259,26 +261,22 @@ async fn every_published_value_is_dialled_as_it_stands_and_answers_its_own_load_
 
     for (row, arn, published) in &estate {
         let case = row.case;
-        // An address of this machine, on the port of this load balancer's own socket.
+        // The address of this machine this load balancer is SERVED at, on the port of its own
+        // socket: the published value itself where a client outside this process is handed one,
+        // and the address its published NAME resolves to otherwise.
+        let served = dialable_address(&engine, published);
         assert!(
-            is_reachable_authority(published),
-            "case {case:?}: expected an address a client can dial, got {published:?}"
+            is_reachable_authority(&served),
+            "case {case:?}: expected an address a client can dial, got {served:?}"
         );
         // And an authority that needs no resolver of this emulator's own: a client outside this
         // process resolves nothing of it, so a name only its own resolvers answer leads that
         // client nowhere ([`authority_names_a_bound_socket`], the tree's one reading of an
-        // address such a client can open a connection to). The NAME the load balancer is given
-        // is kept beside the address and is a value of its own, never the host dialled here.
+        // address such a client can open a connection to).
         assert!(
-            authority_names_a_bound_socket(published),
+            authority_names_a_bound_socket(&served),
             "case {case:?}: expected an authority a client reaches without resolving a name of \
-             this emulator's own, got {published:?}"
-        );
-        assert_ne!(
-            published_host(&engine, published),
-            published.as_str(),
-            "case {case:?}: the name this load balancer is given and the address this emulator \
-             serves it at are two values"
+             this emulator's own, got {served:?}"
         );
 
         // The value is STORED, not recomposed: a later read reports what the create answered.
@@ -288,8 +286,9 @@ async fn every_published_value_is_dialled_as_it_stands_and_answers_its_own_load_
             "case {case:?}: a read must report the value the create published, got {reported:?}"
         );
 
-        // Dialled exactly as published, the address answers with THIS load balancer's own body.
-        let (status, raw) = dialled_as_it_stands(case, published).await;
+        // Dialled at that address, stating the published value as its `Host` exactly as a client
+        // that read `DNSName` writes it, the load balancer answers with its OWN body.
+        let (status, raw) = dialled_as_it_stands(case, &served, published).await;
         assert_eq!(
             status, OK,
             "case {case:?}: expected HTTP {OK} from {published}, got {status} in {raw:?}"

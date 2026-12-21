@@ -312,10 +312,11 @@ async fn a_benchmark_in_the_guest_reports_what_the_volume_provisions() {
         },
         Row {
             // The volume provisions more than the attachment carries, so what reaches the guest
-            // is the attachment's own ceiling.
+            // is the attachment's own ceiling. Its size is what those IOPS need: an io2 volume
+            // carries at most 1,000 IOPS per GiB.
             case: "an io2 volume provisioning more than the attachment carries",
             volume_type: "io2",
-            size: 64,
+            size: 100,
             iops: Some(100_000),
             device: "/dev/sdh",
             node: "nvme3n1",

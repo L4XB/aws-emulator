@@ -13,19 +13,21 @@
 //!    programs that detect and handle errors by type"
 //!    (`smithy_query(query="doc",shape="Error",member="Code")`) — and not the HTTP status line
 //!    of a refusal, which is what a DIRECTORY bucket writes there instead (pinned by the
-//!    `directory_bucket_batch_delete_entry_codes` suite). The conditional members one
-//!    identifier may carry are a directory bucket's, so on a general purpose bucket each
-//!    identifier carrying one is that key's own `NotImplemented` failure and its object is
-//!    left exactly as it was, while the identifiers that carry none are deleted in the same
-//!    batch.
+//!    `directory_bucket_batch_delete_entry_codes` suite). The entity tag one identifier may
+//!    carry is served by every kind of bucket (`ObjectIdentifier$ETag` carries none of the
+//!    "only supported for directory buckets" notes its `LastModifiedTime` and `Size` siblings
+//!    do), so on a general purpose bucket each identifier is judged against the version it
+//!    addresses: a tag that holds deletes the object in the same batch as the identifiers that
+//!    carry no condition, and one that does not hold is that key's own `PreconditionFailed`
+//!    entry with its object left exactly as it was.
 //!
 //! Every assertion drives a real HTTP request through the router, so what is pinned is the
 //! wire behaviour: status, error code, error message, and what the addressed resource holds
 //! afterwards.
 
 use service_com_amazonaws_s3_amazons3::state::{
-    invalid_namespace_header_message, BUCKET_NAMESPACE_VALUES, INVALID_NAMESPACE_HEADER_CODE,
-    NOT_IMPLEMENTED_CODE, NOT_IMPLEMENTED_FORM_FIELD_MESSAGE,
+    batch_delete_precondition_code, invalid_namespace_header_message, BUCKET_NAMESPACE_VALUES,
+    INVALID_NAMESPACE_HEADER_CODE, PRECONDITION_FAILED_MESSAGE,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -195,10 +197,11 @@ enum Condition {
 }
 
 impl Condition {
-    /// Whether this identifier carries a CONDITION at all — which is what a general purpose
-    /// bucket answers `NotImplemented` for, whatever the tag would have compared to.
-    fn conditional(self) -> bool {
-        !matches!(self, Self::Unconditional)
+    /// Whether the condition this identifier carries HOLDS for the object it addresses —
+    /// which is what decides whether that key is deleted or reported as a failed
+    /// precondition. An identifier carrying no condition at all deletes whatever is there.
+    fn holds(self) -> bool {
+        matches!(self, Self::Unconditional | Self::OwnEtag)
     }
 }
 
@@ -215,15 +218,15 @@ fn payload_of(key: &str) -> Vec<u8> {
 const FOREIGN_ETAG: &str = "\"deadbeefdeadbeefdeadbeefdeadbeef\"";
 
 #[tokio::test]
-async fn a_batch_entry_carrying_a_condition_is_not_implemented_on_a_general_purpose_bucket() {
+async fn a_batch_entry_whose_entity_tag_does_not_hold_is_a_precondition_failure() {
     let router = router();
 
     // The rows differ along WHICH identifiers carry a condition, how many of them do, where
-    // they sit in the batch, and what the tag they carry would have compared to: the object's
-    // own tag, a tag of the right shape that is nobody's, and the tag of another key of the
-    // same bucket. None of that changes the answer — the FIELD is what this kind of bucket
-    // does not serve.
-    let rows: [(&str, [Condition; 3]); 5] = [
+    // they sit in the batch, and what the tag they carry compares to: the object's own tag,
+    // a tag of the right shape that is nobody's, and the tag of another key of the same
+    // bucket. What decides each identifier's outcome is whether its tag HOLDS for the object
+    // it addresses, and nothing else about the batch.
+    let rows: [(&str, [Condition; 3]); 6] = [
         (
             "one mismatch after a match",
             [
@@ -262,6 +265,14 @@ async fn a_batch_entry_carrying_a_condition_is_not_implemented_on_a_general_purp
                 Condition::ForeignEtag,
                 Condition::OtherKeysEtag(BATCH_KEYS[0]),
                 Condition::ForeignEtag,
+            ],
+        ),
+        (
+            "every identifier's own tag, so the whole batch is carried out",
+            [
+                Condition::OwnEtag,
+                Condition::OwnEtag,
+                Condition::OwnEtag,
             ],
         ),
     ];
@@ -319,19 +330,19 @@ async fn a_batch_entry_carrying_a_condition_is_not_implemented_on_a_general_purp
             text(&answer)
         );
 
-        // Each identifier that CARRIED a condition is its own entry, under the code S3 answers
-        // a field of a request document that implies functionality it does not implement for
-        // this kind of bucket with, and that code's own sentence; the identifiers that carried
-        // none are carried out in the same batch.
+        // Each identifier whose entity tag did NOT hold is its own entry, under the code this
+        // kind of bucket publishes for a failed precondition and that refusal's own sentence;
+        // the identifiers whose condition held — and those that carried none — are carried out
+        // in the same batch.
         let expected: Vec<(String, String, String)> = BATCH_KEYS
             .iter()
             .zip(conditions.iter())
-            .filter(|(_, condition)| condition.conditional())
+            .filter(|(_, condition)| !condition.holds())
             .map(|(key, _)| {
                 (
                     (*key).to_string(),
-                    NOT_IMPLEMENTED_CODE.to_string(),
-                    NOT_IMPLEMENTED_FORM_FIELD_MESSAGE.to_string(),
+                    batch_delete_precondition_code(false).to_string(),
+                    PRECONDITION_FAILED_MESSAGE.to_string(),
                 )
             })
             .collect();
@@ -352,13 +363,13 @@ async fn a_batch_entry_carrying_a_condition_is_not_implemented_on_a_general_purp
             );
         }
 
-        // The identifiers that carried no condition were carried out in the same batch, and
-        // every identifier that carried one left its object stored with the entity tag it was
+        // The identifiers whose condition held were carried out in the same batch, and every
+        // identifier whose tag did not hold left its object stored with the entity tag it was
         // written under.
         let confirmed = deleted_keys(&answer);
         for (key, condition) in BATCH_KEYS.iter().zip(conditions.iter()) {
             let read = get_object(&router, &name, key, "", &[]).await;
-            if !condition.conditional() {
+            if condition.holds() {
                 assert!(
                     confirmed.contains(&(*key).to_string()),
                     "case {case:?}: {key:?} must be confirmed deleted, got {confirmed:?}"

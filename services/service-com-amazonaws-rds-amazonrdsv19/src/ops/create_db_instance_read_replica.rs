@@ -740,7 +740,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // `AllocatedStorage` is bounded by the (engine, storage type) pair the replica
             // ends up on, exactly as a create and a modification are; a request that names no
             // type is held to the widest range the engine's types reach between them
-            // (`crate::ops::describe_orderable_db_instance_options`).
+            // (`crate::ops::describe_orderable_db_instance_options`). A size that pair does
+            // not take is a fault of the parameters TOGETHER, so it carries the combination
+            // code every door that sizes a volume answers it under.
             if let Some(allocated_storage) = input.allocated_storage {
                 crate::ops::describe_orderable_db_instance_options::
                     check_requested_allocated_storage(
@@ -749,7 +751,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         &storage_type,
                         allocated_storage,
                     )
-                    .map_err(CreateDBInstanceReadReplicaError::invalid_parameter_value)?;
+                    .map_err(CreateDBInstanceReadReplicaError::invalid_parameter_combination)?;
             }
             // `MaxAllocatedStorage` is the ceiling Amazon RDS autoscales the replica's storage
             // TO, held to the published headroom over the allocation the replica ends up with

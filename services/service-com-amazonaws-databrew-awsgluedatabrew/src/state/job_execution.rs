@@ -334,8 +334,10 @@ pub fn plan(store: &ComAmazonawsDatabrewAwsgluedatabrewState, job: &JobRecord) -
             .unwrap_or(tabular_data::DEFAULT_DELIMITER),
         // "A variable that specifies whether the first row in the file is parsed as the
         // header" (model: `CsvOptions$HeaderRow`); a dataset that says nothing is read
-        // with a header, which is what a CSV export carries.
-        header_row: csv.and_then(|csv| csv.header_row).unwrap_or(true),
+        // with a header ([`tabular_data::DEFAULT_HEADER_ROW`]).
+        header_row: csv
+            .and_then(|csv| csv.header_row)
+            .unwrap_or(tabular_data::DEFAULT_HEADER_ROW),
         steps,
         outputs: job.outputs.clone(),
         encryption: output_encryption(
@@ -416,19 +418,30 @@ fn writes_csv(output: &Output) -> bool {
         .eq_ignore_ascii_case("CSV")
 }
 
-/// The format a dataset is read as: the `Format` it names, else the one its object's name
-/// states ([`FORMAT_EXTENSIONS`]), else [`DEFAULT_INPUT_FORMAT`].
+/// The format a dataset is read as: the one its record STATES
+/// ([`stated_input_format`]), else [`DEFAULT_INPUT_FORMAT`].
 fn input_format_of(format: Option<&str>, key: Option<&str>) -> String {
+    stated_input_format(format, key).unwrap_or_else(|| DEFAULT_INPUT_FORMAT.to_string())
+}
+
+/// The format a dataset's record STATES its data is in: the `Format` it names, else the one
+/// its object's name states ([`FORMAT_EXTENSIONS`]); `None` where neither states one.
+///
+/// `Format` is optional (model: `CreateDatasetRequest$Format`), so a dataset that names
+/// none is read as the format its object's name states — and a dataset that states no
+/// format at all is read as [`DEFAULT_INPUT_FORMAT`], which is a reading this emulator
+/// CHOOSES rather than one the record states. The two are kept apart because a derivation
+/// that reports the dataset's own options back to a client may only report what the record
+/// states ([`super::dataset_format`]).
+pub fn stated_input_format(format: Option<&str>, key: Option<&str>) -> Option<String> {
     if let Some(format) = format.filter(|format| !format.is_empty()) {
-        return format.to_string();
+        return Some(format.to_string());
     }
     let key = key.unwrap_or_default().to_ascii_lowercase();
     FORMAT_EXTENSIONS
         .iter()
         .find(|(extension, _)| key.ends_with(extension))
-        .map_or_else(|| DEFAULT_INPUT_FORMAT.to_string(), |(_, format)| {
-            (*format).to_string()
-        })
+        .map(|(_, format)| (*format).to_string())
 }
 
 /// What a run that has been ADMITTED needs in order to be performed: the run the store

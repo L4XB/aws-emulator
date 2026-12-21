@@ -25,8 +25,8 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::harness::{
-    empty_pull_request_id, invalid_pull_request_id, pull_request_does_not_exist,
-    EMPTY_REVISION_ID, INVALID_REVISION_ID,
+    empty_pull_request_id, invalid_pull_request_id, EMPTY_REVISION_ID, INVALID_REVISION_ID,
+    PULL_REQUEST_DOES_NOT_EXIST,
 };
 use crate::repository_lifecycle::{base64, ok, string_at};
 use crate::wire::{
@@ -496,7 +496,7 @@ async fn a_request_naming_no_pull_request_or_revision_reports_no_approvals() {
             pull_request_id: Some("99999"),
             revision_id: Some("{revision}"),
             code: "PullRequestDoesNotExistException",
-            message: pull_request_does_not_exist("99999"),
+            message: PULL_REQUEST_DOES_NOT_EXIST.to_string(),
         },
         Refusal {
             case: "no revisionId at all",

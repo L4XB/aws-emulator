@@ -231,6 +231,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             for private_ip in private_ips {
                 store.release_private_ip(&gateway_vpc_id, &private_ip);
             }
+            // The interface the gateway created to carry its traffic goes with the gateway:
+            // "This action creates a network interface in the specified subnet"
+            // (`CreateNatGateway`), and nothing holds that interface once the gateway that
+            // created it is on its way out — so the id stops resolving rather than naming an
+            // interface no resource of the account owns, and the addresses it held go back to
+            // the subnet's count.
+            let gateway_interfaces: Vec<String> = store
+                .nat_gateways
+                .get(&input.nat_gateway_id)
+                .and_then(|gateway| gateway.nat_gateway_addresses.as_ref())
+                .map(|addresses| {
+                    let mut held: Vec<String> = addresses
+                        .iter()
+                        .filter_map(|address| address.network_interface_id.clone())
+                        .collect();
+                    held.sort();
+                    held.dedup();
+                    held
+                })
+                .unwrap_or_default();
+            for network_interface_id in gateway_interfaces {
+                store.remove_network_interface(&network_interface_id);
+            }
             let deleted_at = system_time_to_date_time(::std::time::SystemTime::now());
             if let Some(gateway) = store.nat_gateways.get_mut(&input.nat_gateway_id) {
                 // `NatGatewayState` carries `deleting` and `deleted` beside `pending` and

@@ -9,9 +9,10 @@
 //! list is reported
 //! in the order Amazon ECS derives it: the capabilities each CONTAINER's own features need
 //! first, container by container and feature by feature, then the ones the revision
-//! as a whole needs — the task role's, fault injection, the execution role's image pull, the
+//! as a whole needs — the container-create call Amazon ECS makes for its containers, the task
+//! role's, fault injection, the execution role's image pull, the
 //! network stack its containers are created on and the Docker
-//! remote-API version the startup-ordering feature is
+//! remote-API version a container's probe and the startup-ordering feature are
 //! served by last. A
 //! capability two features need is reported ONCE, where it was first derived — and a
 //! feature that needs the container runtime's API at a version another feature of the same
@@ -72,14 +73,18 @@ pub const ATTRIBUTE_DOCKER_REMOTE_API_1_24: &str =
 /// The same version carries two further things recorded revisions pair with it: the
 /// hosts-file entries ONE container is created with (`ContainerDefinition$extraHosts` "maps
 /// to `ExtraHosts` in the docker container create command"), and the NETWORKING the agent
-/// creates a task's containers with on the container runtime's OWN stack — the `bridge` mode
-/// ("the task utilizes Docker's built-in virtual network"), the documented default a
-/// revision declaring no mode runs under, and `none`. A task on the EC2 network stack
-/// instead (`awsvpc`, `host`) is served at that stack's own floor
-/// ([`ATTRIBUTE_DOCKER_REMOTE_API_1_18`], with [`ATTRIBUTE_TASK_ENI`] where the task is
-/// allocated an interface of its own) and requires no version on account of its mode:
-/// RECORDED pairing, a revision in the virtualized stack carrying this version where an
-/// otherwise identical `awsvpc` revision carries the floor alone.
+/// creates a task's containers with.
+///
+/// It is the version the CONTAINER-CREATE call itself is served at, which every revision
+/// needs: Amazon ECS creates each container of a task through that call, with the
+/// configuration it builds from the revision, so RECORDED revisions carry this version
+/// whatever they declare and whichever mode they run in — the one attribute a revision
+/// requires without declaring a feature for it
+/// ([`TaskDefinitionRecord::requires_attributes`]). The network MODE contributes nothing
+/// further of its own: a task on the EC2 network stack (`awsvpc`, `host`) carries that stack's
+/// floor beside it ([`ATTRIBUTE_DOCKER_REMOTE_API_1_18`], with [`ATTRIBUTE_TASK_ENI`] where
+/// the task is allocated an interface of its own), and a task on the container runtime's own
+/// virtualized stack carries this version alone.
 pub const ATTRIBUTE_DOCKER_REMOTE_API_1_21: &str =
     "com.amazonaws.ecs.capability.docker-remote-api.1.21";
 
@@ -115,6 +120,12 @@ pub const ATTRIBUTE_CONTAINER_ORDERING: &str = "ecs.capability.container-orderin
 /// feature's own members require is far newer than the one a log configuration needs
 /// ([`ATTRIBUTE_DOCKER_REMOTE_API_1_18`]), and this is the API version recorded Amazon ECS
 /// responses pair it with.
+///
+/// The same version carries the PROBE a container is created with: `ContainerDefinition$healthCheck`
+/// "maps to `HealthCheck` in the docker container create command", and the whole probe Amazon ECS
+/// models — the grace period `HealthCheck$startPeriod` holds the first failure back for included —
+/// is carried by the container runtime's API only from this version on. So a revision that declares
+/// a probe for any of its containers requires it, as recorded revisions carrying one do.
 pub const ATTRIBUTE_DOCKER_REMOTE_API_1_29: &str =
     "com.amazonaws.ecs.capability.docker-remote-api.1.29";
 
@@ -350,10 +361,12 @@ impl TaskDefinitionRecord {
     /// `linuxParameters` that mounts a `tmpfs` or sizes the container's `/dev/shm` needs
     /// the API version those mounts arrived in ([`ATTRIBUTE_DOCKER_REMOTE_API_1_22`]); a
     /// `taskRoleArn` needs [`ATTRIBUTE_TASK_IAM_ROLE`]; a container the agent PROBES
-    /// (`healthCheck`) needs [`ATTRIBUTE_CONTAINER_HEALTH_CHECK`]; one whose start or stop
+    /// (`healthCheck`) needs [`ATTRIBUTE_CONTAINER_HEALTH_CHECK`] and the runtime API version
+    /// that carries the probe it is created with ([`ATTRIBUTE_DOCKER_REMOTE_API_1_29`]); one
+    /// whose start or stop
     /// waits on another container of the task ([`declares_startup_ordering`]) needs
-    /// [`ATTRIBUTE_CONTAINER_ORDERING`] and the Docker remote-API version that feature is
-    /// served by ([`ATTRIBUTE_DOCKER_REMOTE_API_1_29`]); a revision whose containers accept
+    /// [`ATTRIBUTE_CONTAINER_ORDERING`] and the same version that feature is
+    /// served by; a revision whose containers accept
     /// fault-injection requests (`enableFaultInjection`) needs
     /// [`ATTRIBUTE_FAULT_INJECTION`] and the runtime API version that feature is served
     /// through ([`ATTRIBUTE_DOCKER_REMOTE_API_1_21`]); such an image TOGETHER with an
@@ -362,10 +375,11 @@ impl TaskDefinitionRecord {
     /// or `host`) needs the Docker
     /// remote-API floor [`ATTRIBUTE_DOCKER_REMOTE_API_1_18`] names, with
     /// [`ATTRIBUTE_TASK_ENI`] beside it where the task is allocated an interface of its own.
-    /// A task on the container runtime's OWN stack instead (`bridge`, the documented default
-    /// and `none`) needs the runtime API version that stack's networking is created through
-    /// ([`ATTRIBUTE_DOCKER_REMOTE_API_1_21`]), so a revision that declares no feature at all
-    /// requires exactly the one entry its mode asks for.
+    /// Beside every feature's own attribute, each revision needs the runtime API version the
+    /// CONTAINER-CREATE call Amazon ECS makes for its containers is served at
+    /// ([`ATTRIBUTE_DOCKER_REMOTE_API_1_21`]) whatever else it declares, so a revision that
+    /// declares no feature at all reads back with that attribute, and with the network stack's
+    /// floor beside it where its task runs on the EC2 stack.
     /// Each name is FIXED text
     /// completed only by the feature it is derived from, never by the account, the family
     /// or the revision. The names are the Amazon ECS container-agent capabilities, which
@@ -382,6 +396,16 @@ impl TaskDefinitionRecord {
         for container in &self.container_definitions {
             container_required_attributes(container, has_execution_role, &mut names);
         }
+        // The CONTAINER-CREATE call the agent makes for every container of the task: whatever
+        // else a revision declares, its containers are created through the container runtime's
+        // API with the configuration Amazon ECS builds for them — the networking they are
+        // attached to, the resources they reserve, the entries written into them — so every
+        // revision needs an instance speaking the version that call is served at
+        // ([`ATTRIBUTE_DOCKER_REMOTE_API_1_21`]). This is the one attribute a revision requires
+        // without declaring a feature for it, which is why a revision that declares NOTHING
+        // still reads back with it. Derived once the containers' own features are, and before
+        // the capabilities the revision as a whole needs, as a recorded list carries it.
+        require(&mut names, ATTRIBUTE_DOCKER_REMOTE_API_1_21.to_string());
         // A revision that names a TASK role has the agent serve that role's credentials to
         // its containers, which is its own capability ([`ATTRIBUTE_TASK_IAM_ROLE`]) — so a
         // revision that names none requires nothing of the kind.
@@ -389,12 +413,13 @@ impl TaskDefinitionRecord {
             require(&mut names, ATTRIBUTE_TASK_IAM_ROLE.to_string());
         }
         // A revision whose containers may be sent fault-injection requests needs the agent
-        // capability that serves them ([`ATTRIBUTE_FAULT_INJECTION`]) and the container
-        // runtime's API at the version that feature is served through
-        // ([`ATTRIBUTE_DOCKER_REMOTE_API_1_21`]), in that order. A revision that leaves
-        // the feature off needs nothing of the kind ("The default value is `false`").
+        // capability that serves them ([`ATTRIBUTE_FAULT_INJECTION`]); the container runtime's
+        // API at the version that feature is served through
+        // ([`ATTRIBUTE_DOCKER_REMOTE_API_1_21`]) is the same version every revision's
+        // containers are created through, already required above and reported ahead of this
+        // capability as a recorded list carries the pair. A revision that leaves the feature
+        // off needs nothing of the kind ("The default value is `false`").
         if self.enable_fault_injection == Some(true) {
-            require(&mut names, ATTRIBUTE_DOCKER_REMOTE_API_1_21.to_string());
             require(&mut names, ATTRIBUTE_FAULT_INJECTION.to_string());
         }
         // The pull of such an image is made AS the execution role where the revision names
@@ -405,31 +430,23 @@ impl TaskDefinitionRecord {
         // The network stack a task's containers are created on is the one feature of the
         // MODE itself: a task on the EC2 network stack needs the API floor that stack is
         // served at, and one allocated an interface of its OWN needs the agent capability
-        // that attaches it too — in that order, as a recorded list carries them. A task on
-        // the container runtime's OWN (virtualized) stack instead — `bridge`, the documented
-        // default, and `none` — needs the runtime API version the agent creates such a
-        // container's networking through ([`ATTRIBUTE_DOCKER_REMOTE_API_1_21`]), which is
-        // what recorded revisions running in those modes carry and recorded `awsvpc` and
-        // `host` revisions do not.
+        // that attaches it too — in that order, as a recorded list carries them. The
+        // virtualized stack the other modes give a task asks for nothing beyond the
+        // container-create version every revision requires above.
         if self.runs_on_ec2_network_stack() {
             require(&mut names, ATTRIBUTE_DOCKER_REMOTE_API_1_18.to_string());
             if self.runs_awsvpc() {
                 require(&mut names, ATTRIBUTE_TASK_ENI.to_string());
             }
-        } else {
-            require(&mut names, ATTRIBUTE_DOCKER_REMOTE_API_1_21.to_string());
         }
-        // The Docker remote-API version the startup-ordering feature is served by is
-        // derived LAST, after the task-level attributes, as a recorded list carries it.
-        if self
-            .container_definitions
-            .iter()
-            .any(declares_startup_ordering)
-        {
+        // The Docker remote-API version the startup-ordering feature and a container's own
+        // probe are served by is derived LAST, after the task-level attributes, as a recorded
+        // list carries it: a revision that declares either carries ONE such entry, wherever in
+        // its container list the feature sits.
+        if self.container_definitions.iter().any(|container| {
+            declares_startup_ordering(container) || container.health_check.is_some()
+        }) {
             require(&mut names, ATTRIBUTE_DOCKER_REMOTE_API_1_29.to_string());
-        }
-        if names.is_empty() {
-            return None;
         }
         Some(
             names

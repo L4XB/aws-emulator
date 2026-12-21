@@ -28,15 +28,6 @@
         "nextToken": { "target": "com.amazonaws.imagebuilder#PaginationToken" }
       }
     },
-    "com.amazonaws.imagebuilder#ListContainerRecipesRequest": {
-      "type": "structure",
-      "members": {
-        "owner": { "target": "com.amazonaws.imagebuilder#Ownership" },
-        "filters": { "target": "com.amazonaws.imagebuilder#FilterList" },
-        "maxResults": { "target": "com.amazonaws.imagebuilder#RestrictedInteger" },
-        "nextToken": { "target": "com.amazonaws.imagebuilder#PaginationToken" }
-      }
-    },
     "com.amazonaws.imagebuilder#ListDistributionConfigurationsRequest": {
       "type": "structure",
       "members": {
@@ -170,28 +161,6 @@
         },
         "maxResults": { "target": "com.amazonaws.imagebuilder#RestrictedInteger" },
         "nextToken": { "target": "com.amazonaws.imagebuilder#PaginationToken" }
-      }
-    },
-    "com.amazonaws.imagebuilder#ListWorkflowExecutionsRequest": {
-      "type": "structure",
-      "members": {
-        "maxResults": { "target": "com.amazonaws.imagebuilder#RestrictedInteger" },
-        "nextToken": { "target": "com.amazonaws.imagebuilder#PaginationToken" },
-        "imageBuildVersionArn": {
-          "target": "com.amazonaws.imagebuilder#ImageBuildVersionArn",
-          "traits": { "smithy.api#required": {} }
-        }
-      }
-    },
-    "com.amazonaws.imagebuilder#ListWorkflowStepExecutionsRequest": {
-      "type": "structure",
-      "members": {
-        "maxResults": { "target": "com.amazonaws.imagebuilder#RestrictedInteger" },
-        "nextToken": { "target": "com.amazonaws.imagebuilder#PaginationToken" },
-        "workflowExecutionId": {
-          "target": "com.amazonaws.imagebuilder#WorkflowExecutionId",
-          "traits": { "smithy.api#required": {} }
-        }
       }
     },
     "com.amazonaws.imagebuilder#ListWorkflowsRequest": {

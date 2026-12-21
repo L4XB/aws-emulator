@@ -120,7 +120,7 @@ fn assert_refused(case: &str, status: u16, refusal: &Value) {
     );
     assert_eq!(
         refusal.pointer(&format!("/errors/{}", state::STARTOVER_WINDOW_MEMBER)),
-        Some(&json!(requirement())),
+        Some(&json!([requirement()])),
         "case {case:?}: the refusal must be keyed by {:?} and state the minimum, got \
          {refusal:?}",
         state::STARTOVER_WINDOW_MEMBER

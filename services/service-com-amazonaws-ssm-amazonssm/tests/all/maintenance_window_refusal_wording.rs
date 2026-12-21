@@ -676,13 +676,15 @@ async fn a_task_the_window_does_not_hold_is_refused_by_its_own_id() {
             task_does_not_exist(&sibling_task),
         ),
         (
-            // The WINDOW is the other resource the request addresses, and its own sentence
-            // names it: a request this one refuses never reaches the task sentence.
+            // The WINDOW is the other resource the request addresses, but the pair is ONE
+            // lookup and what it fails to find is the TASK: a window this endpoint holds none
+            // of holds no task under any id either
+            // (`all/maintenance_window_task_pair_refusal.rs` pins that half).
             "a window id no create minted, on the read",
             "GetMaintenanceWindowTask",
             A_WINDOW_ID,
             sibling_task.as_str(),
-            format!("Maintenance window {A_WINDOW_ID} does not exist"),
+            task_does_not_exist(&sibling_task),
         ),
     ];
 

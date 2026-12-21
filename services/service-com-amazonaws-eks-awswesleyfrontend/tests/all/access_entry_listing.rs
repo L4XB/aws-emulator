@@ -23,7 +23,8 @@
 use std::collections::BTreeSet;
 
 use service_com_amazonaws_eks_awswesleyfrontend::state::{
-    access_policy_arn, cluster_not_found_message, encode_page_token, ACCESS_POLICY_NAMES,
+    access_policy_arn, cluster_not_found_message, eks_service_linked_role_arn, encode_page_token,
+    ACCESS_POLICY_NAMES,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -38,12 +39,13 @@ fn role_arn(name: &str) -> String {
 }
 
 /// The principals `cluster` holds BEFORE any `CreateAccessEntry` of this suite's:
-/// none at all. Every cluster of this suite is created without the cluster
-/// creator's bootstrap entry, and Amazon EKS files no entry of its own — its
-/// service-linked role reaches a cluster through the service's own path rather than
-/// through a customer-visible access entry — so a cluster's listing starts empty.
+/// the one entry Amazon EKS provisions with the cluster, for the service-linked
+/// role it reaches the cluster as (see
+/// `tests/all/service_linked_role_access_entry.rs`). Every cluster of this suite is
+/// created without the cluster creator's bootstrap entry, so that is the whole of
+/// what a listing starts with.
 fn intrinsic_principals() -> Vec<String> {
-    Vec::new()
+    vec![eks_service_linked_role_arn()]
 }
 
 /// `principals` as the listing reports them: the cluster's intrinsic entries and

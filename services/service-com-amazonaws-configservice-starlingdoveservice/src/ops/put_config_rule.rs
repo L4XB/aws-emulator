@@ -233,12 +233,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let requested = &input.config_rule;
 
-        // The name is required when adding a rule, and it is what the rule is keyed by.
+        // The name is required when adding a rule, and it is what the rule is keyed by —
+        // the value the REQUEST carries, exactly as it carries it, so that every later read,
+        // delete and remediation resolves the rule by the value its creator named it with.
+        // A value holding no non-whitespace character names no rule at all.
         let Some(name) = requested
             .config_rule_name
             .as_deref()
-            .map(str::trim)
-            .filter(|name| !name.is_empty())
+            .filter(|name| name.chars().any(|character| !character.is_whitespace()))
         else {
             return Err(PutConfigRuleErrorModeled::InvalidParameterValueException(
                 InvalidParameterValueException {

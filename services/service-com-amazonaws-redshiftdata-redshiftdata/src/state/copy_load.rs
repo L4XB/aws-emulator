@@ -110,6 +110,12 @@ pub const LOAD_ERRORS: &[LoadError] = &[
 /// declares.
 pub const NUMERIC_PARSE_ERROR: i64 = 1207;
 
+/// The reason `STL_LOAD_ERRORS` records for a field the target column's
+/// declaration is too NARROW for: the loader states the width rather than the
+/// published description of the out-of-range code it records the row under,
+/// because what was wrong with the field is its length and not its contents.
+const LENGTH_EXCEEDS_DDL: &str = "String length exceeds DDL length";
+
 /// How many VALUES one load holds: the rows it will insert are kept until the
 /// load is decided (a failed load inserts none of them), and a row costs one
 /// value per column of the target, so what is bounded is the product — the
@@ -765,22 +771,28 @@ fn value(
         TypeClass::Timestamp => is_timestamp(field)
             .then(|| Value::Text(field.trim().to_string()))
             .ok_or_else(|| rejected(1206, 0)),
-        TypeClass::Character => match declared_length(declared) {
-            // "TRUNCATECOLUMNS: truncates data in columns to the appropriate
-            // number of characters so that it fits the column specification";
-            // without it, a value longer than the column takes is the published
-            // out-of-range error.
-            Some(length) if field.chars().count() > length => {
-                if statement.truncate_columns {
-                    Ok(Value::Text(field.chars().take(length).collect()))
-                } else {
-                    Err(rejected(
-                        1204,
-                        i64::try_from(length).unwrap_or(i64::MAX),
-                    ))
-                }
-            }
-            _ => Ok(Value::Text(field.to_string())),
+        TypeClass::Character => match super::character_width::declared(declared) {
+            // A character column's width is a number of BYTES, and what it holds
+            // for a value wider than that is the one rule this crate keeps for
+            // it ([`super::character_width`]): a value whose overflow is all
+            // blanks is cut to the width, and one the column cannot hold at all
+            // is rejected under the out-of-range code, carrying the reason the
+            // loader states for a value the column's DDL is too narrow for —
+            // unless "TRUNCATECOLUMNS: truncates data in columns to the
+            // appropriate number of characters so that it fits the column
+            // specification", which cuts it to the width whatever the overflow
+            // carries.
+            Some(width) => match super::character_width::fitted(field, width.width) {
+                Some(fitted) => Ok(Value::Text(fitted.to_string())),
+                None if statement.truncate_columns => Ok(Value::Text(
+                    super::character_width::cut_to(field, width.width).to_string(),
+                )),
+                None => Err(Box::new(
+                    (*rejected(1204, i64::try_from(width.width).unwrap_or(i64::MAX)))
+                        .with_reason(LENGTH_EXCEEDS_DDL.to_string()),
+                )),
+            },
+            None => Ok(Value::Text(field.to_string())),
         },
     }
 }

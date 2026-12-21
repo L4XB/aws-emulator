@@ -2,10 +2,10 @@
 
 //! Type definitions reached only by the `list_workflow_step_executions` operation.
 //!
-//! This listing's `maxResults` is held to the page-size maximum Image Builder enforces,
-//! which is smaller than the published snapshot's `RestrictedInteger` range, so the input
-//! is declared from this crate's overlay model instead (see
-//! `smithy-model/LOCAL-ADDITIONS.md`).
+//! This listing's `maxResults` is held to the page size the published snapshot states for
+//! `RestrictedInteger` (`@range(min: 1, max: 100)`), which is the range its own recorded
+//! refusal names, so the input is declared from the snapshot rather than from this crate's
+//! overlay model (see `smithy-model/LOCAL-ADDITIONS.md`).
 //!
 //! Each structure/union is declared exactly once across this service's `types/`
 //! modules, and `types/mod.rs` re-exports them all.
@@ -15,10 +15,7 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-imagebuilder-imagebuilder.json");
 
-#[smithy_macros::smithy(
-    shape = "com.amazonaws.imagebuilder#ListWorkflowStepExecutionsRequest",
-    model = "smithy-model/local-additions.json"
-)]
+#[smithy_macros::smithy(shape = "com.amazonaws.imagebuilder#ListWorkflowStepExecutionsRequest")]
 #[derive(Debug, Clone, Default)]
 pub struct ListWorkflowStepExecutionsInput {
     pub max_results: Option<i32>,

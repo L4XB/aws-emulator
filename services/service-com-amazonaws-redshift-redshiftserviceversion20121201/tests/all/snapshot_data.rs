@@ -313,7 +313,7 @@ async fn a_restored_cluster_serves_the_databases_the_snapshot_captured() {
             writes: &[
                 "CREATE TABLE ledger (entry VARCHAR(8))",
                 "INSERT INTO ledger (entry) VALUES ('kept')",
-                "CREATE TABLE audit (entry VARCHAR(8))",
+                "CREATE TABLE audit (entry VARCHAR(16))",
                 "INSERT INTO audit (entry) VALUES ('also-kept')",
             ],
             after_snapshot: &["DROP TABLE audit"],

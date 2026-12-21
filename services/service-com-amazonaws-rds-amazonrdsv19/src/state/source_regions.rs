@@ -9,17 +9,18 @@
 //! from, or replicate automated backups from", and that list is SERVICE DATA rather than a
 //! property of any stored resource: it is the same answer before and after anything is
 //! created, exactly as the engine-version and option catalogs of this front door are. What
-//! it reports is therefore derived here, from the Region catalog this emulator publishes,
-//! and not from the records a Region happens to hold — a Region holding no resource yet is
-//! still a Region a snapshot can be copied from.
+//! it reports is therefore derived here, from the published Region table
+//! ([`published_regions`]), and not from the records a Region happens to hold — a Region
+//! holding no resource yet is still a Region a snapshot can be copied from.
 //!
 //! One rule decides membership, and it comes from what a cross-Region feature of this
 //! service can reach: a source Region is in the SAME PARTITION as the Region of the call —
 //! the ARN namespace a cross-Region source is named by carries the partition
 //! (`StartDBInstanceAutomatedBackupsReplication$SourceDBInstanceArn`,
 //! "arn:aws:rds:us-west-2:123456789012:db:mydatabase"), and no cross-Region copy or
-//! replication of this service crosses from one partition into another. The Region of the
-//! CALL is one of them: a read replica and a snapshot copy can both be made from a resource
+//! replication of this service crosses from one partition into another. WHICH Regions there
+//! are at all is the published Region table, so every Region AWS publishes in the partition of
+//! the call is named and none is left out. The Region of the CALL is one of them: a read replica and a snapshot copy can both be made from a resource
 //! in the Region they are made in, so the report names that Region too — with the one of its
 //! columns that IS cross-Region only (`SupportsDBInstanceAutomatedBackupsReplication`)
 //! answered `false` for it.
@@ -219,25 +220,61 @@ pub fn region_partition(region: &str) -> String {
     "aws".to_string()
 }
 
+/// The Regions of the published table that the wire's own Region roster does not carry.
+///
+/// Source: the Region value sets this tree's AWS Smithy models publish verbatim — the
+/// `com.amazonaws.route53#CloudWatchRegion` and `com.amazonaws.route53#VPCRegion` enumerations
+/// of `services/service-com-amazonaws-route53-awsdnsv20130401`, which enumerate the published
+/// Region table of the AWS General Reference ("Regions, Availability Zones, and Local Zones")
+/// as model values. Those three entries are Regions that table publishes and
+/// `emulator_telemetry::policy::KNOWN_REGIONS` does not, because that roster is the closed
+/// vocabulary the TELEMETRY dimension folds to rather than the published Region table.
+///
+/// Kept as the DIFFERENCE rather than as a second whole table, so a Region added to the wire
+/// roster is published here at once instead of having to be written down twice.
+const REGIONS_BEYOND_THE_WIRE_ROSTER: [&str; 3] =
+    ["eusc-de-east-1", "sa-west-1", "us-isob-west-1"];
+
+/// Every Amazon Web Services Region AWS publishes, in ascending Region-code order and with no
+/// repeats.
+///
+/// The roster every per-Region answer of this front door is drawn from: which Regions a
+/// cross-Region copy or replica can be made from ([`source_regions_of`]), which Regions a
+/// truststore bundle is published for (`super::rds_truststore`), and which Regions the
+/// published address ranges name (`super::ip_ranges_document`). It is the Regions the wire
+/// carries (`emulator_telemetry::policy::KNOWN_REGIONS`, "every AWS region the wire may
+/// carry", already sorted) TOGETHER WITH the published Regions that roster does not carry
+/// ([`REGIONS_BEYOND_THE_WIRE_ROSTER`]): a Region AWS publishes is a Region of this service,
+/// whether or not the wire's closed dimension vocabulary has been extended with it, so leaving
+/// it out of a published report would tell a caller a Region it can replicate from does not
+/// exist.
+#[must_use]
+pub fn published_regions() -> Vec<&'static str> {
+    let mut published: Vec<&'static str> = ::emulator_telemetry::policy::KNOWN_REGIONS
+        .iter()
+        .copied()
+        .chain(REGIONS_BEYOND_THE_WIRE_ROSTER)
+        .collect();
+    published.sort_unstable();
+    published.dedup();
+    published
+}
+
 /// Every Region `region` can take a read replica, DB snapshot copy or replicated automated
 /// backup FROM, in ascending Region-code order.
 ///
 /// The Regions of `region`'s own partition ([`region_partition`]), `region` itself among
-/// them, drawn from the catalog of Regions this emulator publishes
-/// (`emulator_telemetry::policy::KNOWN_REGIONS`, "every AWS region the wire may carry",
-/// already sorted) — the same source the Region catalog of the service that publishes each
-/// Region's opt-in status derives from, rather than a second hand-written membership list
-/// that would drift from it.
+/// them, drawn from the published Region roster ([`published_regions`]) rather than from a
+/// membership list of this report's own, which would drift from it.
 ///
-/// The order is the catalog's, which is ascending by Region code, and it is also the order
+/// The order is the roster's, which is ascending by Region code, and it is also the order
 /// the report pages through: a `Marker` names a position in this sequence
 /// (`super::paginate`).
 #[must_use]
 pub fn source_regions_of(region: &str) -> Vec<&'static str> {
     let partition = region_partition(region);
-    ::emulator_telemetry::policy::KNOWN_REGIONS
-        .iter()
-        .copied()
+    published_regions()
+        .into_iter()
         .filter(|candidate| region_partition(candidate) == partition)
         .collect()
 }
@@ -441,14 +478,15 @@ mod tests {
         }
     }
 
-    /// Every Region the catalog holds is a source of some other Region of its partition: the
-    /// report leaves no Region of the wire out, so a copy made from one has an origin to
-    /// name.
+    /// Every Region the published table holds is a source of some other Region of its
+    /// partition: the report leaves no published Region out, so a copy made from one has an
+    /// origin to name.
     #[test]
     fn every_catalog_region_is_a_source_of_its_partition() {
-        for region in ::emulator_telemetry::policy::KNOWN_REGIONS {
+        let published = published_regions();
+        for region in &published {
             let partition = region_partition(region);
-            let elsewhere = ::emulator_telemetry::policy::KNOWN_REGIONS
+            let elsewhere = published
                 .iter()
                 .find(|candidate| *candidate != region && region_partition(candidate) == partition);
             let Some(elsewhere) = elsewhere else {
@@ -464,15 +502,72 @@ mod tests {
         }
     }
 
-    /// Every Region the backup-replication catalog names is a Region of the wire, so a report
+    /// Every Region the backup-replication catalog names is a published Region, so a report
     /// made for any of them answers from the same roster the sources are drawn from.
     #[test]
     fn every_backup_replication_region_is_a_catalog_region() {
+        let published = published_regions();
         for region in AUTOMATED_BACKUPS_REPLICATION_REGIONS {
             assert!(
-                ::emulator_telemetry::policy::KNOWN_REGIONS.contains(&region),
+                published.contains(&region),
                 "case {region:?}: expected a Region of the published catalog, which does not \
                  carry it"
+            );
+        }
+    }
+
+    /// The roster every per-Region answer is drawn from is the PUBLISHED Region table: it
+    /// carries every Region the wire's own closed vocabulary carries AND the published Regions
+    /// that vocabulary does not, in ascending Region-code order with no repeats.
+    ///
+    /// The rows below are the published Regions the wire roster omits, each read from the
+    /// table rather than from this issue's own example: one of the commercial partition, one of
+    /// the European Sovereign Cloud and one of an isolated partition, so the roster is tested
+    /// on entries beyond the one a report was ever observed to miss.
+    #[test]
+    fn the_published_roster_carries_every_published_region() {
+        let published = published_regions();
+        assert!(
+            published.is_sorted() && published.windows(2).all(|pair| pair[0] != pair[1]),
+            "expected the published table in ascending Region-code order with no repeats, got \
+             {published:?}"
+        );
+        for region in ::emulator_telemetry::policy::KNOWN_REGIONS {
+            assert!(
+                published.contains(region),
+                "case {region:?}: a Region the wire carries is a published Region, got \
+                 {published:?}"
+            );
+        }
+        // (the published Region, the partition it belongs to)
+        let beyond_the_wire_roster: &[(&str, &str)] = &[
+            ("sa-west-1", "aws"),
+            ("eusc-de-east-1", "aws-eusc"),
+            ("us-isob-west-1", "aws-iso-b"),
+        ];
+        for (region, partition) in beyond_the_wire_roster {
+            assert!(
+                published.contains(region),
+                "case {region:?}: expected the published Region among the roster, got \
+                 {published:?}"
+            );
+            let named = region_partition(region);
+            assert_eq!(
+                named, *partition,
+                "case {region:?}: expected the partition {partition:?}, got {named:?}"
+            );
+            // It is reported as a source of its own partition, and of no other.
+            let sources = source_regions_of(region);
+            assert!(
+                sources.contains(region),
+                "case {region:?}: a Region is a source of itself, got {sources:?}"
+            );
+            let elsewhere = source_regions_of("us-east-1");
+            assert_eq!(
+                elsewhere.contains(region),
+                *partition == "aws",
+                "case {region:?}: expected it among the commercial partition's sources only \
+                 where it is a commercial Region, got {elsewhere:?}"
             );
         }
     }

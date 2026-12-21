@@ -1140,9 +1140,11 @@ async fn a_deleted_directory_is_gone_and_its_alias_stays_reserved() {
         json!(&doomed),
         "case {case:?}: expected DeleteDirectory to report the deleted id, got {deleted}"
     );
-    // The delete finished the teardown itself: the record left the account with the call
-    // (`crate::directory_deletion` is that rule's own suite), so the cases below, which are
-    // about what the account no longer holds, need wait for nothing.
+    // The delete is ACCEPTED, not finished: the record walks the stages its teardown owes
+    // before it leaves the account (`crate::directory_deletion` is that rule's own suite), so
+    // the cases below, which are about what the account no longer holds, let that chain run
+    // out first.
+    crate::directory_deletion::await_teardown(&router, &doomed, case).await;
 
     // Every reader of the deleted id now reports it does not exist, and a second
     // delete does too — with ONE exception, the reporting call whose `DirectoryIds` is a
@@ -1271,8 +1273,9 @@ async fn the_alias_reservation_index_is_bounded() {
             .await;
             ok(&router, "DeleteDirectory", json!({ "DirectoryId": id }), case).await;
         }
-        // A delete takes its directory's record away with the call, so the batch's deletes
-        // have already freed their Region quota by the time the next batch creates.
+        // A delete takes its directory out of service with the call, so the allowance the
+        // batch's directories held is free again by the time the next batch creates — the
+        // records themselves leave the account when their teardown chains run out.
     }
 
     let id = create_directory(&router, minimal_create("last.example.com"), case).await;

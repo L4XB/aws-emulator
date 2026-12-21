@@ -242,8 +242,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
         // A selection that cannot be evaluated as asked is refused whether or not the
-        // container holds any record.
-        selection.checked().map_err(|message| {
+        // container holds any record — including one that filters on a metadata key the
+        // container has no index for, which is read off the component that owns the
+        // container's configuration before this service's own store is taken.
+        let indexed_keys = crate::state::memory_indexed_keys(&*self.engine, &input.memory_id);
+        selection.checked(&indexed_keys).map_err(|message| {
             ListMemoryRecordsErrorModeled::ValidationException(ValidationException {
                 message,
                 reason: "FieldValidationFailed".to_string(),

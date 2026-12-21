@@ -23,6 +23,7 @@ use std::time::Duration;
 use service_com_amazonaws_ec2_amazonec2::state::{
     MAX_KMS_KEY_ID_CHARS, MAX_TAGS_PER_RESOURCE, PROVISIONED_IOPS_VOLUME_TYPES, TRANSITION_DELAY,
     VOLUME_IOPS_RANGES, VOLUME_SIZE_RANGES, availability_zones_in_region,
+    volume_iops_per_gib_maximum,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -529,10 +530,13 @@ async fn iops_and_throughput_follow_the_published_per_type_rules() {
         Row {
             case: "gp3 at the top of its throughput range",
             volume_type: "gp3",
-            extra: vec![p("Throughput", "2000")],
+            // A quarter of a MiB/s per provisioned IOPS is what a gp3 volume carries, so the
+            // top of the throughput range needs the IOPS to match it
+            // ([`volume_performance_refusal`], held to in `volume_performance_ratios.rs`).
+            extra: vec![p("Iops", "8000"), p("Throughput", "2000")],
             status: 200,
             code: "",
-            iops: Some("3000"),
+            iops: Some("8000"),
             throughput: Some("2000"),
         },
         Row {
@@ -585,14 +589,24 @@ async fn iops_and_throughput_follow_the_published_per_type_rules() {
     for row in rows {
         let router = emulator();
         // Every row is at a size its type accepts, so only the member under test can
-        // refuse it.
+        // refuse it — raised, for a type that publishes a maximum ratio of IOPS per GiB
+        // ([`volume_iops_per_gib_maximum`], read here rather than restated), to the smallest
+        // size that admits the IOPS the row provisions.
         let (_, min, _) = VOLUME_SIZE_RANGES
             .iter()
             .find(|(name, _, _)| *name == row.volume_type)
             .copied()
             .expect("every tested type has a published size range");
+        let size = row
+            .iops
+            .and_then(|iops| iops.parse::<i32>().ok())
+            .zip(volume_iops_per_gib_maximum(row.volume_type))
+            .map_or(min, |(iops, maximum)| {
+                let whole = iops / maximum + i32::from(iops % maximum != 0);
+                whole.max(min)
+            });
         let (status, body) =
-            create_volume(&router, row.volume_type, i64::from(min), row.extra).await;
+            create_volume(&router, row.volume_type, i64::from(size), row.extra).await;
         assert_eq!(
             status, row.status,
             "case {:?}: expected HTTP {}, got {status} with body {body}",

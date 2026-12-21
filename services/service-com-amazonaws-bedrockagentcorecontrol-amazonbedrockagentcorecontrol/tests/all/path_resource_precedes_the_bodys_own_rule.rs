@@ -169,7 +169,7 @@ fn gateway_update_without_authorizer_configuration(name: &str) -> Value {
 fn target_create_without_name() -> Value {
     json!({
         "targetConfiguration": {"mcp": {"openApiSchema": {"inlinePayload": "{\"openapi\":\"3.1.0\"}"}}},
-        "credentialProviderConfigurations": [{"credentialProviderType": "CALLER_IAM_CREDENTIALS"}],
+        "credentialProviderConfigurations": [{"credentialProviderType": "GATEWAY_IAM_ROLE"}],
     })
 }
 

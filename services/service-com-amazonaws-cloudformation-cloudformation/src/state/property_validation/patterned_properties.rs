@@ -442,6 +442,17 @@ pub const PATTERNED_PROPERTIES: &[PatternedProperty] = &[
         property: &["Namespace"],
         pattern: r"^[a-zA-Z0-9/\._\-]+$",
     },
+    // `AWS::HealthImaging::Datastore`'s `DatastoreName` is `CreateDatastore$datastoreName`,
+    // "the data store name", over the alphabet that member publishes
+    // (`@pattern("^[A-Za-z0-9._/#-]+$")` with `@length(1..256)`, the bound being a constraint
+    // class this stage does not judge), which this type's schema states verbatim, anchors and
+    // all — so a name carrying a space, a trailing one included, is one no data store could be
+    // created under.
+    PatternedProperty {
+        resource_type: crate::state::provisioner::health_imaging_datastores::HEALTH_IMAGING_DATASTORE,
+        property: &[crate::state::provisioner::health_imaging_datastores::HEALTH_IMAGING_DATASTORE_NAME_PROPERTY],
+        pattern: r"^[A-Za-z0-9._/#-]+$",
+    },
 ];
 
 /// Every failure a resource's values earn against the patterns its type's schema states

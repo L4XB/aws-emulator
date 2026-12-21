@@ -275,8 +275,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // A submitted `Routing` names the Region its `Failover` would send
-        // traffic to, and only a Region the pool is SERVING requests in could
-        // take it ([`crate::state::UserPool::domain_routing_defect`]). Asked of
+        // traffic to, and only a Region the pool HOLDS a replica in could take
+        // it ([`crate::state::UserPool::domain_routing_defect`]). Asked of
         // the POOL, so it is asked before the kind of domain the name resolved to
         // is looked at: the Region a failover names is wrong for this pool
         // whichever of its domains the request is about, and the refusal has to
@@ -288,24 +288,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // `CustomDomainConfig` "specifies an SSL certificate for the managed
-        // login hosted webserver" and routing is a custom-domain configuration
-        // too (`CreateUserPoolDomain.Routing`: "currently only supported for
-        // custom domains"). Whether a domain is custom is fixed when it is
-        // created and this operation cannot change the domain's name, so
-        // neither member names anything on a stored prefix domain.
-        if !custom {
-            if input.custom_domain_config.is_some() {
-                return Err(invalid_parameter(format!(
-                    "CustomDomainConfig is supported only for a custom domain, and {} is an Amazon Cognito prefix domain.",
-                    input.domain
-                )));
-            }
-            if input.routing.is_some() {
-                return Err(invalid_parameter(format!(
-                    "Routing is supported only for a custom domain, and {} is an Amazon Cognito prefix domain.",
-                    input.domain
-                )));
-            }
+        // login hosted webserver", and this operation "updates the SSL
+        // certificate for user pool custom domains" (its own documentation):
+        // whether a domain is custom is fixed when it is created and this
+        // operation cannot change the domain's name, so that member names
+        // nothing on a stored prefix domain. `Routing` is NOT held to the same
+        // condition: the custom-domain-only sentence belongs to
+        // `CreateUserPoolDomain.Routing`, and this operation's own `Routing`
+        // member states none, so an update configures the failover of whichever
+        // kind of domain the pair resolved to.
+        if !custom && input.custom_domain_config.is_some() {
+            return Err(invalid_parameter(format!(
+                "CustomDomainConfig is supported only for a custom domain, and {} is an Amazon Cognito prefix domain.",
+                input.domain
+            )));
         }
 
         // Every refusal is behind us, so the stored record can be borrowed

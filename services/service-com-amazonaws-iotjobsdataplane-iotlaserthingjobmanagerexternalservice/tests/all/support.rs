@@ -15,13 +15,19 @@ use std::sync::Arc;
 use bytes::Bytes;
 use serde_json::{json, Value};
 use service_com_amazonaws_iot_awsiotservice::state::mqtt_jobs::notify_next_topic;
+use service_com_amazonaws_iot_awsiotservice::state::{
+    service_state as iot_registry, ThingConfiguration,
+};
 use service_common::error_type_locator::ERROR_TYPE_HEADER;
 use service_common::iot_job_executions::JobExecutionStore;
 use service_common::iot_job_rollout::{AbortCriterion, RetryCriterion, ABORT_ACTION_CANCEL};
 use service_common::iot_jobs::{IotJob, IotJobStore};
+use service_common::iot_mqtt_broker::commands::JSON_CONTENT_TYPE;
 use service_common::iot_mqtt_broker::{broker_state, MqttSession};
 use service_com_amazonaws_iotjobsdataplane_iotlaserthingjobmanagerexternalservice::state::{
-    command_registry, iot_commands::CommandFacts, service_state, JobExecutionRecord,
+    command_registry,
+    iot_commands::{CommandFacts, CommandPayload},
+    service_state, JobExecutionRecord,
 };
 use service_com_amazonaws_iotjobsdataplane_iotlaserthingjobmanagerexternalservice::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
@@ -144,14 +150,55 @@ impl Emulator {
         }
     }
 
+    /// Record the literal payload the command `command_arn` hands its device — the second
+    /// half of the write `iot:CreateCommand` makes for a command created with a static
+    /// `payload`.
+    ///
+    /// A command carrying no payload has no bytes to hand a device, so a start publishes
+    /// nothing on the device's request topic; a suite that asserts on that delivery
+    /// records one first.
+    pub(crate) fn with_static_command_payload(&self, command_arn: &str) {
+        let index = command_registry(&*self.engine).expect("the shared IoT command index");
+        assert!(
+            index.lock().set_payload(
+                command_arn,
+                Some(CommandPayload {
+                    content: br#"{"operation":"reboot"}"#.to_vec(),
+                    content_type: Some(JSON_CONTENT_TYPE.to_string()),
+                }),
+            ),
+            "recording a payload must find {command_arn} registered"
+        );
+    }
+
+    /// Register `thing` in the IoT control plane's thing registry — the write
+    /// `iot:CreateThing` makes.
+    ///
+    /// A command execution is started only on a device the account HOLDS, so a suite
+    /// whose rows expect a start to be SERVED puts the device in the registry first,
+    /// exactly as it seeds the command the execution runs. Registering twice is the
+    /// create's own idempotence and writes nothing new.
+    pub(crate) fn register_thing(&self, thing: &str) {
+        let registry = iot_registry(&*self.engine).expect("the IoT thing registry");
+        let mut registry = registry.lock();
+        registry
+            .register_thing("us-east-1", thing.to_string(), ThingConfiguration::default())
+            .unwrap_or_else(|refusal| panic!("register the thing {thing}: {refusal:?}"));
+    }
+
     /// Start a command execution on `thing`, optionally with the
     /// `executionTimeoutSeconds` timer the start arms, and answer the minted id —
     /// the `jobId` the device's own operations name the execution by.
+    ///
+    /// The device is REGISTERED first ([`Emulator::register_thing`]): this helper
+    /// asserts the start was served, and a start is served only for a device the
+    /// registry holds. A suite about that gate itself drives the wire directly.
     pub(crate) async fn start_command_on(
         &self,
         thing: &str,
         timeout_seconds: Option<i64>,
     ) -> String {
+        self.register_thing(thing);
         let mut body = json!({
             "targetArn": format!("arn:aws:iot:us-east-1:111122223333:thing/{thing}"),
             "commandArn": COMMAND_ARN,
@@ -178,6 +225,7 @@ impl Emulator {
         thing: &str,
         parameters: &Value,
     ) -> (u16, Value) {
+        self.register_thing(thing);
         self.call(
             "POST",
             "/command-executions",

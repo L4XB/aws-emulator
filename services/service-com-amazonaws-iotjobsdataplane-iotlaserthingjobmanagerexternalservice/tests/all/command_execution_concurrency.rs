@@ -64,12 +64,16 @@ fn terminal_statuses() -> Vec<&'static str> {
 
 /// One `StartCommandExecution` for `thing`, optionally carrying a
 /// `clientToken` and an `executionTimeoutSeconds`.
+///
+/// The device is in the REGISTRY first: a start is served only on a device the
+/// account holds, and what these rows are about is the device's QUOTA.
 async fn start(
     emulator: &Emulator,
     thing: &str,
     client_token: Option<&str>,
     timeout_seconds: Option<i64>,
 ) -> (u16, Value) {
+    emulator.register_thing(thing);
     let mut body = json!({
         "targetArn": format!("arn:aws:iot:us-east-1:111122223333:thing/{thing}"),
         "commandArn": COMMAND_ARN,

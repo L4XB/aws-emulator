@@ -196,23 +196,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
         // A run is addressed by its job's name AND the minted run id, so the lookup
         // resolves that pair in order and the refusal names the identifier whose resolution
-        // failed at THIS site: a job this account holds nothing under is refused about the
-        // job, in the form this site words a job miss in and naming the identifier this site
-        // resolves first (`crate::state::job_miss_identifier_stated_by`), while a job that
-        // exists whose run id names no run it minted is refused about the pair, in the one
-        // sentence a (job, run) miss is worded with — both halves the request carried, so a
-        // client polling a run keeps the run id it asked for.
+        // failed: a job this account holds nothing under is refused about the job — the JOB
+        // NAME the request carried, in the form this site words a job miss in — while a job
+        // that exists whose run id names no run it minted is refused about the pair, in the
+        // one sentence a (job, run) miss is worded with — both halves the request carried, so
+        // a client polling a run keeps the run id it asked for.
         if !store.jobs.contains_key(&input.name) {
             return Err(DescribeJobRunErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
                     message: Some(crate::state::not_found_message_stated_by(
                         Self::NAME,
                         "Job",
-                        crate::state::job_miss_identifier_stated_by(
-                            Self::NAME,
-                            &input.name,
-                            &input.run_id,
-                        ),
+                        &input.name,
                     )),
                 },
             )

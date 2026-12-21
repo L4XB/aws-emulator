@@ -608,7 +608,8 @@ pub struct ServicePrefixList {
     pub prefix_list_id: String,
     /// `com.amazonaws.us-east-1.s3` — the service's name in this Region.
     pub prefix_list_name: String,
-    /// The IP address ranges of the service, from [`service_prefix_list_cidrs`].
+    /// The IP address ranges of the service, from [`service_prefix_list_cidrs`], in the order
+    /// that source holds them — for a list AWS publishes, the order AWS publishes them in.
     pub cidrs: Vec<String>,
     /// Whether this is the list of the service's IPv6 ranges — the `AddressFamily` the list's
     /// own name declares, carried beside the ranges so a report of the family is a fact of the
@@ -638,14 +639,24 @@ impl ServicePrefixList {
     /// reports its range alone. Derived from the same [`Self::cidrs`] `to_prefix_list`
     /// reports, so the ranges of one published list cannot differ between the operation that
     /// reports the list and the one that reports its entries.
+    ///
+    /// In ASCENDING order of the block's text, which is not the order [`Self::cidrs`] holds
+    /// them in: `GetManagedPrefixListEntries` is a PAGED report whose cursor names the block a
+    /// page stopped at (`crate::state::scoped_page_from_cursor`), so its entry set has to be in
+    /// the total order that cursor is a position in — while the `cidrSet` of
+    /// `DescribePrefixLists` is reported whole and keeps the published sequence. The two
+    /// reports carry the same blocks either way.
     pub fn to_prefix_list_entries(&self) -> Vec<crate::ops::types::PrefixListEntry> {
-        self.cidrs
+        let mut entries: Vec<crate::ops::types::PrefixListEntry> = self
+            .cidrs
             .iter()
             .map(|cidr| crate::ops::types::PrefixListEntry {
                 cidr: Some(cidr.clone()),
                 description: None,
             })
-            .collect()
+            .collect();
+        entries.sort_by(|left, right| left.cidr.cmp(&right.cidr));
+        entries
     }
 
     /// This prefix list as the modelled `ManagedPrefixList` shape
@@ -783,13 +794,14 @@ impl AwsManagedPrefixList {
 /// [`aws_managed_prefix_list_name`] builds it with ([`GLOBAL_PREFIX_LIST_SCOPE`]): the two
 /// services whose ranges are one global estate rather than a Region's are published under
 /// `global`, each with the IPv6 list the guide gives it.
-pub(super) const AWS_MANAGED_PREFIX_LIST_SERVICES: [AwsManagedPrefixList; 15] = [
+pub(super) const AWS_MANAGED_PREFIX_LIST_SERVICES: [AwsManagedPrefixList; 16] = [
     AwsManagedPrefixList::global("cloudfront.origin-facing", false),
     AwsManagedPrefixList::legacy_in_region("dynamodb", false),
     AwsManagedPrefixList::in_region("ec2-instance-connect", false),
     AwsManagedPrefixList::global("groundstation", false),
     AwsManagedPrefixList::global("ipv6.cloudfront.origin-facing", true),
     AwsManagedPrefixList::legacy_in_region("ipv6.dynamodb", true),
+    AwsManagedPrefixList::in_region("ipv6.ec2-instance-connect", true),
     AwsManagedPrefixList::global("ipv6.groundstation", true),
     AwsManagedPrefixList::in_region("ipv6.route53-healthchecks", true),
     AwsManagedPrefixList::legacy_in_region("ipv6.s3", true),
@@ -898,7 +910,9 @@ pub fn service_prefix_lists_in_region(region: &str) -> Vec<ServicePrefixList> {
 /// gateway endpoint documentation of each Region, which is what lets a route table or a
 /// security group rule be written against `pl-…` directly. So the ids AWS publishes are held
 /// here, one row per list, keyed by the name [`aws_managed_prefix_list_name`] builds — the
-/// gateway service lists of the Regions whose published ids are recorded so far.
+/// lists of the Regions whose published ids are recorded so far, in BOTH id forms: the
+/// gateway service family under its short form and, for a list AWS published after the move to
+/// the long resource id, that form.
 ///
 /// A list no row names keeps the DERIVED id below, which gives the same two properties a
 /// published id has — stable across reads, distinct per list — without claiming a value AWS
@@ -907,7 +921,15 @@ static PUBLISHED_PREFIX_LIST_IDS: &[(&str, &str)] = &[
     ("com.amazonaws.us-east-1.dynamodb", "pl-02cd2c6b"),
     ("com.amazonaws.us-east-1.s3", "pl-63a5400a"),
     ("com.amazonaws.us-west-2.dynamodb", "pl-00a54069"),
+    ("com.amazonaws.us-west-2.ipv6.dynamodb", "pl-2f866346"),
+    ("com.amazonaws.us-west-2.ipv6.s3", "pl-35ba5f5c"),
+    ("com.amazonaws.us-west-2.ipv6.s3express", "pl-38846151"),
+    (
+        "com.amazonaws.us-west-2.route53-healthchecks",
+        "pl-0068613c321dee54b",
+    ),
     ("com.amazonaws.us-west-2.s3", "pl-68a54001"),
+    ("com.amazonaws.us-west-2.s3express", "pl-14bc597d"),
 ];
 
 /// How many hexadecimal digits the SHORT id form carries — the form the gateway-endpoint
@@ -992,16 +1014,37 @@ pub(super) fn service_prefix_list_cidrs(
             <= 1u32 << (PREFIX_LIST_BLOCK_PREFIX_LENGTH - BENCHMARK_RANGE_PREFIX_LENGTH),
         "the prefix list catalog must fit the blocks the reserved range holds"
     );
-    published_prefix_list_ranges(entry, region)
-        .unwrap_or_else(|| derived_prefix_list_ranges(service_index, entry.ipv6))
-        .into_iter()
-        // In the one order a prefix list's blocks are reported in: the LEXICOGRAPHIC order of
-        // the block's text, which is the order `GetManagedPrefixListEntries` pages its entry
-        // set in — so the entries of a list and the `cidrSet` the legacy report carries for it
-        // are the same sequence, not two orderings of one set.
-        .collect::<::std::collections::BTreeSet<String>>()
-        .into_iter()
-        .collect()
+    // In the order the SOURCE holds the blocks in, which for a published list is the order AWS
+    // publishes them in: a service's ranges are a published sequence rather than a sorted one,
+    // and the `cidrSet` of `DescribePrefixLists` is not a paged member — the whole set is
+    // reported in one answer — so there is no position order to impose on it and the list's own
+    // sequence is what it carries. `GetManagedPrefixListEntries` IS paged
+    // (`$MaxResults`/`$NextToken`), so its entry set is ordered on the block that its page
+    // cursor names ([`ServicePrefixList::to_prefix_list_entries`]); the two reports therefore
+    // carry the same blocks, one as published and one in the order it is paged.
+    distinct_blocks(
+        published_prefix_list_ranges(entry, region)
+            .unwrap_or_else(|| derived_prefix_list_ranges(service_index, entry.ipv6)),
+    )
+}
+
+/// `blocks` unchanged, having checked that no two of them are equal.
+///
+/// "A prefix list is a set of one or more CIDR blocks" (`CreateManagedPrefixList`), so one list
+/// cannot carry one block twice: the entry report pages on the block
+/// ([`ServicePrefixList::to_prefix_list_entries`]), and a repeated block would give two entries
+/// one position. Both sources keep them distinct by construction — a published row is the
+/// service's own set and the derivation carves disjoint blocks — so this pins the invariant
+/// against a catalogue edit rather than filtering anything out of a request's answer.
+fn distinct_blocks(blocks: Vec<String>) -> Vec<String> {
+    debug_assert!(
+        blocks
+            .iter()
+            .enumerate()
+            .all(|(index, block)| !blocks[index + 1..].contains(block)),
+        "a prefix list must not carry one block twice"
+    );
+    blocks
 }
 
 /// A deterministic digest of `value`, for deriving the id of a resource this emulator does not

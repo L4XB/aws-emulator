@@ -66,9 +66,16 @@ const ROLE_SESSION_NAME: &str = "gateway-session-invocation";
 /// What one call a gateway made on a target's behalf came to.
 #[derive(Debug)]
 pub(crate) enum Answer {
-    /// The endpoint ANSWERED, with the status and the body it answered — whether it served
-    /// the call or refused it.
-    Answered { status: u16, body: Vec<u8> },
+    /// The endpoint ANSWERED, with the status, the media type and the body it answered —
+    /// whether it served the call or refused it. The media type is the endpoint's own
+    /// statement of what the body IS, which is why it is carried beside it: a gateway that
+    /// relays such an answer to its caller relays what the endpoint said the body is rather
+    /// than deciding that itself. `None` for an answer that stated none.
+    Answered {
+        status: u16,
+        content_type: Option<String>,
+        body: Vec<u8>,
+    },
     /// NOTHING answered: the request reached no endpoint, was not answered within the time
     /// one call is given, or could not be made at all.
     Unreached(String),
@@ -215,6 +222,10 @@ fn answered(
         }
     };
     let status = answer.status().as_u16();
+    let content_type = answer
+        .headers()
+        .get(::http::header::CONTENT_TYPE.as_str())
+        .map(ToString::to_string);
     let body = answer
         .into_body()
         .bytes()
@@ -227,7 +238,11 @@ fn answered(
             "no endpoint answered: this emulator serves nothing at that address".to_string(),
         );
     }
-    Answer::Answered { status, body }
+    Answer::Answered {
+        status,
+        content_type,
+        body,
+    }
 }
 
 /// The credential ONE call of a target is made with: a session of the gateway's role.

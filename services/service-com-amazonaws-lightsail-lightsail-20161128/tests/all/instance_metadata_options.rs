@@ -11,9 +11,10 @@
 //!
 //! The rule under test: the call records the metadata settings the request NAMES
 //! on the ONE stored instance its `instanceName` addresses — a setting the
-//! request names no value for keeps the value the instance already had, except
-//! `httpTokens`, whose absence is itself a value ("If the parameter is not
-//! specified in the request, the default state is `optional`") — so every later
+//! request names no value for keeps the value the instance already had,
+//! `httpTokens` included ("If the parameter is not specified in the request, the
+//! default state is `optional`" states the default of an instance nobody has
+//! configured, which is what its CREATE gives it) — so every later
 //! `GetInstance` and `GetInstances` reports the selection; the options are
 //! `pending` while the service is putting a new selection in place on a running
 //! instance and `applied` once it has; and the change is appended to the
@@ -59,11 +60,12 @@ const MAX_HOP_LIMIT: i64 = 64;
 
 /// The selection every row's instance is seeded with before the row's own
 /// request, so a setting the row leaves out is observably MAINTAINED rather than
-/// merely equal to what a new instance is created with. Every value differs from
-/// the creation default (`required`, `enabled`, 2, and — on a dual-stack
-/// instance — `enabled`), except `httpTokens`, which an update that names no
-/// value resets to `optional` whatever the instance had: its absence is a value
-/// rather than "keep what is there", so no seed of it could be maintained.
+/// merely equal to what a new instance is created with. Every value but
+/// `httpTokens` differs from the creation default (`required`, `enabled`, 2,
+/// and — on a dual-stack instance — `enabled`); `httpTokens` is pinned at the
+/// hardened state a caller sets and an unrelated later update must not undo,
+/// which the sibling table below seeds the other way round so both values of the
+/// member are carried across an update that names none.
 const SEED_TOKENS: &str = "required";
 const SEED_ENDPOINT: &str = "disabled";
 const SEED_HOP_LIMIT: i64 = 9;
@@ -106,8 +108,8 @@ const ROWS: &[Row] = &[
         http_endpoint: Some("enabled"),
         http_put_response_hop_limit: None,
         http_protocol_ipv6: None,
-        // An unnamed `httpTokens` is `optional`, not the seeded `required`.
-        expect_http_tokens: "optional",
+        // An unnamed `httpTokens` keeps the seeded value.
+        expect_http_tokens: SEED_TOKENS,
         expect_http_endpoint: "enabled",
         expect_http_put_response_hop_limit: SEED_HOP_LIMIT,
         expect_http_protocol_ipv6: SEED_PROTOCOL_IPV6,
@@ -129,7 +131,7 @@ const ROWS: &[Row] = &[
         http_endpoint: None,
         http_put_response_hop_limit: None,
         http_protocol_ipv6: Some("enabled"),
-        expect_http_tokens: "optional",
+        expect_http_tokens: SEED_TOKENS,
         expect_http_endpoint: SEED_ENDPOINT,
         expect_http_put_response_hop_limit: SEED_HOP_LIMIT,
         expect_http_protocol_ipv6: "enabled",
@@ -140,7 +142,7 @@ const ROWS: &[Row] = &[
         http_endpoint: None,
         http_put_response_hop_limit: Some(MIN_HOP_LIMIT),
         http_protocol_ipv6: None,
-        expect_http_tokens: "optional",
+        expect_http_tokens: SEED_TOKENS,
         expect_http_endpoint: SEED_ENDPOINT,
         expect_http_put_response_hop_limit: MIN_HOP_LIMIT,
         expect_http_protocol_ipv6: SEED_PROTOCOL_IPV6,
@@ -151,7 +153,7 @@ const ROWS: &[Row] = &[
         http_endpoint: None,
         http_put_response_hop_limit: Some(MAX_HOP_LIMIT),
         http_protocol_ipv6: None,
-        expect_http_tokens: "optional",
+        expect_http_tokens: SEED_TOKENS,
         expect_http_endpoint: SEED_ENDPOINT,
         expect_http_put_response_hop_limit: MAX_HOP_LIMIT,
         expect_http_protocol_ipv6: SEED_PROTOCOL_IPV6,
@@ -162,7 +164,7 @@ const ROWS: &[Row] = &[
         http_endpoint: None,
         http_put_response_hop_limit: None,
         http_protocol_ipv6: None,
-        expect_http_tokens: "optional",
+        expect_http_tokens: SEED_TOKENS,
         expect_http_endpoint: SEED_ENDPOINT,
         expect_http_put_response_hop_limit: SEED_HOP_LIMIT,
         expect_http_protocol_ipv6: SEED_PROTOCOL_IPV6,
@@ -660,12 +662,6 @@ const NEW_HOP_LIMIT: i64 = 2;
 /// See [`NEW_TOKENS`].
 const NEW_PROTOCOL_IPV6: &str = "enabled";
 
-/// The `httpTokens` an UPDATE that names no value leaves the instance with,
-/// whatever it had before: "If the parameter is not specified in the request,
-/// the default state is `optional`" (the modelled
-/// `UpdateInstanceMetadataOptionsRequest$httpTokens`). It is NOT
-/// [`NEW_TOKENS`], the value an instance is CREATED with.
-const UNNAMED_TOKENS: &str = "optional";
 
 /// One state the clock is still moving an instance through, with the request
 /// made while the instance is there.
@@ -714,7 +710,7 @@ const TRANSIENT: &[Transient] = &[
             http_endpoint: None,
             http_put_response_hop_limit: Some(MIN_HOP_LIMIT),
             http_protocol_ipv6: None,
-            expect_http_tokens: UNNAMED_TOKENS,
+            expect_http_tokens: NEW_TOKENS,
             expect_http_endpoint: NEW_ENDPOINT,
             expect_http_put_response_hop_limit: MIN_HOP_LIMIT,
             expect_http_protocol_ipv6: NEW_PROTOCOL_IPV6,
@@ -746,7 +742,7 @@ const TRANSIENT: &[Transient] = &[
             http_endpoint: Some("disabled"),
             http_put_response_hop_limit: Some(32),
             http_protocol_ipv6: Some("disabled"),
-            expect_http_tokens: UNNAMED_TOKENS,
+            expect_http_tokens: NEW_TOKENS,
             expect_http_endpoint: "disabled",
             expect_http_put_response_hop_limit: 32,
             expect_http_protocol_ipv6: "disabled",
@@ -863,5 +859,189 @@ async fn an_instance_that_is_neither_running_nor_stopped_is_refused() {
         assert_logged(case, &answered, &name);
         let applied = wait_for_applied(&emulator, &name).await;
         assert_settings(case, &applied, row);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// A partial update modifies exactly the members it names
+// ---------------------------------------------------------------------------
+
+/// The four settings an instance's metadata service reports, in the order the
+/// request names them: `httpTokens`, `httpEndpoint`,
+/// `httpPutResponseHopLimit`, `httpProtocolIpv6`.
+type Settings = (&'static str, &'static str, i64, &'static str);
+
+/// One partial update: the selection the instance carries when the call arrives,
+/// the members the call names, and the settings it must report afterwards.
+struct Partial {
+    case: &'static str,
+    /// The selection seeded on the instance before the row's own request, named
+    /// in full, so every member that request leaves out carries a value that was
+    /// SET rather than one the create happened to give it.
+    prior: Settings,
+    /// The members the request carries; `None` leaves the member out of the body
+    /// entirely.
+    request: (
+        Option<&'static str>,
+        Option<&'static str>,
+        Option<i64>,
+        Option<&'static str>,
+    ),
+    /// What the instance must report once the call has settled.
+    expect: Settings,
+}
+
+/// The table. The rows differ along WHICH members the update names, how many it
+/// leaves out, where in the selection those sit, and — for each member of this
+/// input that targets an enum — WHICH of that enum's two values the instance was
+/// carrying when the update arrived, so a member cannot pass by happening to
+/// hold the value a reset would land on.
+const PARTIAL: &[Partial] = &[
+    Partial {
+        case: "a hardened instance adjusting only its hop limit",
+        prior: ("required", "enabled", 2, "enabled"),
+        request: (None, None, Some(MIN_HOP_LIMIT), None),
+        expect: ("required", "enabled", MIN_HOP_LIMIT, "enabled"),
+    },
+    Partial {
+        case: "a hardened instance adjusting the endpoint and the hop limit",
+        prior: ("required", "enabled", 9, "enabled"),
+        request: (None, Some("disabled"), Some(MIN_HOP_LIMIT), None),
+        expect: ("required", "disabled", MIN_HOP_LIMIT, "enabled"),
+    },
+    Partial {
+        case: "an instance on optional tokens naming only the IPv6 endpoint",
+        prior: ("optional", "disabled", 4, "enabled"),
+        request: (None, None, None, Some("disabled")),
+        expect: ("optional", "disabled", 4, "disabled"),
+    },
+    Partial {
+        case: "only the token state named",
+        prior: ("optional", "disabled", 7, "disabled"),
+        request: (Some("required"), None, None, None),
+        expect: ("required", "disabled", 7, "disabled"),
+    },
+    Partial {
+        case: "every member named",
+        prior: ("required", "enabled", 2, "enabled"),
+        request: (
+            Some("optional"),
+            Some("disabled"),
+            Some(MAX_HOP_LIMIT),
+            Some("disabled"),
+        ),
+        expect: ("optional", "disabled", MAX_HOP_LIMIT, "disabled"),
+    },
+    Partial {
+        case: "nothing but the instance named",
+        prior: ("required", "disabled", MAX_HOP_LIMIT, "disabled"),
+        request: (None, None, None, None),
+        expect: ("required", "disabled", MAX_HOP_LIMIT, "disabled"),
+    },
+];
+
+/// The four settings `options` reports, as the table writes them.
+fn reported_settings(options: &Value) -> (Option<&str>, Option<&str>, Option<i64>, Option<&str>) {
+    (
+        options["httpTokens"].as_str(),
+        options["httpEndpoint"].as_str(),
+        options["httpPutResponseHopLimit"].as_i64(),
+        options["httpProtocolIpv6"].as_str(),
+    )
+}
+
+/// The same four as the table's expectation, for comparing against
+/// [`reported_settings`].
+fn expected_settings(
+    settings: Settings,
+) -> (Option<&'static str>, Option<&'static str>, Option<i64>, Option<&'static str>) {
+    (
+        Some(settings.0),
+        Some(settings.1),
+        Some(settings.2),
+        Some(settings.3),
+    )
+}
+
+/// RULE: every member of this request but `instanceName` is optional, and one
+/// the request leaves out asks nothing of the metadata service — so a partial
+/// update modifies exactly the members it names and each of the others keeps the
+/// value the instance already carries, whichever value that is. The two sibling
+/// members say so in the model ("If this parameter is not specified, the
+/// existing state is maintained"), and `httpTokens`' own default ("the default
+/// state is optional") is the state of an instance nobody has configured, not a
+/// reset applied by every later update.
+#[tokio::test]
+async fn a_partial_update_leaves_every_member_it_does_not_name_alone() {
+    // ONE emulator for every row: each row addresses its own instance, so an
+    // update is also asserted to touch only the instance its request names.
+    let emulator = Emulator::new();
+
+    for (position, row) in PARTIAL.iter().enumerate() {
+        let case = row.case;
+        let name = format!("metadata-partial-{position}");
+        running_instance(&emulator, &name).await;
+
+        // The starting point, named in full.
+        emulator
+            .ok(
+                "UpdateInstanceMetadataOptions",
+                update_body(
+                    &name,
+                    Some(row.prior.0),
+                    Some(row.prior.1),
+                    Some(row.prior.2),
+                    Some(row.prior.3),
+                ),
+            )
+            .await;
+        let seeded = wait_for_applied(&emulator, &name).await;
+        assert_eq!(
+            reported_settings(&seeded),
+            expected_settings(row.prior),
+            "case {case}: expected the instance to start from {:?}, got {:?}",
+            row.prior,
+            reported_settings(&seeded)
+        );
+
+        // The partial update, and what the instance reports once it has settled.
+        emulator
+            .ok(
+                "UpdateInstanceMetadataOptions",
+                update_body(
+                    &name,
+                    row.request.0,
+                    row.request.1,
+                    row.request.2,
+                    row.request.3,
+                ),
+            )
+            .await;
+        let applied = wait_for_applied(&emulator, &name).await;
+        assert_eq!(
+            reported_settings(&applied),
+            expected_settings(row.expect),
+            "case {case}: expected {:?} after the partial update, got {:?}",
+            row.expect,
+            reported_settings(&applied)
+        );
+
+        // The listing reads the same record the single read does, so neither
+        // read path reports a member the request never named.
+        let listed = emulator.ok("GetInstances", json!({})).await;
+        let entry = listed["instances"]
+            .as_array()
+            .unwrap_or_else(|| panic!("case {case}: expected an instances array, got {listed:?}"))
+            .iter()
+            .find(|entry| entry["name"].as_str() == Some(name.as_str()))
+            .unwrap_or_else(|| panic!("case {case}: expected {name} to be listed, got {listed:?}"))
+            .clone();
+        assert_eq!(
+            reported_settings(&entry["metadataOptions"]),
+            expected_settings(row.expect),
+            "case {case}: expected the listing to report {:?} as well, got {:?}",
+            row.expect,
+            reported_settings(&entry["metadataOptions"])
+        );
     }
 }

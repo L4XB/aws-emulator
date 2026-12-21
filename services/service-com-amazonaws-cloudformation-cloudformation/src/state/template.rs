@@ -3747,6 +3747,9 @@ pub const IMPLEMENTED_RESOURCE_TYPES: &[&str] = &[
     // publishing the ARN and the id it minted for one.
     HEALTHLAKE_FHIR_DATASTORE,
     HEALTHLAKE_DATA_TRANSFORMATION_PROFILE,
+    // The AWS HealthImaging data store, publishing the id that service minted, the ARN built
+    // around it, the status it reports the store in and the two instants of its clock.
+    crate::state::provisioner::health_imaging_datastores::HEALTH_IMAGING_DATASTORE,
     // The five Amazon SES Mail Manager types: each publishes the ARN that service minted for
     // the resource and the identifier inside it, and an archive its `ArchiveState` beside
     // them.

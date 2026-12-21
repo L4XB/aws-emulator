@@ -166,7 +166,7 @@ fn assert_refused(case: &str, member: &str, status: u16, refusal: &Value) {
     let requirement = state::log_group_name_requirement();
     assert_eq!(
         refusal.pointer(&format!("/errors/{member}")),
-        Some(&json!(requirement)),
+        Some(&json!([requirement])),
         "case {case:?}: the refusal must be keyed by {member:?} and state the requirement, \
          got {refusal:?}"
     );

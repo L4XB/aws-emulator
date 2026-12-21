@@ -20,7 +20,9 @@
 //! A page carries at most `maxResults` entries in that one order, and a `nextToken` is answered
 //! only while a step a page did not carry remains — the same paging every listing of this
 //! service answers, and a token this listing did not issue is refused as that parameter's value
-//! rather than answered as an exhausted listing.
+//! rather than answered as an exhausted listing. That refusal is stated BEFORE the run is
+//! resolved, as it is in every other listing of this service: a token of a form this service
+//! never issued is unusable whatever the request's other members name.
 //!
 //! ## Shape of an operation
 //!
@@ -65,8 +67,8 @@
 //!
 //! ## Input
 //!
-//! * `maxResults` (RestrictedInteger, range 1..25) — The maximum number of items to return in
-//!   a single request.
+//! * `maxResults` (RestrictedInteger, range 1..100) — The maximum number of items to return
+//!   in a single request.
 //! * `nextToken` (PaginationToken, len 1..65535) — A token to specify where to start
 //!   paginating. Use the nextToken value from a previously truncated response.
 //! * `workflowExecutionId` (WorkflowExecutionId, pattern
@@ -243,13 +245,42 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             after: String::new(),
         };
 
-        // A page carries at most `maxResults` entries, held to the modelled maximum, and at
-        // most the documented default when the request names no page size.
+        // A page carries at most `maxResults` entries, held to the maximum THIS listing serves
+        // ([`crate::state::MODELLED_MAX_LIST_PAGE_SIZE`], the range its own model states), and
+        // at most the documented default when the request names no page size.
         let page_size = input
             .max_results
             .and_then(|requested| usize::try_from(requested).ok())
             .unwrap_or(crate::state::DEFAULT_LIST_PAGE_SIZE)
-            .clamp(1, crate::state::MAX_LIST_PAGE_SIZE);
+            .clamp(1, crate::state::MODELLED_MAX_LIST_PAGE_SIZE);
+
+        // A continuation token is judged BEFORE the run the request names is resolved, as every
+        // other listing of this service judges one: the only value `nextToken` admits is a
+        // position a page of this same listing handed back, so a value this listing did not
+        // issue — one of another form, one issued for another listing or another run — is
+        // refused as that parameter's value whether or not the run it names exists. A token
+        // this listing DID issue carries the entry it continues after, which is placed in the
+        // run's own steps below.
+        let continued_after = match input.next_token.as_deref() {
+            None => None,
+            Some(token) => {
+                match crate::state::decode_page_token(&page_token_key, token, &cursor) {
+                    Some(after) => Some(after),
+                    None => {
+                        return Err(
+                            ListWorkflowStepExecutionsErrorModeled::InvalidParameterValueException(
+                                InvalidParameterValueException {
+                                    message: Some(
+                                        crate::state::invalid_pagination_token_message(),
+                                    ),
+                                },
+                            )
+                            .into(),
+                        )
+                    }
+                }
+            }
+        };
 
         // A pure read: the guard is taken, this page of the run's own step instances is copied
         // out as modelled metadata, and nothing is written. The instances are held in the order
@@ -270,24 +301,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ),
             Some((build, run)) => {
                 // Where this page starts: after the step instance the previous page ended at.
-                let start = match input.next_token.as_deref() {
+                let start = match continued_after.as_deref() {
                     None => Some(0),
-                    Some(token) => {
-                        crate::state::decode_page_token(&page_token_key, token, &cursor)
-                            .and_then(|after| {
-                                run.steps
-                                    .iter()
-                                    .position(|step| step.step_execution_id == after)
-                            })
-                            .map(|position| position + 1)
-                    }
+                    Some(after) => run
+                        .steps
+                        .iter()
+                        .position(|step| step.step_execution_id == after)
+                        .map(|position| position + 1),
                 };
                 match start {
-                    // A token this listing cannot place names no position in it — one it did
-                    // not issue, one issued for another run, and one naming an instance this
-                    // run does not hold — and the only value `nextToken` admits is a position
-                    // a page of this same listing handed back, so such a value is refused as
-                    // that parameter's rather than answered as an exhausted listing.
+                    // A token this run's listing cannot place names no position in it — one
+                    // issued for this listing that names an instance this run does not hold —
+                    // and the only value `nextToken` admits is a position a page of this same
+                    // listing handed back, so such a value is refused as that parameter's
+                    // rather than answered as an exhausted listing.
                     None => Err(
                         ListWorkflowStepExecutionsErrorModeled::InvalidParameterValueException(
                             InvalidParameterValueException {

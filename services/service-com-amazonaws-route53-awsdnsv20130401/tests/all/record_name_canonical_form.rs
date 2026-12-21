@@ -392,13 +392,13 @@ async fn two_spellings_of_one_name_are_one_record_set() {
 // 2. Identity is the triple (name, type, set identifier)
 // ---------------------------------------------------------------------------
 
-/// The hosted zone the alias rows below route INTO: a load balancer's own
-/// canonical hosted zone, whose id a caller reads off the resource
-/// (`DescribeLoadBalancers`' `CanonicalHostedZoneId`, per
+/// The hosted zone the alias rows below route INTO: a zone whose id a caller
+/// reads off the resource (an API Gateway regional domain name's
+/// `regionalHostedZoneId`, per
 /// `smithy_query(query="doc",shape="AliasTarget",member="HostedZoneId")`) rather
-/// than being fixed by the service that owns it. No domain is fixed with such an
-/// id, so these rows are about how a target is SPELLED and nothing else. Named
-/// once, in the suite that pins where an alias target may lie.
+/// than being published by the service that owns it. No domain is published with
+/// such an id, so these rows are about how a target is SPELLED and nothing else.
+/// Named once, in the suite that pins where an alias target may lie.
 use crate::record_set_validation::RESOURCE_ZONE as TARGET_ZONE;
 
 /// A `<Change>` element for an ALIAS record set, which routes to another DNS

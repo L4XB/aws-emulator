@@ -66,6 +66,18 @@ pub trait DeclaredColumns {
     /// `column` with one of the warehouse's exact integer types.
     fn is_integer(&self, table: &str, column: &str) -> bool;
 
+    /// The columns the relation held under the engine name `table` declares, in
+    /// the order it declares them, each with the TYPE its declaration carries.
+    ///
+    /// What the declarations are read for is not this planning's: a value a
+    /// statement writes into a character column is constrained to the width that
+    /// column declares ([`super::character_width`]), which is read from here so
+    /// the engine's catalog is asked once per statement and in one place. A
+    /// plane that declares nothing answers with no columns.
+    fn declared_columns(&self, _table: &str) -> Vec<(String, String)> {
+        Vec::new()
+    }
+
     /// How many rows the relation held under the engine name `table` holds,
     /// which is what the pairs a join of it ranges over are counted from.
     ///
@@ -92,9 +104,10 @@ pub trait DeclaredColumns {
 /// a relation the engine cannot prepare a read of declares nothing.
 pub struct EngineColumns<'a> {
     connection: &'a rusqlite::Connection,
-    /// The integer-typed columns of each relation already asked about, by
-    /// lower-case relation name.
-    integer: RefCell<HashMap<String, BTreeSet<String>>>,
+    /// The columns of each relation already asked about, by lower-case relation
+    /// name: each column's name as the engine holds it and the type it was
+    /// declared with, in declaration order.
+    declared: RefCell<HashMap<String, Vec<(String, String)>>>,
     /// How many rows each relation already counted holds, by the same name.
     counted: RefCell<HashMap<String, u64>>,
     /// The row combinations the equalities this planning transposed range over.
@@ -106,7 +119,7 @@ impl<'a> EngineColumns<'a> {
     pub fn new(connection: &'a rusqlite::Connection) -> Self {
         Self {
             connection,
-            integer: RefCell::new(HashMap::new()),
+            declared: RefCell::new(HashMap::new()),
             counted: RefCell::new(HashMap::new()),
             combinations: Cell::new(0),
         }
@@ -120,25 +133,26 @@ impl<'a> EngineColumns<'a> {
         self.combinations.get()
     }
 
-    /// Read the integer-typed columns of one relation off the engine, unless
+    /// Read the declarations of one relation's columns off the engine, unless
     /// this relation has already been asked about.
     fn read(&self, relation: &str, table: &str) {
-        if self.integer.borrow().contains_key(relation) {
+        if self.declared.borrow().contains_key(relation) {
             return;
         }
         let quoted = table.replace('"', "\"\"");
-        let mut columns = BTreeSet::new();
+        let mut columns = Vec::new();
         if let Ok(probe) = self
             .connection
             .prepare(&format!("SELECT * FROM \"{quoted}\" LIMIT 0"))
         {
             for column in probe.columns() {
-                if declares_integer(column.decl_type().unwrap_or_default()) {
-                    columns.insert(column.name().to_ascii_lowercase());
-                }
+                columns.push((
+                    column.name().to_string(),
+                    column.decl_type().unwrap_or_default().to_ascii_lowercase(),
+                ));
             }
         }
-        let mut held = self.integer.borrow_mut();
+        let mut held = self.declared.borrow_mut();
         // Bounded like every other map this service fills on request: a
         // statement naming more relations than this plans no further ones.
         if held.len() < MAX_PLANNED_RELATIONS {
@@ -167,11 +181,24 @@ impl DeclaredColumns for EngineColumns<'_> {
     fn is_integer(&self, table: &str, column: &str) -> bool {
         let relation = table.to_ascii_lowercase();
         self.read(&relation, table);
-        let column = column.to_ascii_lowercase();
-        self.integer
+        self.declared
             .borrow()
             .get(&relation)
-            .is_some_and(|columns| columns.contains(&column))
+            .is_some_and(|columns| {
+                columns.iter().any(|(held, written)| {
+                    held.eq_ignore_ascii_case(column) && declares_integer(written)
+                })
+            })
+    }
+
+    fn declared_columns(&self, table: &str) -> Vec<(String, String)> {
+        let relation = table.to_ascii_lowercase();
+        self.read(&relation, table);
+        self.declared
+            .borrow()
+            .get(&relation)
+            .cloned()
+            .unwrap_or_default()
     }
 
     fn rows(&self, table: &str) -> u64 {

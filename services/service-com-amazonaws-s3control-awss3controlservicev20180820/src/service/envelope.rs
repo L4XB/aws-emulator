@@ -33,7 +33,13 @@
 //! * a request naming an account the caller holds no credentials for is refused
 //!   ahead of everything else, because the account names whose control plane the
 //!   request is for rather than a resource in it — see [`super::authorization`]
-//!   for the rule;
+//!   for the rule. Ahead of even that, on the DIRECTORY-BUCKET scope surface
+//!   ([`addresses_access_point_scope`]), a request whose account is written in a
+//!   shape the modelled `AccountId` is not written in is answered as a request
+//!   this service could not read: that surface reads the shape of what the
+//!   request is addressed with before it decides whose control plane it is for,
+//!   so a value naming no account is the caller's own request to fix rather than
+//!   an authorization failure;
 //! * a request addressed to a sub-resource of a Multi-Region Access Point
 //!   reaches the operation that sub-resource's route names, with the greedy
 //!   label bound to the resource alone — see [`super::routes`] for the rule;
@@ -350,6 +356,54 @@ const JOBS_PATH: &str = "/v20180820/jobs/";
 /// own name rules and are NOT in this space — the prefix ends in a separator,
 /// so a sibling segment that merely starts with it is not claimed.
 const ACCESS_POINT_PATH: &str = "/v20180820/accesspoint/";
+
+/// The sub-resource an access point's SCOPE is addressed as, under
+/// [`ACCESS_POINT_PATH`]: all three scope operations are bound on
+/// `/v20180820/accesspoint/{Name}/scope` (`smithy_query(query="operation",
+/// operation="PutAccessPointScope,GetAccessPointScope,DeleteAccessPointScope")`).
+const ACCESS_POINT_SCOPE_SUB_RESOURCE: &str = "scope";
+
+/// The member a route states the access point NAME it addresses in, spelled as
+/// the request boundary states a member path: every route that names an access
+/// point binds it as the `Name` label (`smithy_query(query="operation",
+/// operation="PutAccessPointScope")`).
+const ACCESS_POINT_NAME_MEMBER: &str = "name";
+
+/// The access point name `path` addresses, for a path in the access point path
+/// space, and `None` for every other path.
+///
+/// Percent-decoded the way the codec that deserializes a path label would decode
+/// it (`::service_common::percent_decode_path_label`), so the name a refusal
+/// names is the one the caller addressed rather than the wire's escaping of it.
+fn access_point_name_in_path(path: &str) -> Option<String> {
+    let segment = path.strip_prefix(ACCESS_POINT_PATH)?.split('/').next()?;
+    (!segment.is_empty()).then(|| ::service_common::percent_decode_path_label(segment))
+}
+
+/// Whether `path` addresses the SCOPE of an access point, which is the
+/// DIRECTORY-BUCKET surface of this model: "creates or replaces the access point
+/// scope for a directory bucket" (`PutAccessPointScope`), and "scope is only
+/// supported for access points attached to directory buckets"
+/// (`CreateAccessPointRequest$Scope`).
+///
+/// That surface addresses an access point whose name follows the
+/// directory-bucket form rather than the alias host a general purpose access
+/// point is reached at, so the rules its path segment is held to are the
+/// modelled ones and the name is then resolved against state (see
+/// [`crate::state::directory_access_points`]), and the account the request names
+/// is read against the shape the model declares for it before the request is
+/// authorized.
+fn addresses_access_point_scope(path: &str) -> bool {
+    let Some(rest) = path.strip_prefix(ACCESS_POINT_PATH) else {
+        return false;
+    };
+    match rest.split_once('/') {
+        Some((name, sub_resource)) => {
+            !name.is_empty() && sub_resource == ACCESS_POINT_SCOPE_SUB_RESOURCE
+        }
+        None => false,
+    }
+}
 
 /// The path space the generic tagging surface addresses a resource in: all
 /// three of its routes are `/v20180820/tags/{ResourceArn+}`
@@ -911,10 +965,24 @@ fn refused_as_unreadable(refusal: &str) -> bool {
 /// may be given — so the refusal names that resource under the service root
 /// ([`addressed_resource`]), which is what a caller reads the offending identity
 /// out of.
+///
+/// On the SCOPE sub-resource neither rule is the name's
+/// ([`addresses_access_point_scope`]): the access point it addresses is one of a
+/// directory bucket, named in that bucket's own longer form, so no name is
+/// refused here and every one of them is left to be resolved against state.
 fn access_point_name_refusal(path: &str) -> Option<(u16, &'static str, &'static str, &str)> {
     let rest = path.strip_prefix(ACCESS_POINT_PATH)?;
     let name = rest.split('/').next().unwrap_or_default();
     if name.is_empty() {
+        return None;
+    }
+    // The SCOPE sub-resource addresses an access point of a DIRECTORY bucket,
+    // which carries no alias host of its own, so the rules that host's label is
+    // held to are not its rules: the name the path carries is RESOLVED against
+    // the access points this service holds, whatever its text, and is not
+    // refused here at all (see [`restated`] for the value the boundary itself
+    // will not read).
+    if addresses_access_point_scope(path) {
         return None;
     }
     let named = match crate::state::access_point_name_within_addressable_length(name) {
@@ -1056,6 +1124,32 @@ fn restated(req: &RtRequest, resp: &RtResponse) -> Option<RtResponse> {
             crate::state::NO_SUCH_ASYNC_REQUEST_CODE,
             crate::state::NO_SUCH_ASYNC_REQUEST_MESSAGE,
             &[],
+        ));
+    }
+    // The access point a SCOPE request addresses is RESOLVED, not held to the
+    // shape of a name: that surface addresses an access point of a directory
+    // bucket by the name its own bucket kind gives it, so a value outside
+    // `AccessPointName`'s modelled bounds is a name no access point of this
+    // account carries and resolves to none — the same answer as any other access
+    // point that is not there, naming the account and the name the request
+    // addressed ([`crate::state::directory_access_points::no_such_access_point`],
+    // which is the same answer this surface's handlers raise). No store is read
+    // for it: no access point of this emulator can have been created under such
+    // a name, so the resolution has one outcome whatever the store holds.
+    if addresses_access_point_scope(path) && refused_over_member(refusal, ACCESS_POINT_NAME_MEMBER) {
+        let name = access_point_name_in_path(path).unwrap_or_default();
+        return Some(error_response(
+            Envelope::of(path),
+            crate::state::NO_SUCH_ACCESS_POINT_STATUS,
+            crate::state::NO_SUCH_ACCESS_POINT_CODE,
+            crate::state::NO_SUCH_ACCESS_POINT_MESSAGE,
+            &[
+                (
+                    crate::state::ACCOUNT_ID_ELEMENT,
+                    authorization::caller_account(),
+                ),
+                (crate::state::ACCESS_POINT_NAME_ELEMENT, name.as_str()),
+            ],
         ));
     }
     // A request about a Multi-Region Access Point whose NAME the boundary
@@ -1295,6 +1389,27 @@ impl ErasedOperation for Dispatch {
     ) -> BoxFuture<'r, RtResponse> {
         Box::pin(async move {
             let path = request_path(req.uri());
+            // The DIRECTORY-BUCKET scope surface reads the SHAPE of the account
+            // the request names before it authorizes anything: that surface
+            // addresses a resource of a directory bucket, and an account written
+            // in a shape the modelled `AccountId` is not written in names no
+            // account at all, so the request is one this service could not read
+            // rather than one it will not act for. The member it names is the
+            // account this service resolved for the caller — the one the request
+            // would have had to name — never the value the request carried.
+            if addresses_access_point_scope(path) && authorization::names_a_misshapen_account(req)
+            {
+                return error_response(
+                    Envelope::of(path),
+                    crate::state::REQUEST_INVALID_STATUS,
+                    crate::state::REQUEST_INVALID_CODE,
+                    crate::state::REQUEST_INVALID_MESSAGE,
+                    &[(
+                        crate::state::ACCOUNT_ID_ELEMENT,
+                        authorization::caller_account(),
+                    )],
+                );
+            }
             // The authorization stage, ahead of every other: the account a
             // request names says whose control plane the request is for, so one
             // naming an account this caller holds no credentials for is refused
@@ -1633,6 +1748,11 @@ mod tests {
             ("an escaped character", "reports%20ap".to_string(), unparseable),
             ("a sub-delimiter", "reports+ap".to_string(), unparseable),
             ("a character outside the set", "reports!ap".to_string(), unparseable),
+            // The bound the MODEL states for the member the name arrives in
+            // (`smithy_query(query="shape", shape="AccessPointName")`: len
+            // 3..255), which the general purpose routes are far inside.
+            ("at the modelled maximum", "e".repeat(255), unparseable),
+            ("one past the modelled maximum", "f".repeat(256), unparseable),
         ];
         for (case, name, refusal) in cases {
             for path in [
@@ -1670,6 +1790,18 @@ mod tests {
                 None,
                 "case {case:?}: an Object Lambda access point is not in this path space"
             );
+            // The SCOPE sub-resource addresses an access point of a directory
+            // bucket, which carries no alias host: no name is refused here, and
+            // every one of them is left to the state lookup whatever the general
+            // purpose rules make of it.
+            let scope_path = format!("/v20180820/accesspoint/{name}/scope");
+            assert_eq!(
+                access_point_name_refusal(&scope_path),
+                None,
+                "case {case:?} ({} characters) at {scope_path:?}: expected the name to be left \
+                 to the state lookup",
+                name.chars().count()
+            );
         }
         // The listing route names no access point at all.
         for path in ["/v20180820/accesspoint", "/v20180820/accesspoint/"] {
@@ -1679,6 +1811,90 @@ mod tests {
                 "case {path:?}: expected a path that names no access point to be served"
             );
         }
+    }
+
+    #[test]
+    fn a_scope_request_the_boundary_would_not_read_the_name_of_names_no_access_point() {
+        // The name a scope request addresses is RESOLVED: the rows differ along
+        // which bound of the modelled member the value broke — the model states
+        // `AccessPointName` as len 3..255 (`smithy_query(query="shape",
+        // shape="AccessPointName")`) — and along which of the three operations
+        // the route binds asked.
+        let cases: [(&str, String, &str); 3] = [
+            (
+                "a name past the modelled maximum",
+                "a".repeat(256),
+                "Member must have length less than or equal to 255",
+            ),
+            (
+                "a name far past the modelled maximum",
+                "a".repeat(2048),
+                "Member must have length less than or equal to 255",
+            ),
+            (
+                "a name under the modelled minimum",
+                "ab".to_string(),
+                "Member must have length greater than or equal to 3",
+            ),
+        ];
+        for (case, name, requirement) in cases {
+            for method in ["PUT", "GET", "DELETE"] {
+                let path = format!("/v20180820/accesspoint/{name}/scope");
+                let req = request(method, &path);
+                let refusal = boundary_refusal(
+                    FRAMEWORK_REFUSAL_CODE,
+                    &format!(
+                        "1 validation error detected: Value &apos;{name}&apos; at \
+                         &apos;name&apos; failed to satisfy constraint: {requirement}"
+                    ),
+                );
+                let restated = restated(&req, &refusal).expect("the refusal is restated");
+                let body = body_text(&restated).expect("a text body").to_string();
+                assert_eq!(
+                    (
+                        restated.status().as_u16(),
+                        element_text(&body, "Code").map(str::to_string),
+                        element_text(&body, "Message").map(str::to_string),
+                    ),
+                    (
+                        crate::state::NO_SUCH_ACCESS_POINT_STATUS,
+                        Some(crate::state::NO_SUCH_ACCESS_POINT_CODE.to_string()),
+                        Some(crate::state::NO_SUCH_ACCESS_POINT_MESSAGE.to_string()),
+                    ),
+                    "case {case:?} {method}: expected the access point to be reported absent, \
+                     got {body}"
+                );
+                assert_eq!(
+                    element_text(&body, crate::state::ACCOUNT_ID_ELEMENT).map(str::to_string),
+                    Some(authorization::caller_account().to_string()),
+                    "case {case:?} {method}: expected the caller's own account to be named, got \
+                     {body}"
+                );
+                assert_eq!(
+                    element_text(&body, crate::state::ACCESS_POINT_NAME_ELEMENT)
+                        .map(str::to_string),
+                    Some(name.clone()),
+                    "case {case:?} {method}: expected the name the request addressed, got {body}"
+                );
+            }
+        }
+        // The same refusal on a route that is NOT the scope sub-resource keeps
+        // the answer that surface gives a request it will not carry out: the
+        // general purpose access point IS named by rules of its own.
+        let elsewhere = request("PUT", "/v20180820/accesspoint/reports-ap/policy");
+        let refusal = boundary_refusal(
+            FRAMEWORK_REFUSAL_CODE,
+            "1 validation error detected: Value &apos;ab&apos; at &apos;name&apos; failed to \
+             satisfy constraint: Member must have length greater than or equal to 3",
+        );
+        let restated = restated(&elsewhere, &refusal).expect("the refusal is restated");
+        let body = body_text(&restated).expect("a text body").to_string();
+        assert_eq!(
+            element_text(&body, "Code").map(str::to_string),
+            Some(crate::state::REQUEST_INVALID_CODE.to_string()),
+            "case \"a policy request\": expected the refusal this surface words such a request \
+             with, got {body}"
+        );
     }
 
     #[test]

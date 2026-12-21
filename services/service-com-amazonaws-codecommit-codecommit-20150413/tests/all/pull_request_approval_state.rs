@@ -28,8 +28,8 @@ use smithy_server_runtime::MultiServiceRouter;
 use service_com_amazonaws_codecommit_codecommit_20150413::state::MAX_APPROVALS_PER_PULL_REQUEST;
 
 use crate::harness::{
-    empty_pull_request_id, invalid_pull_request_id, pull_request_does_not_exist,
-    revision_not_current, EMPTY_REVISION_ID, INVALID_REVISION_ID,
+    empty_pull_request_id, invalid_pull_request_id, revision_not_current, EMPTY_REVISION_ID,
+    INVALID_REVISION_ID, PULL_REQUEST_DOES_NOT_EXIST,
 };
 use crate::repository_lifecycle::{base64, ok, string_at};
 use crate::wire::{
@@ -657,7 +657,7 @@ async fn a_request_naming_no_pull_request_revision_or_state_records_nothing() {
             revision_id: Some("{revision}"),
             approval_state: Some(APPROVE),
             code: "PullRequestDoesNotExistException",
-            message: pull_request_does_not_exist("99999"),
+            message: PULL_REQUEST_DOES_NOT_EXIST.to_string(),
         },
         Refusal {
             case: "no revisionId at all",

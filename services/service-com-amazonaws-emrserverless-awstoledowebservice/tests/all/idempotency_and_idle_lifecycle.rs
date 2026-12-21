@@ -77,15 +77,13 @@ const NOT_CANCELLABLE: &str = "Job run is not in a cancellable state";
 const SHUTDOWN_GRACE_PERIOD_OUT_OF_RANGE: &str =
     "Shutdown grace period must be between 15 seconds and 1800 seconds.";
 
-/// The `ResourceNotFoundException` phrases, one per part of the request that can fail to
-/// resolve. A job-run route names one run through BOTH its labels, so either label failing
-/// to resolve is the job run's phrase.
-const JOB_RUN_NOT_FOUND: &str = "Job Run with given ID doesn't exist";
+/// The `ResourceNotFoundException` phrase for the part of a dashboard request that can fail
+/// to resolve once the run itself has: an ATTEMPT the run never made.
 const JOB_RUN_ATTEMPT_NOT_FOUND: &str = "Job Run with given attempt doesn't exist";
 
 /// The `ValidationException` sentence an ACCESS-GRANT read — one that mints a URL for a
-/// job run rather than reporting the run — states for a job-run id that is of no form an id
-/// of this service takes: the class's fixed text, terminated by a period.
+/// job run rather than reporting the run — states for a job-run reference it cannot resolve
+/// to a run it could mint for: the class's fixed text, terminated by a period.
 const JOB_RUN_ID_INVALID: &str = "Job Run with given ID doesn't exist.";
 
 /// The two `CreateApplication` refusals, one per member that can fail.
@@ -870,18 +868,20 @@ async fn get_dashboard_for_job_run_mints_an_https_url_per_call() {
     );
 
     // A refusal states WHICH part of the request did not resolve, and in which class: a
-    // job-run id of no form an id of this service takes is an identifier the request got
-    // wrong (400), while a route naming one run that is not there — whichever of its two
-    // labels resolved to nothing — is a resource that was not found (404).
+    // job-run reference this grant path cannot resolve — an id of no form an id of this
+    // service takes, an id of that form naming no run, a route whose application label
+    // resolved to nothing — leaves nothing to mint a grant for, which is the request's own
+    // fault (400), while an ATTEMPT naming no attempt of a run that DOES exist is a resource
+    // that was not found (404).
     for (case, application, run, query, status, shape, expected) in [
         (
             "an unknown application",
             "doesnotexist".to_string(),
             job_run_id.clone(),
             "",
-            404,
-            "ResourceNotFoundException",
-            JOB_RUN_NOT_FOUND,
+            400,
+            "ValidationException",
+            JOB_RUN_ID_INVALID,
         ),
         (
             "a job run id of no form this service's ids take",
@@ -897,9 +897,9 @@ async fn get_dashboard_for_job_run_mints_an_https_url_per_call() {
             application_id.clone(),
             "doesnotexist0000".to_string(),
             "",
-            404,
-            "ResourceNotFoundException",
-            JOB_RUN_NOT_FOUND,
+            400,
+            "ValidationException",
+            JOB_RUN_ID_INVALID,
         ),
         (
             "an attempt the run does not have",

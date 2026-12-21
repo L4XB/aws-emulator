@@ -46,7 +46,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 // The awsQuery form encoder and the XML element readers this crate writes ONCE
 // (`tests/all/query_wire.rs`): "Nothing new should write another one — call this module."
-use super::query_wire::{elements, form_encode, opt_element};
+use super::query_wire::{blocks_of, elements, form_encode, is_minted_uuid, opt_element};
 
 /// Long enough for the stack's clock-owed span (`STATUS_TRANSITION_DELAY`, 500 ms) to come
 /// due, so the stack reports the deployment it completed.
@@ -1371,4 +1371,368 @@ async fn a_deployment_group_the_owning_service_refuses_fails_the_stack() {
         "case {case:?}: expected the client's own application to be untouched, got {status} \
          with body {read}"
     );
+}
+
+// ---------------------------------------------------------------------------
+// What a resource the owning service REFUSED reports
+// ---------------------------------------------------------------------------
+//
+// The rule these rows assert: **a resource provider does not word its own diagnosis of a
+// refused call — what CloudFormation quotes in the failed resource's `ResourceStatusReason`
+// is the exception that provider's SDK raised: the owning service's own sentence followed by
+// that SDK's diagnostic of the call, naming the service as its own SDK names it, the HTTP
+// status that service answered, the id of the call and how many attempts the SDK made at it,
+// ahead of CloudFormation's own `(RequestToken: …, HandlerErrorCode: …)` suffix.**
+//
+// The rows differ along what the rule generalises over: WHICH refusal of the owning service
+// the declaration ran into — a service role the account holds no role for and an application
+// nothing holds — so the error code, and the class CloudFormation files it under, differ while
+// the diagnostic's own shape does not. Neither the sentence nor the status is written out
+// here: each row asks the owning service for exactly the create the stack will make and reads
+// both off that service's own answer.
+
+/// The name the SDK a resource provider calls AWS CodeDeploy through reports that service
+/// under in the diagnostic it appends to a refused call: that model's own `sdkId`
+/// (`smithy_query(query="service_info")` on that service's model: `sdkId: "CodeDeploy"`).
+const SDK_SERVICE: &str = "CodeDeploy";
+
+/// The emulator of [`build_router`] with the service that holds the account's ROLES mounted
+/// beside it.
+///
+/// A deployment group's `serviceRoleArn` is resolved against the account's own IAM records
+/// before CodeDeploy stores the group, so a row that turns on a role the account does not
+/// hold needs that service there — with a store holding no role, which is exactly the
+/// condition the row declares.
+fn build_router_resolving_roles() -> MultiServiceRouter {
+    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    let mut router = MultiServiceRouter::new();
+    router.set_request_authentication(false);
+    router.register_service(
+        service_com_amazonaws_cloudformation_cloudformation::EmulatedService::new(Arc::clone(
+            &engine,
+        )),
+    );
+    router.register_service(
+        service_com_amazonaws_codedeploy_codedeploy_20141006::EmulatedService::new(Arc::clone(
+            &engine,
+        )),
+    );
+    router.register_service(
+        service_com_amazonaws_iam_awsidentitymanagementv20100508::EmulatedService::new(engine),
+    );
+    router
+}
+
+/// One row: a deployment group the owning service refuses, and the `HandlerErrorCode` class
+/// CloudFormation files that refusal under.
+struct RefusedRow {
+    case: &'static str,
+    stack: &'static str,
+    /// The application the declared group belongs to.
+    application: &'static str,
+    /// Whether the STACK creates that application (a row whose fault is the role declares it,
+    /// so the group's only fault is the role; a row whose fault is the application does not).
+    declares_the_application: bool,
+    /// The deployment group's own declared name, which is the logical resource that fails.
+    group: &'static str,
+    /// Whether the declared `ServiceRoleArn` names a role of THIS account — the account whose
+    /// IAM records resolve it, and which holds no such role — rather than one of another
+    /// account, which is no evidence either way.
+    role_of_this_account: bool,
+    /// The class the refusal falls in, as the event reports it.
+    class: &'static str,
+}
+
+/// The rows, each a deployment group one declaration the owning service refuses.
+fn refused_rows() -> Vec<RefusedRow> {
+    vec![
+        RefusedRow {
+            case: "a deployment group whose service role the account holds no role for",
+            stack: "codedeploy-unassumable-service-role",
+            application: "cd-unassumable-role-app",
+            declares_the_application: true,
+            group: "cd-unassumable-role-group",
+            role_of_this_account: true,
+            class: "InvalidRequest",
+        },
+        RefusedRow {
+            case: "a deployment group declared under an application nothing holds",
+            stack: "codedeploy-handler-unknown-application",
+            application: "cd-application-nothing-holds",
+            declares_the_application: false,
+            group: "cd-homeless-group",
+            role_of_this_account: false,
+            class: "NotFound",
+        },
+    ]
+}
+
+/// The `ServiceRoleArn` a row declares: a role ARN of THIS account, which the account's IAM
+/// records hold no role for, or one of another account.
+fn declared_role(row: &RefusedRow) -> String {
+    match row.role_of_this_account {
+        true => engine::emulator_arn("iam", "", &format!("role/{}", row.group)),
+        false => SERVICE_ROLE_ARN.to_string(),
+    }
+}
+
+/// The template a row deploys: its deployment group, and the application the row declares
+/// one for.
+fn refused_template(row: &RefusedRow) -> String {
+    let mut resources = serde_json::Map::new();
+    let application: Value = match row.declares_the_application {
+        true => {
+            resources.insert(
+                "App".to_string(),
+                json!({
+                    "Type": "AWS::CodeDeploy::Application",
+                    "Properties": {
+                        "ApplicationName": row.application,
+                        "ComputePlatform": "Server",
+                    },
+                }),
+            );
+            json!({ "Ref": "App" })
+        }
+        false => json!(row.application),
+    };
+    resources.insert(
+        "Group".to_string(),
+        json!({
+            "Type": "AWS::CodeDeploy::DeploymentGroup",
+            "Properties": {
+                "ApplicationName": application,
+                "DeploymentGroupName": row.group,
+                "ServiceRoleArn": declared_role(row),
+            },
+        }),
+    );
+    json!({ "Resources": Value::Object(resources) }).to_string()
+}
+
+/// The `ResourceStatusReason` of the event in which `logical_id` reached `reported`, polled
+/// for rather than read once: the event stream is what carries a failed resource's account
+/// of itself, and the STATUS appearing is what ends the wait.
+async fn reported_reason(
+    router: &MultiServiceRouter,
+    region: &str,
+    case: &str,
+    stack: &str,
+    logical_id: &str,
+    reported: &str,
+) -> String {
+    let deadline = Instant::now() + SETTLE_DEADLINE;
+    loop {
+        let (status, events) = cloudformation(
+            router,
+            region,
+            "DescribeStackEvents",
+            &[("StackName", stack)],
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected HTTP 200 from DescribeStackEvents, got {status} with body \
+             {events}"
+        );
+        let found = blocks_of(&events, "member").into_iter().find_map(|member| {
+            let named = elements(member, "LogicalResourceId")
+                .into_iter()
+                .next()
+                .is_some_and(|named| named == logical_id);
+            let in_status = elements(member, "ResourceStatus")
+                .into_iter()
+                .next()
+                .is_some_and(|status| status == reported);
+            (named && in_status)
+                .then(|| elements(member, "ResourceStatusReason").into_iter().next())
+                .flatten()
+                .filter(|reason| !reason.is_empty())
+        });
+        if let Some(reason) = found {
+            return reason;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: {logical_id} recorded no {reported} reason in {events}"
+        );
+        tokio::time::sleep(SETTLE_POLL_INTERVAL).await;
+    }
+}
+
+/// The provider exception a `ResourceStatusReason` quotes, and the `HandlerErrorCode` class it
+/// reports beside it.
+fn quoted_and_class(case: &str, reason: &str) -> (String, String) {
+    const OPENS: &str = "Resource handler returned message: \"";
+    const TOKEN: &str = "\" (RequestToken: ";
+    const CLASS: &str = "HandlerErrorCode: ";
+    let rest = reason.strip_prefix(OPENS).unwrap_or_else(|| {
+        panic!("case {case:?}: expected the reason to open with {OPENS:?}, got {reason:?}")
+    });
+    let (quoted, tail) = rest.split_once(TOKEN).unwrap_or_else(|| {
+        panic!("case {case:?}: expected a quoted exception and a RequestToken, got {reason:?}")
+    });
+    let class = tail
+        .split_once(CLASS)
+        .and_then(|(_, class)| class.strip_suffix(')'))
+        .unwrap_or_else(|| panic!("case {case:?}: expected a HandlerErrorCode, got {reason:?}"));
+    (quoted.to_string(), class.to_string())
+}
+
+/// Hold one quoted exception to the shape an AWS CodeDeploy SDK raises — the service's own
+/// sentence, the diagnostic of the refused call (the SDK's name for the service, the status it
+/// answered and the id of the call) and the count of attempts its client made — and answer the
+/// sentence it opens with.
+fn sentence_before_the_diagnostic(case: &str, quoted: &str, status: u16) -> String {
+    const DIAGNOSTIC: &str = " (Service: ";
+    const ATTEMPTS: &str = " (SDK Attempt Count: ";
+    let (head, attempts) = quoted.rsplit_once(ATTEMPTS).unwrap_or_else(|| {
+        panic!(
+            "case {case:?}: expected the SDK's attempt count to close the exception, got \
+             {quoted:?}"
+        )
+    });
+    let counted = attempts.strip_suffix(')').unwrap_or_else(|| {
+        panic!("case {case:?}: expected the attempt count to close, got {quoted:?}")
+    });
+    assert!(
+        counted.parse::<u32>().is_ok_and(|made| made >= 1),
+        "case {case:?}: expected the attempts the SDK made, got {counted:?}"
+    );
+    let (sentence, diagnostic) = head.rsplit_once(DIAGNOSTIC).unwrap_or_else(|| {
+        panic!(
+            "case {case:?}: expected the SDK diagnostic after the service's own sentence, got \
+             {quoted:?}"
+        )
+    });
+    let envelope = diagnostic.strip_suffix(')').unwrap_or_else(|| {
+        panic!("case {case:?}: expected the diagnostic to close, got {quoted:?}")
+    });
+    let fields: Vec<&str> = envelope.split(", ").collect();
+    assert_eq!(
+        fields.len(),
+        3,
+        "case {case:?}: expected the service, the status and the call's id and nothing else, got \
+         {envelope:?}"
+    );
+    assert_eq!(
+        fields[0], SDK_SERVICE,
+        "case {case:?}: expected the SDK's own name for the service, got {:?}",
+        fields[0]
+    );
+    assert_eq!(
+        fields[1],
+        format!("Status Code: {status}"),
+        "case {case:?}: expected the status the owning service answered, got {:?}",
+        fields[1]
+    );
+    let call_id = fields[2].strip_prefix("Request ID: ").unwrap_or_else(|| {
+        panic!(
+            "case {case:?}: expected the id of the call, got {:?}",
+            fields[2]
+        )
+    });
+    assert!(
+        is_minted_uuid(call_id),
+        "case {case:?}: expected an id minted for the call, got {call_id:?}"
+    );
+    sentence.to_string()
+}
+
+/// The message the owning service worded for a refusal it answered on its own wire.
+fn worded_message(case: &str, refused: &Value) -> String {
+    refused
+        .get("message")
+        .or_else(|| refused.get("Message"))
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| {
+            panic!("case {case:?}: expected the refusal to word a message, got {refused}")
+        })
+        .to_string()
+}
+
+/// Every row: the failed group's `ResourceStatusReason` quotes the exception the provider's
+/// SDK raised — the owning service's own sentence AND that SDK's diagnostic of the refused
+/// call — rather than the sentence alone.
+#[tokio::test]
+async fn a_refused_deployment_group_reports_the_exception_its_providers_sdk_raised() {
+    let region = "eu-west-2";
+    for row in refused_rows() {
+        let case = row.case;
+        let router = build_router_resolving_roles();
+
+        // What the OWNING SERVICE itself answers for exactly the create the stack is about to
+        // make: the sentence it words and the status it answers, read off that service's own
+        // wire instead of being written out here. A row whose fault is the role probes under
+        // an application that exists, so the role is the only thing left to refuse.
+        let probed_application = match row.declares_the_application {
+            true => {
+                let probed = format!("{}-probed", row.application);
+                let (status, created) = codedeploy(
+                    &router,
+                    region,
+                    "CreateApplication",
+                    &json!({ "applicationName": probed, "computePlatform": "Server" }),
+                )
+                .await;
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: expected the probe's application to be created, got {status} \
+                     with body {created}"
+                );
+                probed
+            }
+            false => row.application.to_string(),
+        };
+        let (refused_status, refused) = codedeploy(
+            &router,
+            region,
+            "CreateDeploymentGroup",
+            &json!({
+                "applicationName": probed_application,
+                "deploymentGroupName": format!("{}-probed", row.group),
+                "serviceRoleArn": declared_role(&row),
+            }),
+        )
+        .await;
+        assert!(
+            !(200..300).contains(&refused_status),
+            "case {case:?}: expected the owning service to refuse the create, got \
+             {refused_status} with body {refused}"
+        );
+        let sentence = worded_message(case, &refused);
+
+        let template = refused_template(&row);
+        let (status, body) = cloudformation(
+            &router,
+            region,
+            "CreateStack",
+            &[("StackName", row.stack), ("TemplateBody", &template)],
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected HTTP 200 from CreateStack, got {status} with body {body}"
+        );
+        let described = settled_stack(&router, region, case, row.stack).await;
+        assert_eq!(
+            opt_element(&described, "StackStatus").as_deref(),
+            Some("ROLLBACK_COMPLETE"),
+            "case {case:?}: expected the refused create to be rolled back, got {described}"
+        );
+
+        let reason =
+            reported_reason(&router, region, case, row.stack, "Group", "CREATE_FAILED").await;
+        let (quoted, class) = quoted_and_class(case, &reason);
+        assert_eq!(
+            class, row.class,
+            "case {case:?}: expected the class the refusal falls in, got {class:?} in {reason:?}"
+        );
+        let reported_sentence = sentence_before_the_diagnostic(case, &quoted, refused_status);
+        assert_eq!(
+            reported_sentence, sentence,
+            "case {case:?}: expected the owning service's own sentence ahead of the diagnostic, \
+             got {reported_sentence:?} in {reason:?}"
+        );
+    }
 }

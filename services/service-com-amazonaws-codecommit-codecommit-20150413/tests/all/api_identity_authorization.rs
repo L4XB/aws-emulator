@@ -43,7 +43,7 @@ const SCOPED_ROLE: &str = "CodeCommitScoped";
 const SCOPED_SESSION: &str = "least-privilege";
 
 /// The access key id the STS session this suite mints is held under.
-const SESSION_ACCESS_KEY_ID: &str = "ASIASCOPEDSESSIONKEY";
+pub(crate) const SESSION_ACCESS_KEY_ID: &str = "ASIASCOPEDSESSIONKEY";
 
 /// The error an unauthorized call is refused with, and the status it travels with.
 const ACCESS_DENIED: &str = "AccessDeniedException";
@@ -51,7 +51,11 @@ const ACCESS_DENIED_STATUS: u16 = 400;
 
 /// This service and STS mounted on the SAME shared engine, so the session this suite
 /// mints is resolved from the very record the registry holds.
-fn emulator_with_sts() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
+///
+/// `pub(crate)` for the sibling suite over the reference condition key
+/// (`crate::api_reference_condition_key`), which judges the same gate: one harness, so the
+/// two cannot drive different emulators.
+pub(crate) fn emulator_with_sts() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
@@ -69,7 +73,10 @@ fn emulator_with_sts() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
 /// policy — the records `iam:CreateRole` and `iam:PutRolePolicy` write — and a session of
 /// it in the STS registry, as `sts:AssumeRole` records one. Answers the ARN that session
 /// speaks for.
-fn assume_role_with_policy(engine: &engine::InMemoryEngine, document: &str) -> String {
+///
+/// `pub(crate)` for the sibling suite over the reference condition key, as
+/// [`emulator_with_sts`] is.
+pub(crate) fn assume_role_with_policy(engine: &engine::InMemoryEngine, document: &str) -> String {
     let account = engine::emulator_account_id();
     let role_arn = format!("arn:aws:iam::{account}:role/{SCOPED_ROLE}");
     let held_role_arn = role_arn.clone();

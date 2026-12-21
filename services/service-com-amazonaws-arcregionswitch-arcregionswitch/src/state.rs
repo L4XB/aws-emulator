@@ -1331,6 +1331,25 @@ impl StoredExecution {
         PAUSED_EXECUTION_STATES.contains(&self.execution_state.as_str())
     }
 
+    /// Record on this execution the `comment` one operator call carried.
+    ///
+    /// The rule every call that carries an `ExecutionComment` about an execution follows —
+    /// `ApprovePlanExecutionStep`, `CancelPlanExecution`, `UpdatePlanExecution` and
+    /// `UpdatePlanExecutionStep` alike: the comment the request carries is what the
+    /// execution reports from then on, whatever the call did to it, and a request carrying
+    /// none leaves the comment the execution already reports where it is. It lives here, in
+    /// the one place every one of those transitions writes it, so a transition cannot
+    /// implement the rule by forgetting it.
+    ///
+    /// The event a call appends records the comment too ([`Self::comment`] is the
+    /// execution's own record, the event's `description` the event's), which is a separate
+    /// record and does not stand in for this one.
+    fn record_comment(&mut self, comment: &Option<String>) {
+        if comment.is_some() {
+            self.comment = comment.clone();
+        }
+    }
+
     /// The position of the step the execution is waiting for an approval decision on.
     pub fn step_awaiting_approval(&self) -> Option<usize> {
         self.step_states
@@ -2229,9 +2248,7 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
             let name = self.mark_step(key, index, STEP_COMPLETED, at, true);
             if let Some(execution) = self.executions.get_mut(key) {
                 execution.updated_at = at;
-                if comment.is_some() {
-                    execution.comment = comment.clone();
-                }
+                execution.record_comment(&comment);
                 if held_by_operator {
                     // The decision is recorded, and the pause still holds: the step it
                     // interrupted is decided, so the resume puts the execution between
@@ -2265,9 +2282,7 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
                 // A paused execution that ends has nothing left to resume to.
                 execution.resumes_to = None;
                 execution.owed_on_resume = None;
-                if comment.is_some() {
-                    execution.comment = comment.clone();
-                }
+                execution.record_comment(&comment);
             }
             self.push_detailed_event(key, EVENT_EXECUTION_CANCELED, name, comment, None, at);
             self.finish_execution(key);
@@ -2380,9 +2395,7 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
         if event.is_some() || comment.is_some() {
             if let Some(execution) = self.executions.get_mut(key) {
                 execution.updated_at = at;
-                if comment.is_some() {
-                    execution.comment = comment.clone();
-                }
+                execution.record_comment(&comment);
             }
         }
         if let Some(event) = event {
@@ -2465,9 +2478,7 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
             // A paused execution that is canceled has nothing left to resume to.
             execution.resumes_to = None;
             execution.owed_on_resume = None;
-            if comment.is_some() {
-                execution.comment = comment.clone();
-            }
+            execution.record_comment(&comment);
         }
         // Each step the cancel stopped is accounted for on the timeline by the step event
         // its new status corresponds to, naming that step, in workflow order; the
@@ -2547,9 +2558,7 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
                 let name = self.mark_step(key, index, STEP_SKIPPED, at, true);
                 if let Some(execution) = self.executions.get_mut(key) {
                     execution.updated_at = at;
-                    if comment.is_some() {
-                        execution.comment = comment.clone();
-                    }
+                    execution.record_comment(&comment);
                     if held_by_operator {
                         // The step the pause interrupted is gone, so the resume puts the
                         // execution between steps rather than back into a wait for it.
@@ -2587,9 +2596,7 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
                     if !already || comment.is_some() {
                         execution.updated_at = at;
                     }
-                    if comment.is_some() {
-                        execution.comment = comment.clone();
-                    }
+                    execution.record_comment(&comment);
                     if !already {
                         if let Some(step) = execution.step_states.get_mut(index) {
                             step.step_mode = Some(MODE_UNGRACEFUL.to_string());

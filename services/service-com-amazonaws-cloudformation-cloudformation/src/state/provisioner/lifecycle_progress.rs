@@ -409,6 +409,13 @@ impl Provisioner {
             Self::HealthLakeFhirDatastore => {
                 fhir_datastore_readiness(ctx, region, physical_resource_id).await
             }
+            // `CreateDatastore` answers a HealthImaging data store `CREATING` — a status in
+            // which that service serves no import into the store and refuses its delete — so
+            // the resource is held open until it reports the store `ACTIVE`
+            // ([`health_imaging_datastores::health_imaging_datastore_readiness`]).
+            Self::HealthImagingDatastore => {
+                health_imaging_datastore_readiness(ctx, region, physical_resource_id).await
+            }
             // A created directory is `Requested` and then `Creating` — its domain controllers
             // are still being built, and it serves no directory traffic in either stage — so
             // the resource is held open until Directory Service reports it `Active`, which is
@@ -927,6 +934,14 @@ impl Provisioner {
             Self::HealthLakeFhirDatastore => {
                 fhir_datastore_ready_attributes(ctx, region, physical_resource_id).await
             }
+            // A HealthImaging data store's status is `CREATING` when its create answers, and
+            // that create answers neither the store's ARN nor either instant of that service's
+            // clock, so the type's attributes are read off the store again once it reports it
+            // `ACTIVE`.
+            Self::HealthImagingDatastore => {
+                health_imaging_datastore_ready_attributes(ctx, region, physical_resource_id)
+                    .await
+            }
             // A directory's `Alias` is the directory id itself until an alias is assigned, and
             // its DNS servers hold no address until its controllers are up, so the type's
             // attributes are read off the directory again once that service reports it
@@ -1318,6 +1333,13 @@ impl Provisioner {
             // needs no arm: the call that deletes one takes it away as it answers.)
             Self::HealthLakeFhirDatastore => {
                 fhir_datastore_removal(ctx, region, physical_resource_id).await
+            }
+            // `DeleteDatastore` leaves a HealthImaging data store `DELETING` and that service
+            // goes on reporting it — `DELETING`, then `DELETED` — while it takes the store
+            // away, so the deletion is finished once its own read of the store answers nothing
+            // at all ([`health_imaging_datastores::health_imaging_datastore_removal`]).
+            Self::HealthImagingDatastore => {
+                health_imaging_datastore_removal(ctx, region, physical_resource_id).await
             }
             // `DeleteDirectory` leaves the directory `Deleting` — the modelled stage it is
             // reported in while its servers are decommissioned — so it is still there when the

@@ -11,10 +11,11 @@
 //! outside that codec resumes nothing and is refused with the modelled
 //! `ValidationException` (HTTP 400) carrying the plane's ONE fixed sentence — the same
 //! sentence whichever collection was listed, carrying nothing of the request and nothing
-//! of the state. A listing NESTED under a parent resource resolves that parent first,
-//! because a cursor selects a position inside the parent's collection: a listing for a
-//! parent this account does not hold reports the parent (HTTP 404) whatever cursor the
-//! request carried, and the cursor's provenance is judged only for a parent that is there.
+//! of the state. A cursor this service never issued is a fault of the REQUEST, so it is
+//! judged BEFORE the listing resolves the parent resource a nested page would be of: a
+//! listing for a parent this account does not hold is still that refusal when it carries a
+//! foreign cursor, and reports the absent parent (HTTP 404) only when the cursor it carried
+//! is one this service could have issued (or none at all).
 //!
 //! The recorded wordings differ by plane: the listings whose cursor the model gives its
 //! own gateway token shapes (`GatewayNextToken`, `TargetNextToken`,
@@ -200,7 +201,7 @@ fn foreign_tokens() -> Vec<(String, String)> {
 /// The listings under test: every listing whose parent (where it has one) this account
 /// holds, so what each row shows is the WORDING its plane answers a foreign cursor with.
 /// The listings nested under a parent this account does NOT hold are the sibling test's,
-/// which pins the order of the parent lookup against the cursor check.
+/// which pins the cursor check against the order of the parent lookup.
 fn listings(gateway: &str) -> Vec<Listing> {
     let mut rows = vec![
         Listing {
@@ -304,50 +305,65 @@ async fn an_unissued_pagination_token_is_refused_with_its_planes_fixed_sentence(
     }
 }
 
-/// RULE: a listing NESTED under a parent resolves that parent before it judges the cursor
-/// it was handed, so a listing for a parent this account does not hold is the modelled 404
-/// whatever cursor the request carried — with no cursor and with each form of cursor this
-/// service never issued — while the same listing of a parent
-/// it holds still answers the modelled success.
+/// RULE: a listing NESTED under a parent judges the cursor it was handed BEFORE it resolves
+/// that parent, so a listing for a parent this account does not hold is the modelled 400
+/// `ValidationException` for each form of cursor this service never issued, and the modelled
+/// 404 only where the request carried no cursor for it to refuse — while the same listing of
+/// a parent it holds still answers the modelled success.
 #[tokio::test]
-async fn a_nested_listing_resolves_its_parent_before_it_judges_the_cursor() {
+async fn a_nested_listing_judges_the_cursor_before_it_resolves_its_parent() {
     let router = router();
     let gateway = create_gateway(&router, "presentgateway").await;
-
-    // The cursors a row can carry: none at all, and each form of foreign token, which
-    // the listing of a parent that IS there refuses on its own terms.
-    let mut cursors: Vec<(String, Option<String>)> =
-        vec![("no cursor at all".to_string(), None)];
-    for (form, token) in foreign_tokens() {
-        cursors.push((form, Some(token)));
-    }
 
     for (collection, path) in [
         ("targets", "targets/"),
         ("rules", "rules"),
         ("rate limits", "rate-limits"),
     ] {
-        for (form, cursor) in &cursors {
-            let query = cursor
-                .as_ref()
-                .map_or_else(String::new, |token| format!("?nextToken={token}"));
+        // No cursor at all: nothing about the request is at fault, so the absent parent is
+        // what the listing reports.
+        let case = format!("the {collection} of an absent gateway with no cursor at all");
+        let (status, answered) = send(
+            &router,
+            "GET",
+            &format!("/gateways/{ABSENT_GATEWAY}/{path}"),
+            None,
+        )
+        .await;
+        assert_eq!(
+            status, 404,
+            "case {case:?}: expected HTTP 404, got {status} ({answered})"
+        );
+        assert_eq!(
+            error_code(&answered),
+            "ResourceNotFoundException",
+            "case {case:?}: expected the modelled ResourceNotFoundException, got {answered}"
+        );
+
+        for (form, token) in foreign_tokens() {
             let case = format!("the {collection} of an absent gateway with {form}");
             let (status, answered) = send(
                 &router,
                 "GET",
-                &format!("/gateways/{ABSENT_GATEWAY}/{path}{query}"),
+                &format!("/gateways/{ABSENT_GATEWAY}/{path}?nextToken={token}"),
                 None,
             )
             .await;
             assert_eq!(
-                status, 404,
-                "case {case:?}: expected HTTP 404, got {status} ({answered})"
+                status, 400,
+                "case {case:?}: expected HTTP 400 for a cursor this service never issued, \
+                 got {status} ({answered})"
             );
             assert_eq!(
                 error_code(&answered),
-                "ResourceNotFoundException",
-                "case {case:?}: expected the modelled ResourceNotFoundException, got \
-                 {answered}"
+                "ValidationException",
+                "case {case:?}: expected the modelled ValidationException, got {answered}"
+            );
+            assert_eq!(
+                text(&answered, "message"),
+                GATEWAY_SENTENCE,
+                "case {case:?}: expected the plane's fixed sentence, got {}",
+                text(&answered, "message")
             );
         }
 

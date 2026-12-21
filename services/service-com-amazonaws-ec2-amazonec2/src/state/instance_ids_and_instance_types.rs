@@ -402,6 +402,43 @@ pub fn instance_id_is_abbreviated(id: &str) -> bool {
 ///
 /// The all-zero identifier is `None`: no mint issues it, so it is no identifier at
 /// all and the id-form readers already refuse it.
+/// The highest identifier any mint of this store allots to a resource.
+///
+/// Every identifier this service hands out is drawn from the BOTTOM of the 64-bit space the
+/// long id form carries: [`ComAmazonawsEc2Amazonec2State::next_id`] counts every kind but two
+/// up from one, and the mints that draw rather than count start their runs far below this
+/// figure and climb in bounded steps
+/// ([`ComAmazonawsEc2Amazonec2State::mint_image_id`],
+/// [`ComAmazonawsEc2Amazonec2State::mint_instance_id`]). So an identifier ABOVE this ceiling is
+/// one no mint of this service composed and none can reach, which is what
+/// [`long_form_identifier_is_allottable`] asks on behalf of the id kinds whose own recorded
+/// refusals tell a value the service never issued from a resource that is absent.
+///
+/// CHOSEN, like every other ceiling of this store: orders of magnitude above the identifiers a
+/// client's work can drive these mints to, and orders of magnitude below the 17-digit values
+/// hand-written probes compose.
+pub const HIGHEST_ALLOTTED_IDENTIFIER: u64 = 1 << 48;
+
+/// Whether the identifier `id` carries is one a mint of this service could have allotted:
+/// `true` for every value that carries no long-form identifier at all — the retired short
+/// form, a value outside the printed long form, the all-zero placeholder — so this adds the
+/// decode clause to an id reader rather than replacing the reader's own question about the
+/// printed form.
+///
+/// The ONE statement of that clause for the kinds read against the mints' REACH rather than
+/// against the counter's current position ([`HIGHEST_ALLOTTED_IDENTIFIER`]): an identifier
+/// inside the space the mints allot from is one this service could have issued, so a request
+/// naming it is answered as a resource that does not exist, while one above that space names
+/// no resource this service could ever have held. Which kinds read it is a fact of each kind,
+/// recorded with it — the sibling clauses
+/// [`ComAmazonawsEc2Amazonec2State::long_form_id_was_never_issued`] and
+/// [`ComAmazonawsEc2Amazonec2State::id_was_issued`] ask the same question against what the mint
+/// has ALREADY spent.
+pub fn long_form_identifier_is_allottable(id: &str) -> bool {
+    long_form_identifier(id)
+        .is_none_or(|identifier| identifier <= u128::from(HIGHEST_ALLOTTED_IDENTIFIER))
+}
+
 pub fn long_form_identifier(id: &str) -> Option<u128> {
     let (_prefix, suffix) = id.rsplit_once('-')?;
     if suffix.len() != LONG_RESOURCE_ID_DIGITS {

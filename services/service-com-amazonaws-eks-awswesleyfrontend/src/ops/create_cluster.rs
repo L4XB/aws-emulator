@@ -19,8 +19,10 @@
 //! [`crate::state::CLUSTER_ACTIVATION_DELAY`] later; the due instant is stored on the
 //! record and materialised by whichever read first runs after it.
 //!
-//! When `accessConfig.bootstrapClusterCreatorAdminPermissions` holds — which it does
-//! by default — it also materialises the cluster creator's own access entry
+//! It seeds the access entry Amazon EKS provisions for the service-linked role it
+//! reaches the cluster as ([`crate::state::eks_service_linked_role_access_entry`]),
+//! and when `accessConfig.bootstrapClusterCreatorAdminPermissions` holds — which it
+//! does by default — the cluster creator's own access entry beside it
 //! ([`crate::state::cluster_creator_access_entry`]): the calling IAM principal, with
 //! the one cluster-scoped `cluster-admin` association, written into the cluster's
 //! access-entry map so `ListAccessEntries`, `DescribeAccessEntry` and
@@ -923,14 +925,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 None,
             )),
             // A new cluster holds the entries this create materialised and no
-            // others: the cluster creator's own
-            // ([`state::cluster_creator_access_entry`], written when
+            // others: the one Amazon EKS provisions for the service-linked role it
+            // reaches the cluster as
+            // ([`state::eks_service_linked_role_access_entry`]), the cluster
+            // creator's own ([`state::cluster_creator_access_entry`], written when
             // `accessConfig.bootstrapClusterCreatorAdminPermissions` holds), and
             // then one per `CreateAccessEntry` a caller makes.
-            access_entries: bootstrap_access_entry
-                .map(|entry| (entry.principal_arn.clone(), entry))
-                .into_iter()
-                .collect(),
+            access_entries: state::eks_service_linked_role_access_entry(
+                &region,
+                &input.name,
+                now,
+            )
+            .into_iter()
+            .chain(bootstrap_access_entry)
+            .map(|entry| (entry.principal_arn.clone(), entry))
+            .collect(),
             // A brand new cluster has run no asynchronous update yet; the
             // operations that start one (`AssociateEncryptionConfig` and friends)
             // write into this map.

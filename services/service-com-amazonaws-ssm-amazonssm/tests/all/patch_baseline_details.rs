@@ -770,24 +770,30 @@ async fn a_baseline_id_outside_the_modelled_member_is_refused() {
         );
     }
 
-    // Both published bounds themselves are values the member allows, so they reach the
-    // lookup and are answered as absent rather than as malformed: at the floor a bare id,
-    // which is exactly `pb-` and 17 digits, and at the ceiling an ARN, which is the other
-    // form the service's own grammar for the member admits
-    // (`^(pb-[0-9a-f]{17})|(arn.*)$`).
+    // Both published bounds themselves are values the member allows, so neither is refused as
+    // malformed: at the floor a bare id, which is exactly `pb-` and 17 digits, reaches the
+    // lookup and is answered as absent; at the ceiling an ARN, which is the other form the
+    // service's own grammar for the member admits (`^(pb-[0-9a-f]{17})|(arn.*)$`) — and whose
+    // own id part is padded past the form a baseline id is published in, so no ARN of a
+    // baseline can be built from it and the call is refused for that
+    // (`all/patch_baseline_reference_and_filter_refusals.rs` pins that rule).
     let at_ceiling = {
         let prefix = format!("arn:aws:ssm:{REGION}:{ACCOUNT}:patchbaseline/pb-");
         format!("{prefix}{}", "0".repeat(MAX - prefix.len()))
     };
     let at_bounds = [
-        ("at the floor", format!("pb-{}", "0".repeat(MIN - 3))),
-        ("at the ceiling", at_ceiling),
+        (
+            "at the floor",
+            format!("pb-{}", "0".repeat(MIN - 3)),
+            "DoesNotExistException",
+        ),
+        ("at the ceiling", at_ceiling, "AccessDeniedException"),
     ];
-    for (case, baseline_id) in at_bounds {
+    for (case, baseline_id, expected) in at_bounds {
         let (status, response) = get(&router, REGION, &baseline_id).await;
         assert_eq!(
             (status, error_code(&response).as_str()),
-            (400, "DoesNotExistException"),
+            (400, expected),
             "case {case}: a {} character id the member admits reaches the lookup, got \
              {status} {response}",
             baseline_id.len()

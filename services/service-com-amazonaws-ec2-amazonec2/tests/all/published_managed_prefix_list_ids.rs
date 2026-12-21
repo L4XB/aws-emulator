@@ -10,12 +10,12 @@
 //! directly — so a client that resolves a managed list by name and then references the id it
 //! was given must be given the id the real Region has.
 //!
-//! The rows span the class: two services' lists in two Regions, which are four different
-//! published ids, read back through BOTH reports that carry a managed list — the legacy
-//! `DescribePrefixLists` and `DescribeManagedPrefixLists` — so neither report can answer a
-//! different id for one list. A list whose published id this emulator does not hold is a row
-//! too: it keeps the derived id, which is stable across reads, so no caller is handed an id
-//! that changes under it.
+//! The rows span the class: six services' lists in one Region and two in another, which are
+//! nine different published ids in both of the forms AWS publishes a prefix list id in, read
+//! back through BOTH reports that carry a managed list — the legacy `DescribePrefixLists` and
+//! `DescribeManagedPrefixLists` — so neither report can answer a different id for one list. A
+//! list whose published id this emulator does not hold is a row too: it keeps the derived id,
+//! which is stable across reads, so no caller is handed an id that changes under it.
 //!
 //! The id's FORM is part of the rule. The gateway-endpoint family the legacy
 //! `DescribePrefixLists` report carries (Amazon S3, Amazon DynamoDB and Amazon S3 Express One
@@ -94,12 +94,39 @@ async fn a_managed_prefix_list_carries_the_id_aws_publishes() {
     let (router, _engine) = super::ec2_query::emulator();
 
     // (the Region, the list's name there, the id AWS publishes for it)
-    let rows: [(&str, &str, &str); 4] = [
+    let rows: [(&str, &str, &str); 9] = [
         ("us-west-2", "com.amazonaws.us-west-2.s3", "pl-68a54001"),
         (
             "us-west-2",
             "com.amazonaws.us-west-2.dynamodb",
             "pl-00a54069",
+        ),
+        (
+            "us-west-2",
+            "com.amazonaws.us-west-2.s3express",
+            "pl-14bc597d",
+        ),
+        (
+            "us-west-2",
+            "com.amazonaws.us-west-2.ipv6.s3",
+            "pl-35ba5f5c",
+        ),
+        (
+            "us-west-2",
+            "com.amazonaws.us-west-2.ipv6.s3express",
+            "pl-38846151",
+        ),
+        (
+            "us-west-2",
+            "com.amazonaws.us-west-2.ipv6.dynamodb",
+            "pl-2f866346",
+        ),
+        // A list AWS published after the move to the long resource id, so its published id is
+        // in the long form: the same rule, the other id shape.
+        (
+            "us-west-2",
+            "com.amazonaws.us-west-2.route53-healthchecks",
+            "pl-0068613c321dee54b",
         ),
         ("us-east-1", "com.amazonaws.us-east-1.s3", "pl-63a5400a"),
         (
@@ -114,6 +141,10 @@ async fn a_managed_prefix_list_carries_the_id_aws_publishes() {
             ("DescribePrefixLists", "prefixListSet"),
             ("DescribeManagedPrefixLists", "prefixListSet"),
         ] {
+            // Only the gateway-endpoint family reaches the legacy report at all.
+            if action == "DescribePrefixLists" && !is_gateway_list(prefix_list_name) {
+                continue;
+            }
             let case = format!("{region}/{prefix_list_name}/{action}");
             let reported = reported_lists(&case, &router, region, action, set).await;
             let found = reported
@@ -144,22 +175,32 @@ async fn a_managed_prefix_list_carries_the_id_aws_publishes() {
     // One row of each class, so neither form's assertion can pass vacuously: a gateway list
     // with no published id keeps the short form, and a list AWS manages for any other service
     // carries the long one.
-    for (case, prefix_list_name, digits) in [
+    let elsewhere = reported_lists(
+        "a gateway list with no published id",
+        &router,
+        "eu-west-1",
+        "DescribeManagedPrefixLists",
+        "prefixListSet",
+    )
+    .await;
+    for (case, catalog, prefix_list_name, digits) in [
         (
             "a gateway list with no published id",
-            "com.amazonaws.us-west-2.s3express",
+            &elsewhere,
+            "com.amazonaws.eu-west-1.s3",
             SHORT_ID_DIGITS,
         ),
         (
             "a list AWS manages for another service",
-            "com.amazonaws.us-west-2.route53-healthchecks",
+            &first,
+            "com.amazonaws.us-west-2.vpc-lattice",
             LONG_ID_DIGITS,
         ),
     ] {
-        let derived = first
+        let derived = catalog
             .iter()
             .find(|(name, _)| name == prefix_list_name)
-            .unwrap_or_else(|| panic!("case {case:?}: the catalog must carry it, got {first:?}"));
+            .unwrap_or_else(|| panic!("case {case:?}: the catalog must carry it, got {catalog:?}"));
         assert!(
             wire::is_hex_id("pl", &derived.1, digits),
             "case {case:?}: expected pl- and {digits} hexadecimal digits, got {:?}",

@@ -199,12 +199,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(CreatePortalErrorModeled::AccessDeniedException(denied).into());
         }
 
-        // Every key of the tag collection the create carries falls in the window a tag key
-        // has to fall in: a tag key is bounded even though the model states no bound on one,
-        // so a key outside that window is refused before anything is minted
-        // (`crate::state::tag_key_bound`, the one place every writer of a tag collection of
-        // this service reads it from).
-        if let Err(message) = crate::state::tag_key_bound::validate_tag_keys(
+        // Every ENTRY of the tag collection the create carries falls in the windows an entry
+        // has to fall in: a tag key and a tag value are both bounded even though the model
+        // states neither bound, so an entry outside them is refused before anything is minted
+        // (`crate::state::tag_entry_bounds`, the one place every writer of a tag collection of
+        // this service reads them from).
+        if let Err(message) = crate::state::tag_entry_bounds::validate_tag_entries(
             crate::state::tag_key_bound::TAGS_MEMBER,
             input.tags.as_ref(),
         ) {

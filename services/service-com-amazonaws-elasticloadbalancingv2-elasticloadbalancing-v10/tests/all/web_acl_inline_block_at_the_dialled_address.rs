@@ -48,7 +48,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::alb_data_plane::{body_of, settle};
 use crate::alb_desync_mitigation_and_forwarded_for::raw_exchange;
-use crate::load_balancer_dns_name_form::is_reachable_authority;
+use crate::load_balancer_dns_name_form::{dialable_address, is_reachable_authority};
 use crate::provisioning_loop::{action, call, p};
 use crate::web_acl_enforcement::{byte_match, create_web_acl, rule, waf_ok, WebAcl, BLOCK_STATUS};
 use crate::web_acl_log_records_per_request::{
@@ -70,8 +70,13 @@ struct Protected {
     lb_arn: String,
     /// The ARN of the web ACL in front of it.
     web_acl: String,
-    /// The value `CreateLoadBalancer` published, which every row DIALS.
+    /// The value `CreateLoadBalancer` published, which every row writes as its `Host`.
     dns_name: String,
+    /// The address this emulator SERVES that load balancer at, which every row DIALS: the
+    /// published value itself where a client outside this process is handed one, and the address
+    /// the published name resolves to otherwise
+    /// ([`crate::load_balancer_dns_name_form::dialable_address`]).
+    dialled: String,
 }
 
 /// Create the load balancer `name` under `scheme` (a create that names none for `None`, whose
@@ -139,18 +144,20 @@ async fn protect(case: &str, name: &str, scheme: Option<&str>) -> Protected {
     )
     .await;
 
-    // The first half of the rule: what the client was handed is an address it can open a
-    // connection to as it stands.
+    // The first half of the rule: what the client was handed leads to an address of this
+    // emulator it can open a connection to.
+    let dialled = dialable_address(&engine, &dns_name);
     assert!(
-        is_reachable_authority(&dns_name),
+        is_reachable_authority(&dialled),
         "case {case:?}: expected an address a client out of this process can dial, got \
-         {dns_name:?}"
+         {dialled:?}"
     );
     Protected {
         router,
         lb_arn,
         web_acl,
         dns_name,
+        dialled,
     }
 }
 
@@ -248,7 +255,7 @@ impl Row {
 /// Dial `protected`'s published address, write `request` on the connection and answer the status
 /// and the body it came back with, under `case`.
 async fn dial(case: &str, protected: &Protected, request: &str) -> (u16, String) {
-    let (status, raw) = raw_exchange(case, &protected.dns_name, request).await;
+    let (status, raw) = raw_exchange(case, &protected.dialled, request).await;
     (status, body_of(case, &raw))
 }
 

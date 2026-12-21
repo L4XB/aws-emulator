@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateCustomPermissions
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateCustomPermissions`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Creates a custom permissions profile under `(AwsAccountId, CustomPermissionsName)`
+//! and persists it, so every later read of that name answers from the stored record.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateCustomPermissions::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! The name identifies the profile inside its account, so a name the account already
+//! holds is refused with the modelled `ResourceExistsException` rather than overwriting
+//! the profile holding it. The capabilities and the governance configuration are stored
+//! exactly as the request submitted them — the model gives `Capabilities` no defaults,
+//! so a capability the request did not name is not part of the profile — and the
+//! response reports the ARN the profile is known by.
 //!
 //! ## Shape of an operation
 //!
@@ -173,18 +173,85 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateCustomPermissions` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateCustomPermissionsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateCustomPermissions"))
+        let request_id = crate::state::next_request_id();
+
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(CreateCustomPermissionsErrorModeled::InternalFailureException(
+                InternalFailureException {
+                    message: Some("the QuickSight store is unavailable".to_string()),
+                    request_id: Some(request_id),
+                },
+            )
+            .into());
+        };
+
+        let region = crate::state::request_region(ctx.parts());
+        let arn = crate::state::custom_permissions_arn(
+            &region,
+            &input.aws_account_id,
+            &input.custom_permissions_name,
+        );
+
+        let mut store = state.lock();
+
+        let key = (
+            input.aws_account_id.clone(),
+            input.custom_permissions_name.clone(),
+        );
+        // The name identifies the profile inside its account, so a name already in use
+        // there belongs to the profile holding it.
+        if store.custom_permissions.contains_key(&key) {
+            return Err(CreateCustomPermissionsErrorModeled::ResourceExistsException(
+                ResourceExistsException {
+                    message: Some(crate::state::custom_permissions_exists_message(
+                        &region,
+                        &input.aws_account_id,
+                        &input.custom_permissions_name,
+                    )),
+                    // The model's `ExceptionResourceType` enum has no member for a
+                    // custom permissions profile, so nothing is reported here that the
+                    // enum does not declare.
+                    // Source: smithy_query(query="shape", shape="ExceptionResourceType").
+                    resource_type: None,
+                    request_id: Some(request_id),
+                },
+            )
+            .into());
+        }
+
+        // Both parts of the store key come from the request — the account id is an
+        // `@httpLabel` the caller chooses and the name a body member — so the
+        // total-records ceiling is what bounds this process.
+        if store.custom_permissions.len() >= crate::state::MAX_CUSTOM_PERMISSIONS {
+            return Err(CreateCustomPermissionsErrorModeled::LimitExceededException(
+                LimitExceededException {
+                    message: Some(format!(
+                        "This QuickSight emulator holds the maximum of {} custom \
+                         permissions profiles.",
+                        crate::state::MAX_CUSTOM_PERMISSIONS
+                    )),
+                    resource_type: None,
+                    request_id: Some(request_id),
+                },
+            )
+            .into());
+        }
+
+        store.custom_permissions.insert(
+            key,
+            crate::state::CustomPermissionsRecord {
+                arn: arn.clone(),
+                custom_permissions_name: input.custom_permissions_name,
+                capabilities: input.capabilities,
+                governance: input.governance,
+                tags: input.tags.unwrap_or_default(),
+            },
+        );
+
+        Ok(CreateCustomPermissionsOutput {
+            arn: Some(arn),
+            request_id: Some(request_id),
+            status: 200,
+        })
     }
 }

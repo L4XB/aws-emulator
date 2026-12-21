@@ -2,10 +2,11 @@
 
 //! The media type a REQUEST announces, and why it changes no response.
 //!
-//! The media type the responses carry is the one this service's `aws.protocols#awsJson1_0`
-//! model implies, `application/x-amz-json-1.0`, which the framework's renderers stamp on
-//! every response: a handler's, the request validator's and every layer's in front of the
-//! service. The request-side values below are the shared crate's two constants.
+//! The media type a response carries is the one the LAYER that answered announces: this
+//! service's front door answers under `application/x-amz-json-1.1`, and the
+//! `application/x-amz-json-1.0` its `aws.protocols#awsJson1_0` model implies stays on what the
+//! layers in front of that door answer. The request-side values below are the shared crate's
+//! two constants.
 //!
 //! The rule under test: the media type the REQUEST carried is not re-read — the awsJson
 //! `1.0` and `1.1` codecs are the same JSON over the same `X-Amz-Target` routing key, so a
@@ -21,13 +22,20 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use service_common::response_media_type::{AWS_JSON_1_0, AWS_JSON_1_1};
-use service_com_amazonaws_bcmdashboards_awsbcmdashboardsservice::service::response_media_type::ANNOUNCED_MEDIA_TYPE;
+use service_com_amazonaws_bcmdashboards_awsbcmdashboardsservice::service::response_media_type::{
+    ANNOUNCED_MEDIA_TYPE, PROTOCOL_MEDIA_TYPE as IMPLIED_MEDIA_TYPE,
+};
 
 use super::dashboard_lifecycle::{ok_call, router};
 
-/// The media type every response of this service announces: the one the model's `awsJson1_0`
-/// protocol trait implies, read from the service's own statement of it.
-const PROTOCOL_MEDIA_TYPE: &str = ANNOUNCED_MEDIA_TYPE;
+/// The media type the model's `awsJson1_0` protocol trait implies, which every response the
+/// framework renders in front of this service's front door carries, read from the service's
+/// own statement of it.
+const PROTOCOL_MEDIA_TYPE: &str = IMPLIED_MEDIA_TYPE;
+
+/// The media type this service's FRONT DOOR announces on what it answers, read from the same
+/// statement.
+const FRONT_DOOR_MEDIA_TYPE: &str = ANNOUNCED_MEDIA_TYPE;
 
 /// The SigV4 authorization header the router resolves this service's route key from. The
 /// router these tests use has request authentication off, so the signature is never
@@ -126,7 +134,7 @@ async fn the_requests_media_type_changes_no_response() {
                 chunked: false,
                 body: json!({"arn": arn.clone()}),
                 status: 200,
-                media_type: PROTOCOL_MEDIA_TYPE,
+                media_type: FRONT_DOOR_MEDIA_TYPE,
             },
             Case {
                 label: "the validator: no @required member in the body",
@@ -175,7 +183,7 @@ async fn the_requests_media_type_changes_no_response() {
                 chunked: false,
                 body: json!({"arn": arn.clone()}),
                 status: 200,
-                media_type: PROTOCOL_MEDIA_TYPE,
+                media_type: FRONT_DOOR_MEDIA_TYPE,
             },
         ];
 

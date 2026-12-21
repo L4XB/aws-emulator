@@ -338,6 +338,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             None => None,
         };
 
+        // Each figure is inside its own published range by now; what is left is the RELATION
+        // between the size, the IOPS and the throughput, which no range expresses and which
+        // the crate holds every provisioning path to in one place
+        // ([`crate::state::volume_performance_refusal`]) — so a copy cannot be given a
+        // configuration a create of the same volume would be refused.
+        if let Some(refusal) =
+            crate::state::volume_performance_refusal(&volume_type, size, iops, throughput)
+        {
+            return Err(refusal);
+        }
+
         // "Supported with io1 and io2 volumes only"
         // (`CopyVolumesRequest$MultiAttachEnabled`). Each member is a value the service
         // accepts alone, so the request's fault is the PAIR:

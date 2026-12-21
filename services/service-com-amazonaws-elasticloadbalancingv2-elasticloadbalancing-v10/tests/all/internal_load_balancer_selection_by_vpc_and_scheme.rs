@@ -41,7 +41,7 @@ use std::net::IpAddr;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::load_balancer_dns_name_form::{
-    is_reachable_authority, published_host, published_host_and_port,
+    is_reachable_authority, published_host, published_host_and_port, publishes_its_name,
 };
 use crate::provisioning_loop::{action, call, first_text, members, p, Reply, REGION};
 use crate::target_security_group_health_check::{ec2_ok, emulator_with_ec2_engine, reported};
@@ -247,10 +247,19 @@ async fn create(router: &MultiServiceRouter, networks: &[Network], row: &Row) ->
 /// Judge the value `published` and the name `name` beside it against the rule, for the load
 /// balancer `row` asked for.
 fn assert_published_name(case: &str, row: &Row, published: &str, name: &str) {
-    assert!(
-        is_reachable_authority(published),
-        "case {case:?}: expected an address a client can dial, got {published:?}"
-    );
+    // What the MEMBER carries: the NAME itself for a load balancer every client of which is one
+    // inside the emulated network, and the address this emulator serves it at otherwise
+    // ([`publishes_its_name`], the crate's one reading of that question).
+    match publishes_its_name(row.scheme) {
+        true => assert_eq!(
+            published, name,
+            "case {case:?}: expected the name it publishes, got {published:?}"
+        ),
+        false => assert!(
+            is_reachable_authority(published),
+            "case {case:?}: expected an address a client can dial, got {published:?}"
+        ),
+    }
     let (host, _port) = published_host_and_port(name);
     let lowered = host.to_ascii_lowercase();
     // The defect this suite pins: the NAME a load balancer is given carries its own `Name`, its

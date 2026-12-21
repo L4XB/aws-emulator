@@ -408,6 +408,25 @@ pub(super) const SDK_SERVICE_NAMES: &[(&str, &str, SdkDiagnostic)] = &[
         "CodeConnections",
         SdkDiagnostic::Operation,
     ),
+    // AWS CodeDeploy's SDK names it by that model's own `sdkId` (`CodeDeploy`,
+    // `smithy_query(query="service_info")` on that service's model), which is also the
+    // `cloudFormationName` the type names of its resources carry, so the name is its signing
+    // name (`codedeploy`) only by coincidence of spelling. The shape is the ATTEMPT-counting
+    // one, as the recorded `ResourceStatusReason` of an `AWS::CodeDeploy::DeploymentGroup`
+    // whose declared `ServiceRoleArn` names a role that service cannot assume carries it (in
+    // the behavioral corpus `simparity-behavioral-aws-v1`, check `cloudformation__codedeploy__\
+    // iam.deploy-cfn-codedeploy-deploymentgroup-invalid-role-rejected`, whose reason reads
+    // `Resource handler returned message: "<the service's sentence> (Service: CodeDeploy,
+    // Status Code: 400, Request ID: …) (SDK Attempt Count: …)" (RequestToken: …,
+    // HandlerErrorCode: InvalidRequest)`). The three resource types this emulator provisions
+    // over this signing name are all that service's
+    // ([`crate::state::provisioner::create_codedeploy_deployment_group`] and the application
+    // and deployment-configuration arms beside it).
+    (
+        crate::state::provisioner::CODEDEPLOY_SIGNING_NAME,
+        "CodeDeploy",
+        SdkDiagnostic::Attempts,
+    ),
     // AWS CodePipeline's SDK names it by that model's own `sdkId` (`CodePipeline`,
     // `smithy_query(query="service_info")` on that service's model), which is also the
     // `cloudFormationName` the type names of its resources carry. The shape is the

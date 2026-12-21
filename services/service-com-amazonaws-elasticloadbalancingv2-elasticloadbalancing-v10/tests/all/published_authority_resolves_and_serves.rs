@@ -61,7 +61,9 @@ use crate::published_address_by_family_and_scheme::{
 };
 // One reading of a published authority for the whole crate: "an address a client out of this
 // process dials as it stands", and its host and port.
-use crate::load_balancer_dns_name_form::{is_reachable_authority, published_host_and_port};
+use crate::load_balancer_dns_name_form::{
+    dialable_address, is_reachable_authority, published_host_and_port,
+};
 use crate::provisioning_loop::{action, call, emulator, p};
 
 /// How long one resolution may take. Generous on purpose: the deadline is here only so a failure
@@ -185,12 +187,14 @@ async fn each_published_authority_resolves_on_this_machine_and_serves_its_own_lo
 
     for (row, published) in ROWS.iter().zip(deployed.iter()) {
         let case = row.case;
-        // An address of this emulator's own, by the crate's one reading of a published value.
+        // The address of this emulator's own this load balancer is SERVED at, by the crate's one
+        // reading of a published value: the value itself where a client outside this process is
+        // handed one, and the address its published name resolves to otherwise.
+        let served = dialable_address(&engine, &published.address);
         assert!(
-            is_reachable_authority(&published.address),
+            is_reachable_authority(&served),
             "case {case:?}: expected an address of this emulator a client out of this process \
-             dials as it stands, got {:?}",
-            published.address
+             dials as it stands, got {served:?}"
         );
 
         // A read reports the authority the create published: it is stored, not recomposed.
@@ -203,7 +207,7 @@ async fn each_published_authority_resolves_on_this_machine_and_serves_its_own_lo
 
         // What a client does with it, in order: resolve the whole authority, then open a
         // connection to what the resolver answered.
-        let port = resolved_loopback_port(case, &published.address).await;
+        let port = resolved_loopback_port(case, &served).await;
         accepts_a_connection(row, port).await;
 
         // An Application listener answers the client's own request, so its rows assert the answer
@@ -216,7 +220,7 @@ async fn each_published_authority_resolves_on_this_machine_and_serves_its_own_lo
                 "GET {ASKED_FOR} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
                 published.address
             );
-            let (status, raw) = raw_exchange(case, &published.address, &request).await;
+            let (status, raw) = raw_exchange(case, &served, &request).await;
             assert_eq!(
                 status, 200,
                 "case {case:?}: expected the resolved address to answer this load balancer's own \

@@ -170,6 +170,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // materialises it rather than reporting a policy that no longer exists.
         store.expire_deleted_policy_engines_and_policies(now);
 
+        // The token is opaque on the wire: it carries the policy id the previous
+        // page ended on, and the next page starts strictly after it. It is read
+        // BEFORE the engine the page is OF is resolved: a continuation token this
+        // service never issued is a fault of the REQUEST, which this control plane
+        // reports whether or not the resource the page would be of exists.
+        let resume_after = match input.next_token.as_deref() {
+            None => None,
+            Some(token) => Some(crate::state::decode_page_token(token).ok_or_else(|| {
+                ListPoliciesErrorModeled::ValidationException(
+                    crate::state::unissued_page_token(),
+                )
+            })?),
+        };
+
         // A policy is addressed only THROUGH the engine that evaluates it, so a
         // listing for an engine this account does not hold is the modelled 404 —
         // never an empty page, which would say the engine is there and holds
@@ -182,20 +196,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     crate::state::policy_engine_not_found(&input.policy_engine_id),
                 )
             })?;
-
-        // The token is opaque on the wire: it carries the policy id the previous
-        // page ended on, and the next page starts strictly after it. It is read
-        // once the engine the page is OF has been resolved: a cursor selects a
-        // position inside that engine's policies, so an engine this account does
-        // not hold is reported whatever cursor the request carried.
-        let resume_after = match input.next_token.as_deref() {
-            None => None,
-            Some(token) => Some(crate::state::decode_page_token(token).ok_or_else(|| {
-                ListPoliciesErrorModeled::ValidationException(
-                    crate::state::unissued_page_token(),
-                )
-            })?),
-        };
 
         // "If not specified, the default is 10 policies per page, with a maximum
         // of 100 per page": the documented default stands in for an absent

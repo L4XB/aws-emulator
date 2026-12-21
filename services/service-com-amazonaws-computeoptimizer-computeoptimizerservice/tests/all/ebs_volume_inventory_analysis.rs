@@ -475,7 +475,9 @@ fn delivered() -> Vec<Delivered> {
         Delivered {
             case: "io1 at the IOPS that reach its throughput ceiling",
             volume_type: "io1",
-            size: 200,
+            // An io1 volume carries at most 50 IOPS per GiB of its size, so the size is what
+            // these provisioned IOPS need.
+            size: 320,
             iops: Some(16_000),
             throughput: None,
             baseline_iops: 16_000.0,
@@ -486,7 +488,8 @@ fn delivered() -> Vec<Delivered> {
         Delivered {
             case: "io1 past the IOPS that reach its throughput ceiling",
             volume_type: "io1",
-            size: 200,
+            // As above: 64,000 IOPS at 50 per GiB.
+            size: 1_280,
             iops: Some(64_000),
             throughput: None,
             baseline_iops: 64_000.0,

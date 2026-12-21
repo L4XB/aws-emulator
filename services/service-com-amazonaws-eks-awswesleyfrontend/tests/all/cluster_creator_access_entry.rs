@@ -11,10 +11,9 @@
 //! with the server-generated ARN and instants) and one cluster-scoped association of
 //! the `cluster-admin` access policy, both readable through the ordinary access-entry
 //! readers; a create that turns the flag off leaves the cluster with no entry of the
-//! creator's at all. Amazon EKS files no entry of its own beside it: the
-//! service-linked role it reaches the cluster as is not a customer-visible access
-//! entry, which is the subject of
-//! `tests/all/service_linked_role_access_entry.rs`.
+//! creator's at all. Beside it sits the entry Amazon EKS provisions for its own
+//! service-linked role, which every cluster carries whatever the flag says and which
+//! is the subject of `tests/all/service_linked_role_access_entry.rs`.
 //!
 //! The rows span what the rule generalises over: how the flag is expressed (absent
 //! `accessConfig`, an `accessConfig` without the flag, the flag set either way) and
@@ -31,7 +30,7 @@
 //! body comes from `cluster_lifecycle`: no suite grows its own client.
 
 use service_com_amazonaws_eks_awswesleyfrontend::state::{
-    access_entry_authentication_mode_refusal, access_policy_arn,
+    access_entry_authentication_mode_refusal, access_policy_arn, eks_service_linked_role_arn,
     ACCESS_ENTRY_AUTHENTICATION_MODES, ACCESS_ENTRY_TYPE_STANDARD, ACCESS_SCOPE_TYPE_CLUSTER,
     CLUSTER_ADMIN_ACCESS_POLICY_NAME,
 };
@@ -48,12 +47,20 @@ fn caller_arn() -> String {
     ::service_common::caller_principal::ambient_user_arn()
 }
 
-/// What a cluster serving the access-entry API holds BESIDE the bootstrap entry:
-/// nothing. Amazon EKS grants its own service-linked role no access entry (see
-/// `tests/all/service_linked_role_access_entry.rs`), so the bootstrap grant is the
-/// whole of a freshly created cluster's listing.
+/// What a cluster serving the access-entry API holds BESIDE the bootstrap entry: the
+/// entry Amazon EKS provisions for its own service-linked role, which every cluster
+/// it manages carries (see `tests/all/service_linked_role_access_entry.rs`).
 fn intrinsic_principals() -> Vec<String> {
-    Vec::new()
+    vec![eks_service_linked_role_arn()]
+}
+
+/// `principals` as a listing reports them beside the cluster's intrinsic entries: the
+/// sorted principal-ARN order the listing walks its stored entries in.
+fn expected_listing(principals: &[String]) -> Vec<String> {
+    let mut expected = intrinsic_principals();
+    expected.extend(principals.iter().cloned());
+    expected.sort();
+    expected
 }
 
 async fn create_cluster(
@@ -158,8 +165,8 @@ async fn assert_bootstrap_entry(router: &MultiServiceRouter, case: &str, cluster
     let listed = list_entries(router, cluster, "").await;
     assert_eq!(
         (listed.status, listed_principals(&listed)),
-        (200, vec![principal.clone()]),
-        "case {case:?}: the creating principal must be the cluster's one access entry, \
+        (200, expected_listing(std::slice::from_ref(&principal))),
+        "case {case:?}: the creating principal must be among the cluster's access entries, \
          got {listed:?}"
     );
 

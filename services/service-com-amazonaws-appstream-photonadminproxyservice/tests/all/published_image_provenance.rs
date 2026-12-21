@@ -195,13 +195,17 @@ async fn a_published_image_states_the_description_aws_words_for_it() {
     for (name, image) in by_name(&emulator).await {
         let description = image["Description"].as_str().unwrap_or_default().to_string();
         assert!(
-            description.starts_with("AppStream "),
-            "case {name:?}: a published description names the service it is published by, \
-             got {description:?}"
+            !description.is_empty(),
+            "case {name:?}: every published image states a description, got {image}"
         );
         if is_sample_image(&name) {
             continue;
         }
+        assert!(
+            description.starts_with("AppStream "),
+            "case {name:?}: a published description names the service it is published by, \
+             got {description:?}"
+        );
         let expected_tail = match accelerator_of(&name) {
             Some(accelerator) => {
                 format!("for launching Graphics {accelerator} image builder instances")

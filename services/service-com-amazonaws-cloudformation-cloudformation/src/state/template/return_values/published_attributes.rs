@@ -624,6 +624,14 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
         // resource off that service's own report of it.
         HEALTHLAKE_FHIR_DATASTORE => HEALTHLAKE_FHIR_DATASTORE_ATTRIBUTES,
         HEALTHLAKE_DATA_TRANSFORMATION_PROFILE => HEALTHLAKE_PROFILE_ATTRIBUTES,
+        // An AWS HealthImaging data store publishes the five read-only values its own "Return
+        // values" section names; only the id that service minted and the ARN built around it
+        // are values these naming rules compute a stand-in for, the status it reports the
+        // store in and the two instants of its clock reaching the resource off that service's
+        // own report of it.
+        crate::state::provisioner::health_imaging_datastores::HEALTH_IMAGING_DATASTORE => {
+            crate::state::provisioner::health_imaging_datastores::HEALTH_IMAGING_DATASTORE_ATTRIBUTES
+        }
         // Each Amazon SES Mail Manager resource publishes the ARN that service minted and the
         // identifier inside it, which are the two return values these naming rules compute a
         // stand-in for before the resource exists; an ARCHIVE publishes its `ArchiveState`

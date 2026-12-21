@@ -135,6 +135,16 @@ pub const NETWORK_INTERFACE_TYPE_VPC_ENDPOINT: &str = "vpc_endpoint";
 pub const NETWORK_INTERFACE_TYPE_GATEWAY_LOAD_BALANCER_ENDPOINT: &str =
     "gateway_load_balancer_endpoint";
 
+/// The type of the network interface a NAT gateway is served by.
+///
+/// RECORDED behaviour: `DescribeNetworkInterfaces` was recorded reporting `nat_gateway` for such
+/// an interface, where the modelled `NetworkInterfaceType` enum spells its member `natGateway`
+/// (`smithy_query(query="shape",shape="NetworkInterfaceType")`). The two disagree, and what a
+/// client READS back is the recorded one — the same snake-case form every other
+/// service-managed type of that catalog is reported in — so that is what an interface of this
+/// kind carries.
+pub const NETWORK_INTERFACE_TYPE_NAT_GATEWAY: &str = "nat_gateway";
+
 /// The status of a network interface nothing holds: the `NetworkInterfaceStatus` enum's
 /// `available` member (`smithy_query(query="shape",shape="NetworkInterfaceStatus")`), which
 /// is where an interface with no attachment comes to rest — the status every read reports
@@ -485,7 +495,9 @@ impl ComAmazonawsEc2Amazonec2State {
     /// Remove the network interface `network_interface_id` and answer it as it was last
     /// reported, or `None` when the store holds no such interface.
     ///
-    /// The exact reverse of [`Self::insert_network_interface`]: the record's bytes go back
+    /// The exact reverse of [`Self::insert_network_interface`]: any Elastic IP association
+    /// bound to the interface is ended ([`Self::detach_elastic_ip`]), the record's bytes go
+    /// back
     /// to the store's budget, every private IPv4 address it held goes back to the one in-use
     /// pool ([`Self::release_private_ip`]), the subnet it sat in gets those addresses
     /// back in its `AvailableIpAddressCount`, and the `ClientToken` entry that named this
@@ -497,6 +509,26 @@ impl ComAmazonawsEc2Amazonec2State {
         &mut self,
         network_interface_id: &str,
     ) -> Option<NetworkInterface> {
+        if !self.network_interfaces.contains_key(network_interface_id) {
+            return None;
+        }
+        // An Elastic IP association is a binding to THIS interface, so it cannot outlive it:
+        // the address is disassociated first, through the one reverse primitive
+        // ([`Self::detach_elastic_ip`]), which leaves it "disassociated from the instance,
+        // but remains allocated to your account" (`AssociateAddress`) — no association id,
+        // no interface, no private address — so the allocation reads as free and can be
+        // associated again rather than naming an interface the store no longer holds.
+        let bound_addresses: Vec<String> = self
+            .addresses
+            .iter()
+            .filter(|(_, address)| {
+                address.network_interface_id.as_deref() == Some(network_interface_id)
+            })
+            .map(|(allocation_id, _)| allocation_id.clone())
+            .collect();
+        for allocation_id in bound_addresses {
+            self.detach_elastic_ip(&allocation_id);
+        }
         let interface = self.network_interfaces.remove(network_interface_id)?;
         // The reverse of the index write in [`Self::insert_network_interface`]: the entry
         // goes with the record, so no instance goes on holding an interface the store no

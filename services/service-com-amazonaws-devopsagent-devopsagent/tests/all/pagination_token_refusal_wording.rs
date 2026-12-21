@@ -40,7 +40,7 @@ const AUTHORIZATION: &str = concat!(
 /// `nextToken` it never issued in: wholly fixed text, written out here so the suite
 /// pins the wording itself rather than whatever the service's constant happens to
 /// hold.
-const REFUSAL_MESSAGE: &str = "Invalid `nextToken` provided.";
+const REFUSAL_MESSAGE: &str = "Invalid pagination token format";
 
 /// The words the asset plane's catalogue listing refuses such a token in, which is
 /// NOT the message above — the contrast row keeps the two apart.

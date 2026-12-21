@@ -122,9 +122,23 @@ async fn apigw(
         .body(payload)
         .expect("a well-formed request");
     let response = router.dispatch(request).await;
+    // The error SHAPE a `restJson1` failure names travels in `x-amzn-errortype` while its body
+    // carries the exception's own modelled members; the header is folded onto the document under
+    // the member a body of the AWS JSON families would have named it in ([`error_code`]).
+    let named = response
+        .headers()
+        .get("x-amzn-errortype")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
+    let mut body: Value = serde_json::from_slice(response.body()).unwrap_or(Value::Null);
+    if let (Some(named), Value::Object(members)) = (named, &mut body) {
+        members
+            .entry("__type")
+            .or_insert_with(|| Value::String(named));
+    }
     Reply {
         status: response.status().as_u16(),
-        body: serde_json::from_slice(response.body()).unwrap_or(Value::Null),
+        body,
     }
 }
 

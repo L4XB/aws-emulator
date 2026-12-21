@@ -141,7 +141,7 @@ fn text(body: &Value, member: &str) -> String {
 /// The credential provider configuration every target here is CREATED with, so a carried
 /// forward one is distinguishable from the gateway-role default a create with none gets.
 fn created_providers() -> Value {
-    json!([{"credentialProviderType": "CALLER_IAM_CREDENTIALS"}])
+    json!([{"credentialProviderType": "JWT_PASSTHROUGH"}])
 }
 
 /// A different one, so an update that DEFINES the member is distinguishable from an update

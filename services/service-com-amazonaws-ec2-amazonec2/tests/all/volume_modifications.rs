@@ -155,12 +155,16 @@ fn round_trip_fixtures() -> Vec<Fixture> {
         Fixture {
             case: "iops change, io1",
             volume_type: "io1",
-            size: 4,
+            // An io1 volume carries at most 50 IOPS per GiB of its size, so a volume this
+            // modification raises to the top of io1's IOPS range is sized for them (the one
+            // ratio rule the crate holds every provisioning path to, covered in
+            // `volume_performance_ratios.rs`).
+            size: 1_280,
             iops: Some(100),
             original_iops: Some(100),
             throughput: None,
             multi_attach: Some(false),
-            target_size: 4,
+            target_size: 1_280,
             target_volume_type: "io1",
             target_iops: Some(64_000),
             target_throughput: None,
@@ -1174,7 +1178,7 @@ mod modify_volume {
     use ec2::state::{
         INVALID_VOLUME_MODIFICATION_NOT_FOUND, TRANSITION_DELAY, VOLUME_IOPS_RANGES,
         VOLUME_MODIFICATION_PROGRESS_COMPLETE, VOLUME_MODIFICATION_STATE_MODIFYING,
-        VOLUME_MODIFICATION_STATE_OPTIMIZING, VOLUME_SIZE_RANGES,
+        VOLUME_MODIFICATION_STATE_OPTIMIZING, VOLUME_SIZE_RANGES, volume_iops_per_gib_maximum,
     };
     use service_com_amazonaws_ec2_amazonec2 as ec2;
     use smithy_server_runtime::MultiServiceRouter;
@@ -1917,15 +1921,26 @@ mod modify_volume {
             ] {
                 let case = format!("a {volume_type} volume {case}");
                 let router = emulator();
-                // Each row starts from the smallest volume its own type admits, so it
-                // exercises the IOPS rule alone.
+                // Each row starts from the smallest volume its own type admits that still
+                // admits the IOPS the row targets, so it exercises the IOPS rule alone: a
+                // type publishing a maximum ratio of IOPS per GiB
+                // ([`volume_iops_per_gib_maximum`], read here rather than restated) needs a
+                // size for them.
                 let (_, size_min, _) = VOLUME_SIZE_RANGES
                     .iter()
                     .find(|(name, _, _)| *name == volume_type)
                     .copied()
                     .expect("every type with an IOPS range has a published size range");
-                let volume_id =
-                    seed_volume(&router, &case, volume_type, i64::from(size_min), Vec::new()).await;
+                let size = volume_iops_per_gib_maximum(volume_type).map_or(
+                    i64::from(size_min),
+                    |maximum| {
+                        let maximum = i64::from(maximum);
+                        let whole = expected_target / maximum
+                            + i64::from(expected_target % maximum != 0);
+                        whole.max(i64::from(size_min))
+                    },
+                );
+                let volume_id = seed_volume(&router, &case, volume_type, size, Vec::new()).await;
                 let (status, body) = modify(
                     &router,
                     &[p("VolumeId", volume_id), p("Iops", iops.to_string())],
@@ -1983,9 +1998,11 @@ mod modify_volume {
                 .copied()
                 .expect("every type in these rows provisions IOPS");
             let expected = iops.clamp(i64::from(iops_min), i64::from(iops_max));
-            // Large enough for every type in the table, and big enough that the size rule
-            // plays no part in the outcome.
-            let volume_id = seed_volume(&router, case, source_type, 200, Vec::new()).await;
+            // Large enough for every type in the table, and big enough that neither the size
+            // rule nor the IOPS-per-GiB ratio of the types that publish one plays a part in
+            // the outcome: io2's clamped ceiling of 256,000 IOPS needs 256 GiB at 1,000 IOPS
+            // per GiB, and this sits above it.
+            let volume_id = seed_volume(&router, case, source_type, 260, Vec::new()).await;
 
             let mut params = vec![p("VolumeId", volume_id.clone()), p("Iops", iops.to_string())];
             if !target_type.is_empty() {

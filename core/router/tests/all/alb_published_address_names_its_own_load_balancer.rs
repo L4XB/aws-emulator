@@ -46,7 +46,11 @@
 //! determine) is POLLED for until it holds, never slept for, and each deadline is generous: a row
 //! asserts that the move HAPPENS, not how fast this host runs.
 
+use std::sync::Arc;
+
+use aws_emulator_router::InMemoryEngine;
 use serde_json::json;
+use service_com_amazonaws_elasticloadbalancingv2_elasticloadbalancing_v10::state::ComAmazonawsElasticloadbalancingv2ElasticloadbalancingV10State as ElbState;
 use smithy_server_runtime::MultiServiceRouter;
 
 // The ONE element reader this test crate keeps for awsQuery suites (`all/query_wire.rs`:
@@ -58,8 +62,8 @@ use crate::query_wire::{element, opt_element};
 // carries the published authority as the request's `Host` and opens the connection on the port
 // that authority names.
 use crate::ecs_alb_serves_its_awsvpc_tasks_container::{
-    create_service, dialled, ecs_ok, elbv2, emulator, healthy_target, register_revision,
-    seed_network, Network, CLUSTER,
+    create_service, dialled, ecs_ok, elbv2, emulator_with_engine, healthy_target,
+    register_revision, seed_network, Network, CLUSTER,
 };
 
 /// The status a client is answered with by the address a load balancer published, once the
@@ -170,26 +174,87 @@ fn names_the_bound_interface(host: &str) -> bool {
         .is_ok_and(|address| address.is_loopback())
 }
 
-/// Judge one published value against the rule this suite states: a `host:port` whose host is one
-/// this emulator answers at and whose port is the one its own socket was opened on.
+/// The `host:port` this emulator SERVES the load balancer that published `published` at, read off
+/// the one store the control plane writes
+/// (`LoadBalancerRecord::served_authority`, "the `host:port` this emulator SERVES this load
+/// balancer at … the socket the create opened for it").
+///
+/// A load balancer every client of which is one INSIDE the emulated network publishes the NAME
+/// Elastic Load Balancing's own form gives it, with no port — a client resolves that name and
+/// reaches this address — so a suite that DIALS such a load balancer dials this.
+///
+/// `pub(crate)` for the reason [`names_the_bound_interface`] is stated here at all: one reading of
+/// a published load-balancer value for the whole test crate.
+pub(crate) fn served_authority(
+    case: &str,
+    engine: &Arc<InMemoryEngine>,
+    published: &str,
+) -> String {
+    let state = engine.state::<ElbState>();
+    let store = state.lock();
+    store
+        .load_balancers
+        .values()
+        .find(|record| record.dns_name == published)
+        .map(|record| record.served_authority.clone())
+        .unwrap_or_else(|| {
+            panic!("case {case:?}: no load balancer of this store publishes {published:?}")
+        })
+}
+
+/// Judge one published value against the rule this suite states, and answer the address this
+/// emulator serves that load balancer at — which is what a client dials.
+///
+/// The value is the NAME Elastic Load Balancing's own form gives the load balancer where every
+/// client of it is one inside the emulated network ("the nodes of an internal load balancer have
+/// only private IP addresses", so it "can route requests only from clients with access to the VPC
+/// for the load balancer"), and the `host:port` of that load balancer's own socket otherwise —
+/// whose host is one this emulator answers at and whose port is the one its socket was opened on.
+/// Either way the value names a host of this machine's own and nothing of AWS's.
 ///
 /// `pub(crate)` for the reason [`names_the_bound_interface`] is stated here at all: a sibling suite
 /// that reads a published load-balancer address judges it by this ONE reading rather than by a
 /// second copy of it ([`crate::alb_published_address_forwards_on_each_listener_port`]).
-pub(crate) fn assert_published_authority(case: &str, published: &str) {
-    let (host, port) = published.rsplit_once(':').unwrap_or_else(|| {
-        panic!("case {case:?}: a published address is a host:port pair, got {published:?}")
-    });
+pub(crate) fn assert_published_authority(
+    case: &str,
+    engine: &Arc<InMemoryEngine>,
+    published: &str,
+) -> String {
+    let served = served_authority(case, engine, published);
+    let judged = match published.rsplit_once(':') {
+        // A value carrying a port is the socket's own address, which the client dials as it
+        // stands.
+        Some((host, port)) => {
+            assert!(
+                port.parse::<u16>().is_ok_and(|port| port > 0),
+                "case {case:?}: expected the port the load balancer's own socket answers on, got \
+                 {published:?}"
+            );
+            host.to_string()
+        }
+        // A value carrying none is the NAME it publishes, and this emulator serves that load
+        // balancer at an address of its own.
+        None => {
+            assert!(
+                published.contains('.'),
+                "case {case:?}: expected the name the load balancer publishes, got {published:?}"
+            );
+            assert!(
+                served.rsplit_once(':').is_some_and(|(host, port)| {
+                    names_the_bound_interface(host) && port.parse::<u16>().is_ok_and(|p| p > 0)
+                }),
+                "case {case:?}: expected this emulator to serve {published:?} at an address of \
+                 its own, got {served:?}"
+            );
+            published.to_string()
+        }
+    };
     assert!(
-        names_the_bound_interface(host),
+        names_the_bound_interface(&judged),
         "case {case:?}: expected a host naming the interface this emulator is bound on, got \
-         {host:?} in {published:?}"
+         {judged:?} in {published:?}"
     );
-    assert!(
-        port.parse::<u16>().is_ok_and(|port| port > 0),
-        "case {case:?}: expected the port the load balancer's own socket answers on, got \
-         {published:?}"
-    );
+    served
 }
 
 /// Create the `ip` target group, the load balancer of `row`'s own scheme and the listener that
@@ -276,20 +341,20 @@ async fn read_published(router: &MultiServiceRouter, row: &Row) -> String {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn every_load_balancer_publishes_an_address_of_its_own_a_client_dials() {
-    let router = emulator();
+    let (router, engine) = emulator_with_engine();
     let network = seed_network(&router).await;
     ecs_ok(&router, "CreateCluster", json!({ "clusterName": CLUSTER })).await;
 
     // Both rows are stood up before anything is dialled, so each address is dialled with the
     // other row's load balancer and service live beside it.
-    let mut estate: Vec<(&Row, String)> = Vec::new();
+    let mut estate: Vec<(&Row, String, String)> = Vec::new();
     for row in &ROWS {
         let case = row.case;
         let command = serving_command_on(row.marker, row.port);
         let borrowed: Vec<&str> = command.iter().map(String::as_str).collect();
         let revision = register_revision(&router, row.family, row.port, &borrowed).await;
         let (group, published) = front_door_of_scheme(&router, &network, row).await;
-        assert_published_authority(case, &published);
+        let served = assert_published_authority(case, &engine, &published);
         create_service(
             &router,
             &network,
@@ -314,13 +379,13 @@ async fn every_load_balancer_publishes_an_address_of_its_own_a_client_dials() {
             read, published,
             "case {case:?}: a read must report the value the create published, got {read:?}"
         );
-        estate.push((row, published));
+        estate.push((row, published, served));
     }
 
     // No two load balancers publish the same value: one host shared by both would leave nothing
     // in a request addressed there to say which of them its client was handed it for.
     let mut seen: Vec<&str> = Vec::new();
-    for (row, published) in &estate {
+    for (row, published, _served) in &estate {
         assert!(
             !seen.contains(&published.as_str()),
             "case {:?}: every load balancer publishes an address of its own, {published:?} \
@@ -331,9 +396,9 @@ async fn every_load_balancer_publishes_an_address_of_its_own_a_client_dials() {
     }
 
     // And each address answers with the bytes of the service behind ITS OWN listener.
-    for (row, published) in &estate {
+    for (row, published, served) in &estate {
         let case = row.case;
-        let answered = dialled(case, published, "/").await;
+        let answered = dialled(case, served, "/").await;
         assert_eq!(
             (answered.status, answered.body.trim()),
             (OK, row.marker),

@@ -161,7 +161,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The tags land on the resource's OWN record — the list its create recorded and its
         // read reports — so a requested key the resource already carries takes the requested
         // value and a key it does not carry is added. A write the resource has no room for is
-        // refused as too many tags and records none of itself.
+        // refused as too many tags and records none of itself, and so is one asking for a key
+        // the caller may not write.
         store
             .tag_resource_arn(&input.resource_arn, &input.tags)
             .map_err(|refusal| match refusal {
@@ -171,6 +172,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::RefusedTagWrite::Unreachable(
                     crate::state::UnreachableTaggedResource::NotFound(missing),
                 ) => TagResourceErrorModeled::ResourceNotFoundException(missing),
+                crate::state::RefusedTagWrite::ReservedKey(reserved) => {
+                    TagResourceErrorModeled::ValidationException(reserved)
+                }
                 crate::state::RefusedTagWrite::TooManyTags(full) => {
                     TagResourceErrorModeled::TooManyTagsException(full)
                 }

@@ -15,8 +15,8 @@
 //! ([`served_prefixes`]), read off the interface its listeners are bound on
 //! (`emulator_server::bind_address_from_env`) rather than written out: an allow-list built from
 //! this document admits exactly the traffic that reaches the services it labels. Each prefix is
-//! published once per Region of the Region catalog this emulator serves
-//! (`emulator_telemetry::policy::KNOWN_REGIONS`) and under each service code that answers at it
+//! published once per Region of the published Region table
+//! ([`crate::state::published_regions`]) and under each service code that answers at it
 //! ([`SERVICE_CODES`]), which is how AWS publishes one prefix under `AMAZON` and under the
 //! service's own code at the same time.
 //!
@@ -71,7 +71,7 @@ pub fn ip_ranges_document() -> String {
     let (v4, v6) = served_prefixes();
     let mut prefixes = Vec::new();
     let mut ipv6_prefixes = Vec::new();
-    for region in ::emulator_telemetry::policy::KNOWN_REGIONS {
+    for region in crate::state::published_regions() {
         for service in SERVICE_CODES {
             prefixes.push(::serde_json::json!({
                 "ip_prefix": v4,

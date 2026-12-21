@@ -15,11 +15,15 @@
 //!
 //! The REFUSAL is the validation report over the member the service names the written tags
 //! in, quoting the map the request carried and listing what a key of it has to satisfy —
-//! built by [`::service_common::validation_message::map_key_refusal_quoting`], the tree's one
+//! built by [`::service_common::validation_message::map_key_clause_quoting`], the tree's one
 //! statement of a map-key clause, over the map as
 //! [`::service_common::validation::rendered_map_in_key_order`] quotes one. It lists the two
 //! length requirements and no expression: the alphabet AWS publishes for a tag key is not
 //! part of the report this surface states.
+//!
+//! The VALUE side of an entry is bounded too, and by the same writers: [`super::tag_entry_bounds`]
+//! owns that window and states the ONE report a collection breaking either side is refused with,
+//! over the clause [`key_clause`] contributes here.
 //!
 //! WHO states the report decides the MEMBER it names. The ARN-addressed tag plane is fronted
 //! by the resource-tagging layer, which states the tags the call ADDS
@@ -63,19 +67,64 @@ fn key_length_admitted(key: &str) -> bool {
     (MIN_TAG_KEY_LEN..=MAX_TAG_KEY_LEN).contains(&key.chars().count())
 }
 
+/// The tag collection `tags` as a CLAUSE about it quotes it: `{key=value, …}`, in key order.
+///
+/// Key order because the map reaches a handler as the built input's own unordered map, so the
+/// order the request wrote its entries in is not there to state. `None` when the rendering
+/// would be past the largest value a clause quotes, which is the valueless clause
+/// ([`::service_common::validation::rendered_map_in_key_order`] owns both readings).
+///
+/// The one rendering EVERY clause about a tag collection of this service quotes it by — the
+/// key clause here and the value clause [`super::tag_entry_bounds`] states — so one map can
+/// never be quoted two ways in one report.
+#[must_use]
+pub fn quoted_collection(tags: &HashMap<String, String>) -> Option<String> {
+    let entries: Vec<(&str, String)> = tags
+        .iter()
+        .map(|(key, value)| (key.as_str(), value.clone()))
+        .collect();
+    ::service_common::validation::rendered_map_in_key_order(&entries)
+}
+
+/// The clause a collection carrying a key outside the window is reported with, or `None` when
+/// every key of it is storable.
+///
+/// ONE clause for the map member whatever key got it wrong and however many keys did, which
+/// is what a clause about map keys states, and the clause quotes the WHOLE map the request
+/// carried ([`quoted_collection`]). The CLAUSE rather than the whole report, because a
+/// collection is one member and so one request is one refusal however many of an entry's two
+/// sides it got wrong ([`super::tag_entry_bounds::validate_tag_entries`], the entry point
+/// every writer holds its collection to).
+#[must_use]
+pub fn key_clause(member: &str, tags: &HashMap<String, String>) -> Option<String> {
+    if tags.keys().all(|key| key_length_admitted(key)) {
+        return None;
+    }
+    Some(
+        ::service_common::validation_message::map_key_clause_quoting(
+            member,
+            quoted_collection(tags).as_deref(),
+            MIN_TAG_KEY_LEN as i64,
+            MAX_TAG_KEY_LEN as i64,
+            // No expression: the report this surface states lists the length requirements
+            // alone (see the module docs).
+            None,
+        ),
+    )
+}
+
 /// `Ok(())`, or the report a request whose tag collection carries a key outside the window
-/// is refused with — the message for the operation's `BadRequestException`.
+/// is refused with — the message for the operation's `BadRequestException`, stating the KEY
+/// window alone.
 ///
 /// `member` is the path the report names. The ARN-addressed tag plane is fronted by the
 /// resource-tagging layer, which states the tags the call ADDS ([`ADDED_TAGS_MEMBER`]); a
 /// create states the member its own collection arrived in ([`TAGS_MEMBER`]). A request that
-/// carries no collection at all names no key, so it has nothing to refuse. Called BEFORE
-/// anything is minted or written, so a refused request leaves no tag behind.
+/// carries no collection at all names no key, so it has nothing to refuse.
 ///
-/// ONE clause for the map member whatever key got it wrong and however many keys did, which
-/// is what a clause about map keys states, and the clause quotes the WHOLE map the request
-/// carried — in key order, because the map reaches a handler as the built input's own
-/// unordered map, so the order the request wrote its entries in is not there to state.
+/// A WRITER reaches [`super::tag_entry_bounds::validate_tag_entries`] instead, which weighs
+/// both sides of an entry and states one report over the collection; this is the key half on
+/// its own, the clause it contributes there enveloped as the one validation error it is.
 pub fn validate_tag_keys(
     member: &str,
     tags: Option<&HashMap<String, String>>,
@@ -83,24 +132,12 @@ pub fn validate_tag_keys(
     let Some(tags) = tags else {
         return Ok(());
     };
-    if tags.keys().all(|key| key_length_admitted(key)) {
+    let Some(clause) = key_clause(member, tags) else {
         return Ok(());
-    }
-    let entries: Vec<(&str, String)> = tags
-        .iter()
-        .map(|(key, value)| (key.as_str(), value.clone()))
-        .collect();
-    let quoted = ::service_common::validation::rendered_map_in_key_order(&entries);
+    };
     Err(
-        ::service_common::validation_message::map_key_refusal_quoting(
-            member,
-            quoted.as_deref(),
-            MIN_TAG_KEY_LEN as i64,
-            MAX_TAG_KEY_LEN as i64,
-            // No expression: the report this surface states lists the length requirements
-            // alone (see the module docs).
-            None,
-        ),
+        ::service_common::validation_message::envelope_over(std::slice::from_ref(&clause))
+            .unwrap_or(clause),
     )
 }
 

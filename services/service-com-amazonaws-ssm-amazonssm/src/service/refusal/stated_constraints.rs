@@ -887,6 +887,27 @@ const DOCUMENT_REQUIRES_NAME: &[Constraint] = &[
     Constraint::MinLength(1),
 ];
 
+/// The `Name` a document READ addresses its document by: the expression the live service
+/// publishes for a document a request ADDRESSES ([`ADDRESSED_DOCUMENT_NAME_PATTERN`]) and the
+/// band it holds the name to — the CEILING FIRST, which is the order these two reads state the
+/// pair in, where the `Name` of a requirement states the expression first
+/// ([`DOCUMENT_REQUIRES_NAME`]). Wider than the shape this checkout's model gives those members
+/// (`smithy_query(query="operation",operation="DescribeDocument,ListDocumentVersions")`: each
+/// `Name` targets `DocumentARN`).
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixtures
+/// `ssm-describe-document-name-and-version-pattern` and
+/// `ssm-list-document-versions-name-pattern-edge`): a `Name` shorter than the three characters
+/// the expression spells is refused for the expression alone, with the 200 it spells quoted
+/// (steps `task#2` and `task#3`), and one past that 200 is refused for the CEILING and then for
+/// the expression (steps `task#6` and `task#5`) — so a name of 129 to 200 characters reaches
+/// the lookup and is answered about the DOCUMENT rather than about the name.
+const ADDRESSED_DOCUMENT_NAME: &[Constraint] = &[
+    Constraint::MaxLength(200),
+    Constraint::Pattern(ADDRESSED_DOCUMENT_NAME_PATTERN),
+    Constraint::MinLength(1),
+];
+
 /// `com.amazonaws.ssm#SessionTarget` at the `target` a session START names: the expression the
 /// live service publishes for that parameter ([`SESSION_TARGET_PATTERN`]), then the length
 /// band the model declares for the shape — the same order the other two ids this service
@@ -1642,6 +1663,17 @@ const STATED_PATHS: &[StatedPath] = &[
         member: "filters.member.value",
         shape: "com.amazonaws.ssm#SessionFilterValue",
         constraints: SESSION_FILTER_VALUE,
+    },
+    StatedPath {
+        // The two document reads whose `Name` ADDRESSES a document at the width the service
+        // publishes for one (`smithy_query(query="operation",operation="DescribeDocument,
+        // ListDocumentVersions")`). Named because the expression is these PARAMETERS' rather
+        // than the shape's: the create's own `Name` is a `DocumentName`, whose narrower
+        // expression the service publishes as declared.
+        operations: &["DescribeDocument", "ListDocumentVersions"],
+        member: "name",
+        shape: "com.amazonaws.ssm#DocumentARN",
+        constraints: ADDRESSED_DOCUMENT_NAME,
     },
     StatedPath {
         // The one operation that declares what a document REQUIRES

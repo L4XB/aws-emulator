@@ -51,7 +51,13 @@ use super::instance_metric_publication::{
 /// the wall clock that the service's own sampler, which publishes the periods the WALL clock has
 /// closed, cannot reach the span while a case is running — so the readings inside it are the ones
 /// this suite's own looks took.
-const SPAN_PHASE: i64 = 0;
+///
+/// Not the FIRST phase, whose base is the next 5-minute boundary and so can sit only seconds past
+/// the launch: this suite reads the period BEFORE its base, which then begins before the twins came
+/// up and owes no reading at all. A later phase puts whole periods between the launch and the base,
+/// so what the rule says about the period before the base holds whatever second of the wall clock's
+/// grid the case starts on.
+const SPAN_PHASE: i64 = 1;
 
 /// How often the sampler is asked for the readings that have come due, in seconds: the tick a
 /// running emulator's own clock takes, far shorter than the shortest period, so no elapsed period

@@ -98,6 +98,10 @@ pub mod api_security;
 /// Whether IAM lets the caller put a web ACL in front of a protected resource or take one
 /// away: the permission for that is the OWNING service's, on the protected resource itself.
 pub mod association_authorization;
+/// What IAM lets the CALLER of this service do: the principal a request speaks for, the
+/// policies in force on it, and the one decision every permission this service enforces is
+/// taken through.
+pub mod caller_authorization;
 /// The ROUTE that answers at the account's published CAPTCHA application integration URL:
 /// the address `ApplicationIntegrationURL` tells a client to load the integration from is
 /// served here, so following it loads the integration.

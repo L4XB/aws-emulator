@@ -13,42 +13,59 @@ validator. The same mechanism is used by
 (`smithy-model/local-additions.json` + `src/ops/types/delete_v2_logging_level_types.rs`)
 and by `services/service-com-amazonaws-ssm-amazonssm`.
 
-## There are no local additions: the overlay is EMPTY
+## The one local addition: the create's boundary request
 
-The overlay carried one shape: `CreateProcurementPortalPreferenceRequest`, restated so its
-`ProcurementPortalName` member admitted the set the service serves. An earlier snapshot
-declared that enum WITHOUT `JAGGAER`, a portal the service onboards, so against the
-snapshot a request naming it would have been refused for a portal AWS serves and a refusal
-would have advertised a set narrower than the one the service holds values to.
+The overlay carries one shape: `CreateProcurementPortalPreferenceRequest`, restated so its
+`ProcurementPortalName` member admits the set the service SERVES.
 
-The snapshot now declares the whole set — `SAP_BUSINESS_NETWORK`, `COUPA`, `JAGGAER`, `ZIP`
-and `CUSTOM` — and documents what each of them means, including the member rules a `CUSTOM`
-preference follows (`smithy_query(query="shape",
-shape="CreateProcurementPortalPreferenceRequest")`). So there is nothing left for an
-overlay to restate, and the create request is read by the shape rendered from the snapshot
-like every other request of this crate:
+The set a request is held to and the set its refusal advertises are one and the same thing
+— the member's enum constraint, which the boundary walk enforces and `src/service` renders
+into the AWS constraint-violation message (`Member must satisfy enum value set: [...]`). So
+a request read against the snapshot's shared enum would both accept a value the service
+serves no portal for and advertise a set the service does not serve. What this service
+serves on this request is the four procurement portals — `ZIP`, `SAP_BUSINESS_NETWORK`,
+`JAGGAER`, `COUPA`, in that order, which is the order a refusal states them in — while the
+snapshot declares one value besides, `CUSTOM`, which names no procurement portal at all.
 
-- `src/ops/create_procurement_portal_preference.rs` takes its `Input` and `INPUT_SCHEMA`
-  from the rendered `CreateProcurementPortalPreferenceInput`, so the value set a refusal
-  advertises is the snapshot's own, in the order the snapshot declares it.
-- `src/ops/types/procurement_portal_value_set.rs` — still a HAND-WRITTEN module, declared
-  from `src/ops/types_local/mod.rs` — no longer declares a shape. What it declares is the
-  one distinction the enum's documentation draws and no constraint trait can express:
-  `CUSTOM` names NO procurement portal (it asks for an event per matching e-invoice
-  "instead of delivering e-invoices to a procurement portal"), so the portal catalog
-  `ListProcurementPortals` reports, the suppliers `ListProcurementPortalSuppliers` walks
-  and the `PortalIdentifier` resolution in `src/state.rs` are built on
-  `PROCUREMENT_PORTAL_NAMES`, the enum's values minus that one, while a WRITE admits every
-  value the enum declares. Its own `#[cfg(test)]` test pins that partition against the
+- `smithy-model/local-additions.json` restates the request against that value set and is
+  otherwise the snapshot's own declaration of it: the same members, the same targets and the
+  same constraint traits, with every shape those targets reach restated too, so the overlay
+  is a model in its own right and no constraint is lost in the move.
+- `src/ops/types/create_procurement_portal_preference_request.rs` — a HAND-WRITTEN module
+  (a file at a generated path without the `@generated` marker, declared from
+  `src/ops/types_local/mod.rs`) — generates `CreateProcurementPortalPreferenceInput` from
+  it, so `src/ops/create_procurement_portal_preference.rs` takes its `Input` and
+  `INPUT_SCHEMA` from the overlay's declaration without naming it. The generated
+  `types/create_procurement_portal_preference_types.rs` keeps the operation's OUTPUT, which
+  the snapshot declares as the service answers it.
+- `src/ops/types/procurement_portal_value_set.rs` — hand-written for the same reason — holds
+  the crate's reading of the shared enum: `CUSTOM` names NO procurement portal (it asks for
+  an event per matching e-invoice "instead of delivering e-invoices to a procurement
+  portal"), so the portal catalog `ListProcurementPortals` reports, the suppliers
+  `ListProcurementPortalSuppliers` walks, the `PortalIdentifier` resolution in `src/state.rs`
+  and the set the create admits are all built on `PROCUREMENT_PORTAL_NAMES`, the enum's
+  values minus that one. Its own `#[cfg(test)]` test pins that partition against the
   rendered value set, so a refreshed snapshot cannot leave the two disagreeing.
 - The members that configure a portal CONNECTION, which the snapshot documents as
-  unsupported for a `CUSTOM` preference, are refused by one rule every write of a
+  unsupported for a `CUSTOM` preference, are still refused by one rule every write of a
   preference reaches (`crate::state::check_custom_preference_members`), beside the contact
-  rule both writes state (`crate::state::check_contacts`).
+  rule both writes state (`crate::state::check_contacts`): those rules are keyed on the value
+  a write reads rather than on the operation.
 
-`tests/all/custom_procurement_portal_preference.rs` drives that set and those rules over
-the wire, beside `tests/all/aws_supported_procurement_portals.rs` (which portal a write
-accepts and a read reports), `tests/all/portal_value_set_advertised.rs` (the correspondence
-between the set a refusal advertises and the set a write accepts) and
-`tests/all/portal_set_governs_every_portal_surface.rs` (the catalog and the
-`PortalIdentifier` resolution).
+`tests/all/overlay_follows_the_snapshot.rs` checks this overlay against the snapshot shape by
+shape: every shape it restates must match the snapshot's own declaration (documentation
+aside), and `ProcurementPortalName` must be the snapshot's set minus the one value that names
+no portal. A failing case there after a snapshot refresh means the shape has to be RE-COPIED
+out of the refreshed snapshot — not that the assertion should be relaxed; the one difference
+the overlay is allowed to carry is the narrowed value set, and it is stated in that suite and
+nowhere else.
+
+`tests/all/portal_value_set_advertised.rs` reads the value set out of this overlay and asserts
+the refusal advertises it in the order declared here, that every value it holds is
+accepted by a create, and that a value the snapshot declares and the overlay does not is
+refused; beside it `tests/all/aws_supported_procurement_portals.rs` (which portal a write
+accepts and a read reports), `tests/all/portal_set_governs_every_portal_surface.rs` (the
+catalog and the `PortalIdentifier` resolution) and
+`tests/all/custom_procurement_portal_preference.rs` (that the refusal of a create is about the
+value the request names and not the members stated beside it, and that a preference holding
+that value still follows its own member rules on an update) drive the same set over the wire.

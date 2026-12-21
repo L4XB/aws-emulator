@@ -248,17 +248,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         receipt_handle: handle,
                     });
                 } else {
-                    // The sentence follows the PATH this operation addresses and how the value
-                    // the entry carried is written ([`crate::state::receipt_handle_entry_message`]),
-                    // so it is built while the handle is still borrowed and the entry then owns it.
-                    let error_message = crate::state::receipt_handle_entry_message(
-                        crate::state::QueueRecordPath::Queue,
-                        &handle,
-                    );
+                    // The one sentence the whole record surface states this fault in
+                    // ([`crate::state::RECEIPT_HANDLE_NOT_VALID_MESSAGE`]): it quotes nothing of
+                    // the entry, so the handle is simply moved into the entry below.
                     failed.push(UpdateQueueRecordsVisibilityErrorEntry {
                         receipt_handle: handle,
                         error_code: crate::state::ENTRY_ERROR_CODE_INVALID_ARGUMENT.to_string(),
-                        error_message: Some(error_message),
+                        error_message: Some(
+                            crate::state::RECEIPT_HANDLE_NOT_VALID_MESSAGE.to_string(),
+                        ),
                     });
                 }
             }

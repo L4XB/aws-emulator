@@ -519,21 +519,24 @@ pub fn cannot_upgrade_db_snapshot_message(from: &str, to: &str) -> String {
     format!("You can't upgrade the DB snapshot from the engine version {from} to {to}.")
 }
 
-/// How `ModifyDBSnapshot` words `DBSnapshotNotFoundFault`: a statement that the snapshot the
-/// request NAMED could not be found, `Could not find snapshot with name <id>`.
+/// How Amazon RDS words `DBSnapshotNotFoundFault` for a call that RESOLVES a DB snapshot by
+/// the name the request supplied: a statement that the snapshot the request NAMED could not be
+/// found, `Could not find snapshot with name <id>`.
 ///
 /// The model carries no message template for the fault — its shape documentation is the
 /// error-class statement alone ("DBSnapshotIdentifier doesn't refer to an existing DB
 /// snapshot") — so, exactly as for the automated-backup faults two operations share
 /// ([`describe_automated_backup_not_found_message`]), each front door that answers it is
-/// worded as Amazon RDS is recorded answering THAT operation, and the engine-version upgrade
-/// is worded this way rather than in the `<type> not found: <id>` form the REPORT of a
-/// snapshot and the calls that act on its attributes take
-/// ([`crate::state::db_snapshot_not_found_message`]). The fixed text `Could not find snapshot
-/// with name ` is the whole requirement; the only variable part is the
-/// `DBSnapshotIdentifier` the request carried, in the spelling the caller wrote it in, never
-/// the key the lookup folded it to.
-pub fn modify_db_snapshot_not_found_message(named: &str) -> String {
+/// worded as Amazon RDS is recorded answering THAT operation. This is the sentence recorded
+/// for the calls that LOOK A SNAPSHOT UP BY NAME and act on the one they find — the
+/// engine-version upgrade and the export, whose source ARN names the snapshot to read
+/// ([`crate::state::export_source_snapshot_not_found_message`]) — rather than the
+/// `<type> not found: <id>` form the REPORT of a snapshot and the calls that act on its
+/// attributes take ([`crate::state::db_snapshot_not_found_message`]). The fixed text
+/// `Could not find snapshot with name ` is the whole requirement; the only variable part is
+/// the identifier the request carried, in the spelling the caller wrote it in, never the key
+/// the lookup folded it to.
+pub fn snapshot_not_found_by_name_message(named: &str) -> String {
     format!("Could not find snapshot with name {named}")
 }
 

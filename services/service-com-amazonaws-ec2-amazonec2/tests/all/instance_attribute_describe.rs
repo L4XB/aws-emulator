@@ -315,8 +315,8 @@ enum Expected {
     },
     /// `<enclaveOptions><enabled>…</enabled></enclaveOptions>`.
     Enabled(bool),
-    /// Nothing but the instance's own id.
-    Nothing,
+    /// The attribute is not one this action serves: it is refused rather than reported.
+    Refused,
 }
 
 /// One row of the catalog table.
@@ -598,19 +598,19 @@ async fn reports_the_one_named_attribute_out_of_the_stored_instance() {
         Row {
             // "Note that the `enaSupport` attribute is not supported"
             // (`DescribeInstanceAttributeRequest$Attribute`): the one catalog value this
-            // operation reports no value for.
+            // operation does not serve, so it is answered as an attribute it does not know.
             case: "the unsupported ENA attribute of a configured launch".to_string(),
             instance_id: instances.configured.clone(),
             attribute: "enaSupport",
             element: "enaSupport",
-            expected: Expected::Nothing,
+            expected: Expected::Refused,
         },
         Row {
             case: "the unsupported ENA attribute of a plain launch".to_string(),
             instance_id: instances.plain.clone(),
             attribute: "enaSupport",
             element: "enaSupport",
-            expected: Expected::Nothing,
+            expected: Expected::Refused,
         },
     ];
 
@@ -626,6 +626,32 @@ async fn reports_the_one_named_attribute_out_of_the_stored_instance() {
     for row in rows {
         let case = &row.case;
         let (status, body) = describe(&router, &row.instance_id, row.attribute, &[]).await;
+        if matches!(row.expected, Expected::Refused) {
+            // An attribute the catalog carries that this action's own documentation withdraws
+            // from it is answered as an unknown attribute, in EC2's own sentence for an
+            // `attribute` parameter the action cannot act on.
+            assert_eq!(
+                status, 400,
+                "case {case:?}: expected HTTP 400, got {status} with body {body}"
+            );
+            assert_eq!(
+                error_code(&body),
+                "InvalidParameterValue",
+                "case {case:?}: expected InvalidParameterValue, got body {body}"
+            );
+            assert_eq!(
+                error_message(&body),
+                // Written out from the sentence AWS answers for this class rather than taken
+                // from the code under test: the fixed `Value (`, the attribute the request
+                // asked for, and `) for parameter attribute is invalid. Unknown attribute.`
+                format!(
+                    "Value ({}) for parameter attribute is invalid. Unknown attribute.",
+                    row.attribute
+                ),
+                "case {case:?}: expected the unknown-attribute sentence, got body {body}"
+            );
+            continue;
+        }
         assert_eq!(
             status, 200,
             "case {case:?}: expected HTTP 200, got {status} with body {body}"
@@ -635,20 +661,13 @@ async fn reports_the_one_named_attribute_out_of_the_stored_instance() {
             Some(vec![row.instance_id.clone()]),
             "case {case:?}: expected the instance's own id, got body {body}"
         );
-        match &row.expected {
-            Expected::Nothing => assert!(
-                attribute_elements(case, &body).is_empty(),
-                "case {case:?}: expected the instance id alone, got {:?} in {body}",
-                attribute_elements(case, &body)
-            ),
-            _ => assert_eq!(
-                attribute_elements(case, &body),
-                vec![row.element.to_string()],
-                "case {case:?}: expected <{element}> as the only attribute of the envelope, \
-                 got body {body}",
-                element = row.element
-            ),
-        }
+        assert_eq!(
+            attribute_elements(case, &body),
+            vec![row.element.to_string()],
+            "case {case:?}: expected <{element}> as the only attribute of the envelope, \
+             got body {body}",
+            element = row.element
+        );
         match &row.expected {
             Expected::Value(expected) => assert_eq!(
                 attribute_texts(case, &body, row.element),
@@ -665,7 +684,7 @@ async fn reports_the_one_named_attribute_out_of_the_stored_instance() {
                 Some(vec![expected.to_string()]),
                 "case {case:?}: expected enabled={expected}, got body {body}"
             ),
-            Expected::Nothing => {}
+            Expected::Refused => {}
         }
 
         // A read: asking twice answers the same, so reporting an attribute changed nothing a

@@ -73,9 +73,10 @@
 //!
 //! 1. a `@pattern` is advertised as the expression a value must satisfy, WITHOUT the
 //!    whole-value `^`/`$` anchors the public model spells it with ([`unanchored`]) — and a
-//!    member carrying a Config RULE NAME advertises the character rule the service applies
-//!    rather than the placeholder the model gives that shape
-//!    ([`CONFIG_RULE_NAME_EXPRESSION`]);
+//!    member carrying a Config RULE NAME advertises this service's own rendering of the
+//!    `@pattern` that shape declares ([`CONFIG_RULE_NAME_EXPRESSION`]), while the ELEMENT
+//!    set of a collection of those names nests the character rule instead
+//!    ([`CONFIG_RULE_NAME_ELEMENT_EXPRESSION`]);
 //! 2. a member refused by Config's OWN request validation rather than at the protocol
 //!    boundary is named by its declared name, read off the model's schema — `QueryName`,
 //!    not the path `storedQuery.queryName`, and `MaxResults`, not `maxResults` — with the
@@ -540,19 +541,30 @@ fn advertised(kind: &ViolationKind) -> ViolationKind {
 /// character, and so states no character rule at all.
 const CONFIG_RULE_NAME_PATTERN: &str = r"\S";
 
-/// The expression Config ADVERTISES a Config rule name has to satisfy: the characters a
-/// rule name may be written with.
+/// The expression Config ADVERTISES at a MEMBER carrying a Config rule name: its own
+/// rendering of the `@pattern` that shape declares, which asks for one non-whitespace
+/// character anywhere in the value.
 ///
 /// The expression itself lives in [`crate::state::CONFIG_RULE_NAME_EXPRESSION`], beside the
-/// reading of it that the handlers apply to the name a request names a rule BY — the model's
-/// `@pattern` is a placeholder that states no character rule, so the rule is enforced in the
-/// handlers and advertised here; restated through that constant so the two cannot drift.
+/// reading of that same `@pattern` the handlers apply to the name a request names a rule
+/// BY, and is restated through that constant so the two layers cannot drift.
 ///
 /// Keyed on the `@pattern` the violation carries, which IS the rule-name shape's own
 /// ([`implied_account_id_length`] keys the same way), so the expression holds wherever a
 /// member targeting that shape travels rather than being a property of one operation's
 /// input or of one request.
 const CONFIG_RULE_NAME_EXPRESSION: &str = crate::state::CONFIG_RULE_NAME_EXPRESSION;
+
+/// The expression the ELEMENT constraint set of a collection of rule names nests instead:
+/// the characters Config writes rule names with
+/// ([`crate::state::CONFIG_RULE_NAME_ELEMENT_EXPRESSION`]).
+///
+/// A collection is stated as the whole set an element has to satisfy, and that set is
+/// recorded carrying this character rule where a MEMBER's own clause is recorded carrying
+/// the rendering above — so the two are stated where each was recorded rather than one of
+/// them being derived from the other.
+const CONFIG_RULE_NAME_ELEMENT_EXPRESSION: &str =
+    crate::state::CONFIG_RULE_NAME_ELEMENT_EXPRESSION;
 
 /// [`CONFIG_RULE_NAME_EXPRESSION`] as the constraint a clause states, for a violation of the
 /// rule-name shape's own `@pattern`; `None` for every other constraint, which is advertised
@@ -563,6 +575,19 @@ fn advertised_rule_name_expression(kind: &ViolationKind) -> Option<ViolationKind
             ViolationKind::Pattern(CONFIG_RULE_NAME_EXPRESSION.to_string()),
         ),
         _ => None,
+    }
+}
+
+/// One constraint as a collection's ELEMENT SET states it: the rule-name shape's own
+/// `@pattern` nested in such a set is the character rule
+/// ([`CONFIG_RULE_NAME_ELEMENT_EXPRESSION`]), and every other constraint is stated exactly
+/// as a member's own clause states it ([`advertised`]).
+fn advertised_in_element_set(kind: &ViolationKind) -> ViolationKind {
+    match kind {
+        ViolationKind::Pattern(pattern) if pattern == CONFIG_RULE_NAME_PATTERN => {
+            ViolationKind::Pattern(CONFIG_RULE_NAME_ELEMENT_EXPRESSION.to_string())
+        }
+        other => advertised(other),
     }
 }
 
@@ -760,8 +785,9 @@ fn with_implied_account_id_lengths(declared: &[ViolationKind]) -> Vec<ViolationK
 
 /// Every requirement the element shape's constraint set states, each sentence the
 /// framework's own ([`requirement`]) over a constraint this service advertises
-/// ([`advertised`]) — so a requirement nested in a collection's set reads exactly like the
-/// clause a member gets for the same constraint. `None` for a class this file has no
+/// ([`advertised_in_element_set`]) — so a requirement nested in a collection's set reads
+/// exactly like the clause a member gets for the same constraint, save for the rule-name
+/// `@pattern` that set is recorded stating its own way. `None` for a class this file has no
 /// wording for, which leaves the framework's own clause standing.
 ///
 /// The set comes off the MODEL, so an enumerated one arrives in the order codegen handed it
@@ -771,7 +797,7 @@ fn with_implied_account_id_lengths(declared: &[ViolationKind]) -> Vec<ViolationK
 fn element_requirements(declared: &[ViolationKind]) -> Option<Vec<String>> {
     with_implied_account_id_lengths(declared)
         .iter()
-        .map(|kind| requirement(&advertised(&enum_value_sets::as_stated(kind))))
+        .map(|kind| requirement(&advertised_in_element_set(&enum_value_sets::as_stated(kind))))
         .collect()
 }
 
@@ -2783,13 +2809,14 @@ mod tests {
         );
     }
 
-    /// The expression a clause advertises for a member carrying a Config RULE NAME is the
-    /// character rule the service applies, and every other `@pattern` is the model's own.
+    /// The expression a clause advertises for a member carrying a Config RULE NAME is this
+    /// service's own rendering of the `@pattern` that shape declares, and every other
+    /// `@pattern` is the model's own.
     #[test]
-    fn a_rule_names_clause_advertises_the_character_rule_the_service_applies() {
-        // Rows differ along the pattern the member declares: the rule-name shape's
-        // placeholder, and other patterns of this model — each of which keeps its own
-        // expression (`smithy_query(query="shape",
+    fn a_rule_names_clause_advertises_this_services_rendering_of_its_pattern() {
+        // Rows differ along the pattern the member declares: the rule-name shape's own,
+        // and other patterns of this model — each of which keeps its own expression
+        // (`smithy_query(query="shape",
         // shape="ConfigRuleName,AccountId,QueryName,TemplateS3Uri")`). The account-id row
         // sends a value of the length its digits fix, so its clause is the pattern alone
         // ([`implied_account_id_length`] states the other).

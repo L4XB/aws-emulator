@@ -16,9 +16,9 @@
 //! id the job holds no run under is answered too: there is nothing to move, nothing is
 //! recorded for it, and the job keeps exactly the runs it had. The modelled
 //! `ResourceNotFoundException` is what a job this account does not hold is answered with,
-//! and the identifier that refusal names is the `RunId` the stop was asked for, since the
-//! stop resolves the run id ahead of the job name
-//! ([`crate::state::job_miss_identifier_stated_by`]).
+//! and the identifier that refusal names is the `Name` path label the stop addressed — the
+//! job whose lookup failed — in the definite-article predicate the run-addressing sites word
+//! a job miss in ([`crate::state::not_found_message_stated_by`]).
 //!
 //! ## Shape of an operation
 //!
@@ -166,19 +166,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // to stop. The refusal is worded in the form THIS site states a job miss in (the
         // definite-article predicate the run-addressing operations use rather than the
         // bare-kind sentence a plain job lookup states), and its one variable part is the
-        // identifier this site resolves FIRST — for a stop, the run id it was asked to stop
-        // (`crate::state::job_miss_identifier_stated_by`), not the job name.
+        // JOB NAME the request carried — the identifier whose lookup failed — as at every
+        // other site that states a job miss.
         if !store.jobs.contains_key(&input.name) {
             return Err(StopJobRunErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
                     message: Some(crate::state::not_found_message_stated_by(
                         Self::NAME,
                         "Job",
-                        crate::state::job_miss_identifier_stated_by(
-                            Self::NAME,
-                            &input.name,
-                            &input.run_id,
-                        ),
+                        &input.name,
                     )),
                 },
             )

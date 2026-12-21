@@ -23,8 +23,11 @@ pub struct UserPoolDomain {
     pub custom_domain_config: Option<CustomDomainConfigType>,
     /// The managed login branding version in force for this domain.
     pub managed_login_version: i32,
-    /// The routing configuration as submitted, which only a custom domain may
-    /// carry.
+    /// The routing configuration as submitted. `CreateUserPoolDomain` takes one
+    /// only for a custom domain ("The routing configuration is currently only
+    /// supported for custom domains", that member), while
+    /// `UpdateUserPoolDomain.Routing` states no such restriction, so a prefix
+    /// domain carries the one an update submits for it.
     pub routing: Option<RoutingType>,
     /// The CloudFront endpoint that serves this domain:
     /// `DomainDescriptionType.CloudFrontDistribution`, "The Amazon CloudFront

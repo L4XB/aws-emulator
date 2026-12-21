@@ -57,6 +57,10 @@ impl Called {
             Self::Describe => emulator.describe(thing, job_id, "").await,
             Self::StartNext => emulator.start_next(thing, json!({})).await,
             Self::StartCommand => {
+                // A start is served only on a device the thing registry holds, which this
+                // row's device is: what the row is about is the deadline the call
+                // materialises, not the target.
+                emulator.register_thing(thing);
                 emulator
                     .start_command(
                         &format!("arn:aws:iot:us-east-1:111122223333:thing/{thing}"),

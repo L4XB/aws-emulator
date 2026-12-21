@@ -107,7 +107,10 @@
 //! no error type in the body at all (so an SDK that resolves an error code from either finds
 //! none and reports the status itself), and a body that is the one sentence
 //! [`content_length_exceeded_message`] states under the text media type
-//! [`CONTENT_LENGTH_EXCEEDED_MEDIA_TYPE`] ([`content_length_exceeded_response`]).
+//! [`CONTENT_LENGTH_EXCEEDED_MEDIA_TYPE`] ([`content_length_exceeded_response`]) — or no body
+//! at all ([`content_length_exceeded_status_alone`]) for an endpoint whose recordings show a
+//! client reading no text out of the refusal, which is the other rendering of the same verdict
+//! and the service's own choice between them ([`ContentLengthRefusal`]).
 //!
 //! The sentence's one variable part is the cap that was ENFORCED, so a client that reads the
 //! bound out of a refusal reads the bound that refused it. The cap itself is each endpoint's
@@ -237,6 +240,24 @@ pub fn content_length_exceeded_response(limit: usize) -> RtResponse {
     response
 }
 
+/// The front door's refusal of a request body longer than `limit`, as an endpoint whose
+/// recorded refusal carries NO BODY states it: the status and nothing else.
+///
+/// The same verdict [`content_length_exceeded_response`] states, on the same status, with the
+/// sentence left out — which is what an endpoint's recordings show when a client reads no text
+/// out of the refusal at all and reports the status itself as the error. Which of the two an
+/// endpoint states is the endpoint's own fact, so the choice is the caller's
+/// ([`ContentLengthCapped::stating_nothing`]) and both renderings live here, so no service
+/// re-spells either.
+#[must_use]
+pub fn content_length_exceeded_status_alone() -> RtResponse {
+    let status = StatusCode::try_from(CONTENT_LENGTH_EXCEEDED_STATUS)
+        .expect("the refusal's status is a constant");
+    let mut response = RtResponse::new(status, SdkBody::empty());
+    response.headers_mut().insert("content-length", "0");
+    response
+}
+
 /// How many bytes of body `req` carries, as the front door counts them: the buffered body
 /// when the transport has it, and otherwise the length the request DECLARED in its
 /// `content-length` header.
@@ -282,12 +303,43 @@ pub struct ContentLengthCapped<O> {
     /// The endpoint's own published cap, in bytes: each service's fact, so it is held here
     /// rather than stated by this module.
     limit: usize,
+    /// WHICH of the two renderings of the verdict this endpoint states, which is its own fact
+    /// too.
+    refusal: ContentLengthRefusal,
+}
+
+/// How an endpoint states the verdict that a request was too large to read: the sentence
+/// naming the cap, or the status alone.
+///
+/// Both are the same verdict on the same status ([`content_length_exceeded_response`],
+/// [`content_length_exceeded_status_alone`]); which one an endpoint answers is read off its
+/// recordings, so the choice sits with the service and the renderings stay here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContentLengthRefusal {
+    /// The sentence naming the enforced cap, under the text media type.
+    Stated,
+    /// The status and nothing else: no body, and no error type anywhere in it.
+    StatusAlone,
 }
 
 impl<O> ContentLengthCapped<O> {
-    /// Serve `operation` behind a `limit`-byte content-length cap.
+    /// Serve `operation` behind a `limit`-byte content-length cap, refused with the sentence
+    /// naming the cap.
     pub fn new(operation: O, limit: usize) -> Self {
-        Self { operation, limit }
+        Self {
+            operation,
+            limit,
+            refusal: ContentLengthRefusal::Stated,
+        }
+    }
+
+    /// [`Self::new`] for an endpoint whose recorded refusal carries no body: the status alone.
+    pub fn stating_nothing(operation: O, limit: usize) -> Self {
+        Self {
+            operation,
+            limit,
+            refusal: ContentLengthRefusal::StatusAlone,
+        }
     }
 
     /// The cap this wrapper enforces, in bytes.
@@ -309,7 +361,10 @@ impl<O: ErasedOperation> ErasedOperation for ContentLengthCapped<O> {
         // ([`crate::served_future`]): a body within the cap is served by the future the
         // operation behind the door built, which this hands straight back.
         if over_content_length_cap(req, self.limit) {
-            return crate::served_future::answered(content_length_exceeded_response(self.limit));
+            return crate::served_future::answered(match self.refusal {
+                ContentLengthRefusal::Stated => content_length_exceeded_response(self.limit),
+                ContentLengthRefusal::StatusAlone => content_length_exceeded_status_alone(),
+            });
         }
         self.operation.run(svc, req, ctx)
     }

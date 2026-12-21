@@ -551,12 +551,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // With the repository resolved, whether the id names a pull request AT ALL is a
         // question about the whole store, because a pull request id is unique per account:
         // an id naming no pull request anywhere is reported as naming none.
+        // An id no pull request was ever minted as is worded differently from one the
+        // store can no longer serve, so whether this account minted it is read before
+        // the lookup.
+        let id_was_minted = store.pull_request_was_minted(pull_request_id);
         if store.pull_request(pull_request_id).is_none() {
             return Err(
                 MergePullRequestBySquashErrorModeled::PullRequestDoesNotExistException(
                     PullRequestDoesNotExistException {
                         message: Some(crate::state::pull_request_does_not_exist_message(
                             &input.pull_request_id,
+                            id_was_minted,
                         )),
                     },
                 )
@@ -1004,6 +1009,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     PullRequestDoesNotExistException {
                         message: Some(crate::state::pull_request_does_not_exist_message(
                             &input.pull_request_id,
+                            id_was_minted,
                         )),
                     },
                 )

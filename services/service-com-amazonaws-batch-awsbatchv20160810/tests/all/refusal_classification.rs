@@ -181,15 +181,6 @@ async fn a_resultant_tag_set_past_the_ceiling_is_refused_with_the_one_tag_set_se
             }),
         ),
         (
-            format!("CreateConsumableResource carrying {far_over} tags"),
-            "/v1/createconsumableresource",
-            json!({
-                "consumableResourceName": "tag-ceiling-resource",
-                "totalQuantity": 1,
-                "tags": many_tags(far_over),
-            }),
-        ),
-        (
             format!("RegisterJobDefinition carrying {over} tags"),
             "/v1/registerjobdefinition",
             json!({
@@ -213,6 +204,24 @@ async fn a_resultant_tag_set_past_the_ceiling_is_refused_with_the_one_tag_set_se
     for (case, uri, body) in carried {
         let (status, headers, refused) = batch.send_reported("POST", uri, Some(body)).await;
         assert_tag_set_refusal_reported(&case, status, &headers, &refused);
+    }
+
+    // The consumable-resource plane's create, whose map the TAGGING layer judges instead
+    // (`src/service.rs`'s `TAG_LAYER_JUDGED_OPERATIONS`): same ceiling, that layer's code and
+    // its resultant-set sentence.
+    for count in [over, far_over] {
+        let case = format!("CreateConsumableResource carrying {count} tags");
+        let (status, refused) = batch
+            .call(
+                "/v1/createconsumableresource",
+                json!({
+                    "consumableResourceName": format!("tag-ceiling-resource-{count}"),
+                    "totalQuantity": 1,
+                    "tags": many_tags(count),
+                }),
+            )
+            .await;
+        assert_tag_set_refusal(&case, status, &refused);
     }
 
     // The tagging endpoint itself, which carries nothing else.

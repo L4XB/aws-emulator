@@ -50,11 +50,13 @@ const ACTION: &str = "DescribeEngineDefaultParameters";
 const INVALID_PARAMETER_VALUE: &str = "InvalidParameterValue";
 
 /// The `DataType` values this service's catalogs publish — the four the engines' own
-/// parameter lists use.
+/// parameter lists use, plus the one a setting that takes a LIST of keywords is published
+/// under (PostgreSQL's `log_connections` from the release that made it name the connection
+/// aspects to log).
 ///
 /// `pub(crate)` for the same reason as [`Reported`]: the cluster-parameter suite asserts the
 /// same published set.
-pub(crate) const DATA_TYPES: [&str; 4] = ["boolean", "float", "integer", "string"];
+pub(crate) const DATA_TYPES: [&str; 5] = ["boolean", "float", "integer", "list", "string"];
 
 /// The parameters the published list carries NO value for, and which therefore report no
 /// `ParameterValue` at all: MySQL's `back_log` is autosized from the permitted connection

@@ -248,8 +248,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // nothing about it.
 
         // A submitted `Routing` names the Region its `Failover` would send
-        // traffic to, and only a Region the pool is SERVING requests in could
-        // take it ([`crate::state::UserPool::domain_routing_defect`]). Asked of
+        // traffic to, and only a Region the pool HOLDS a replica in could take
+        // it ([`crate::state::UserPool::domain_routing_defect`]). Asked of
         // the POOL — the same question `UpdateUserPoolDomain` asks of a
         // configuration submitted later — and before the kind of domain the
         // request asks for is looked at, so the refusal names the Region that

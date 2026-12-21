@@ -1550,6 +1550,43 @@ pub fn reported_nat_gateway(gateway: &NatGateway) -> NatGateway {
     }
 }
 
+/// The description EC2 gives the network interface serving the NAT gateway `nat_gateway_id`:
+/// `Interface for NAT Gateway <nat-id>`, with the gateway's own id as its one variable part.
+///
+/// One spelling for every path that holds such an interface
+/// ([`ComAmazonawsEc2Amazonec2State::hold_nat_gateway_network_interface`]), the way
+/// [`vpc_endpoint_interface_description`] is the one spelling for an endpoint's.
+pub fn nat_gateway_interface_description(nat_gateway_id: &str) -> String {
+    format!("Interface for NAT Gateway {nat_gateway_id}")
+}
+
+impl ComAmazonawsEc2Amazonec2State {
+    /// Record that the NAT gateway `nat_gateway_id` HOLDS the network interface
+    /// `network_interface_id`.
+    ///
+    /// "This action creates a network interface in the specified subnet"
+    /// (`CreateNatGateway`): such an interface is the GATEWAY's, not the caller's, so it names
+    /// the gateway it serves ([`nat_gateway_interface_description`]), is one "being managed by
+    /// Amazon Web Services" (`NetworkInterface$RequesterManaged`) and is held by that gateway
+    /// for as long as the gateway exists — which is what `in-use` means
+    /// ([`Self::network_interface_is_held`], the one definition of held this crate has) and
+    /// why only deleting the gateway releases it.
+    ///
+    /// The NAT-gateway half of [`Self::hold_endpoint_network_interfaces`], and the same
+    /// contract: an id this store holds no interface for is skipped.
+    pub fn hold_nat_gateway_network_interface(
+        &mut self,
+        nat_gateway_id: &str,
+        network_interface_id: &str,
+    ) {
+        if let Some(stored) = self.network_interfaces.get_mut(network_interface_id) {
+            stored.description = Some(nat_gateway_interface_description(nat_gateway_id));
+            stored.requester_managed = Some(true);
+            stored.status = Some(NETWORK_INTERFACE_STATUS_IN_USE.to_string());
+        }
+    }
+}
+
 /// The move the clock owes one NAT gateway address: which gateway holds it, the terminal
 /// `NatGatewayAddressStatus` it is going to, and when that falls due.
 ///

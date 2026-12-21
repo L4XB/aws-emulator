@@ -4903,6 +4903,12 @@ pub mod creation_template;
 /// re-exported, so a caller names the KMS hop it makes) here, so it is reached as
 /// `crate::state::layer_data_key::…` like every other part of this store.
 pub mod layer_data_key;
+/// What the tag a pull through cache publishes a cached image under carries — the settings of
+/// the repository creation template the created repository is born from — in
+/// `state/cache_origin_tag.rs`. Tests alone: the reading itself belongs to the import and to
+/// [`creation_template`], and this is where the two are pinned together.
+#[cfg(test)]
+mod cache_origin_tag;
 mod image_scan;
 mod layer_download;
 /// The two refusals of a rule ACROSS members this registry raises, worded in the clause

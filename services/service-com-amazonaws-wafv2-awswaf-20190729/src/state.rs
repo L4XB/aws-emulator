@@ -3344,9 +3344,8 @@ pub struct ProtectedResourceForm {
     /// The class `AssociateWebACL` refuses an ARN of this form with when the service
     /// that owns the resource holds none ([`AbsentResource`]).
     pub absent_resource: AbsentResource,
-    /// The IAM action the service that OWNS this kind of resource publishes for SETTING
-    /// the web ACL in front of one of them, when this catalogue carries that service's
-    /// action.
+    /// The IAM action the service that OWNS this kind of resource publishes for PUTTING a
+    /// web ACL in front of one of them, when this catalogue carries that service's action.
     ///
     /// Putting a web ACL in front of a resource and taking it away act on the PROTECTED
     /// resource, so the permission each needs is the owning service's rather than WAF's
@@ -3361,10 +3360,39 @@ pub struct ProtectedResourceForm {
     /// action name is a string that service publishes, so one is recorded here only where
     /// the permission list names it, never guessed at, and a kind carrying none is
     /// authorized against no action of its owner.
-    pub set_web_acl_action: Option<&'static str>,
+    pub associate_action: Option<&'static str>,
+    /// The IAM action that same service publishes for TAKING the web ACL away from one of
+    /// these resources, under the same reading as [`Self::associate_action`].
+    ///
+    /// Carried SEPARATELY because which action authorizes the call is a property of the
+    /// owning service rather than of WAF: one service publishes a single action covering
+    /// both directions — API Gateway's `SetWebACL`, the permission for setting the stage's
+    /// web ACL whether the call puts one in front of it or clears it — while another
+    /// publishes one action per direction, so a caller may hold the one and not the other.
+    pub disassociate_action: Option<&'static str>,
+}
+
+/// Which direction of an association a call takes, which is what decides WHICH of the
+/// actions the protected resource's owner publishes authorizes it
+/// ([`ProtectedResourceForm::association_action`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AssociationChange {
+    /// Putting a web ACL in front of the resource (`AssociateWebACL`).
+    PutInFront,
+    /// Taking the web ACL that is in front of it away (`DisassociateWebACL`).
+    TakeAway,
 }
 
 impl ProtectedResourceForm {
+    /// The action the service that owns this kind of resource publishes for `change`, or
+    /// `None` where this catalogue carries no action of that service for that direction.
+    pub fn association_action(&self, change: AssociationChange) -> Option<&'static str> {
+        match change {
+            AssociationChange::PutInFront => self.associate_action,
+            AssociationChange::TakeAway => self.disassociate_action,
+        }
+    }
+
     /// `true` when `service` and the slash-separated `parts` of an ARN's resource
     /// part are this form.
     fn matches(&self, service: &str, parts: &[&str]) -> bool {
@@ -3421,7 +3449,8 @@ pub const PROTECTED_RESOURCE_FORMS: &[ProtectedResourceForm] = &[
         // balancer is the terminal "your resource doesn't exist" class, not the
         // retry-while-it-propagates one.
         absent_resource: AbsentResource::Nonexistent,
-        set_web_acl_action: None,
+        associate_action: None,
+        disassociate_action: None,
     },
     ProtectedResourceForm {
         service: "elasticloadbalancing",
@@ -3432,7 +3461,8 @@ pub const PROTECTED_RESOURCE_FORMS: &[ProtectedResourceForm] = &[
         resource_type: "ELB_PROXY",
         scope: SCOPE_REGIONAL,
         absent_resource: AbsentResource::Unretrievable,
-        set_web_acl_action: None,
+        associate_action: None,
+        disassociate_action: None,
     },
     ProtectedResourceForm {
         service: "apigateway",
@@ -3447,7 +3477,10 @@ pub const PROTECTED_RESOURCE_FORMS: &[ProtectedResourceForm] = &[
         resource_type: "API_GATEWAY",
         scope: SCOPE_REGIONAL,
         absent_resource: AbsentResource::Unretrievable,
-        set_web_acl_action: Some(API_GATEWAY_SET_WEB_ACL_ACTION),
+        // One action for both directions: API Gateway publishes the permission for SETTING
+        // the stage's web ACL, which is what either call does to it.
+        associate_action: Some(API_GATEWAY_SET_WEB_ACL_ACTION),
+        disassociate_action: Some(API_GATEWAY_SET_WEB_ACL_ACTION),
     },
     ProtectedResourceForm {
         service: "appsync",
@@ -3456,7 +3489,8 @@ pub const PROTECTED_RESOURCE_FORMS: &[ProtectedResourceForm] = &[
         resource_type: "APPSYNC",
         scope: SCOPE_REGIONAL,
         absent_resource: AbsentResource::Unretrievable,
-        set_web_acl_action: None,
+        associate_action: None,
+        disassociate_action: None,
     },
     ProtectedResourceForm {
         service: "cognito-idp",
@@ -3465,7 +3499,9 @@ pub const PROTECTED_RESOURCE_FORMS: &[ProtectedResourceForm] = &[
         resource_type: "COGNITO_USER_POOL",
         scope: SCOPE_REGIONAL,
         absent_resource: AbsentResource::Unretrievable,
-        set_web_acl_action: None,
+        // One action per direction, which is how Amazon Cognito publishes them.
+        associate_action: Some(COGNITO_ASSOCIATE_WEB_ACL_ACTION),
+        disassociate_action: Some(COGNITO_DISASSOCIATE_WEB_ACL_ACTION),
     },
     ProtectedResourceForm {
         service: "apprunner",
@@ -3478,7 +3514,8 @@ pub const PROTECTED_RESOURCE_FORMS: &[ProtectedResourceForm] = &[
         resource_type: "APP_RUNNER_SERVICE",
         scope: SCOPE_REGIONAL,
         absent_resource: AbsentResource::Unretrievable,
-        set_web_acl_action: None,
+        associate_action: None,
+        disassociate_action: None,
     },
     ProtectedResourceForm {
         service: "ec2",
@@ -3490,7 +3527,8 @@ pub const PROTECTED_RESOURCE_FORMS: &[ProtectedResourceForm] = &[
         resource_type: "VERIFIED_ACCESS_INSTANCE",
         scope: SCOPE_REGIONAL,
         absent_resource: AbsentResource::Unretrievable,
-        set_web_acl_action: None,
+        associate_action: None,
+        disassociate_action: None,
     },
     ProtectedResourceForm {
         service: "amplify",
@@ -3502,7 +3540,8 @@ pub const PROTECTED_RESOURCE_FORMS: &[ProtectedResourceForm] = &[
         // CLOUDFRONT" (`Scope`'s own doc).
         scope: SCOPE_CLOUDFRONT,
         absent_resource: AbsentResource::Unretrievable,
-        set_web_acl_action: None,
+        associate_action: None,
+        disassociate_action: None,
     },
     ProtectedResourceForm {
         service: "amplifygen3",
@@ -3515,7 +3554,8 @@ pub const PROTECTED_RESOURCE_FORMS: &[ProtectedResourceForm] = &[
         // own doc).
         scope: SCOPE_CLOUDFRONT,
         absent_resource: AbsentResource::Unretrievable,
-        set_web_acl_action: None,
+        associate_action: None,
+        disassociate_action: None,
     },
     ProtectedResourceForm {
         service: "bedrock-agentcore",
@@ -3524,7 +3564,8 @@ pub const PROTECTED_RESOURCE_FORMS: &[ProtectedResourceForm] = &[
         resource_type: "AGENTCORE_GATEWAY",
         scope: SCOPE_REGIONAL,
         absent_resource: AbsentResource::Unretrievable,
-        set_web_acl_action: None,
+        associate_action: None,
+        disassociate_action: None,
     },
 ];
 
@@ -3539,6 +3580,37 @@ pub const PROTECTED_RESOURCE_FORMS: &[ProtectedResourceForm] = &[
 /// WAF operation has to hold it on the STAGE's own ARN, which is the `ResourceArn` the
 /// request carries.
 pub const API_GATEWAY_SET_WEB_ACL_ACTION: &str = "apigateway:SetWebACL";
+
+/// The action Amazon Cognito publishes for PUTTING a web ACL in front of one of its user
+/// pools: `AssociateWebACL`, in the `cognito-idp` action namespace — the namespace every
+/// action of that service is published under.
+///
+/// It is not an operation of that service's own API: it is an action Amazon Cognito
+/// publishes for a caller of WAF's association to hold on the USER POOL's own ARN, which is
+/// the `ResourceArn` the request carries. A caller holding WAF's own association action and
+/// not this one is refused, because the call acts on the pool.
+pub const COGNITO_ASSOCIATE_WEB_ACL_ACTION: &str = "cognito-idp:AssociateWebACL";
+
+/// The action Amazon Cognito publishes for TAKING the web ACL away from one of its user
+/// pools: `DisassociateWebACL`, under the same reading as
+/// [`COGNITO_ASSOCIATE_WEB_ACL_ACTION`].
+///
+/// A separate action from the one above, so a caller may be allowed to put a web ACL in
+/// front of a pool and not to remove it — unlike API Gateway, whose one `SetWebACL` covers
+/// both directions.
+pub const COGNITO_DISASSOCIATE_WEB_ACL_ACTION: &str = "cognito-idp:DisassociateWebACL";
+
+/// WAF's OWN action for reading a web ACL, which is the permission reporting the web ACL in
+/// front of a protected resource needs.
+///
+/// `GetWebACLForResource` states it itself: "this call uses GetWebACL, to verify that your
+/// account has permission to access the retrieved web ACL. If you get an error that
+/// indicates that your account isn't authorized to perform wafv2:GetWebACL on the resource,
+/// that error won't be included in your CloudTrail event history"
+/// (`smithy_query(query="operation",operation="GetWebACLForResource")`), which names the
+/// action in full and the web ACL it is asked for on — the RETRIEVED one, the resource of
+/// the read that call performs.
+pub const GET_WEB_ACL_ACTION: &str = "wafv2:GetWebACL";
 
 /// The `ResourceType` a listing selects when the request names none: "if you don't
 /// provide a resource type, the call uses the resource type

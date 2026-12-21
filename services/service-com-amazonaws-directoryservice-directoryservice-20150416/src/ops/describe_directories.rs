@@ -8,9 +8,10 @@
 //! which materialises the stage transition the clock had already made due.
 //!
 //! The `DirectoryIds` member is a FILTER over those records, so an id of a directory this
-//! account HAD and has since deleted narrows the listing to nothing and the page is served
-//! EMPTY — a client polling this listing to confirm its own `DeleteDirectory` finished
-//! reads the deletion off an empty page rather than off an exception. An id this account
+//! account HAD and whose teardown has run out narrows the listing to nothing and the page is
+//! served EMPTY — a client polling this listing to confirm its own `DeleteDirectory` reads
+//! that teardown's stages (`Deleting`, then `Deleted`) off the record while it lasts, and the
+//! END of the deletion off an empty page rather than off an exception. An id this account
 //! never had is a value this listing cannot be narrowed by and is still refused.
 //!
 //! ## Shape of an operation
@@ -243,8 +244,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // something that was there, so it narrows this reporting call to nothing at all,
         // which is served as an empty page
         // (HTTP 200). That is what a client polling this listing to confirm its own
-        // `DeleteDirectory` reads the deletion off — on its FIRST look, because the delete
-        // took the record away itself — and it is this operation's
+        // `DeleteDirectory` reads the END of its teardown off — while that teardown is still
+        // running the record is still here, reporting the stage it has reached — and it is
+        // this operation's
         // reading alone: a MUTATION of a deleted id still refuses, since there is no live
         // directory to act on.
         if let Some(filtered_ids) = input.directory_ids.as_ref() {
@@ -272,8 +274,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // Every directory the request asks for, in creation order, from the cursor on: the
-        // ones the account holds, which are the only ones there are to report — a delete
-        // takes its directory's record away itself.
+        // ones the account holds, which are the only ones there are to report — a directory
+        // whose teardown has run out has had its record taken away by the clock pass above.
         let mut selected: Vec<(u64, DirectoryDescription)> = store
             .directories_in_creation_order()
             .into_iter()

@@ -269,15 +269,17 @@ async fn tcp_target_group(router: &MultiServiceRouter, row: &Row) -> String {
         .unwrap_or_else(|| panic!("case {:?}: no TargetGroupArn in {}", row.case, reply.body))
 }
 
-/// The published value as an address a client dials — or an explanation of how it is not one.
-/// Answers the PORT of it, which is the port a case dials on loopback.
-fn dialable(row: &Row, address: &str) -> u16 {
+/// The ADDRESS this emulator serves the load balancer that published `published` at, as an
+/// address a client dials — or an explanation of how it is not one. Answers the PORT of it,
+/// which is the port a case dials on loopback.
+fn dialable(engine: &Arc<engine::InMemoryEngine>, row: &Row, published: &str) -> u16 {
+    let address = crate::load_balancer_dns_name_form::dialable_address(engine, published);
     assert!(
-        crate::load_balancer_dns_name_form::is_reachable_authority(address),
+        crate::load_balancer_dns_name_form::is_reachable_authority(&address),
         "case {:?}: expected an address of this emulator a client can dial, got {address:?}",
         row.case
     );
-    let port = crate::load_balancer_dns_name_form::published_port(address);
+    let port = crate::load_balancer_dns_name_form::published_port(&address);
     assert_ne!(
         port, 0,
         "case {:?}: expected the port the socket answers on, got {address:?}",
@@ -363,16 +365,21 @@ async fn the_address_each_family_and_scheme_publishes_is_served_and_metered_by_t
         .await;
     }
 
-    // The request itself, over a real connection to the address each load balancer published.
+    // The request itself, over a real connection to the address each load balancer is served at,
+    // carrying the value it PUBLISHED as the `Host` a client that read `DNSName` writes.
     for (row, published) in ROWS.iter().zip(deployed.iter()) {
-        let port = dialable(row, &published.address);
+        let port = dialable(&engine, row, &published.address);
+        let served_at = crate::load_balancer_dns_name_form::dialable_address(
+            &engine,
+            &published.address,
+        );
         match row.family {
             Family::Application => {
                 let request = format!(
                     "GET {ASKED_FOR} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
                     published.address
                 );
-                let (status, raw) = raw_exchange(row.case, &published.address, &request).await;
+                let (status, raw) = raw_exchange(row.case, &served_at, &request).await;
                 assert_eq!(
                     status, 200,
                     "case {:?}: expected the address it published to answer the listener's own \
@@ -425,7 +432,12 @@ async fn the_address_each_family_and_scheme_publishes_is_served_and_metered_by_t
         "GET {ASKED_FOR} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
         published.address
     );
-    let (status, raw) = raw_exchange(row.case, &published.address, &request).await;
+    let (status, raw) = raw_exchange(
+        row.case,
+        &crate::load_balancer_dns_name_form::dialable_address(&engine, &published.address),
+        &request,
+    )
+    .await;
     assert_eq!(
         status, 200,
         "case {:?} dialled a second time: expected 200, got {status} in {raw:?}",

@@ -334,6 +334,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     PullRequestDoesNotExistException {
                         message: Some(crate::state::pull_request_does_not_exist_message(
                             &input.pull_request_id,
+                            // An id no pull request was ever minted as is worded
+                            // differently from one the store can no longer serve.
+                            store.pull_request_was_minted(pull_request_id),
                         )),
                     },
                 )
@@ -386,6 +389,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         PullRequestDoesNotExistException {
                             message: Some(crate::state::pull_request_does_not_exist_message(
                                 &input.pull_request_id,
+                                store.pull_request_was_minted(pull_request_id),
                             )),
                         },
                     )

@@ -301,10 +301,15 @@ pub fn translate(
     // The relations are named as the ENGINE holds them from here on, which is
     // what the join planning below reads their declarations under.
     let planned = join_planning::planned(statement, columns);
+    // And what the engine declares about those relations is what a value written
+    // into a CHARACTER column is constrained by: the width such a column
+    // declares is a constraint the engine itself has none of
+    // ([`super::character_width`]).
+    let constrained = super::character_width::enforced(statement, columns);
     // A statement is re-rendered only when a rewrite CHANGED it: the parser's
     // own rendering is not the caller's text, so a statement nothing applied to
     // is run exactly as it was submitted.
-    let text = if rewriter.changed || planned {
+    let text = if rewriter.changed || planned || constrained {
         statement.to_string()
     } else {
         sql.to_string()

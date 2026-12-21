@@ -275,6 +275,11 @@ impl Estate {
 
     /// One API Gateway v2 control-plane call (`restJson1` under `/v2`), addressed at the
     /// endpoint the CLIENT was configured with, as `(status, parsed body)`.
+    ///
+    /// `restJson1` names a failure's error SHAPE in `x-amzn-errortype` and carries the
+    /// exception's own modelled members in the body, so the header is folded onto the value
+    /// under the member a body of the AWS JSON families would have named it in — the reading
+    /// every suite here makes of a JSON wire.
     async fn control(&self, method: &str, uri: &str, body: Option<Value>) -> (u16, Value) {
         let payload = body
             .as_ref()
@@ -291,7 +296,16 @@ impl Estate {
                 payload,
             )
             .await;
-        (answered.status, answered.json())
+        let mut document = answered.json();
+        if let (Some(named), Value::Object(members)) =
+            (answered.header("x-amzn-errortype"), &mut document)
+        {
+            let named = named.to_string();
+            members
+                .entry("__type")
+                .or_insert_with(|| Value::String(named));
+        }
+        (answered.status, document)
     }
 
     /// One client request to a route of the deployed stage — the invoke the integration is

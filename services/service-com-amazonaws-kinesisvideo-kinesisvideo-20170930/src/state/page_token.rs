@@ -17,6 +17,29 @@
 //!
 //! It lives beside the store whose index keys those tokens carry, because `src/ops/`
 //! holds one file per operation and this is shared by four of them.
+//!
+//! The other half of the same pagination lives here too: [`page_bound`], how many items
+//! one page of a listing carries. The listings differ in it only by the default
+//! documented on each one's own `MaxResults` member, so that default is its one parameter
+//! for the same reason the marker is the codec's.
+
+/// How many items one page of a listing carries: the `MaxResults` the request named, or,
+/// when it named none, the default documented on THAT listing's own `MaxResults` member.
+///
+/// Every paginated listing of this service takes its page under this one bound and differs
+/// only in `documented_default`, so a listing states its page bound by calling this with
+/// its own default rather than by spelling the bound out again.
+///
+/// The floor of one is what keeps the answer a page bound: every `MaxResults` member here
+/// is modeled with a `@range` minimum of at least one, so a request naming less is refused
+/// before a handler sees it, and a bound of zero is not something a listing can be asked
+/// for.
+#[must_use]
+pub fn page_bound(max_results: Option<i32>, documented_default: i32) -> usize {
+    usize::try_from(max_results.unwrap_or(documented_default))
+        .unwrap_or(1)
+        .max(1)
+}
 
 /// A `NextToken` that is not one the listing it was handed to ever issued, so it names
 /// no resume point in that listing.
@@ -103,7 +126,56 @@ fn carried(token: Option<&str>) -> Option<&str> {
 
 #[cfg(test)]
 mod tests {
-    use super::{untruncated_listing_start, NotThisListingsToken, PageTokenCodec};
+    use super::{page_bound, untruncated_listing_start, NotThisListingsToken, PageTokenCodec};
+
+    /// The default each of this service's listings documents on its own `MaxResults`
+    /// member, from `smithy_query(query="doc", shape="<Input>", member="MaxResults")`:
+    /// 10,000 streams, 500 signaling channels, 5 edge-agent configurations, and the one
+    /// mapped-resource item `MappedResourceConfigurationListLimit`'s `@range(min: 1,
+    /// max: 1)` allows.
+    const DOCUMENTED_DEFAULTS: &[i32] = &[10_000, 500, 5, 1];
+
+    /// RULE: one page of a listing carries as many items as the request's `MaxResults`
+    /// names, or as that listing's own documented default when it names none, never fewer
+    /// than one.
+    ///
+    /// The rows differ along the bound the request carries: absent, the smallest bound any
+    /// of these members models, intermediate ones, the largest, and values no modeled
+    /// `@range` admits (zero and negatives, which the boundary validator refuses before a
+    /// handler sees them).
+    #[test]
+    fn a_page_is_bounded_by_max_results_or_the_listings_documented_default() {
+        for documented_default in DOCUMENTED_DEFAULTS {
+            let expected_default =
+                usize::try_from(*documented_default).expect("a documented default is positive");
+            assert_eq!(
+                page_bound(None, *documented_default),
+                expected_default,
+                "case (default {documented_default}, no MaxResults): expected the documented \
+                 default, got {}",
+                page_bound(None, *documented_default)
+            );
+
+            for named in [1_i32, 2, 7, 10, 500, 10_000] {
+                let bound = page_bound(Some(named), *documented_default);
+                assert_eq!(
+                    bound,
+                    usize::try_from(named).expect("a named bound is positive"),
+                    "case (default {documented_default}, MaxResults {named}): expected the \
+                     named bound, got {bound}"
+                );
+            }
+
+            for refused in [0_i32, -1, i32::MIN] {
+                let bound = page_bound(Some(refused), *documented_default);
+                assert_eq!(
+                    bound, 1,
+                    "case (default {documented_default}, MaxResults {refused}): expected a \
+                     page bound of at least one, got {bound}"
+                );
+            }
+        }
+    }
 
     /// The markers this service's listings mint their tokens with, one per listing.
     const MARKERS: &[&str] = &[

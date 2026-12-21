@@ -69,9 +69,9 @@ pub fn region_bundle_path(region: &str) -> String {
 /// The bundle published at `path`, or `None` for a path this truststore publishes none at.
 ///
 /// The two published forms are the global bundle and `/<region>/<region>-bundle.pem` for a
-/// Region of the catalog this emulator serves
-/// (`emulator_telemetry::policy::KNOWN_REGIONS`) — a Region it does not serve has no endpoint
-/// to verify and so no bundle, which is the same answer as any other absent path.
+/// Region of the published Region table ([`crate::state::published_regions`]) — a Region AWS
+/// publishes no endpoint in has no endpoint to verify and so no bundle, which is the same
+/// answer as any other absent path.
 pub fn bundle_at(path: &str) -> Option<::std::sync::Arc<String>> {
     let bundle = published_bundle(path)?;
     let held = BUNDLES.get_or_init(|| Mutex::new(BTreeMap::new()));
@@ -102,7 +102,8 @@ fn published_bundle(path: &str) -> Option<PublishedBundle> {
     if path == GLOBAL_BUNDLE_PATH {
         return Some(PublishedBundle::Global);
     }
-    let region = ::emulator_telemetry::policy::KNOWN_REGIONS
+    let published = crate::state::published_regions();
+    let region = published
         .iter()
         .find(|region| path == region_bundle_path(region))?;
     Some(PublishedBundle::Region((*region).to_string()))

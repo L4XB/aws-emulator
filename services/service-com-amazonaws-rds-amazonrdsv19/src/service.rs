@@ -85,6 +85,7 @@
 //! three control planes, which is why their models share its endpoint prefix.
 
 pub mod api_version;
+pub mod authentication_refusal;
 pub mod authorization;
 pub mod management_events;
 pub mod missing_parameter;
@@ -321,7 +322,33 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // answers `UnknownService` for the documents a client has to fetch before it can reach
         // or verify a database at all. See `service/published_documents.rs` for how narrowly
         // the claim is drawn.
-        routes_to_this_service || published_documents::claims(parts)
+        //
+        // And a request addressed to this service in the AWS Query API's own WIRE FORM by the
+        // signals that protocol carries ([`::service_common::query_wire_form`], the tree's one
+        // reading of that form): a `POST` of a form-encoded body to the root path, with
+        // nothing in the request naming ANOTHER service. A client pointed at this emulator
+        // reaches it on an ADDRESS rather than on any service's DNS name, so the host names no
+        // service, and a caller whose credential chain came up empty sends no credential scope
+        // to name one by either — such a request resolves to NO routing key at all, so the
+        // first claim is false for it and the four sibling Query front doors that claim the
+        // same form are left to argue over a request none of them models an operation for,
+        // which the router answers with its own cross-service `AmbiguousService` envelope: a
+        // code no AWS model declares, in a body no awsQuery client can parse. Claiming the
+        // form is not authentication and opens nothing — the router authenticates the request
+        // it selected, so an unsigned call to an operation the model signs is still refused;
+        // what changes is that THIS front door words that refusal, in its own `awsQuery`
+        // envelope and with the class AWS names for a caller that presented no credential (see
+        // [`authentication_refusal`]). Nor is claiming deciding: every Query API arrives in
+        // this form, so the router keeps the claimants that name an operation for the request,
+        // and `override_operation` names one only for a request that does not state another
+        // API.
+        routes_to_this_service
+            || published_documents::claims(parts)
+            || ::service_common::query_wire_form::addresses_query_request(
+                parts,
+                self.entry.identity().signing_name(),
+                self.entry.identity().shape_id(),
+            )
     }
 
     fn override_operation(
@@ -335,6 +362,19 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // one.
         if !api_version::serves_requested_version(req) {
             return Some(&self.unsupported_api_version);
+        }
+        // A request the SHARED Query wire form alone claimed (see `can_handle`) is declined
+        // when it states another AWS Query API: the form is every Query API's, so the `Action`
+        // alone does not say whose request it is, and the `Version` every request of one of
+        // them carries does ([`::service_common::query_wire_form::states_another_query_api`],
+        // the one reading every claimant of that form applies). Without it two services name
+        // an operation for one request and the router answers neither.
+        if ::service_common::query_wire_form::states_another_query_api(
+            req,
+            self.entry.identity().signing_name(),
+            api_version::API_VERSION,
+        ) {
+            return None;
         }
         // Every request the generated routing table can serve is served through the
         // envelope wrapper, which delegates to the audited operation for that same key

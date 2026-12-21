@@ -22,8 +22,8 @@
 //!   reads server timestamps — inside the stream's retention period, which no
 //!   window ending before that period is, or the request is
 //!   `InvalidArgumentException` (400). A range those clauses admit that the
-//!   archive holds no fragment in — before the archive, after its head, or in a
-//!   gap — is `ResourceNotFoundException`.
+//!   archive holds no fragment in — before the archive, after its head, behind
+//!   the stream's own creation, or in a gap — is `ResourceNotFoundException`.
 //! * The clip is an MP4 FILE, whatever container the archive holds: the operation
 //!   "Downloads an MP4 file (clip)", so the selected Matroska fragments are
 //!   re-containerised — their video track's frames become the samples of one

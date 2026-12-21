@@ -75,6 +75,11 @@ mod output_location;
 
 pub use output_location::{announced_object_uri, announced_output_base};
 
+/// The RESOLUTION every instant this service reports is written at.
+mod reported_instant;
+
+pub use reported_instant::reported_instant;
+
 /// The key one stored lexicon sits under: the Region it was put in, then its name.
 ///
 /// A lexicon is a REGIONAL resource, so its name alone does not identify it: the
@@ -426,7 +431,7 @@ pub fn synthesis_task(
             &stored.output_bucket,
             &stored.output_key,
         )),
-        creation_time: Some(::aws_smithy_types::DateTime::from(stored.creation_time)),
+        creation_time: Some(reported_instant(stored.creation_time)),
         request_characters: stored.request_characters,
         sns_topic_arn: stored.sns_topic_arn.clone(),
         lexicon_names: reported_list(&stored.lexicon_names),
@@ -806,7 +811,7 @@ pub fn lexicon_attributes(stored: &StoredLexicon) -> crate::ops::types::LexiconA
     crate::ops::types::LexiconAttributes {
         alphabet: stored.alphabet.clone(),
         language_code: Some(stored.language_code.clone()),
-        last_modified: Some(::aws_smithy_types::DateTime::from(stored.last_modified)),
+        last_modified: Some(reported_instant(stored.last_modified)),
         lexicon_arn: Some(stored.lexicon_arn.clone()),
         lexemes_count: stored.lexemes_count,
         size: stored.size,

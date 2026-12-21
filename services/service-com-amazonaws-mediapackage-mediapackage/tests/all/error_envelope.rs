@@ -11,10 +11,9 @@
 //!    whose `message` states the failure. A refusal the service reports AGAINST A KEY
 //!    carries an `errors` object keyed by the thing that was wrong as well, and the
 //!    sentence states the same key and reason, so a client reading either half reads the
-//!    same failure. An entry's VALUE takes the form the step that refused the request
-//!    reports it in — the request validator states the one requirement a member's value
-//!    failed as that member's reason itself, and everything decided against the store
-//!    states the LIST of reasons for its key. A refusal
+//!    same failure. An entry's VALUE is the LIST of reasons for its key, whichever step
+//!    refused the request — the request validator stating the one requirement a member's
+//!    value failed exactly as a decision against the store states what it found. A refusal
 //!    the service words as ONE sentence of its own reports no key, so its body carries
 //!    `message` alone.
 //! 2. WHICH ERROR. A request ADDRESSING a resource by id that this service does not hold
@@ -138,17 +137,14 @@ fn error_code(body: &Value) -> String {
         .to_string()
 }
 
-/// Which step of the service refused the request, which is what decides the FORM of the
-/// entry: the request VALIDATOR reports the one requirement the member's value failed as
-/// that member's reason itself, everything decided against STATE reports its reasons as a
-/// list under the key they are about, and a class the service words as ONE sentence of its
-/// own reports no entry at all.
+/// Whether the refusal is reported AGAINST A KEY — a resource type or a request member,
+/// whose entry carries the list of reasons for that key, whichever step of the service
+/// decided them — or is a class the service words as ONE sentence of its own, which
+/// reports no entry at all.
 #[derive(Clone, Copy)]
 enum Reported {
-    /// The validator's single requirement: `{"<member>": "<requirement>"}`.
-    Requirement,
-    /// Decided against state: `{"<key>": ["<reason>"]}`.
-    Decided,
+    /// Reported against a key: `{"<key>": ["<reason>"]}`.
+    Keyed,
     Sentence,
 }
 
@@ -166,7 +162,7 @@ struct Refusal {
     /// The `errors` key this refusal is about: a resource type or a request member.
     /// Ignored by a [`Reported::Sentence`] row, which reports no key.
     key: &'static str,
-    /// How that key reports its reason.
+    /// How that key is reported.
     reported: Reported,
     /// The reason, which is the same text whichever way it is reported — or, for a
     /// [`Reported::Sentence`] row, the whole sentence the refusal states.
@@ -198,8 +194,7 @@ async fn assert_envelope(router: &MultiServiceRouter, row: &Refusal) {
     // key's reasons the way the refusing step reports them — and nothing at all when the
     // refusal is the service's own sentence, which is about no key.
     let expected_errors = match row.reported {
-        Reported::Requirement => json!({ row.key: row.reason.clone() }),
-        Reported::Decided => json!({ row.key: [row.reason.clone()] }),
+        Reported::Keyed => json!({ row.key: [row.reason.clone()] }),
         Reported::Sentence => Value::Null,
     };
     let errors = body.get("errors").unwrap_or(&Value::Null).clone();
@@ -296,7 +291,7 @@ async fn addressing_a_resource_the_service_does_not_hold_is_a_keyed_404() {
                 status: 404,
                 code: "NotFoundException",
                 key: "channel",
-                reported: Reported::Decided,
+                reported: Reported::Keyed,
                 reason: missing_channel.clone(),
             });
         }
@@ -310,7 +305,7 @@ async fn addressing_a_resource_the_service_does_not_hold_is_a_keyed_404() {
             status: 404,
             code: "NotFoundException",
             key: "channel",
-            reported: Reported::Decided,
+            reported: Reported::Keyed,
             reason: missing_channel.clone(),
         });
         rows.push(Refusal {
@@ -321,7 +316,7 @@ async fn addressing_a_resource_the_service_does_not_hold_is_a_keyed_404() {
             status: 404,
             code: "NotFoundException",
             key: "channel",
-            reported: Reported::Decided,
+            reported: Reported::Keyed,
             reason: missing_channel.clone(),
         });
         // The tagging operations address a resource by ARN, whose resource id the SERVICE
@@ -352,7 +347,7 @@ async fn addressing_a_resource_the_service_does_not_hold_is_a_keyed_404() {
                 status: 404,
                 code: "NotFoundException",
                 key: "originEndpoint",
-                reported: Reported::Decided,
+                reported: Reported::Keyed,
                 reason: missing_endpoint.clone(),
             });
         }
@@ -364,7 +359,7 @@ async fn addressing_a_resource_the_service_does_not_hold_is_a_keyed_404() {
             status: 404,
             code: "NotFoundException",
             key: "originEndpoint",
-            reported: Reported::Decided,
+            reported: Reported::Keyed,
             reason: missing_endpoint.clone(),
         });
         rows.push(Refusal {
@@ -433,7 +428,7 @@ async fn a_request_member_naming_an_unresolvable_resource_is_a_keyed_422() {
                 status: 422,
                 code: "UnprocessableEntityException",
                 key: "channelId",
-                reported: Reported::Decided,
+                reported: Reported::Keyed,
                 reason: "not found".to_string(),
             });
         }
@@ -470,7 +465,7 @@ async fn a_create_on_an_id_already_in_use_names_the_resource_in_the_way() {
                 status: 422,
                 code: "UnprocessableEntityException",
                 key: "channel",
-                reported: Reported::Decided,
+                reported: Reported::Keyed,
                 reason: format!("with id={id} already exists"),
             },
         )
@@ -491,7 +486,7 @@ async fn a_create_on_an_id_already_in_use_names_the_resource_in_the_way() {
                 status: 422,
                 code: "UnprocessableEntityException",
                 key: "originEndpoint",
-                reported: Reported::Decided,
+                reported: Reported::Keyed,
                 reason: format!("with id={id}-endpoint already exists"),
             },
         )
@@ -526,7 +521,7 @@ async fn a_delete_blocked_by_children_reports_how_many_and_of_what() {
                 status: 422,
                 code: "UnprocessableEntityException",
                 key: "channel",
-                reported: Reported::Decided,
+                reported: Reported::Keyed,
                 reason: format!("cannot be deleted because {children} attached to it"),
             },
         )
@@ -591,7 +586,7 @@ async fn a_page_size_outside_the_enforced_bound_is_a_keyed_422() {
                     status: 422,
                     code: "UnprocessableEntityException",
                     key: "maxResults",
-                    reported: Reported::Requirement,
+                    reported: Reported::Keyed,
                     reason: page_size_reason(),
                 },
             )
@@ -609,7 +604,7 @@ async fn a_page_size_outside_the_enforced_bound_is_a_keyed_422() {
                 status: 422,
                 code: "UnprocessableEntityException",
                 key: "maxResults",
-                reported: Reported::Requirement,
+                reported: Reported::Keyed,
                 reason: page_size_reason(),
             },
         )
@@ -626,7 +621,7 @@ async fn a_page_size_outside_the_enforced_bound_is_a_keyed_422() {
                 status: 422,
                 code: "UnprocessableEntityException",
                 key: "maxResults",
-                reported: Reported::Requirement,
+                reported: Reported::Keyed,
                 reason: page_size_reason(),
             },
         )
@@ -702,7 +697,7 @@ async fn an_input_the_service_will_not_accept_is_a_modelled_422() {
         status: 422,
         code: "UnprocessableEntityException",
         key: "id",
-        reported: Reported::Requirement,
+        reported: Reported::Keyed,
         reason: "is required".to_string(),
     });
     rows.push(Refusal {
@@ -713,7 +708,7 @@ async fn an_input_the_service_will_not_accept_is_a_modelled_422() {
         status: 422,
         code: "UnprocessableEntityException",
         key: "channelId",
-        reported: Reported::Requirement,
+        reported: Reported::Keyed,
         reason: "is required".to_string(),
     });
     // A caller-sized member past the bound this service stores: the same envelope, keyed
@@ -726,7 +721,7 @@ async fn an_input_the_service_will_not_accept_is_a_modelled_422() {
         status: 422,
         code: "UnprocessableEntityException",
         key: "description",
-        reported: Reported::Requirement,
+        reported: Reported::Keyed,
         reason: "may be at most 1024 characters, got 1025".to_string(),
     });
     // And an identifier the service cannot read as one of its own ARNs: a value in the
@@ -745,7 +740,7 @@ async fn an_input_the_service_will_not_accept_is_a_modelled_422() {
             status: 422,
             code: "UnprocessableEntityException",
             key: "resourceArn",
-            reported: Reported::Requirement,
+            reported: Reported::Keyed,
             reason: "must be a MediaPackage channel or origin endpoint ARN".to_string(),
         });
     }
@@ -755,8 +750,8 @@ async fn an_input_the_service_will_not_accept_is_a_modelled_422() {
     }
 }
 
-/// One keyed refusal to provoke: the request, the `errors` key it must be reported
-/// against, and the form that key's entry takes.
+/// One keyed refusal to provoke: the request and the `errors` key it must be reported
+/// against.
 struct Keyed {
     /// What this row is, for the assertion messages.
     case: &'static str,
@@ -765,19 +760,18 @@ struct Keyed {
     body: Option<Value>,
     /// The resource type or request member the failure is about.
     key: &'static str,
-    /// Which step refused it, which is what decides the entry's form.
+    /// Whether the refusal is keyed at all.
     reported: Reported,
 }
 
-/// RULE 1, the STRUCTURE of a keyed entry: the step that refused the request decides the
-/// form the entry takes — the request validator reports the one requirement a member's
-/// value failed as that member's reason itself, and everything decided against the store
-/// reports a JSON LIST of reason strings under the key it is about — and the sentence is
-/// those reasons after the key they are about either way. The rows span both refusing steps
-/// across five operations and every key kind this service reports, so a client reading the
-/// entry learns which of the two refused its request.
+/// RULE 1, the STRUCTURE of a keyed entry: a failure reported against a key carries a JSON
+/// LIST of reason strings under that key — whichever step refused the request, the request
+/// validator reporting the one requirement a member's value failed exactly as a decision
+/// against the store reports what it found — and the sentence is those reasons after the
+/// key they are about. The rows span both refusing steps across five operations and every
+/// key kind this service reports, so a client reads every entry the same way.
 #[tokio::test]
-async fn a_keyed_refusal_reports_its_reasons_the_way_the_refusing_step_does() {
+async fn a_keyed_refusal_reports_its_reasons_as_a_list_under_its_key() {
     let router = emulator();
     seed_channel(&router, "live-channel").await;
     seed_endpoint(&router, "live-channel", "live-endpoint").await;
@@ -797,7 +791,7 @@ async fn a_keyed_refusal_reports_its_reasons_the_way_the_refusing_step_does() {
                 "hlsPackage": { "playlistType": "vod" }
             })),
             key: "hlsPackage.playlistType",
-            reported: Reported::Requirement,
+            reported: Reported::Keyed,
         },
         Keyed {
             case: "a required member the request leaves out",
@@ -805,7 +799,7 @@ async fn a_keyed_refusal_reports_its_reasons_the_way_the_refusing_step_does() {
             uri: "/channels".to_string(),
             body: Some(json!({ "description": "no id at all" })),
             key: "id",
-            reported: Reported::Requirement,
+            reported: Reported::Keyed,
         },
         Keyed {
             case: "a member past its declared length",
@@ -813,7 +807,7 @@ async fn a_keyed_refusal_reports_its_reasons_the_way_the_refusing_step_does() {
             uri: "/channels".to_string(),
             body: Some(json!({ "id": "over-long", "description": "d".repeat(1_025) })),
             key: "description",
-            reported: Reported::Requirement,
+            reported: Reported::Keyed,
         },
         Keyed {
             case: "a page size outside the bound",
@@ -821,7 +815,7 @@ async fn a_keyed_refusal_reports_its_reasons_the_way_the_refusing_step_does() {
             uri: "/channels?maxResults=0".to_string(),
             body: None,
             key: "maxResults",
-            reported: Reported::Requirement,
+            reported: Reported::Keyed,
         },
         Keyed {
             case: "a body member the operation does not accept",
@@ -829,7 +823,7 @@ async fn a_keyed_refusal_reports_its_reasons_the_way_the_refusing_step_does() {
             uri: "/channels".to_string(),
             body: Some(json!({ "id": "undeclared", "notAMember": "x" })),
             key: "notAMember",
-            reported: Reported::Requirement,
+            reported: Reported::Keyed,
         },
         Keyed {
             case: "a member the service needs, sent empty",
@@ -841,7 +835,7 @@ async fn a_keyed_refusal_reports_its_reasons_the_way_the_refusing_step_does() {
                 "cmafPackage": { "hlsManifests": [] }
             })),
             key: "cmafPackage.hlsManifests",
-            reported: Reported::Requirement,
+            reported: Reported::Keyed,
         },
         // Decided against STATE: a resource the request addressed, an id already in use, a
         // reference that cannot be resolved, and children blocking a delete.
@@ -851,7 +845,7 @@ async fn a_keyed_refusal_reports_its_reasons_the_way_the_refusing_step_does() {
             uri: "/channels/absent".to_string(),
             body: None,
             key: "channel",
-            reported: Reported::Decided,
+            reported: Reported::Keyed,
         },
         Keyed {
             case: "a create on an id already in use",
@@ -859,7 +853,7 @@ async fn a_keyed_refusal_reports_its_reasons_the_way_the_refusing_step_does() {
             uri: "/channels".to_string(),
             body: Some(json!({ "id": "live-channel" })),
             key: "channel",
-            reported: Reported::Decided,
+            reported: Reported::Keyed,
         },
         Keyed {
             case: "a member naming a channel the service cannot resolve",
@@ -871,7 +865,7 @@ async fn a_keyed_refusal_reports_its_reasons_the_way_the_refusing_step_does() {
                 "hlsPackage": {}
             })),
             key: "channelId",
-            reported: Reported::Decided,
+            reported: Reported::Keyed,
         },
         Keyed {
             case: "a delete blocked by the children holding the channel",
@@ -879,7 +873,7 @@ async fn a_keyed_refusal_reports_its_reasons_the_way_the_refusing_step_does() {
             uri: "/channels/live-channel".to_string(),
             body: None,
             key: "channel",
-            reported: Reported::Decided,
+            reported: Reported::Keyed,
         },
     ];
 
@@ -899,22 +893,11 @@ async fn a_keyed_refusal_reports_its_reasons_the_way_the_refusing_step_does() {
             "case {case:?}: expected the failure keyed by {:?} alone, got {body:?}",
             row.key
         );
-        // THE RULE: the entry takes the form the refusing step reports it in — the
-        // validator's single requirement is the reason itself, and what was decided
-        // against the store is a list of reason strings.
+        // THE RULE: an entry reports its key's reasons as a JSON LIST of reason strings,
+        // whichever step refused the request.
         let entry = errors.get(row.key).unwrap_or(&Value::Null);
         let reasons: Vec<&str> = match row.reported {
-            Reported::Requirement => {
-                let Some(requirement) = entry.as_str() else {
-                    panic!(
-                        "case {case:?}: expected errors.{} to be the requirement string, got \
-                         {entry}",
-                        row.key
-                    )
-                };
-                vec![requirement]
-            }
-            Reported::Decided => {
+            Reported::Keyed => {
                 let Some(listed) = entry.as_array() else {
                     panic!(
                         "case {case:?}: expected errors.{} to be a list of reasons, got {entry}",

@@ -11,9 +11,12 @@
 //!
 //! * a zone AWS PUBLISHES the id of, whose domain is published with it —
 //!   `AliasTarget$HostedZoneId` states one id for every CloudFront distribution
-//!   and one for every Global Accelerator accelerator, and one per Region for
+//!   and one for every Global Accelerator accelerator, one per Region for
 //!   the Amazon S3 website endpoints ("Specify the hosted zone ID for the region
-//!   that you created the bucket in", with the published table beside it);
+//!   that you created the bucket in", with the published table beside it), and
+//!   one per Region and family for the Elastic Load Balancing load balancers
+//!   ("Specify the value of the hosted zone ID for the load balancer", with that
+//!   service's own published table beside it);
 //! * a hosted zone of the ACCOUNT's own, which this store holds the name of —
 //!   "Another Route 53 resource record set in your hosted zone: Specify the
 //!   hosted zone ID of your hosted zone. (An alias resource record set can't
@@ -21,10 +24,9 @@
 //!   `DNSName` is then "the value of the `Name` element for a resource record
 //!   set in the current hosted zone".
 //!
-//! A zone id read off the RESOURCE instead — a load balancer's
-//! `CanonicalHostedZoneId`, an API's `regionalHostedZoneId`, an interface
-//! endpoint's `HostedZoneId` — fixes no domain and names no zone of this
-//! account, so there is nothing to hold a target against and every target it
+//! A zone id read off the RESOURCE instead — an API's `regionalHostedZoneId`, an
+//! interface endpoint's `HostedZoneId` — fixes no domain and names no zone of
+//! this account, so there is nothing to hold a target against and every target it
 //! names is accepted.
 //!
 //! A target that names an ADDRESS rather than a name is held against the SERVICE
@@ -38,6 +40,16 @@
 //! Declared under a hosted zone of the ACCOUNT instead, such an address is held
 //! against the names that zone holds like any other target of it: an endpoint of
 //! a service's own data plane is no record set of the account's zone.
+//!
+//! A target that names a NAME this emulator publishes for one of a service's
+//! resources is held against that same service as well: a load balancer's name
+//! lies within its Region's published Elastic Load Balancing domain where AWS's
+//! own form was used, and within the zone this emulator mints its own names over
+//! where the name is one of this emulator's — the publisher of the name is what
+//! says whose resource it is
+//! ([`super::alias_target_planes::alias_target_named_by`]). A name no service of
+//! this emulator publishes, in no published domain — a name of the caller's own,
+//! another provider's host — lies within no published target zone at all.
 //!
 //! Read from `smithy_query(query="doc",shape="AliasTarget",member="HostedZoneId")`
 //! and the same query for `DNSName`.
@@ -70,6 +82,14 @@ pub const GLOBAL_TARGET_ZONE_DOMAINS: &[(&str, &str, &str)] = &[
 /// (`AliasTarget$DNSName`, "the domain name of the Amazon S3 website endpoint
 /// that you created the bucket in").
 const S3_WEBSITE_TARGET_ZONE_SERVICE: &str = "s3";
+
+/// The signing name of the service whose resources every Elastic Load Balancing
+/// target zone holds: the names in such a zone are that service's own load
+/// balancers (`AliasTarget$HostedZoneId`, "Elastic Load Balancing load balancer:
+/// Specify the value of the hosted zone ID for the load balancer", whose
+/// `DNSName` is then "the value that you specified for `DNSName` when you
+/// created or updated the load balancer").
+const ELB_TARGET_ZONE_SERVICE: &str = "elasticloadbalancing";
 
 /// The hosted zone id AWS publishes for each Region's Amazon S3 WEBSITE
 /// endpoints, paired with the Region whose endpoints that zone holds.
@@ -144,6 +164,29 @@ pub fn s3_website_domains(region: &str) -> [String; 2] {
     ]
 }
 
+/// The label every Elastic Load Balancing name carries ahead of its Region or its
+/// suffix, from the forms that service's guides publish.
+const ELB_LABEL: &str = "elb";
+
+/// The domains a Region's Elastic Load Balancing load balancers lie in.
+///
+/// The service publishes a load balancer's name over the Region it was created
+/// in, in the order that family's guide spells: an Application (or Classic) load
+/// balancer's name sits under `<Region>.elb.<suffix>`
+/// (`my-load-balancer-1234567890.us-west-2.elb.amazonaws.com`) and a Network or
+/// Gateway Load Balancer's under `elb.<Region>.<suffix>`
+/// (`my-network-load-balancer-1234567890abcdef.elb.us-west-2.amazonaws.com`).
+/// Both are the same Region's load balancers, so a target written either way lies
+/// within that Region's published zone.
+#[must_use]
+pub fn elb_published_name_domains(region: &str) -> [String; 2] {
+    let suffix = endpoint_suffix(region);
+    [
+        format!("{region}.{ELB_LABEL}.{suffix}"),
+        format!("{ELB_LABEL}.{region}.{suffix}"),
+    ]
+}
+
 /// The domains the zone `zone_id` holds the names of its resources in, or an
 /// empty list for an id AWS publishes no zone for — which there is nothing to
 /// hold a target against.
@@ -157,6 +200,9 @@ pub fn published_target_zone_domains(zone_id: &str) -> Vec<String> {
         .find(|(id, _, _)| id.eq_ignore_ascii_case(zone_id))
     {
         return vec![(*domain).to_string()];
+    }
+    if let Some(region) = ::service_common::elb_hosted_zones::elb_hosted_zone_region(zone_id) {
+        return elb_published_name_domains(region).to_vec();
     }
     S3_WEBSITE_TARGET_ZONE_REGIONS
         .iter()
@@ -183,6 +229,9 @@ pub fn published_target_zone_service(zone_id: &str) -> Option<&'static str> {
         .find(|(id, _, _)| id.eq_ignore_ascii_case(zone_id))
     {
         return Some(service);
+    }
+    if ::service_common::elb_hosted_zones::names_an_elb_hosted_zone(zone_id) {
+        return Some(ELB_TARGET_ZONE_SERVICE);
     }
     S3_WEBSITE_TARGET_ZONE_REGIONS
         .iter()
@@ -247,6 +296,18 @@ pub fn alias_target_not_found(target: &str, rr_type: &str, zone_id: &str) -> Str
 /// published, and one declared under a zone id that names neither one service's
 /// zone nor a zone of this account, are both accepted: there is nothing to hold
 /// them against.
+///
+/// A target naming a NAME rather than an address is held against the same
+/// service wherever the zone it was declared under holds ONE service's resources
+/// and that service publishes its names in a zone of this emulator's own rather
+/// than in a domain AWS fixes — Elastic Load Balancing's zones are those, since a
+/// load balancer's name is minted over the zone this emulator may announce a name
+/// in. `target_named_by` is the signing name of the service whose own published
+/// names cover the target ([`super::alias_target_planes::alias_target_named_by`]),
+/// and the target lies within the named zone exactly when that service is the
+/// zone's own AND the name carries the Region that zone holds the resources of
+/// ([`names_the_zones_region`]) — so a name no service of this emulator publishes,
+/// and one it published for another Region, lie within none of them.
 #[must_use]
 pub fn alias_target_zone_problem(
     target: &str,
@@ -254,6 +315,7 @@ pub fn alias_target_zone_problem(
     zone_id: &str,
     zone_in_store: Option<&str>,
     target_served_by: Option<&str>,
+    target_named_by: Option<&str>,
 ) -> Option<String> {
     let zone_id = normalize_zone_id(zone_id);
     // A target this emulator ANSWERS AT is a resource of the service answering
@@ -278,14 +340,41 @@ pub fn alias_target_zone_problem(
         Some(zone_name) => vec![zone_name.to_string()],
         None => published_target_zone_domains(zone_id),
     };
+    let zone_service = published_target_zone_service(zone_id);
     // An id that names no zone whose contents are known here — one read off the
-    // resource — fixes no domain, so there is nothing to hold the target
-    // against and the alias is accepted whatever it names.
-    if domains.is_empty() {
+    // resource — fixes no domain and names no service's resources, so there is
+    // nothing to hold the target against and the alias is accepted whatever it
+    // names.
+    if domains.is_empty() && zone_service.is_none() {
         return None;
     }
-    (!domains
+    // The target lies within the zone if it lies within a domain AWS publishes
+    // the zone's names in, or if it IS a name this emulator published for a
+    // resource of the service whose zone this is, in the REGION that zone holds —
+    // the names of a service whose resources this emulator mints names for are in
+    // a zone of its own rather than in the domain AWS fixes.
+    let within = domains
         .iter()
-        .any(|domain| name_is_in_zone(target, domain)))
-    .then(|| target_not_in_zone(target, rr_type, zone_id))
+        .any(|domain| name_is_in_zone(target, domain))
+        || (target_named_by.is_some_and(|named| {
+            zone_service.is_some_and(|zone_service| named.eq_ignore_ascii_case(zone_service))
+        }) && names_the_zones_region(target, zone_id));
+    (!within).then(|| target_not_in_zone(target, rr_type, zone_id))
+}
+
+/// Whether `target` carries the REGION whose resources the zone `zone_id` holds, for a zone
+/// published one per Region — and `true` for an id that fixes no Region, which there is no
+/// Region to hold a target against.
+///
+/// A service publishes a resource's name over the Region the resource was created in, so the
+/// Region travels as one LABEL of that name: a name carrying another Region's label is a resource
+/// of another Region, which the zone asked about does not hold ("an alias resource record set
+/// can't reference a resource record set in a different hosted zone").
+fn names_the_zones_region(target: &str, zone_id: &str) -> bool {
+    let Some(region) = ::service_common::elb_hosted_zones::elb_hosted_zone_region(zone_id) else {
+        return true;
+    };
+    target
+        .split('.')
+        .any(|label| label.eq_ignore_ascii_case(region))
 }

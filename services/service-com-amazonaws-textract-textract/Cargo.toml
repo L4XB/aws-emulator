@@ -32,6 +32,9 @@ image = { version = "0.25", default-features = false, features = [
     "jpeg",
     "tiff",
 ] }
+# Reads the PAGE STRUCTURE of a TIFF container — how many frames it holds — which `image`
+# decodes one frame of but does not count. The same release `image` already resolves.
+tiff = "0.11"
 # Parses the PDF documents Textract accepts — the cross-reference table, the page tree, the
 # fonts and each page's content stream — so a page's text is the text the document states.
 pdf-extract = "0.12"

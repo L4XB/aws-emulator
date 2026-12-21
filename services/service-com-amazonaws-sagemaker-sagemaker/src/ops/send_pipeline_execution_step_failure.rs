@@ -155,57 +155,114 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
 
         let now = ::std::time::SystemTime::now();
-        let mut store = state.lock();
-        // The token is this call's whole subject, and it is recorded ON the step it
-        // dispatched: a value no step of any run is holding names nothing to settle. The
-        // service refuses that as an AUTHORIZATION failure naming this operation — it does
-        // not tell the caller whether the token exists — so it is not a not-found.
-        let Some((execution, index)) = store.step_with_callback_token(&input.callback_token) else {
-            return Err(crate::scaffolded::Scaffolded::access_denied(
-                crate::state::callback_token_is_not_yours(Self::NAME),
-            ));
-        };
-        // A step settles once: a token stays resolvable after its step settled, so the
-        // worker that reports a second outcome is holding a SPENT token rather than an
-        // unknown one. The step's own status decides — only one still awaiting an outcome
-        // can be settled — and the refusal is of the request, not of a conflicting
-        // concurrent write, so nothing a retry could resolve. Unless it IS a retry of the
-        // very call that settled the step, which `ClientRequestToken` makes complete no more
-        // than once.
-        if !execution.steps[index].awaits_reported_outcome() {
-            if execution.steps[index].settled_by(input.client_request_token.as_deref()) {
+        let region = crate::state::request_region(ctx);
+        // Everything the STORE decides about this report happens in [`report_failure`], which
+        // gives its guard up when it answers: the deliveries below reach ANOTHER service, so
+        // no guard may be held across them.
+        let reported = report_failure(&state, input, &region, now, Self::NAME)?;
+        let (arn, deliveries) = match reported {
+            // A RETRY of the very call that settled the step answers what that call
+            // answered and does nothing further.
+            ReportedStep::Replayed(arn) => {
                 return Ok(SendPipelineExecutionStepFailureOutput {
-                    pipeline_execution_arn: Some(execution.arn.clone()),
+                    pipeline_execution_arn: Some(arn),
                 });
             }
-            return Err(crate::scaffolded::Scaffolded::validation(
-                crate::state::callback_step_outcome_not_reportable(
-                    &execution.steps[index].name,
-                    crate::state::CALLBACK_OUTCOME_FAILED,
-                ),
-            ));
+            ReportedStep::Settled { arn, deliveries } => (arn, deliveries),
+        };
+
+        // A step that became runnable despite this failure — one that waited on another
+        // branch of the graph — owes its queue the work it was dispatched with, handed over
+        // with the guard given up.
+        for delivery in &deliveries {
+            if let Some(reason) =
+                crate::state::deliver_callback_message(ctx, &region, delivery).await
+            {
+                crate::state::fail_undelivered_step(&state, &arn, &delivery.step_name, reason);
+            }
         }
-        // "A message describing why the step failed": the worker's own, which the step and
-        // then the run report. A worker that sends none leaves the step's reason to this
-        // emulator's own statement of what it was told.
-        let reason = input
-            .failure_reason
-            .filter(|reason| !reason.is_empty())
-            .unwrap_or_else(crate::state::callback_step_failed_without_a_reason);
-        execution.steps[index].settle(
-            now,
-            crate::state::STEP_STATUS_FAILED,
-            Some(reason),
-            input.client_request_token,
-        );
-        // The run was held open by this step, so its own terminal status may now be due.
-        execution.settle_status(now);
-        let arn = execution.arn.clone();
-        drop(store);
 
         crate::state::record_state_change(Self::NAME, &arn, ctx);
         Ok(SendPipelineExecutionStepFailureOutput {
             pipeline_execution_arn: Some(arn),
         })
     }
+}
+
+/// What the store answered about a reported failure: the run the settled step belongs to and
+/// the work any step this answer let the run go on with owes its queue, or the run a RETRY of
+/// this very call had already settled the step of.
+enum ReportedStep {
+    Replayed(String),
+    Settled {
+        arn: String,
+        deliveries: Vec<crate::state::CallbackDelivery>,
+    },
+}
+
+/// Settle the step the presented token was minted for as FAILED at `now`, and record what
+/// that leaves the run able to perform.
+///
+/// Holds this service's guard for the whole reading — resolving the token, refusing a step
+/// that is no longer awaiting an outcome, settling it and resolving the steps that were
+/// waiting for it are one atomic step — and gives it up by ANSWERING, because the caller may
+/// not hold a guard while it calls another service.
+fn report_failure(
+    state: &::engine::ServiceState<crate::state::ComAmazonawsSagemakerSagemakerState>,
+    input: SendPipelineExecutionStepFailureInput,
+    region: &str,
+    now: ::std::time::SystemTime,
+    operation: &str,
+) -> Result<ReportedStep, SendPipelineExecutionStepFailureError> {
+    let mut store = state.lock();
+    // The token is this call's whole subject, and it is recorded ON the step it
+    // dispatched: a value no step of any run is holding names nothing to settle. The
+    // service refuses that as an AUTHORIZATION failure naming this operation — it does
+    // not tell the caller whether the token exists — so it is not a not-found.
+    let Some((execution, index)) = store.step_with_callback_token(&input.callback_token) else {
+        return Err(crate::scaffolded::Scaffolded::access_denied(
+            crate::state::callback_token_is_not_yours(operation),
+        ));
+    };
+    // A step settles once: a token stays resolvable after its step settled, so the
+    // worker that reports a second outcome is holding a SPENT token rather than an
+    // unknown one. The step's own status decides — only one still awaiting an outcome
+    // can be settled — and the refusal is of the request, not of a conflicting
+    // concurrent write, so nothing a retry could resolve. Unless it IS a retry of the
+    // very call that settled the step, which `ClientRequestToken` makes complete no more
+    // than once.
+    if !execution.steps[index].awaits_reported_outcome() {
+        if execution.steps[index].settled_by(input.client_request_token.as_deref()) {
+            return Ok(ReportedStep::Replayed(execution.arn.clone()));
+        }
+        return Err(crate::scaffolded::Scaffolded::validation(
+            crate::state::callback_step_outcome_not_reportable(
+                &execution.steps[index].name,
+                crate::state::CALLBACK_OUTCOME_FAILED,
+            ),
+        ));
+    }
+    // "A message describing why the step failed": the worker's own, which the step and
+    // then the run report. A worker that sends none leaves the step's reason to this
+    // emulator's own statement of what it was told.
+    let reason = input
+        .failure_reason
+        .filter(|reason| !reason.is_empty())
+        .unwrap_or_else(crate::state::callback_step_failed_without_a_reason);
+    execution.steps[index].settle(
+        now,
+        crate::state::STEP_STATUS_FAILED,
+        Some(reason),
+        input.client_request_token,
+    );
+    // This answer is what the run goes on from: a step waiting for one that FAILED never
+    // runs, which is what this records — nothing is dispatched for it, and no queue is told
+    // anything.
+    let deliveries = crate::state::advance_pipeline_run(execution, region, now);
+    // The run was held open by this step, so its own terminal status may now be due.
+    execution.settle_status(now);
+    Ok(ReportedStep::Settled {
+        arn: execution.arn.clone(),
+        deliveries,
+    })
 }

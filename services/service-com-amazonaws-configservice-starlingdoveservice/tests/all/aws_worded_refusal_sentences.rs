@@ -5,10 +5,11 @@
 //!
 //! The rules pinned here, each over a TABLE of inputs rather than one recorded call:
 //!
-//! 1. a clause about a member carrying a Config RULE NAME advertises the character rule the
-//!    service applies (`[A-Za-z0-9_-]+`) and never the placeholder the model gives that
-//!    shape (`\S`), wherever such a member travels — directly on an input, inside a filter,
-//!    and as the element set of a list of them;
+//! 1. a clause about a member carrying a Config RULE NAME advertises this service's own
+//!    rendering of the `@pattern` that shape declares (`.*\S.*`) and never the model's
+//!    spelling of it (`\S`), wherever such a member travels — directly on an input and
+//!    inside a filter — while the ELEMENT set of a list of those names nests the character
+//!    rule (`[A-Za-z0-9_-]+`) instead;
 //! 2. a refusal of the STORED QUERY surface — the one Config states from its own request
 //!    validation — names each member as the MODEL declares it (`MaxResults`, `Tags`,
 //!    `QueryName`), never the lowerCamel path the protocol boundary reports;
@@ -34,13 +35,17 @@ use service_com_amazonaws_configservice_starlingdoveservice::ComAmazonawsConfigs
 use crate::config_setup_and_rule_loop::{managed_rule, with_recorder_and_channel, Emulator};
 use crate::external_evaluation::put_process_check_rule;
 
-/// The expression Config advertises for a member carrying a Config rule name. The model
-/// gives the shape a placeholder instead (`smithy_query(query="shape",
+/// The expression Config advertises at a MEMBER carrying a Config rule name: its own
+/// rendering of the `@pattern` the shape declares (`smithy_query(query="shape",
 /// shape="ConfigRuleName")`: `@length` 1..128 and `@pattern` `\S`), which is why this suite
-/// pins both halves — the expression stated, and the placeholder never stated.
-const RULE_NAME_EXPRESSION: &str = "[A-Za-z0-9_-]+";
+/// pins both halves — the expression stated, and the model's own spelling never stated.
+const RULE_NAME_EXPRESSION: &str = r".*\S.*";
 
-/// The placeholder that same shape declares, which no clause advertises.
+/// The expression the ELEMENT set of a collection of those names nests instead: the
+/// characters Config writes rule names with.
+const RULE_NAME_ELEMENT_EXPRESSION: &str = "[A-Za-z0-9_-]+";
+
+/// The spelling that same shape declares, which no clause advertises.
 const RULE_NAME_PLACEHOLDER: &str = "\\S";
 
 /// The one `ComplianceResourceType` an external evaluation may name
@@ -73,12 +78,14 @@ async fn refusal(emulator: &Emulator, operation: &str, body: &Value) -> (u16, St
 }
 
 #[tokio::test]
-async fn a_rule_name_clause_advertises_the_character_rule_config_applies() {
+async fn a_rule_name_clause_advertises_configs_rendering_of_the_shapes_pattern() {
     // Rows differ along where the member carrying a rule name sits — directly on an input,
     // inside a filter structure, inside the wrapper a write takes, and as an element of a
     // list of them — along which operation refuses it, and along the value sent: one that
-    // breaks the pattern alone and one that breaks the length bound with it.
-    let cases: [(&str, &str, Value); 6] = [
+    // breaks the pattern alone and one that breaks the length bound with it. The element of
+    // a LIST is stated as the whole set an element has to satisfy, which nests the character
+    // rule rather than the member's own rendering.
+    let cases: [(&str, &str, Value, &str); 6] = [
         (
             "a filter naming a rule, empty",
             "DescribeAggregateComplianceByConfigRules",
@@ -86,6 +93,7 @@ async fn a_rule_name_clause_advertises_the_character_rule_config_applies() {
                 "ConfigurationAggregatorName": "org-wide",
                 "Filters": { "ConfigRuleName": "" },
             }),
+            RULE_NAME_EXPRESSION,
         ),
         (
             "a filter naming a rule, whitespace only",
@@ -94,11 +102,13 @@ async fn a_rule_name_clause_advertises_the_character_rule_config_applies() {
                 "ConfigurationAggregatorName": "org-wide",
                 "Filters": { "ConfigRuleName": " " },
             }),
+            RULE_NAME_EXPRESSION,
         ),
         (
             "a delete naming the rule directly",
             "DeleteConfigRule",
             json!({ "ConfigRuleName": " " }),
+            RULE_NAME_EXPRESSION,
         ),
         (
             "a delivery naming the rule directly",
@@ -112,21 +122,24 @@ async fn a_rule_name_clause_advertises_the_character_rule_config_applies() {
                     "OrderingTimestamp": 1_767_225_600,
                 },
             }),
+            RULE_NAME_EXPRESSION,
         ),
         (
             "a remediation read naming the rule directly",
             "DescribeRemediationExecutionStatus",
             json!({ "ConfigRuleName": " " }),
+            RULE_NAME_EXPRESSION,
         ),
         (
             "an element of a list of rule names",
             "DescribeComplianceByConfigRule",
             json!({ "ConfigRuleNames": [" ", "well-formed"] }),
+            RULE_NAME_ELEMENT_EXPRESSION,
         ),
     ];
 
     let emulator = Emulator::new();
-    for (case, operation, body) in cases {
+    for (case, operation, body, advertised) in cases {
         let (status, code, message) = refusal(&emulator, operation, &body).await;
         assert_eq!(
             (status, code.as_str()),
@@ -134,7 +147,7 @@ async fn a_rule_name_clause_advertises_the_character_rule_config_applies() {
             "case {case:?}: expected 400 ValidationException from {operation}, got {status} \
              {code:?} with {message:?}"
         );
-        let expected = format!("Member must satisfy regular expression pattern: {RULE_NAME_EXPRESSION}");
+        let expected = format!("Member must satisfy regular expression pattern: {advertised}");
         assert!(
             message.contains(&expected),
             "case {case:?}: expected the clause to state {expected:?}, got {message:?}"
@@ -142,7 +155,8 @@ async fn a_rule_name_clause_advertises_the_character_rule_config_applies() {
         let placeholder = format!("Member must satisfy regular expression pattern: {RULE_NAME_PLACEHOLDER}");
         assert!(
             !message.contains(&placeholder),
-            "case {case:?}: the model's placeholder is no character rule, got {message:?}"
+            "case {case:?}: the model's own spelling is not what a clause advertises, got \
+             {message:?}"
         );
     }
 

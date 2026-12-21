@@ -198,6 +198,33 @@ impl PublishedResourceNameRegister {
         }
     }
 
+    /// The signing name of the service whose OWN ZONES cover `name` — the service that
+    /// published it, or publishes the zone it sits in and nothing under this name — and `None`
+    /// for a name no registered service covers at all.
+    ///
+    /// It is the question "WHOSE name is this", which is a different one from what the name
+    /// resolves to ([`Self::addresses_of`]): a name a service publishes the zone of belongs to
+    /// that service whether or not it has a resource answering at it, which is what a caller
+    /// naming such a name as a RESOURCE of some service has to be held against.
+    ///
+    /// The services are cloned out of the record first, so each one's own store is taken with
+    /// this record's guard already released.
+    #[must_use]
+    pub fn answering_service(&self, name: &str) -> Option<String> {
+        let answering: Vec<(String, Arc<dyn PublishedResourceNames>)> = self
+            .0
+            .lock()
+            .answering
+            .iter()
+            .map(|(signing_name, names)| (signing_name.clone(), Arc::clone(names)))
+            .collect();
+        answering.into_iter().find_map(|(signing_name, names)| {
+            names
+                .published_name_answer(name)
+                .map(|_answer| signing_name)
+        })
+    }
+
     /// Whether the resource `name` names is SERVING right now, as the service that published the
     /// name assesses it ([`PublishedResourceNames::published_name_health`]) — `None` where no
     /// registered service assesses it, which is a name nothing may be concluded about.
@@ -323,6 +350,14 @@ mod tests {
                 resolves,
                 "case {case:?}: expected the name to resolve to an address {resolves}, got \
                  {addresses:?}"
+            );
+            // WHOSE name it is: every name a service's own zones cover is that service's,
+            // whether or not it has a resource answering at it.
+            let publisher = register.answering_service(name);
+            let covered = expected.is_some().then(|| "elasticloadbalancing".to_string());
+            assert_eq!(
+                publisher, covered,
+                "case {case:?}: expected the publisher {covered:?}, got {publisher:?}"
             );
         }
 

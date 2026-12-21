@@ -21,10 +21,11 @@
 //! document has and in which form it arrives: a document that is no segment
 //! object at all, in each of the two forms that come to (readable JSON that is no
 //! object, and bytes that are no JSON document), one whose documented required
-//! member is absent, one whose member is present but unusable (the wrong JSON
-//! type, an instant no trace can be recorded at, a value outside the form the
-//! member documents, a nesting deeper than this service holds), and one whose
-//! trace has no room left — the last of which no other suite words.
+//! member carries no readable value (absent, or of a JSON type that member
+//! cannot hold), one whose member carries a value of its own type that the
+//! member cannot take (an instant no trace can be recorded at, a value outside
+//! the form the member documents, a nesting deeper than this service holds), and
+//! one whose trace has no room left — the last of which no other suite words.
 //!
 //! Each way a document fails to be an ENTITY is enumerated in
 //! [`super::unreadable_segment_document_message`], and the classes' codes are
@@ -127,8 +128,10 @@ fn unreadable() -> Vec<Row> {
 }
 
 /// The documents that ARE segment objects but break a member rule: one row per
-/// way a member can be at fault — absent, of the wrong JSON type, outside the
-/// form the member documents, and a nesting deeper than this service holds.
+/// way a member can be at fault — no value readable for it (absent, or carrying
+/// a JSON value of a type the member cannot hold, which is the same fault),
+/// outside the form the member documents, and a nesting deeper than this service
+/// holds.
 fn member_faults() -> Vec<Row> {
     type Spoil = fn(&mut Value);
     let spoils: Vec<(&'static str, &'static str, Spoil)> = vec![
@@ -148,12 +151,12 @@ fn member_faults() -> Vec<Row> {
                 drop_member(document, "end_time");
             },
         ),
-        ("name of the wrong JSON type", "InvalidName", |document| {
+        ("name of the wrong JSON type", "MissingName", |document| {
             document["name"] = json!(7);
         }),
         (
             "start_time of the wrong JSON type",
-            "InvalidStartTime",
+            "MissingStartTime",
             |document| {
                 document["start_time"] = json!("yesterday");
             },

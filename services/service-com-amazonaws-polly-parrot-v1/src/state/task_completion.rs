@@ -36,7 +36,7 @@ use std::time::{Duration, Instant, SystemTime};
 use smithy_server_runtime::EmbeddedEmulator;
 
 use super::{
-    service_state, settle_task_status, DeliveryState, StoredSynthesisTask,
+    reported_instant, service_state, settle_task_status, DeliveryState, StoredSynthesisTask,
     TASK_COMPLETION_DELAY,
 };
 use crate::ops::synthesize_speech::{
@@ -546,7 +546,10 @@ fn notification_body(task: &PublishedTask) -> String {
         "outputUri".to_string(),
         ::serde_json::Value::from(task.output_uri.clone()),
     );
-    if let Ok(created) = ::aws_smithy_types::DateTime::from(task.creation_time)
+    // The same instant the task READS report, at the same resolution
+    // ([`super::reported_instant`]), so a subscriber reading the notification and a caller
+    // reading the task are told one creation time rather than two.
+    if let Ok(created) = reported_instant(task.creation_time)
         .fmt(::aws_smithy_types::date_time::Format::DateTime)
     {
         document.insert("creationTime".to_string(), ::serde_json::Value::from(created));

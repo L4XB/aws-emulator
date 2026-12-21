@@ -1766,8 +1766,23 @@ pub fn parameter_mismatch<'a>(
     if let Some(missing) = missing {
         return Some(ParameterMismatch::Missing(missing));
     }
-    for constraints in &document.parameter_constraints {
-        let Some(values) = supplied.get(&constraints.name) else {
+    // The parameters are read in the order the REQUEST's own inputs are read in, not in the
+    // order the document declares them: the refusal names ONE parameter, and a call supplying
+    // several values its document does not admit is refused for the first of them a reading of
+    // its own inputs comes to — the same order the undeclared inputs of a start are collected
+    // in (`super::automation::undefined_execution_inputs`).
+    //
+    // RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+    // `ssm-automation-typed-parameters-resolve-into-script-and-refuse-malformed` step
+    // `task#5`): a `StartAutomationExecution` supplying a value of the wrong type for two of
+    // its runbook's parameters at once is refused naming the one its own inputs come to first,
+    // which is not the one the runbook declares first.
+    for (name, values) in supplied {
+        let Some(constraints) = document
+            .parameter_constraints
+            .iter()
+            .find(|constraints| &constraints.name == name)
+        else {
             continue;
         };
         // The TYPE is read first: a value that is not of the type the parameter declares is

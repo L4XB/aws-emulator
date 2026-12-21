@@ -32,7 +32,7 @@
 //! * Those clauses are the only bounds a range carries: the period is bounded at
 //!   its START alone, and only on the axis this service stamps, so a window they
 //!   admit that the archive holds no fragment in — in a gap, past the stream
-//!   head or ahead of the clock — is the
+//!   head, behind the stream's own creation or ahead of the clock — is the
 //!   no-fragments `ResourceNotFoundException` (404) below rather than an
 //!   argument error.
 //! * The session is RECORDED in state with the selection it plays and the
@@ -481,8 +481,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // puts on a range are the ones its two timestamps carry and the
             // stream's retention period (both decided above), so a window those
             // admit that the stream holds no fragment in — in a gap, past the
-            // stream head or ahead of the clock — is the ABSENCE reported here
-            // rather than an argument error.
+            // stream head, behind the stream's own creation or ahead of the
+            // clock — is the ABSENCE reported here rather than an argument
+            // error.
             let selected = stream.minted_session_fragment_numbers(
                 window,
                 origin,

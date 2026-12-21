@@ -346,7 +346,8 @@ pub(crate) fn assert_block_graph(
             let child = find(blocks, &id)
                 .unwrap_or_else(|| panic!("case {case:?}: PAGE child {id} is missing"));
             assert!(
-                matches!(block_type(child), "LINE" | "KEY_VALUE_SET" | "TABLE"),
+                matches!(block_type(child), "LINE" | "KEY_VALUE_SET" | "TABLE")
+                    || block_type(child).starts_with("LAYOUT_"),
                 "case {case:?}: PAGE child {id} is a {:?}, not a top-level block type",
                 block_type(child)
             );
@@ -732,10 +733,19 @@ async fn analyze_document_block_set_follows_the_requested_feature_types() {
             forbidden: vec![],
         },
         FeatureCase {
-            // LAYOUT is a modelled FeatureType this slice derives no blocks for, so it
+            // LAYOUT is derived: the layout of a page is the runs of its own lines, each
+            // named for the part the page sets it as (`crate::page_layout_blocks`).
+            name: "LAYOUT only",
+            feature_types: vec!["LAYOUT"],
+            status: 200,
+            expected_extra: vec!["LAYOUT_TEXT"],
+            forbidden: vec!["KEY_VALUE_SET", "TABLE", "CELL"],
+        },
+        FeatureCase {
+            // SIGNATURES is a modelled FeatureType this slice derives no blocks for, so it
             // is refused rather than answered with a 200 that omits them.
             name: "a modelled feature with no derivation yet",
-            feature_types: vec!["LAYOUT"],
+            feature_types: vec!["SIGNATURES"],
             status: 501,
             expected_extra: vec![],
             forbidden: vec![],
@@ -1284,6 +1294,7 @@ async fn a_cursor_pages_a_stored_block_list_exactly() {
         state::FeatureSet {
             forms: true,
             tables: true,
+            layout: false,
         },
     );
     assert!(

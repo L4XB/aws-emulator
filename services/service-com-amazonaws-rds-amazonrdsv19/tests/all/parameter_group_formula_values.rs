@@ -29,6 +29,7 @@
 
 use service_com_amazonaws_rds_amazonrdsv19::state::{
     published_cluster_parameters, published_db_parameter, PARAMETER_SOURCE_USER,
+    VALUE_DOES_NOT_MATCH_PATTERN_MESSAGE,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -218,9 +219,10 @@ async fn a_formula_is_a_value_a_numeric_db_parameter_takes() {
 /// of its parameter, and the refusal names the published range whole.
 ///
 /// The rows span a literal below the published minimum (the issue's own case), a literal one
-/// past the published maximum, a braced expression that is no formula of the grammar, and a
-/// formula on a parameter whose published type is boolean — each refused with the sentence its
-/// own cause carries.
+/// past the published maximum, a braced expression that is no formula of the grammar — refused
+/// as the FORM it got wrong rather than as a value outside the range, since the braces say the
+/// caller meant a formula — and a formula on a parameter whose published type is boolean: each
+/// refused with the sentence its own cause carries.
 #[tokio::test]
 async fn a_value_that_is_no_formula_is_still_held_to_the_published_domain() {
     let router = emulator();
@@ -259,11 +261,7 @@ async fn a_value_that_is_no_formula_is_still_held_to_the_published_domain() {
             "a braced expression that is no formula of the grammar",
             BUFFER_POOL,
             "{DBInstanceClassMemory/}".to_string(),
-            format!(
-                "Value: {{DBInstanceClassMemory/}} is outside of range: {}-{} for parameter: \
-                 {BUFFER_POOL}",
-                low, high
-            ),
+            VALUE_DOES_NOT_MATCH_PATTERN_MESSAGE.to_string(),
         ),
         (
             "a formula on a parameter whose published type is boolean",

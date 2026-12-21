@@ -186,11 +186,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::scaffolded::Scaffolded::validation("the repository store is unavailable")
         })?;
         let mut store = state.lock();
+        // An id no pull request was ever minted as is worded differently from one the
+        // store can no longer serve, so whether this account minted it is read before
+        // the lookup.
+        let id_was_minted = store.pull_request_was_minted(pull_request_id);
         let pull_request = store.pull_request_mut(pull_request_id).ok_or_else(|| {
             UpdatePullRequestTitleErrorModeled::PullRequestDoesNotExistException(
                 PullRequestDoesNotExistException {
                     message: Some(crate::state::pull_request_does_not_exist_message(
                         &input.pull_request_id,
+                        id_was_minted,
                     )),
                 },
             )

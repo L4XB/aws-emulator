@@ -297,6 +297,30 @@
       "type": "string",
       "traits": { "smithy.api#pattern": "^[a-zA-Z0-9_\\-.]{1,128}$" }
     },
+    "com.amazonaws.ssm#DescribeDocumentRequest": {
+      "type": "structure",
+      "members": {
+        "Name": {
+          "target": "com.amazonaws.ssm#DocumentARN",
+          "traits": { "smithy.api#required": {} }
+        },
+        "DocumentVersion": { "target": "com.amazonaws.ssm#DocumentVersion" },
+        "VersionName": { "target": "com.amazonaws.ssm#DocumentVersionName" }
+      },
+      "traits": { "smithy.api#input": {} }
+    },
+    "com.amazonaws.ssm#ListDocumentVersionsRequest": {
+      "type": "structure",
+      "members": {
+        "Name": {
+          "target": "com.amazonaws.ssm#DocumentARN",
+          "traits": { "smithy.api#required": {} }
+        },
+        "MaxResults": { "target": "com.amazonaws.ssm#MaxResults" },
+        "NextToken": { "target": "com.amazonaws.ssm#NextToken" }
+      },
+      "traits": { "smithy.api#input": {} }
+    },
     "com.amazonaws.ssm#AssociationFilter": {
       "type": "structure",
       "members": {

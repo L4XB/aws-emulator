@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! The APIs a UNIVERSAL target may name, per AWS SDK service: which operations
-//! a service has, which of them only READ, and the members an operation's input
-//! requires.
+//! a service has, which of them only READ, which of them the service serves
+//! SYNCHRONOUSLY, and the members an operation's input requires.
 //!
 //! Several services take a target that names an API OPERATION rather than a
 //! resource — EventBridge's subscriber, EventBridge Scheduler's universal
 //! target, Step Functions' AWS SDK integration — all written the same way,
 //! `arn:<partition>:<service namespace>:::aws-sdk:<sdk service>:<apiAction>`.
 //! Each of those services validates the pair when the target is WRITTEN, so
-//! each needs the same three facts about the CALLED service, and none of them is
+//! each needs the same facts about the CALLED service, and none of them is
 //! a fact of the calling service's own model. They are stated here once.
 //!
 //! Which WIRE facts a call to one of those services is made with — its endpoint,
@@ -177,6 +177,58 @@ pub fn apis_of(service: &str) -> Option<&'static ServiceApis> {
         .iter()
         .find(|entry| entry.service.eq_ignore_ascii_case(service))
 }
+
+/// `action` as the CALLED service's model declares it, when `service` serves that
+/// operation SYNCHRONOUSLY: the call performs the work and answers with the
+/// outcome of it, so that answer is the only place the outcome is reported.
+/// `None` for every other pair.
+///
+/// A target naming an API operation is invoked ONE-WAY — the calling service
+/// makes the call when the target is due and there is no caller of its own
+/// waiting for an answer — so an operation of this kind would perform work
+/// whose outcome nothing receives and which leaves nothing behind to read it
+/// from afterwards, which is why a caller validating a WRITTEN target refuses
+/// one ([`SYNCHRONOUS_APIS`]). It is the same question as
+/// [`ServiceApis::only_reads`] asks about an operation that merely reports
+/// state, and is a fact of the CALLED service's model just as that one is, so it
+/// is stated here beside it.
+///
+/// What comes back is the operation the STATEMENT names rather than the text the
+/// target was written with, because that is the name such a refusal reports: the
+/// pair is matched case-insensitively, as every other name here is (a model
+/// spells an operation `StartSyncExecution` and a target's ARN spells the same
+/// action `startSyncExecution`), and the operation this list holds is the one
+/// the called model declares.
+#[must_use]
+pub fn synchronous_api(service: &str, action: &str) -> Option<&'static str> {
+    SYNCHRONOUS_APIS
+        .iter()
+        .find(|(named, synchronous)| {
+            named.eq_ignore_ascii_case(service) && synchronous.eq_ignore_ascii_case(action)
+        })
+        .map(|(_, synchronous)| *synchronous)
+}
+
+/// The operations a service serves synchronously, so that the answer carries the
+/// outcome of work the call itself performed.
+///
+/// It is a LIST rather than a rule for the reason the services' own APIs above
+/// are one: the fact belongs to the CALLED service's model, which no crate here
+/// can read at runtime, so every entry states what it was read from. An
+/// operation with no entry is one nothing is claimed about — the spelling
+/// decides nothing, and a pair absent from this list is left to the rules that
+/// are about it.
+const SYNCHRONOUS_APIS: &[(&str, &str)] = &[
+    // "Starts a Synchronous Express state machine execution": its answer carries
+    // the finished run's own `status`, `stopDate`, `output`, `error` and
+    // `cause`, and its model binds it to the `sync-` host prefix the service
+    // serves a waited call on — beside the asynchronous `StartExecution`, whose
+    // answer is the started execution's ARN and start date and which leaves that
+    // execution behind
+    // (`smithy_query(query="operation",operation="StartSyncExecution,\
+    // StartExecution")` on the AWS Step Functions model).
+    ("sfn", "StartSyncExecution"),
+];
 
 /// Every operation Amazon DynamoDB models.
 ///
@@ -855,7 +907,7 @@ const MQ_REQUIRED_INPUT: &[(&str, &[&str])] = &[
 
 #[cfg(test)]
 mod tests {
-    use super::{apis_of, SERVICE_APIS};
+    use super::{apis_of, synchronous_api, SERVICE_APIS};
 
     /// The request document a target states, from the members `written` names
     /// it by.
@@ -1134,6 +1186,60 @@ mod tests {
             assert_eq!(
                 read, expected,
                 "case {case:?}: expected {expected} for {service}:{action}, got {read}"
+            );
+        }
+    }
+
+    /// RULE: an operation a service serves SYNCHRONOUSLY — the call performs the
+    /// work and answers with its outcome — is one the table says so about, and
+    /// neither the spelling nor the service decides it: the asynchronous twin of
+    /// the same work, another operation of the same service and the same action
+    /// named under another service are each no such operation. What comes back
+    /// is the operation as the called model declares it, whichever spelling the
+    /// target was written with.
+    #[test]
+    fn an_operation_served_synchronously_is_the_one_the_entry_names() {
+        // (case, service, action, the operation the statement names, if any)
+        let rows: [(&str, &str, &str, Option<&str>); 8] = [
+            (
+                "the synchronous start, as a target ARN spells it",
+                "sfn",
+                "startSyncExecution",
+                Some("StartSyncExecution"),
+            ),
+            (
+                "the same operation in the model's case",
+                "sfn",
+                "StartSyncExecution",
+                Some("StartSyncExecution"),
+            ),
+            (
+                "the service named in the case an ARN writes it in",
+                "SFN",
+                "startSyncExecution",
+                Some("StartSyncExecution"),
+            ),
+            (
+                "the asynchronous twin, which leaves the execution behind",
+                "sfn",
+                "startExecution",
+                None,
+            ),
+            ("another operation of the same service", "sfn", "describeExecution", None),
+            (
+                "the same action named under another service",
+                "sqs",
+                "startSyncExecution",
+                None,
+            ),
+            ("a send, which the queue keeps", "sqs", "sendMessage", None),
+            ("a service the table holds nothing for", "lambda", "invoke", None),
+        ];
+        for (case, service, action, expected) in rows {
+            let read = synchronous_api(service, action);
+            assert_eq!(
+                read, expected,
+                "case {case:?}: expected {expected:?} for {service}:{action}, got {read:?}"
             );
         }
     }

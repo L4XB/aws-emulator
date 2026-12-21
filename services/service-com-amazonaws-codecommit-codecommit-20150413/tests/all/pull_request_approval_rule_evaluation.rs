@@ -32,8 +32,8 @@ use smithy_server_runtime::MultiServiceRouter;
 use service_com_amazonaws_codecommit_codecommit_20150413::state::ComAmazonawsCodecommitCodecommit20150413State as CodeCommitState;
 
 use crate::harness::{
-    empty_pull_request_id, error_with_message, invalid_pull_request_id,
-    pull_request_does_not_exist, revision_not_current, EMPTY_REVISION_ID, INVALID_REVISION_ID,
+    empty_pull_request_id, error_with_message, invalid_pull_request_id, revision_not_current,
+    EMPTY_REVISION_ID, INVALID_REVISION_ID, PULL_REQUEST_DOES_NOT_EXIST,
 };
 use crate::repository_lifecycle::{base64, ok, string_at};
 use crate::wire::{caller_arn, emulator_with_callers, fresh_client_request_token, ok_as};
@@ -603,7 +603,7 @@ async fn a_request_naming_no_pull_request_or_no_current_revision_is_refused() {
             pull_request_id: Some(unknown_pull_request),
             revision_id: None,
             code: "PullRequestDoesNotExistException",
-            message: pull_request_does_not_exist(unknown_pull_request),
+            message: PULL_REQUEST_DOES_NOT_EXIST.to_string(),
         },
         Refusal {
             label: "an empty revision id",

@@ -9,9 +9,8 @@
 //! clip: a server timestamp is an instant THIS service stamped as it ingested,
 //! so the end of a server-stamped range must fall inside the stream's retention
 //! period, which starts its `DataRetentionInHours` before the present instant
-//! and reaches back over whatever media the archive still holds — and never
-//! behind the stream's own CREATION, because nothing was stamped into a stream
-//! that did not exist yet. A window ending before the
+//! and reaches back over whatever media the archive still holds. A window ending
+//! before the
 //! period is refused as the argument error it is (`InvalidArgumentException`,
 //! 400) with the end it asked for named in the sentence; a window the period
 //! admits is answered from the archive, as the absence of fragments or as the
@@ -288,8 +287,7 @@ const ARCHIVE_BOUNDED: &str = "archive-bounded-stream";
 
 /// RULE: a range whose `EndTimestamp` lies before the addressed stream's
 /// retention period — its `DataRetentionInHours` before the present instant,
-/// reaching back over the media the archive still holds and never behind the
-/// stream's own creation — is
+/// reaching back over the media the archive still holds — is
 /// refused with HTTP
 /// 400 `InvalidArgumentException` and [`out_of_retention`] naming that end, in
 /// every read whose range end carries the documented clause, while every window
@@ -299,12 +297,12 @@ const ARCHIVE_BOUNDED: &str = "archive-bounded-stream";
 /// range read on producer timestamps is never refused for that period, because
 /// the service stamps none of them.
 ///
-/// The rows differ along what the rule generalises over: which of the three
-/// bounds decides the period (the retention span, the media still held, the
-/// stream's creation), how far the end
+/// The rows differ along what the rule generalises over: which of the two bounds
+/// decides the period (the retention span, the media still held), how far the end
 /// lies from that bound (a second before it, exactly at it, a second after it,
 /// days before it, at the clock, ahead of the clock, behind the stream's own
-/// creation), and the value the refusal must interpolate; each is driven through
+/// creation, which bounds nothing), and the value the refusal must interpolate;
+/// each is driven through
 /// every read that carries the clause, in every playback mode that admits a
 /// bounded range, on both timestamps a selector reads.
 #[tokio::test]
@@ -379,13 +377,15 @@ async fn a_range_ending_before_the_streams_retention_period_is_an_argument_refus
             producer_answer: Answer::NoFragments,
         },
         Row {
-            // Behind the stream's own creation: nothing was stamped into a stream
-            // that did not exist yet, so the period does not reach there.
+            // Behind the stream's own creation but well inside the span its
+            // retention states: the period is that span, not the stream's
+            // lifetime, so the window is admitted and answered from the archive —
+            // which stamped nothing there, hence the absence.
             case: "ending one second before the stream was created",
             stream: YOUNGER_THAN_ITS_RETENTION,
             start_secs: creation_start - 61,
             end_secs: creation_start - 1,
-            server_answer: Answer::OutOfRetention,
+            server_answer: Answer::NoFragments,
             producer_answer: Answer::NoFragments,
         },
         Row {
@@ -397,18 +397,19 @@ async fn a_range_ending_before_the_streams_retention_period_is_an_argument_refus
             producer_answer: Answer::NoFragments,
         },
         Row {
-            // The retention is a year, but the stream is ten minutes old: half a
-            // day behind its creation is a stretch nothing was stamped in.
+            // The retention is a year and the stream is ten minutes old: half a
+            // day behind its creation is still a stretch the year of retention
+            // reaches, so the archive answers it as the empty window it is.
             case: "half a day before the stream was created, inside a year of retention",
             stream: YOUNGER_THAN_ITS_RETENTION,
             start_secs: creation_start - DAY_SECS / 2 - 60,
             end_secs: creation_start - DAY_SECS / 2,
-            server_answer: Answer::OutOfRetention,
+            server_answer: Answer::NoFragments,
             producer_answer: Answer::NoFragments,
         },
         Row {
-            // Past the far end of a year of retention, and so also behind the
-            // stream's creation: the later of the two bounds this one.
+            // Past the far end of a year of retention: the span is what bounds
+            // this one.
             case: "a day before a year of retention reaches",
             stream: YOUNGER_THAN_ITS_RETENTION,
             start_secs: now - 366 * DAY_SECS - 60,

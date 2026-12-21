@@ -284,6 +284,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 );
             }
 
+            // And the judgement it makes of what the target would authenticate to its
+            // endpoint WITH: a configuration its target shape cannot present — the CALLER's
+            // own IAM credentials for any target, and a type outside the set the target's
+            // own shape supports — asks the gateway to present a credential it does not
+            // hold, so this call refuses to leave a stored target carrying one rather than
+            // writing it over a working configuration
+            // (`crate::state::outbound_credential_provider_refusal`). A body that defines
+            // none is judged on nothing here: it changes no credential, and the stored one
+            // was judged by the write that put it there.
+            if let Some(refusal) = defined.as_deref().and_then(|configured| {
+                crate::state::outbound_credential_provider_refusal(
+                    &input.target_configuration,
+                    configured,
+                )
+            }) {
+                return Err(
+                    UpdateGatewayTargetErrorModeled::ValidationException(refusal).into(),
+                );
+            }
+
             // A target is served BY the gateway, so the gateway has to be ready
             // to serve it: while the gateway is still in the transient status the
             // clock owes a transition for (`CREATING`, `UPDATING`), or on its way

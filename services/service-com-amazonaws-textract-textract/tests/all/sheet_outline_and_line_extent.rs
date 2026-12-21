@@ -577,6 +577,7 @@ fn a_word_with_no_measurement_of_its_own_is_placed_inside_its_measured_line() {
             state::FeatureSet {
                 forms: true,
                 tables: true,
+                layout: false,
             },
         );
         let of = |kind: &str| -> Vec<&Block> {

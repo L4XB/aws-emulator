@@ -190,8 +190,9 @@ fn assert_refusal(case: &str, status: u16, error: &Value, member: &str, names: &
         "case {case:?}: expected a message, got {error:?}"
     );
     let reported = error
-        // The validator reports the one requirement the member failed as its own reason.
-        .pointer(&format!("/errors/{member}"))
+        // An `errors` entry reports its key's reasons as a list, so the one requirement
+        // the member failed is the list's single entry.
+        .pointer(&format!("/errors/{member}/0"))
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_string();

@@ -218,11 +218,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // "The resulting set of tag keys"
-        // (`DeregisterInstanceEventNotificationAttributesResult$InstanceTagAttribute`) — the
-        // registration AFTER the removal, so the key this call deregistered is absent from it
-        // and a describe of the Region reports exactly what this response carried.
+        // (`DeregisterInstanceEventNotificationAttributesResult$InstanceTagAttribute`) names
+        // the member, and the recorded wire says WHICH set that is: the one this call took
+        // OUT. A deregister of the one key a Region had registered answers with that key,
+        // where the registration the Region is left holding is empty — so the attribute
+        // reported is what was deregistered, which for a request naming keys is those keys
+        // and for a request that deregistered them all is every key the Region held, with
+        // the include-all mode it turned off.
+        let removed = if deregister_all {
+            current
+        } else {
+            InstanceEventTagRegistration {
+                include_all_tags_of_instance: false,
+                instance_tag_keys: requested_keys.iter().cloned().collect(),
+            }
+        };
+
         Ok(DeregisterInstanceEventNotificationAttributesOutput {
-            instance_tag_attribute: Some(left.view()),
+            instance_tag_attribute: Some(removed.view()),
         })
     }
 }

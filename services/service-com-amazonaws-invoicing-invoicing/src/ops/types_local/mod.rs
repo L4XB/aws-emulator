@@ -21,3 +21,11 @@ pub mod procurement_portal_value_set;
 
 #[allow(unused_imports)]
 pub use procurement_portal_value_set::*;
+
+/// The boundary request of `CreateProcurementPortalPreference`, declared from the crate's
+/// overlay model so the value set it admits is the one this service serves.
+#[path = "../types/create_procurement_portal_preference_request.rs"]
+pub mod create_procurement_portal_preference_request;
+
+#[allow(unused_imports)]
+pub use create_procurement_portal_preference_request::*;

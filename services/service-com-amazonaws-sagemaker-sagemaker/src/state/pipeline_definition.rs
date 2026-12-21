@@ -26,7 +26,9 @@ use super::*;
 ///   nothing can wait on
 ///   ([`PIPELINE_UNDEPENDABLE_STEP_TYPES`]) — and the resulting graph is acyclic,
 /// * every property reference to one of the pipeline's own parameters names a parameter
-///   the definition declares, and
+///   the definition declares,
+/// * every parameter it declares carries a `DefaultValue` that can be read as the `Type` it
+///   declares ([`pipeline_definition_parameter_default_violation`]), and
 /// * it declares at most [`PIPELINE_MAX_STEPS`] steps and
 ///   [`PIPELINE_MAX_STEP_DEPENDENCIES`] dependency edges between them, the two counts
 ///   the walk's work is the product of — so validating a definition stays short whatever
@@ -121,7 +123,14 @@ pub fn pipeline_definition_violation(definition: &str) -> Option<String> {
     // and only a definition that does have a graph has arguments worth resolving the
     // references of.
     let parameters: BTreeSet<&str> = declared_parameter_names(&parsed).into_iter().collect();
-    unresolved_parameter_reference(&parsed, &parameters)
+    if let Some(violation) = unresolved_parameter_reference(&parsed, &parameters) {
+        return Some(violation);
+    }
+    // Every parameter the definition declares is TYPE-CHECKED against the default it
+    // carries: a default that cannot be read as the parameter's declared type names a value
+    // no run could resolve, so it is refused here rather than coerced when a step reads it
+    // (see `crate::state::pipeline_parameter_types`).
+    pipeline_definition_parameter_default_violation(definition)
 }
 
 /// How SageMaker diagnoses a step that names ITSELF among the steps it depends on — an
@@ -340,6 +349,36 @@ pub fn pipeline_definition_step_names(definition: &str) -> Vec<String> {
         .collect()
 }
 
+/// The steps each step of a pipeline definition declares a `DependsOn` edge to, keyed by the
+/// waiting step's name.
+///
+/// Reads the SAME walk [`pipeline_definition_violation`] resolves the graph with — and so
+/// both forms a `DependsOn` entry takes ([`depended_step_name`]) — so what a definition
+/// declares as an edge is never computed twice from two readings of the schema. A step
+/// declaring none is keyed to an empty list, and a definition the walk cannot resolve
+/// answers whatever it resolved before the violation.
+#[must_use]
+pub fn pipeline_definition_step_dependencies(definition: &str) -> BTreeMap<String, Vec<String>> {
+    let Ok(parsed) = ::serde_json::from_str::<::serde_json::Value>(definition) else {
+        return BTreeMap::new();
+    };
+    let Some(steps) = parsed.get("Steps").and_then(::serde_json::Value::as_array) else {
+        return BTreeMap::new();
+    };
+    let mut declared = DeclaredSteps::default();
+    let _ = collect_pipeline_steps(steps, 1, None, &mut declared);
+    declared
+        .steps
+        .iter()
+        .map(|step| {
+            (
+                step.name.to_string(),
+                step.depends_on.iter().map(|on| (*on).to_string()).collect(),
+            )
+        })
+        .collect()
+}
+
 /// One step a pipeline definition declares, in the members a step EXECUTION of it
 /// reports and the members the run needs to PERFORM it: the name it is addressed by, the
 /// display name and description the definition optionally gives it, the kind of work it
@@ -362,13 +401,17 @@ pub fn pipeline_definition_step_names(definition: &str) -> Vec<String> {
 /// `branch` is the condition step's branch this step is declared in, for a step nested in
 /// one: a branch's steps run only when the condition step hands control to that branch, so
 /// the run needs to know which branch a step belongs to before it performs anything.
+///
+/// `depends_on` is the steps this one WAITS for: a step runs only once every step it
+/// depends on has succeeded, which is what makes a run perform its definition's graph in
+/// order ([`crate::state::dispatch_pipeline_steps`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct PipelineStepDeclaration {
-    pub depends_on: Vec<String>,
     pub name: String,
     pub display_name: Option<String>,
     pub description: Option<String>,
     pub step_type: String,
+    pub depends_on: Vec<String>,
     pub sqs_queue_url: Option<String>,
     pub conditions: Option<::serde_json::Value>,
     pub error_message: Option<String>,
@@ -414,11 +457,11 @@ pub fn pipeline_definition_step_declarations_of(
         .steps
         .iter()
         .map(|step| PipelineStepDeclaration {
-            depends_on: step.depends_on.iter().map(|name| (*name).to_string()).collect(),
             name: step.name.to_string(),
             display_name: step.display_name.map(str::to_string),
             description: step.description.map(str::to_string),
             step_type: step.step_type.to_string(),
+            depends_on: step.depends_on.iter().map(|on| (*on).to_string()).collect(),
             sqs_queue_url: step.sqs_queue_url.map(str::to_string),
             conditions: step.conditions.cloned(),
             error_message: step.error_message.map(str::to_string),

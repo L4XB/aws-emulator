@@ -273,8 +273,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A name that is already taken is a defect of the REQUEST, so it takes
         // the request class with the service's constant already-exists message,
         // as every other create in this service does. The name space is the one
-        // both generations of firewall policy draw from, because both mint the
-        // same `firewall-policy/<name>` ARN.
+        // both generations of firewall policy draw from, so a name a
+        // first-generation policy holds is taken here too (see
+        // [`crate::state::firewall_policies_v2`]).
         if state.firewall_policy_name_taken(&input.firewall_policy_v2_name) {
             return Err(
                 CreateFirewallPolicyV2ErrorModeled::InvalidRequestException(
@@ -322,7 +323,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let record = crate::state::firewall_policies_v2::FirewallPolicyV2Record {
-            policy_arn: crate::state::firewall_policy_arn(&region, &input.firewall_policy_v2_name),
+            // A Next Generation policy is its own resource type, so its ARN
+            // names `firewall-policy-v2` and not the first generation's
+            // `firewall-policy` (see `crate::state::ARN_TYPE_FIREWALL_POLICY_V2`).
+            policy_arn: crate::state::firewall_policy_v2_arn(
+                &region,
+                &input.firewall_policy_v2_name,
+            ),
             policy_name: input.firewall_policy_v2_name,
             policy_id: crate::state::new_uuid(),
             policy: input.firewall_policy_v2,

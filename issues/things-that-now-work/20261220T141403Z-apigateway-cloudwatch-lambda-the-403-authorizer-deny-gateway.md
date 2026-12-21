@@ -42,3 +42,30 @@ Fixed text vs variable parts: the whole JSON object is fixed text for this refus
 2. Issue 5 requests the authorizer allows (served 200) and then 7 requests it denies.
 3. On the first denied request: AWS answers 403 with body exactly '{"Message":"User is not authorized to access this resource with an explicit deny in an identity-based policy"}' and no newline; the emulator answers the same with one LF appended.
 4. (Not reached because of step 3.) GetMetricStatistics on AWS/ApiGateway 4XXError and 5XXError for the stage — the 7 denies must count as 4XXError and not 5XXError.
+
+## Resolution
+Coverage only — there is no code change, because the trailing newline no longer has a producer on
+this path. The data plane renders every refusal through one writer
+(`src/service/invoke/gateway_refusal.rs::refusal_rendering`, which renders either the response
+type's own default template through `default_refusal_body` or a developer's customization through
+`rendered_gateway_template`) and sends it through
+`src/service/invoke/wire_response.rs::response_with`, which sets `content-length` to the rendered
+body's own length and appends nothing after the document; the sibling report filed in the same
+pass (`20261220T141403Z-apigateway-execute-api-every-default-gateway-response-body.md`) closed the
+one producer of the appended byte, and the replay of this issue's unit passes, metric attribution
+included.
+
+What was missing was the check for THIS refusal class. The `403` an evaluation of a `CUSTOM`
+authorizer's returned policy worded is rendered under the IAM-shaped `Message` member rather than
+the `message` member every other gateway response carries, and the suites that assert it either
+read the PARSED `Message` (`tests/all/stage_authorizer_deny_sentence.rs` and its siblings) or
+assert the body without the length the answer announces
+(`tests/all/stage_authorizer_refusal_counts_as_a_client_error.rs`) — so a byte appended past that
+document, or a `content-length` disagreeing with it, would have failed no test. Pinned now by
+`tests/all/authorization_refusal_body_ends_at_the_document.rs::an_authorization_refusal_ends_at_its_document_and_announces_its_length`,
+whose rows span the shapes of the denying statement (the invoked method's own ARN, the api's own
+wildcard, every resource, a `Deny` beside an `Allow` of the same method), the other outcome of the
+same evaluation (a document allowing another method only), the admitted call of the same method,
+and both forms of a `PutGatewayResponse` customization of `ACCESS_DENIED` (one stating no
+terminator and one whose own text ends in a line terminator) — asserting each whole body verbatim,
+that nothing follows the document, and the `content-length` of the document alone.

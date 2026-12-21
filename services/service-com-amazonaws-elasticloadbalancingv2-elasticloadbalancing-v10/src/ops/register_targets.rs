@@ -5,9 +5,20 @@
 //! Stores each target on the persisted target group named by `TargetGroupArn` —
 //! which must be in state, else `TargetGroupNotFoundException` — keyed by target id
 //! and effective port, so "you can register each EC2 instance or IP address with the
-//! same target group multiple times using different ports" holds and re-registering
-//! one target replaces that registration. `DescribeTargetHealth` reports what this
-//! stored.
+//! same target group multiple times using different ports" holds.
+//! `DescribeTargetHealth` reports what this stored.
+//!
+//! A request that names a target the group ALREADY holds re-states the registration that
+//! exists rather than making a second one: that registration is left exactly as it is, so a
+//! re-registration restarts no health checking and the group goes on reporting the verdict
+//! its checks reached — `initial` is "the load balancer is still sending the target the
+//! minimum number of health checks required to determine its health status"
+//! (`TargetHealth$State`), which a registration whose checks have already decided is not in.
+//! The one registration a re-registration does change is one a deregistration put in
+//! `draining`: that drain is cancelled and the target is returned to service, since
+//! `draining` is "in the process of being deregistered and the deregistration delay period
+//! has not expired" (`TargetHealth$Reason` `Target.DeregistrationInProgress`), which a target
+//! registered again is not.
 //!
 //! Every target is RESOLVED before any of them is stored, so a refusal registers none of
 //! them: what an id names depends on the group's target type, and an id that is not even
@@ -286,8 +297,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let first_check = crate::state::first_check_due_at(group, now);
 
         for ((target, (id, port)), zone) in input.targets.iter().zip(requested).zip(zones) {
+            let key = (id.clone(), port);
+            match group.targets.get(&key) {
+                // Being deregistered: this registration cancels that drain, and the record
+                // below returns the target to service — `draining` is the state of a target
+                // "in the process of being deregistered and the deregistration delay period
+                // has not expired" (`TargetHealth$Reason`
+                // `Target.DeregistrationInProgress`), which a target registered again is
+                // not.
+                Some(held) if held.draining_until.is_some() => {}
+                // Already IN SERVICE: a request that names a target this group holds
+                // re-states the registration that exists rather than making a second one,
+                // so that registration is left exactly as it is — with the zone it was
+                // stored under, the workload it stands for, the ports that workload
+                // declared it serves, and above all the health-check history its checks
+                // have built up. `initial` is "the load balancer is still sending the
+                // target the minimum number of health checks required to determine its
+                // health status" (`TargetHealth$State`), which is a statement about a
+                // registration whose health has NOT been determined; re-stating one whose
+                // checks have reached a verdict determines nothing anew, so the group goes
+                // on reporting the verdict they reached instead of starting the run again.
+                // This is the discipline a scheduler's own reconcile is already held to
+                // ([`crate::state::TargetGroupRecord::register_for`]).
+                Some(_) => continue,
+                None => {}
+            }
             group.targets.insert(
-                (id.clone(), port),
+                key,
                 crate::state::RegisteredTarget {
                     id,
                     port,
@@ -304,9 +340,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     ),
                     registered_at: now,
                     healthy_at: now + crate::state::SETTLE_AFTER,
-                    // A registration replaces whatever this key held, so registering a
-                    // target that was draining returns it to service: it is checked from
-                    // now rather than removed when the drain it was in runs out.
+                    // This record is only ever written for a key the group does NOT hold in
+                    // service, so registering a target that was draining returns it to
+                    // service: it is checked from now rather than removed when the drain it
+                    // was in runs out.
                     draining_until: None,
                     // The first check of it is owed one health-check interval into its
                     // checking, and every later one comes one interval after the last — so
@@ -357,7 +394,7 @@ fn group_not_found(arn: &str) -> RegisterTargetsError {
 /// states it: the refusal names the target group the registration was asked of — a quota is
 /// per target group, so the group is what the caller has to act on.
 ///
-/// Re-registering a target the group already holds REPLACES that registration, so it does
+/// Re-registering a target the group already holds re-states that registration, so it does
 /// not count — and neither does one key asked for twice in the same request, which is the
 /// same single registration. Both are answered by sorting the keys this request would add
 /// and dropping the repeats, which is O(n log n) in the requested count rather than a scan

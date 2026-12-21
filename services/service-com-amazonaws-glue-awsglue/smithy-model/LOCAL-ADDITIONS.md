@@ -231,6 +231,29 @@ value outside the set, and what a catalog-wide setting writes;
 directive writes, and the refusal of a write that disagrees with the export's table bucket
 under either of them.
 
+## The connector types a connection may be created with
+
+`ConnectionType`'s `ADYEN`, `AIRSHIP`, `AMPLITUDE`, `ANTHROPIC` and `APOLLO` members, and the
+`ConnectionInput` restated around them
+
+- **What AWS does**: `ConnectionInput$ConnectionType` admits the connector types the service
+  currently offers, which is the set its own connection-type catalog publishes — a create naming
+  one of the connectors reached with a key or a token the vendor issues is served, and a read of
+  that type answers its published configuration. The snapshot's enum was taken before those
+  connectors were published, so it declares 91 values and none of these five.
+- **Where they are declared**: the overlay restates the enum with the snapshot's own values and
+  adds these five, and restates `ConnectionInput` against the snapshot's own members, targets and
+  constraint traits so the member can target it. `shared_types.rs` names the overlay on
+  `ConnectionInput`'s derive for that reason, and `CONNECTION_TYPE_VALUES` carries the same set.
+- **Where they are served**: `crate::state::CONNECTION_TYPE_CATALOG` holds a row per connector and
+  `crate::state::CONNECTOR_PROFILES` its own published configuration — the base address its API is
+  reached at and the keys its credential map is keyed by — which is what both connection-type reads
+  answer and what `crate::state::unpublished_credential_keys` holds a create's inline credentials
+  to. The crate's tests keep the catalog and the value set one set
+  (`tests/all/connection_type_catalog.rs`), and
+  `tests/all/connection_type_vendor_keyed_connectors.rs` pins what a read of each of these
+  connectors answers.
+
 ## After a model refresh
 
 The hand-authored module's `mod` line is out of the generator's reach, so the crate keeps
@@ -247,7 +270,8 @@ there, and each has its own repair:
   that type's `*_SCHEMA`;
 - a shape declared in `shared_types.rs` itself (`GlueTable`, `DataQualityGlueTable`,
   `Capabilities`, `RestConfiguration`, `ConnectorAuthenticationConfiguration`,
-  `AuthenticationConfiguration`): put the `model = "smithy-model/local-additions.json"`
+  `AuthenticationConfiguration`, `ConnectionInput`): put the
+  `model = "smithy-model/local-additions.json"`
   argument the refresh dropped back on its `#[smithy_macros::smithy(...)]`, exactly as the
   per-operation modules carry it.
 

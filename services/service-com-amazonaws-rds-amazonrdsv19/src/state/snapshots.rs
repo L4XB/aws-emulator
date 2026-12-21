@@ -569,8 +569,9 @@ pub fn snapshot_copy_source_not_found_message(requested: &str, request_region: &
 /// one text.
 ///
 /// This is the form the REPORT of a snapshot, the calls on its attributes, the deletion and
-/// the restores answer. The engine-version upgrade is the one front door the real service
-/// words differently ([`crate::state::modify_db_snapshot_not_found_message`]), which is why
+/// the restores answer. The calls that look a snapshot UP BY NAME and act on the one they
+/// find — the engine-version upgrade and the export — are the front doors the real service
+/// words differently ([`crate::state::snapshot_not_found_by_name_message`]), which is why
 /// that sentence is stated beside this one rather than replacing it.
 pub fn db_snapshot_not_found_message(named: &str) -> String {
     format!("DBSnapshot not found: {named}")

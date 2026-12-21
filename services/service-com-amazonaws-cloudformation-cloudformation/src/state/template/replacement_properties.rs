@@ -772,6 +772,16 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
         HEALTHLAKE_DATA_TRANSFORMATION_PROFILE => {
             &["KmsKeyId", "ProfileName", "Source", "SourceFormat"]
         }
+        // An AWS HealthImaging data store keeps EVERYTHING its create made it with: its name
+        // and the key its content is encrypted under are members of `CreateDatastore`, and
+        // that service publishes no call that changes a data store at all — its operations on
+        // one are `GetDatastore`, `ListDatastores`, `DeleteDatastore` and the tagging calls
+        // alone (`smithy_query(query="list_operations")` on the medical-imaging model lists no
+        // `UpdateDatastore`) — so a declaration restating either asks for a DIFFERENT data
+        // store, which CloudFormation replaces.
+        crate::state::provisioner::health_imaging_datastores::HEALTH_IMAGING_DATASTORE => {
+            &["DatastoreName", "KmsKeyArn"]
+        }
         // An Amazon SageMaker AI MODEL keeps everything `CreateModel` made it with: that
         // service publishes no call that changes a model — its operations on one are
         // `DescribeModel`, `DeleteModel` and the tagging calls alone

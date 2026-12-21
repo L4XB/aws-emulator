@@ -54,7 +54,8 @@ use service_common::published_resource_names::PublishedResourceNameRegister;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::load_balancer_dns_name_form::{
-    is_reachable_authority, published_host, published_host_and_port, published_port,
+    dialable_address, is_reachable_authority, published_host, published_host_and_port,
+    published_port,
 };
 use crate::provisioning_loop::{action, call_in_region, emulator, p};
 
@@ -248,18 +249,17 @@ fn assert_is_a_host_name(case: &str, engine: &Arc<engine::InMemoryEngine>, publi
         service_common::data_plane_addressing::names_the_loopback_interface(&name),
         "case {case:?}: expected a name in a zone this emulator answers in, got {name:?}"
     );
-    assert_ne!(
-        name, published,
-        "case {case:?}: the name and the address this emulator serves the load balancer at are \
-         two values, got {name:?} for both"
-    );
-    // Not even as the HOST of the published value: a name with the socket's port glued on is
-    // neither an address a client dials nor a host name anything resolves.
-    assert!(
-        !published.contains(&name),
-        "case {case:?}: expected the name {name:?} nowhere in the published address, got \
-         {published:?}"
-    );
+    // Where the load balancer publishes its NAME, the member IS that name; where it publishes
+    // the address this emulator serves it at, the name is kept BESIDE that address and is no
+    // part of it — not even as its host, since a name with the socket's port glued on is neither
+    // an address a client dials nor a host name anything resolves.
+    if name != published {
+        assert!(
+            !published.contains(&name),
+            "case {case:?}: expected the name {name:?} nowhere in the published address, got \
+             {published:?}"
+        );
+    }
     // And the name is the one every resolver of this emulator answers with this load balancer's
     // nodes, which is what makes it a NAME rather than the address beside it. WHICH values a
     // resolver answers is not this suite's subject: `state::published_names::published_names`
@@ -277,11 +277,12 @@ fn assert_is_a_host_name(case: &str, engine: &Arc<engine::InMemoryEngine>, publi
     );
 }
 
-/// RULE: see the module docs — every family and scheme publishes, as its `DNSName`, the address
-/// this emulator serves that load balancer at; a client dials it as it stands, the host name
-/// beside it is a name and resolves to that load balancer's nodes, every read reports the same
-/// published value, no two load balancers publish one, and a configuration change moves none of
-/// them.
+/// RULE: see the module docs — every family and scheme publishes, as its `DNSName`, the NAME
+/// Elastic Load Balancing's form gives it where every client of it is one inside the emulated
+/// network and the address this emulator serves it at otherwise; this emulator answers at that
+/// address as it stands, the host name is a name and resolves to that load balancer's nodes,
+/// every read reports the same published value, no two load balancers publish one, and a
+/// configuration change moves none of them.
 #[tokio::test]
 async fn a_published_dns_name_is_an_address_this_emulator_answers_on() {
     // Every value seen, so no two load balancers publish the same one.
@@ -292,7 +293,7 @@ async fn a_published_dns_name_is_an_address_this_emulator_answers_on() {
         for row in ROWS {
             let case = row.case;
             let (arn, published) = create(&router, region, row).await;
-            assert_answers_there(case, &published).await;
+            assert_answers_there(case, &dialable_address(&engine, &published)).await;
             assert_is_a_host_name(case, &engine, &published);
             assert_eq!(
                 described(&router, region, case, &arn).await,
@@ -325,7 +326,7 @@ async fn a_published_dns_name_is_an_address_this_emulator_answers_on() {
                 "case {case:?} in {region}: expected the published address to survive a \
                  configuration change"
             );
-            assert_answers_there(case, &after).await;
+            assert_answers_there(case, &dialable_address(&engine, &after)).await;
             assert_is_a_host_name(case, &engine, &after);
         }
     }

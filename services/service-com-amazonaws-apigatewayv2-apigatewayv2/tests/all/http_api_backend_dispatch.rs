@@ -184,13 +184,20 @@ async fn signed_call(
         .expect("the request builds");
     let response = emulator.dispatch(request).await;
     let status = response.status().as_u16();
+    let headers = response.headers().clone();
     let bytes = response.into_body();
     let parsed = if bytes.is_empty() {
         Value::Null
     } else {
         serde_json::from_slice(&bytes).unwrap_or(Value::Null)
     };
-    (status, parsed)
+    // A `restJson1` failure names its error SHAPE in `x-amzn-errortype` and carries the
+    // exception's own modelled members in the body, so the class is recorded on the value from
+    // the headers (`crate::api_lifecycle::with_the_named_error_shape`).
+    (
+        status,
+        crate::api_lifecycle::with_the_named_error_shape(&headers, parsed),
+    )
 }
 
 /// A .zip deployment package holding `source` as the handler's module, written in memory the

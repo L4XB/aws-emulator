@@ -166,7 +166,7 @@ fn absent_lambda_configuration() -> Value {
 
 /// The one credential provider a body that DOES define the member names.
 fn providers() -> Value {
-    json!([{"credentialProviderType": "CALLER_IAM_CREDENTIALS"}])
+    json!([{"credentialProviderType": "GATEWAY_IAM_ROLE"}])
 }
 
 /// Read a resource again until it reports `READY`: the transition is the clock's, so the loop

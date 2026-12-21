@@ -62,7 +62,7 @@ pub(crate) struct ReportedOption {
     pub(crate) change_severity: String,
     pub(crate) user_defined: Option<String>,
     pub(crate) value_type: String,
-    value_options: Vec<String>,
+    pub(crate) value_options: Vec<String>,
     min_value: Option<String>,
     max_value: Option<String>,
     max_length: Option<String>,

@@ -351,6 +351,13 @@ pub(crate) fn identifying_return_value(resource_type: &str) -> Option<&'static s
         // handle its tagging surface addresses one by.
         HEALTHLAKE_FHIR_DATASTORE => "DatastoreId",
         HEALTHLAKE_DATA_TRANSFORMATION_PROFILE => "ProfileArn",
+        // An AWS HealthImaging data store is identified by the `DatastoreId` that service
+        // minted for it — the handle every call of that service on a store takes; its
+        // `DatastoreName` is only what the store is called, and the type does not require one
+        // at all.
+        crate::state::provisioner::health_imaging_datastores::HEALTH_IMAGING_DATASTORE => {
+            crate::state::provisioner::health_imaging_datastores::HEALTH_IMAGING_DATASTORE_ID_ATTRIBUTE
+        }
         // Each Amazon SES Mail Manager resource is identified by the identifier that service
         // minted for it ("Ref returns the AddressListId", and the same for the other four) —
         // the handle every later call of that service on the resource takes. A resource's own

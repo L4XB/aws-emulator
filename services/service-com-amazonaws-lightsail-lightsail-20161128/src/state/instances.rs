@@ -100,10 +100,16 @@ pub const INSTANCE_METADATA_STATE_PENDING: &str = "pending";
 /// have been successfully applied to the instance" (same member).
 pub const INSTANCE_METADATA_STATE_APPLIED: &str = "applied";
 
-/// The `HttpTokens` value a metadata request needs no signed token under, and
-/// the value this setting takes when a request names none:
+/// The `HttpTokens` value a metadata request needs no signed token under: the
+/// `optional` value of the modelled `HttpTokens` enum.
+///
+/// It is a value a request ASKS FOR, not one an omitted member falls back to:
 /// "If the parameter is not specified in the request, the default state is
-/// `optional`" (the modelled `UpdateInstanceMetadataOptionsRequest$httpTokens`).
+/// `optional`" (the modelled `UpdateInstanceMetadataOptionsRequest$httpTokens`)
+/// states the default an instance's metadata service has when nobody has ever
+/// named the setting, which is a property of the instance rather than of one
+/// update — see [`StoredMetadataOptions`]'s own `Default`, and the apply below,
+/// where a member the request leaves out keeps the value the instance carries.
 pub const HTTP_TOKENS_OPTIONAL: &str = "optional";
 
 /// The `HttpTokens` value a metadata request must carry a signed token under,
@@ -618,12 +624,15 @@ impl StoredInstance {
     /// other state — so the instance is serving metadata traffic or it is down,
     /// and never one the clock is still moving.
     pub fn apply_metadata_options(&mut self, selection: MetadataOptionsSelection, now_ms: i64) {
-        // "If the parameter is not specified in the request, the default state is
-        // `optional`" — the one member of this input whose absence is a value
-        // rather than "the existing state is maintained".
-        self.metadata_options.http_tokens = selection
-            .http_tokens
-            .unwrap_or_else(|| HTTP_TOKENS_OPTIONAL.to_string());
+        // One update modifies exactly the settings its request NAMES: every member
+        // of the request but `instanceName` is optional, so a member the request
+        // leaves out asks nothing of the metadata service and the instance keeps
+        // the value it already carries for it. A per-member default belongs to the
+        // instance's CREATION (the `Default` of [`StoredMetadataOptions`]), not to
+        // an update that said nothing about the member.
+        if let Some(http_tokens) = selection.http_tokens {
+            self.metadata_options.http_tokens = http_tokens;
+        }
         if let Some(http_endpoint) = selection.http_endpoint {
             self.metadata_options.http_endpoint = http_endpoint;
         }

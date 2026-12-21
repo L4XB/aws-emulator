@@ -22,7 +22,8 @@
 //! * `draining` — "the load balancer is draining connections to the target", the state
 //!   `DeregisterTargets` puts a registration in: it stops receiving NEW requests
 //!   immediately and leaves the target group only once the deregistration delay has
-//!   passed ([`deregistration_delay`]).
+//!   passed ([`deregistration_delay`]) — the delay the CALLER wrote, and for a group no
+//!   caller wrote one on the span this emulator settles its own transitions in.
 //!
 //! Past the registration span the state is the one the CHECKS reached, never a constant:
 //! `unhealthy` once the group's `UnhealthyThresholdCount` consecutive checks failed, and the
@@ -83,16 +84,30 @@ use super::{
 /// the state of a deregistering target from `draining` to `unused`."
 pub const DEREGISTRATION_DELAY_ATTRIBUTE: &str = "deregistration_delay.timeout_seconds";
 
-/// How long a deregistering registration of `group` drains before it leaves the group:
-/// the value [`DEREGISTRATION_DELAY_ATTRIBUTE`] carries for it — what a caller wrote,
-/// else the documented default the attribute is carried at.
+/// How long a deregistering registration of `group` drains before it leaves the group: the
+/// value [`DEREGISTRATION_DELAY_ATTRIBUTE`] carries for it where a caller WROTE one, and for
+/// a group no caller asked a drain of the span this emulator owes a transition of its own
+/// ([`SETTLE_AFTER`]).
 ///
-/// A DURATION the caller configures, so it keeps the value the attribute reports rather
-/// than being shortened to the span this emulator chooses for a transition of its own:
-/// the whole point of the attribute is that a client can ask for the drain it needs and
-/// then observe exactly it. A target group the attribute does not apply to — "if the
-/// target is a Lambda function, this attribute is not supported" — drains for no time at
-/// all, so such a deregistration takes effect at once.
+/// The same reading [`health_check_interval`] performs on the checking cadence, and for the
+/// same reason. A duration the caller CONFIGURES keeps the value the attribute reports rather
+/// than being shortened: the whole point of writing it is that a client can ask for the drain
+/// it needs and then observe exactly it. The removal of a registration nobody asked a drain
+/// of is just a transition the clock owes — `draining` to gone — so it is settled in the span
+/// this emulator settles its own transitions in, and a client that asked for nothing is not
+/// made to wait out the published default before the group it drained reads empty. What a
+/// READ reports is untouched either way: `DescribeTargetGroupAttributes` answers the
+/// documented default for a group no caller has written the attribute on
+/// (`TargetGroupRecord::effective_attributes`), and the value a caller wrote for one that
+/// has.
+///
+/// Never zero for a group that configured no drain, because that span is not: a registration
+/// a deregistration has just put in `draining` is still reported there — with the state and
+/// reason that transition owes — to a caller acting straight after the call.
+///
+/// A target group the attribute does not apply to — "if the target is a Lambda function,
+/// this attribute is not supported" — drains for no time at all, so such a deregistration
+/// takes effect at once.
 ///
 /// BOUNDED by the attribute's own documented range
 /// (`super::AttributeDomain::integer_ceiling`), which is the range a write of it is refused
@@ -107,16 +122,17 @@ pub fn deregistration_delay(group: &TargetGroupRecord) -> Duration {
     if !spec.applies_to(group) {
         return Duration::ZERO;
     }
+    let Some(configured) = group.attributes.get(DEREGISTRATION_DELAY_ATTRIBUTE) else {
+        return SETTLE_AFTER;
+    };
     let ceiling = spec
         .domain
         .integer_ceiling()
         .and_then(|ceiling| u64::try_from(ceiling).ok());
-    group
-        .attributes
-        .get(DEREGISTRATION_DELAY_ATTRIBUTE)
-        .cloned()
-        .or_else(|| spec.default_for(group))
-        .and_then(|value| value.trim().parse::<u64>().ok())
+    configured
+        .trim()
+        .parse::<u64>()
+        .ok()
         .map_or(Duration::ZERO, |seconds| {
             Duration::from_secs(ceiling.map_or(seconds, |ceiling| seconds.min(ceiling)))
         })
@@ -1445,9 +1461,11 @@ mod tests {
         }
     }
 
-    /// The drain is the configured value, bounded by the attribute's documented range —
-    /// so a figure no write of the attribute could have stored cannot become a span, and
-    /// no value makes the clock arithmetic leave what it can represent.
+    /// RULE: the drain a deregistration waits out is the value the CALLER wrote, bounded by
+    /// the attribute's documented range — so a figure no write of the attribute could have
+    /// stored cannot become a span, and no value makes the clock arithmetic leave what it can
+    /// represent — and for a group no caller wrote the attribute on it is the span this
+    /// emulator owes a transition of its own, never the published default.
     #[test]
     fn the_drain_is_the_configured_value_bounded_by_the_attributes_own_range() {
         let ceiling = u64::try_from(
@@ -1458,7 +1476,8 @@ mod tests {
         .unwrap_or_default();
 
         for (case, configured, expected) in [
-            ("nothing configured", None, Some(Duration::from_secs(300))),
+            ("nothing configured", None, Some(SETTLE_AFTER)),
+            ("the documented default written by hand", Some("300"), Some(Duration::from_secs(300))),
             ("no delay", Some("0"), Some(Duration::ZERO)),
             ("one second", Some("1"), Some(Duration::from_secs(1))),
             ("the range's ceiling", Some("3600"), None),

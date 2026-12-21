@@ -111,7 +111,8 @@ use crate::state::request_authorization;
 use crate::state::vpc_association_authority::caller_arn;
 use crate::state::zone_tree::RECORD_TYPE_NS;
 use crate::state::{
-    alias_target_not_found, alias_target_served_by, alias_target_zone_problem, canonical_dns_name,
+    alias_target_named_by, alias_target_not_found, alias_target_served_by,
+    alias_target_zone_problem, canonical_dns_name,
     change_guardrails, change_history,
     change_ledger, dns_name_address, dns_name_fault, dns_name_fault_clause, dns_name_fault_subject,
     dns_sort_key, name_is_in_zone, name_not_permitted_in_zone_message,
@@ -1928,6 +1929,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
             .collect();
 
+        // WHOSE RESOURCE the NAME an alias target spells belongs to, for every target in the
+        // batch naming one: a service of this emulator publishes a resource's own DNS names
+        // itself — a load balancer's `DNSName` and every name under it — and those names are
+        // that service's to answer ([`alias_target_named_by`]), so a target zone holding one
+        // service's resources is what such a target is held against
+        // ([`alias_target_zone_problem`]). Read beside the addresses above, with no store of
+        // this service locked.
+        let target_publishers: BTreeMap<String, String> = input
+            .change_batch
+            .changes
+            .iter()
+            .filter_map(|change| change.resource_record_set.alias_target.as_ref())
+            .filter_map(|alias| {
+                let named_by = alias_target_named_by(&*self.engine, &alias.dns_name)?;
+                Some((reported_target_dns_name(&alias.dns_name), named_by))
+            })
+            .collect();
+
         let mut store = state.lock();
         let zone = store.zones.get(&zone_id).ok_or_else(|| {
             ChangeResourceRecordSetsErrorModeled::NoSuchHostedZone(no_such_hosted_zone(
@@ -2102,6 +2121,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         .get(normalize_zone_id(&alias.hosted_zone_id))
                         .map(String::as_str),
                     target_services.get(&alias.dns_name).map(String::as_str),
+                    target_publishers.get(&alias.dns_name).map(String::as_str),
                 )
             }) {
                 problems.push(problem);

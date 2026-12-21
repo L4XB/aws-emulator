@@ -504,18 +504,33 @@ async fn rest_json(
     };
     let mut headers = vec![("content-type", REST_JSON.to_string())];
     headers.extend(carried);
-    let (status, _answered, answer) =
-        dispatch(ctx, signing_name, region, method, uri, headers, payload, &[])
-            .await
-            .map_err(|message| Refusal {
-                code: UNDISPATCHED_CALL.to_string(),
-                message,
-            })?;
+    let (status, answered_headers, answer) = dispatch(
+        ctx,
+        signing_name,
+        region,
+        method,
+        uri,
+        headers,
+        payload,
+        &[ERROR_TYPE_HEADER],
+    )
+    .await
+    .map_err(|message| Refusal {
+        code: UNDISPATCHED_CALL.to_string(),
+        message,
+    })?;
     let document: Value = serde_json::from_slice(&answer).unwrap_or(Value::Null);
     if (200..300).contains(&status) {
         return Ok(document);
     }
-    Err(refusal_of_call(signing_name, operation, Some(uri), status, &document))
+    let document = with_the_named_error_shape(document, &answered_headers);
+    Err(refusal_of_call(
+        signing_name,
+        operation,
+        Some(uri),
+        status,
+        &document,
+    ))
 }
 
 /// [`call_rest_json`] for an operation whose input is an `@httpPayload`: the bytes the
@@ -536,17 +551,26 @@ pub(crate) async fn call_rest_payload(
     payload: Vec<u8>,
 ) -> Result<Value, Refusal> {
     let headers = vec![("content-type", media_type.to_string())];
-    let (status, _answered, answer) =
-        dispatch(ctx, signing_name, region, method, uri, headers, payload, &[])
-            .await
-            .map_err(|message| Refusal {
-                code: UNDISPATCHED_CALL.to_string(),
-                message,
-            })?;
+    let (status, answered_headers, answer) = dispatch(
+        ctx,
+        signing_name,
+        region,
+        method,
+        uri,
+        headers,
+        payload,
+        &[ERROR_TYPE_HEADER],
+    )
+    .await
+    .map_err(|message| Refusal {
+        code: UNDISPATCHED_CALL.to_string(),
+        message,
+    })?;
     let document: Value = serde_json::from_slice(&answer).unwrap_or(Value::Null);
     if (200..300).contains(&status) {
         return Ok(document);
     }
+    let document = with_the_named_error_shape(document, &answered_headers);
     Err(refusal_of(signing_name, Some(uri), status, &document))
 }
 
@@ -579,8 +603,10 @@ pub(crate) async fn call_rest_payload_reporting(
     payload: Vec<u8>,
     answered: &[&str],
 ) -> Result<BTreeMap<String, String>, Refusal> {
+    let mut named: Vec<&str> = answered.to_vec();
+    named.push(ERROR_TYPE_HEADER);
     let (status, reported, answer) =
-        dispatch(ctx, signing_name, region, method, uri, sent, payload, answered)
+        dispatch(ctx, signing_name, region, method, uri, sent, payload, &named)
             .await
             .map_err(|message| Refusal {
                 code: UNDISPATCHED_CALL.to_string(),
@@ -590,6 +616,7 @@ pub(crate) async fn call_rest_payload_reporting(
         return Ok(reported);
     }
     let document: Value = serde_json::from_slice(&answer).unwrap_or(Value::Null);
+    let document = with_the_named_error_shape(document, &reported);
     Err(refusal_of_call(
         signing_name,
         Some(operation),
@@ -1421,10 +1448,51 @@ pub(super) fn refusal_of_call(
     refusal_naming(signing_name, operation, uri, status, document, None)
 }
 
+/// The response header a `restJson1` answer names its error SHAPE in.
+///
+/// That protocol conveys the shape THERE and carries the exception's own modelled members in
+/// the body, so a service of that class may name the shape nowhere else — reading the body
+/// alone would leave a provider unable to say WHICH refusal it relayed.
+const ERROR_TYPE_HEADER: &str = ::service_common::error_type_locator::ERROR_TYPE_HEADER;
+
+/// `document` with the error SHAPE `answered` names in [`ERROR_TYPE_HEADER`] folded in, under
+/// the member an answer of the AWS JSON families would have named it in.
+///
+/// The BODY still decides where it names a code of its own: this only fills in a shape the
+/// document names nowhere, which is what a `restJson1` answer leaves to the header. Neither the
+/// namespace nor the locator a wire may qualify that value with is part of the shape's name —
+/// the tree's one reading of the form is
+/// [`::service_common::error_type_locator::header_shape_named`] — so one code reaches the
+/// diagnostic whichever place the answer named it in. An answer with no body at all names the
+/// shape alone.
+fn with_the_named_error_shape(document: Value, answered: &BTreeMap<String, String>) -> Value {
+    let Some(raw) = answered.get(ERROR_TYPE_HEADER) else {
+        return document;
+    };
+    let named = ::service_common::error_type_locator::header_shape_named(raw);
+    if named.is_empty() {
+        return document;
+    }
+    let mut document = match document {
+        Value::Null => Value::Object(serde_json::Map::new()),
+        other => other,
+    };
+    if let Value::Object(members) = &mut document {
+        members
+            .entry("__type")
+            .or_insert_with(|| Value::String(named.to_string()));
+    }
+    document
+}
+
 /// [`refusal_of_call`] with the error CODE stated by the caller, where the answer REPORTED one
 /// of its own beside the shape its body names
 /// ([`call_query_compatible_json_rpc`]): `None` reads the code off the document, which is what
 /// every other wire's answer says.
+///
+/// A `restJson1` answer names its shape in [`ERROR_TYPE_HEADER`] rather than in its body, so the
+/// REST-JSON callers above fold that header onto the document first
+/// ([`with_the_named_error_shape`]) and the reading below is unchanged.
 ///
 /// The ONE body behind both, so the code a refusal carries and the message built from it cannot
 /// be derived from different values.

@@ -63,7 +63,21 @@
 //! refusals of an unmodelled member value carry the `1.0` media type the model's
 //! protocol trait declares, so [`ModelledValidation`] serializes in the
 //! model-derived protocol, and the framework's own routing and transport envelopes
-//! are left as they are.
+//! are left as they are. An `AccessDeniedException` is the other way round — it is a
+//! failure the SERVICE raises, so [`Authorized`] serializes it in the protocol above,
+//! the one a handler-raised refusal of the same shape travels in.
+//!
+//! ## What is decided before the request's own input is read
+//!
+//! IAM decides a signed call ahead of the service, so the decision is taken in FRONT
+//! of the input: [`Authorized`] asks [`crate::state::authorization::authorize`] and
+//! answers the modelled `AccessDeniedException` (403) for a caller no readable
+//! statement allows, and only an allowed request reaches the input validation
+//! [`ModelledValidation`] owns. Were the order the other way round, a denied caller
+//! sending a refusable body would be told which of its own members this service
+//! refuses and why — a read of its request the 403 withholds — while the identical
+//! caller sending an acceptable body would be refused 403, leaving whether the
+//! modelled refusal is reached at all to the body's validity.
 
 use smithy_server_runtime::{
     http, BoxFuture, DeserializableStruct, ErasedOperation, Operation, OperationError, Refusal,
@@ -83,9 +97,9 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     protocol: aws_smithy_schema_server::rpc::HttpRpcServerProtocol<
         aws_smithy_schema_server::json::JsonCodec,
     >,
-    /// States a refused `ListRecommendedActions` input in that operation's own
-    /// modelled `ValidationException`; see [`ModelledValidation`].
-    modelled_validation: ModelledValidation<Eng>,
+    /// Serves `ListRecommendedActions` behind IAM's decision, which is taken before
+    /// the request's own input is read; see [`Authorized`].
+    authorized: Authorized<Eng>,
 }
 
 /// Serves `ListRecommendedActions`, stating a refused input in the operation's own
@@ -117,6 +131,32 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
 /// operation whose schema and routing key it reads is, so naming a concrete engine
 /// here would let this seam drift from the service the router mounts.
 struct ModelledValidation<Eng>(::std::marker::PhantomData<Eng>);
+
+/// IAM's decision, taken in FRONT of the input validation [`ModelledValidation`]
+/// owns: a request no readable statement allows — or one an explicit `Deny` covers —
+/// is answered the modelled `AccessDeniedException` (403) and never reaches the
+/// validation seam, the boundary walk or the handler.
+///
+/// WHY it is a layer and not a line inside that seam: the decision is a property of
+/// the request's IDENTITY and the action it names rather than of what its body
+/// carries, so it belongs ahead of everything that reads the body — which is what
+/// makes the answer to a refused principal the same whatever it sent, and what the
+/// handler states as its own order
+/// ([`crate::ops::list_recommended_actions`]). The handler keeps that gate: it is the
+/// operation's own contract wherever the operation is reached from, and the decision
+/// is a read of the stored documents, so taking it again cannot change the answer.
+///
+/// It holds the shared engine because that is what the caller's identity and the
+/// policy documents in force on it are read through
+/// ([`crate::state::authorization`]), and the operation's identity comes from the
+/// operation itself ([`ModelledValidation::operation_name`]) rather than being
+/// spelled here.
+struct Authorized<Eng> {
+    /// The validation front an allowed request is handed to, unchanged.
+    validated: ModelledValidation<Eng>,
+    /// The shared engine the decision reads the caller and its policies through.
+    engine: Arc<Eng>,
+}
 
 /// Why this operation refuses the request's input, in the two classes the modelled
 /// `ValidationExceptionReason` distinguishes.
@@ -315,14 +355,7 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for ModelledValidation<Eng> {
                         crate::ops::list_recommended_actions::cannot_parse_input(&members)
                     }
                 };
-                return protocol
-                    .serialize_error(
-                        modeled.as_serializable(),
-                        modeled.variant_schema(),
-                        modeled.shape_name(),
-                        modeled.http_status(),
-                    )
-                    .unwrap_or_else(|e| svc.definition().framework_error_response(e, req));
+                return answered(svc, req, protocol, &modeled);
             }
             // Nothing to restate: run the generated deserialize -> validate ->
             // handle -> serialize walk. Reached through the routing table rather than
@@ -338,6 +371,81 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for ModelledValidation<Eng> {
     }
 }
 
+impl<Eng: Send + Sync + 'static> ErasedOperation for Authorized<Eng> {
+    fn run<'r>(
+        &'r self,
+        svc: &'r dyn Service,
+        req: &'r aws_smithy_runtime_api::http::Request,
+        ctx: &'r smithy_server_runtime::OperationContext<'r>,
+    ) -> BoxFuture<'r, aws_smithy_runtime_api::http::Response> {
+        Box::pin(async move {
+            // IAM's decision, taken before anything of the request's own input is
+            // read: a caller no readable statement allows — or one an explicit `Deny`
+            // covers — is answered the modelled `AccessDeniedException` here, so it is
+            // told nothing about its own request and nothing of the inventory,
+            // whatever its body carried.
+            if let Err(denied) = crate::state::authorization::authorize(
+                &*self.engine,
+                ctx,
+                ModelledValidation::<Eng>::operation_name(),
+            ) {
+                let modeled =
+                    crate::ops::list_recommended_actions::ListRecommendedActionsErrorModeled::AccessDeniedException(
+                        denied,
+                    );
+                // THIS SERVICE's protocol, unlike the refusal of an input below: an
+                // authorization failure is one the service raises, so it is announced
+                // in the media type every other answer of this service is announced in
+                // — the one a handler-raised error of this shape travels in (see the
+                // module docs).
+                return answered(svc, req, service_protocol(svc), &modeled);
+            }
+            self.validated.run(svc, req, ctx).await
+        })
+    }
+
+    /// The schemes [`ModelledValidation`] answers with, which is the framework's
+    /// default for an author-written operation: `None`, which defers to the modelled
+    /// operation the request's routing key names — this one — so standing in front of
+    /// it changes nothing about how a request to it is signed, which the model
+    /// decides.
+    fn auth_schemes(&self) -> Option<&'static [&'static str]> {
+        self.validated.auth_schemes()
+    }
+}
+
+/// The wire answer stating `modeled`, serialized through `protocol` — the one
+/// rendering both seams above answer a modelled failure with, so a refusal of an
+/// input and a refusal of the principal are built the same way and differ only in the
+/// error they state and the protocol they announce.
+///
+/// A serializer failure is handed to the entry's framework rendering, the same
+/// fallback the generated walk's own serialize step falls back to.
+fn answered(
+    svc: &dyn Service,
+    req: &aws_smithy_runtime_api::http::Request,
+    protocol: &dyn smithy_server_runtime::ServerHttpProtocol,
+    modeled: &crate::ops::list_recommended_actions::ListRecommendedActionsErrorModeled,
+) -> aws_smithy_runtime_api::http::Response {
+    protocol
+        .serialize_error(
+            modeled.as_serializable(),
+            modeled.variant_schema(),
+            modeled.shape_name(),
+            modeled.http_status(),
+        )
+        .unwrap_or_else(|e| svc.definition().framework_error_response(e, req))
+}
+
+/// The protocol the responses this SERVICE produces are serialized in: its own
+/// [`Service::override_protocol`] where it states one, else the model-derived
+/// protocol. Read off the service rather than from the field below, so this layer
+/// announces whatever that seam decides and cannot drift from it.
+fn service_protocol(svc: &dyn Service) -> &dyn smithy_server_runtime::ServerHttpProtocol {
+    svc.override_protocol()
+        .unwrap_or_else(|| svc.definition().protocol())
+}
+
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// Build this service from the shared engine. The engine is threaded into the
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
@@ -351,9 +459,14 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     pub fn new(engine: Arc<Eng>) -> Self {
         crate::state::install_service_state(&*engine);
         Self {
+            // The decision in front of the operation reads the caller's policies
+            // through the SAME engine the operations are built from.
+            authorized: Authorized {
+                validated: ModelledValidation(::std::marker::PhantomData),
+                engine: Arc::clone(&engine),
+            },
             entry: crate::ServiceDefinition::new(engine),
             protocol: aws_smithy_schema_server::rpc::AwsJson11(),
-            modelled_validation: ModelledValidation(::std::marker::PhantomData),
         }
     }
 }
@@ -388,16 +501,17 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
-        // One case needs it: `ListRecommendedActions`, so that a refused input is
-        // stated in that operation's own modelled `ValidationException` — with the
-        // modelled `reason` and `fieldList` — instead of the framework's generic
-        // refusal body. See [`ModelledValidation`] for why that cannot be done from
-        // inside `handle`. The operation name is read from the model, not spelled out,
-        // and a request naming any other operation is left to the generated routing
-        // table.
+        // One case needs it: `ListRecommendedActions`, so that IAM's decision is
+        // taken before the request's own input is read ([`Authorized`]) and a refused
+        // input is stated in that operation's own modelled `ValidationException` —
+        // with the modelled `reason` and `fieldList` — instead of the framework's
+        // generic refusal body. See [`ModelledValidation`] for why that cannot be done
+        // from inside `handle`. The operation name is read from the model, not spelled
+        // out, and a request naming any other operation is left to the generated
+        // routing table.
         let routing_key = self.definition().protocol().routing_key(req).ok()?;
         (routing_key == ModelledValidation::<Eng>::operation_name())
-            .then_some(&self.modelled_validation as &dyn ErasedOperation)
+            .then_some(&self.authorized as &dyn ErasedOperation)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {

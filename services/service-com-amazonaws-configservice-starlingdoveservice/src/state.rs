@@ -1535,7 +1535,7 @@ impl RemediationConfigurationEntry {
     /// Config assigned it.
     pub fn new(id: String, arn: String, requested: &RemediationConfiguration) -> Self {
         let mut entry = Self {
-            config_rule_name: requested.config_rule_name.trim().to_string(),
+            config_rule_name: requested.config_rule_name.clone(),
             id,
             arn,
             ..Self::default()

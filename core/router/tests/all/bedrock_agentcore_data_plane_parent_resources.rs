@@ -130,12 +130,20 @@ pub(crate) fn message(body: &Value) -> String {
 
 /// `CreateMemory` on the control plane: `POST /memories/create`, answering the `memoryId`
 /// it minted.
+///
+/// The container is created WITH a memory strategy, which is what a container that is handed
+/// content for long-term extraction needs: `IngestData` writes long-term memory records, so a
+/// container with no strategy has nowhere to put them and the submission is refused.
 pub(crate) async fn create_memory(router: &MultiServiceRouter, name: &str) -> String {
     let (status, created) = call(
         router,
         "POST",
         "/memories/create",
-        Some(json!({"name": name, "eventExpiryDuration": 30})),
+        Some(json!({
+            "name": name,
+            "eventExpiryDuration": 30,
+            "memoryStrategies": [{"semanticMemoryStrategy": {"name": "facts"}}],
+        })),
     )
     .await;
     assert_eq!(

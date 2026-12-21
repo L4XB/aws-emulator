@@ -1068,8 +1068,8 @@ async fn stopping_a_run_stops_one_in_flight_and_leaves_a_finished_one_alone() {
     );
     assert_eq!(
         absent_job.error_message(),
-        format!("The job {finished} wasn't found"),
-        "case \"a job nothing created\": the refusal must name the run id asked for, got {:?}",
+        "The job no-such-job wasn't found".to_string(),
+        "case \"a job nothing created\": the refusal must name the job name addressed, got {:?}",
         absent_job.error_message()
     );
 }

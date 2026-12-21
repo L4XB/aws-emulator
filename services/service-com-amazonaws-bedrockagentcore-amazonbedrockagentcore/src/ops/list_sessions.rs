@@ -202,7 +202,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
-        // The only modelled condition: keep the sessions that hold at least one event.
+        // The only modelled condition keeps the conversations that still hold an event: a
+        // session a caller has emptied through `DeleteEvent` is still reported unfiltered.
         let event_filter = input
             .filter
             .as_ref()
@@ -281,12 +282,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 })
             })?;
 
-        // Within that actor, `HAS_EVENTS` is a CONDITION over its sessions rather than a
-        // second existence check: an actor whose sessions all fail it has an empty page.
+        // A SESSION of this listing is a CONVERSATION: the sessions `CreateEvent` wrote into.
+        // Content submitted for long-term extraction is no short-term event — it is read by
+        // extraction and by nothing else — so the actor and session it was submitted under are
+        // no conversation this container had, and a session only such content was submitted
+        // into is reported by no listing of them. Within the conversations, `HAS_EVENTS` is a
+        // CONDITION over them rather than a second existence check: a session a caller has
+        // emptied through `DeleteEvent` is still reported, and that condition is what narrows
+        // it away.
         let mut sessions: Vec<&crate::state::SessionStore> = actor
             .sessions
             .values()
-            .filter(|session| !has_events_only || !session.events.is_empty())
+            .filter(|session| {
+                session.holds_a_conversation && (!has_events_only || !session.events.is_empty())
+            })
             .collect();
         // Newest-first, with the session id breaking a tie so one state always paginates
         // the same way.

@@ -88,7 +88,9 @@ fn start_body(name: &str, request_token: &str, extra: &Value) -> Value {
 async fn a_start_records_an_execution_the_reader_replays() {
     let emulator = Emulator::new();
     let parallelism = json!({ "MaxParallelExecutionSteps": 7 });
-    let selective = json!({ "SelectedSteps": [{ "StepName": "Train" }] });
+    // The fixture's `Train` depends on `Prepare`, and a selection naming no source run must
+    // be closed under those dependencies, so the selection is the step with no upstream.
+    let selective = json!({ "SelectedSteps": [{ "StepName": "Prepare" }] });
 
     // Rows differ along which optional members the start carried, and how many
     // parameters it assigned (none, one, all three declared).

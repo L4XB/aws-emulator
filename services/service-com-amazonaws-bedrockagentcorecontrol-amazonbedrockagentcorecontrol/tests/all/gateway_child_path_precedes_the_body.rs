@@ -129,7 +129,7 @@ fn openapi_configuration() -> Value {
 
 /// The one credential provider every body below that carries the member names.
 fn providers() -> Value {
-    json!([{"credentialProviderType": "CALLER_IAM_CREDENTIALS"}])
+    json!([{"credentialProviderType": "GATEWAY_IAM_ROLE"}])
 }
 
 /// Create a gateway and read it again until the clock-owed `CREATING` -> `READY` transition

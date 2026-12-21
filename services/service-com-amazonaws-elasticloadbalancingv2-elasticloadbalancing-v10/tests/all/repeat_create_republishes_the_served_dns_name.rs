@@ -54,7 +54,7 @@ use service_common::data_plane_addressing::{
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::load_balancer_dns_name_form::{
-    is_reachable_authority, published_host, published_host_and_port,
+    dialable_address, is_reachable_authority, published_host, published_host_and_port,
 };
 use crate::published_dns_name_across_read_projections::served_authority;
 use crate::provisioning_loop::{action, call_in_region, emulator, p};
@@ -179,20 +179,21 @@ async fn described(router: &MultiServiceRouter, region: &str, case: &str, arn: &
         .unwrap_or_else(|| panic!("case {case:?}: no DNSName in {}", read.body))
 }
 
-/// Judge one projection's `DNSName` against the rule: the address the store serves that load
-/// balancer at, on a host this emulator's listeners are bound on, carrying nothing of the NAME
-/// kept beside it.
-fn assert_is_the_served_address(
+/// Judge one projection's `DNSName` against the rule: the ONE value this load balancer
+/// publishes — the NAME Elastic Load Balancing's form gives it where every client of it is one
+/// inside the emulated network, and otherwise the address the store serves it at, on a host this
+/// emulator's listeners are bound on and carrying nothing of that name.
+fn assert_is_the_published_value(
     case: &str,
     stage: &str,
     engine: &Arc<engine::InMemoryEngine>,
     arn: &str,
     published: &str,
 ) {
-    // An address a client dials as it stands — the crate's one reading of that question.
+    let name = published_host(engine, published);
     assert!(
-        is_reachable_authority(published),
-        "case {case:?} ({stage}): expected an address a client can dial, got {published:?}"
+        published_host_and_port(&name).1.is_none(),
+        "case {case:?} ({stage}): a host name carries no port, got {name:?}"
     );
     let host = host_only(published);
     // Never a host Amazon Web Services publishes its own endpoints at: such a value resolves
@@ -200,6 +201,21 @@ fn assert_is_the_served_address(
     assert!(
         !addresses_an_aws_endpoint(host),
         "case {case:?} ({stage}): expected no host of AWS's own, got {published:?}"
+    );
+    if published == name {
+        // The NAME it publishes: this emulator serves that load balancer at an address of its
+        // own, which is where the name is answered.
+        assert!(
+            is_reachable_authority(&served_authority(engine, case, arn)),
+            "case {case:?} ({stage}): expected this emulator to serve the load balancer at an \
+             address a client can dial"
+        );
+        return;
+    }
+    // An address a client dials as it stands — the crate's one reading of that question.
+    assert!(
+        is_reachable_authority(published),
+        "case {case:?} ({stage}): expected an address a client can dial, got {published:?}"
     );
     // And an interface the listeners of THIS process are bound on, never a name only the
     // resolvers inside this emulator answer — which is the defect this suite guards: a published
@@ -220,11 +236,6 @@ fn assert_is_the_served_address(
     );
     // The NAME Elastic Load Balancing's form gives the load balancer is kept BESIDE the address
     // and is no part of this member, not even as its host.
-    let name = published_host(engine, published);
-    assert!(
-        published_host_and_port(&name).1.is_none(),
-        "case {case:?} ({stage}): a host name carries no port, got {name:?}"
-    );
     assert!(
         !published.contains(&name),
         "case {case:?} ({stage}): expected the name {name:?} nowhere in the published address, \
@@ -232,12 +243,19 @@ fn assert_is_the_served_address(
     );
 }
 
-/// Open a real connection to `published`, which is what says the address a projection answered is
-/// the socket that is still open rather than one some call opened and dropped.
-async fn assert_answers_there(case: &str, stage: &str, published: &str) {
-    let (_host, port) = published_host_and_port(published);
+/// Open a real connection to the address this emulator serves the load balancer that published
+/// `published` at, which is what says the address a projection answered is the socket that is
+/// still open rather than one some call opened and dropped.
+async fn assert_answers_there(
+    case: &str,
+    stage: &str,
+    engine: &Arc<engine::InMemoryEngine>,
+    published: &str,
+) {
+    let served = dialable_address(engine, published);
+    let (_host, port) = published_host_and_port(&served);
     let port = port.unwrap_or_else(|| {
-        panic!("case {case:?} ({stage}): expected the port the socket answers on in {published:?}")
+        panic!("case {case:?} ({stage}): expected the port the socket answers on in {served:?}")
     });
     let dialed = tokio::time::timeout(
         BUDGET,
@@ -246,7 +264,7 @@ async fn assert_answers_there(case: &str, stage: &str, published: &str) {
     .await;
     assert!(
         matches!(dialed, Ok(Ok(_))),
-        "case {case:?} ({stage}): expected {published:?} to accept a connection, got {dialed:?}"
+        "case {case:?} ({stage}): expected {served:?} to accept a connection, got {dialed:?}"
     );
 }
 
@@ -267,8 +285,8 @@ async fn a_repeat_create_republishes_the_address_the_first_create_opened() {
                 &create_request(row, row.scheme),
             )
             .await;
-            assert_is_the_served_address(case, "the create", &engine, &arn, &published);
-            assert_answers_there(case, "the create", &published).await;
+            assert_is_the_published_value(case, "the create", &engine, &arn, &published);
+            assert_answers_there(case, "the create", &engine, &published).await;
 
             // "This operation is idempotent … if you attempt to create multiple load balancers
             // with the same settings, each call succeeds": the repeat answers the SAME load
@@ -291,14 +309,14 @@ async fn a_repeat_create_republishes_the_address_the_first_create_opened() {
                 "case {case:?} in {region}: the repeat must re-publish the address the create \
                  published"
             );
-            assert_is_the_served_address(
+            assert_is_the_published_value(
                 case,
                 "the idempotent repeat",
                 &engine,
                 &arn,
                 &republished,
             );
-            assert_answers_there(case, "the idempotent repeat", &republished).await;
+            assert_answers_there(case, "the idempotent repeat", &engine, &republished).await;
 
             // And the read after the repeat reports that one value too: a repeat changes neither
             // the address nor the name kept beside it.
@@ -308,7 +326,13 @@ async fn a_repeat_create_republishes_the_address_the_first_create_opened() {
                 "case {case:?} in {region}: a read after the repeat must report the published \
                  address"
             );
-            assert_is_the_served_address(case, "a read after the repeat", &engine, &arn, &reported);
+            assert_is_the_published_value(
+                case,
+                "a read after the repeat",
+                &engine,
+                &arn,
+                &reported,
+            );
         }
     }
 }

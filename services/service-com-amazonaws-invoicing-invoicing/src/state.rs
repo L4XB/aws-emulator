@@ -1405,6 +1405,14 @@ pub const PORTAL_COUPA: &str = "COUPA";
 /// constant. This plane's use of it is the value every member the model documents as
 /// unsupported for such a preference is refused against
 /// ([`check_custom_preference_members`]).
+///
+/// The published snapshot declares it on the shared enum, and the rules below are keyed on
+/// the value a write reads — the create off its own input, the update off the stored
+/// preference — rather than on the operation, so they hold wherever a preference names it.
+/// The create's boundary request does not admit it (see
+/// `src/ops/types/create_procurement_portal_preference_request.rs`): this service serves no
+/// portal for it, so a request naming it is refused by the value set that request is read
+/// against, before any of these rules is reached.
 use crate::ops::types::PROCUREMENT_PORTAL_NAME_WITHOUT_PORTAL as PORTAL_CUSTOM;
 
 /// The Marketplace PunchOut pair a write of a procurement portal preference stores: the

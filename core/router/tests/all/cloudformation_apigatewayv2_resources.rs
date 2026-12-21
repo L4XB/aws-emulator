@@ -120,7 +120,21 @@ pub(crate) async fn apigatewayv2(
         .expect("a well-formed request");
     let response = router.dispatch(request).await;
     let status = response.status().as_u16();
-    let answered: Value = serde_json::from_slice(response.body()).unwrap_or(Value::Null);
+    // The error SHAPE a `restJson1` failure names travels in `x-amzn-errortype` while its body
+    // carries the exception's own modelled members; the header is folded onto the document under
+    // the member a body of the AWS JSON families would have named it in, so a suite reads the
+    // class of a refusal one way whichever place the wire named it.
+    let named = response
+        .headers()
+        .get("x-amzn-errortype")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
+    let mut answered: Value = serde_json::from_slice(response.body()).unwrap_or(Value::Null);
+    if let (Some(named), Value::Object(members)) = (named, &mut answered) {
+        members
+            .entry("__type")
+            .or_insert_with(|| Value::String(named));
+    }
     (status, answered)
 }
 

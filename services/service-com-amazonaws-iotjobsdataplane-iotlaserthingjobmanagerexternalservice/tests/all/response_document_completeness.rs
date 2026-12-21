@@ -37,7 +37,11 @@ const NO_QUERY: &str = "";
 
 /// Start a command on `thing_name` and return the response body plus the
 /// execution id it minted (which is the job id of the execution it queued).
+///
+/// The device is registered first, as `iot:CreateThing` leaves it: a start is served
+/// only on a device the account's thing registry holds.
 async fn start_command_on(emulator: &Emulator, thing_name: &str) -> (Value, String) {
+    emulator.register_thing(thing_name);
     let (status, body) = emulator
         .start_command_body(json!({
             "targetArn": format!("arn:aws:iot:us-east-1:111122223333:thing/{thing_name}"),

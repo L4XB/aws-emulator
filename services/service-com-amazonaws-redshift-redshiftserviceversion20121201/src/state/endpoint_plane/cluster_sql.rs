@@ -189,8 +189,9 @@ pub struct ClusterSql {
     database: Option<WarehouseDatabase>,
 }
 
-/// What the cluster's database declares about its relations' columns, which is
-/// what the dialect plans a statement's joins against
+/// What the cluster's database declares about its relations' columns: what the
+/// dialect plans a statement's joins against, and the width a value written into
+/// a character column is held to
 /// ([`redshift_sql::translate`]).
 ///
 /// Read through the one reading of that database's catalog
@@ -200,35 +201,38 @@ pub struct ClusterSql {
 struct EndpointColumns<'a, 'session> {
     /// The session whose database's catalog answers.
     session: &'a WireSession<'session>,
-    /// The integer-typed columns of each relation, by the ENGINE name the
-    /// relation is held under, once the catalog has been read.
-    integer: RefCell<Option<HashMap<String, BTreeSet<String>>>>,
+    /// The columns of each relation, by the ENGINE name the relation is held
+    /// under, in the order the relation declares them and each with the type its
+    /// declaration carries, once the catalog has been read.
+    declared: RefCell<Option<RelationColumns>>,
 }
+
+/// The columns of every relation one cluster's database holds, by the ENGINE
+/// name the relation is held under.
+type RelationColumns = HashMap<String, Vec<(String, String)>>;
 
 impl<'a, 'session> EndpointColumns<'a, 'session> {
     /// Read the declarations of the relations this cluster's database holds.
     fn of(session: &'a WireSession<'session>) -> Self {
         Self {
             session,
-            integer: RefCell::new(None),
+            declared: RefCell::new(None),
         }
     }
 
-    /// The integer-typed columns of every relation, read off the catalog unless
-    /// it has already been read.
+    /// The columns of every relation, read off the catalog unless it has already
+    /// been read.
     fn read(&self) {
-        if self.integer.borrow().is_some() {
+        if self.declared.borrow().is_some() {
             return;
         }
         // A catalog that could not be read makes no claim about any column's
-        // type, so nothing is planned: a statement whose join the dialect cannot
-        // plan runs exactly as the client wrote it.
+        // type, so nothing is planned and nothing is constrained: a statement
+        // whose join the dialect cannot plan runs exactly as the client wrote
+        // it.
         let declared = self.session.declared_columns();
-        let mut held: HashMap<String, BTreeSet<String>> = HashMap::new();
+        let mut held: RelationColumns = HashMap::new();
         for column in declared {
-            if !join_planning::declares_integer(&column.declared_type) {
-                continue;
-            }
             // The name the ENGINE holds the relation under, which is what a
             // statement's relations have been resolved to by the time its joins
             // are planned: a table of a schema is held under its qualified name
@@ -240,20 +244,34 @@ impl<'a, 'session> EndpointColumns<'a, 'session> {
             };
             held.entry(relation.to_ascii_lowercase())
                 .or_default()
-                .insert(column.column_name.to_ascii_lowercase());
+                .push((column.column_name.clone(), column.declared_type.clone()));
         }
-        *self.integer.borrow_mut() = Some(held);
+        *self.declared.borrow_mut() = Some(held);
     }
 }
 
 impl join_planning::DeclaredColumns for EndpointColumns<'_, '_> {
     fn is_integer(&self, table: &str, column: &str) -> bool {
         self.read();
-        let (relation, column) = (table.to_ascii_lowercase(), column.to_ascii_lowercase());
-        self.integer.borrow().as_ref().is_some_and(|held| {
-            held.get(&relation)
-                .is_some_and(|columns| columns.contains(&column))
+        let relation = table.to_ascii_lowercase();
+        self.declared.borrow().as_ref().is_some_and(|held| {
+            held.get(&relation).is_some_and(|columns| {
+                columns.iter().any(|(held, declared)| {
+                    held.eq_ignore_ascii_case(column)
+                        && join_planning::declares_integer(declared)
+                })
+            })
         })
+    }
+
+    fn declared_columns(&self, table: &str) -> Vec<(String, String)> {
+        self.read();
+        let relation = table.to_ascii_lowercase();
+        self.declared
+            .borrow()
+            .as_ref()
+            .and_then(|held| held.get(&relation).cloned())
+            .unwrap_or_default()
     }
 }
 

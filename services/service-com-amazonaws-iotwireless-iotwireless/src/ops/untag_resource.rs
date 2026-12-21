@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UntagResource
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UntagResource`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UntagResource::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: removes the tags held under the requested keys from the resource a
+//! `ResourceArn` names, on that one stored record, so the next read no longer reports them.
+//! This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -142,20 +136,41 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UntagResource` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UntagResourceErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            UntagResourceError::from(UntagResourceErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some("the iotwireless store is unavailable".to_string()),
+                },
+            ))
+        })?;
+
+        let mut store = state.lock();
+        // Which resource the ARN names, and the removal from that one record: one call, so
+        // the resolution and the removal share a single borrow of the store and cannot
+        // disagree about which resource was addressed. Which resource an ARN names is
+        // `crate::state`'s one resolution of a caller-supplied `ResourceArn`, the same one a
+        // tag write and a tag read use, so a value that is no ARN of this service is refused
+        // as bad input and an ARN of this service naming no stored record is refused as
+        // missing — each worded for the `ResourceArn` the request gave, the only resource
+        // this call addressed.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UntagResource"))
+        // The removal lands on the resource's OWN tag list — the one its create recorded, a
+        // tag write merges into and its read reports — so exactly the named keys leave it and
+        // every other key stays where it sits. A key the resource does not carry is nothing
+        // to remove, so such a request is served and changes nothing.
+        store
+            .untag_resource_arn(&input.resource_arn, &input.tag_keys)
+            .map_err(|refusal| match refusal {
+                crate::state::UnreachableTaggedResource::Invalid(invalid) => {
+                    UntagResourceErrorModeled::ValidationException(invalid)
+                }
+                crate::state::UnreachableTaggedResource::NotFound(missing) => {
+                    UntagResourceErrorModeled::ResourceNotFoundException(missing)
+                }
+            })?;
+
+        Ok(UntagResourceOutput {})
     }
 }

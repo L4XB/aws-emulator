@@ -20,11 +20,12 @@
 //!
 //! Ahead of all of that comes the permission: detaching acts on the PROTECTED resource,
 //! so what authorizes it is the action the service that OWNS that resource publishes for
-//! setting a web ACL in front of it, on the resource's own ARN
+//! TAKING a web ACL away from one of its resources, on the resource's own ARN
 //! ([`crate::service::association_authorization`]) — "this call requires permissions that
-//! are specific to the protected resource type" (below). A caller whose identity-based
-//! policies do not allow it is refused with `AccessDeniedException` and the binding stays
-//! where it is.
+//! are specific to the protected resource type" (below), which is a different action from
+//! the one that authorizes the attach wherever the owning service publishes one per
+//! direction. A caller whose identity-based policies do not allow it is refused with
+//! `AccessDeniedException` and the binding stays where it is.
 //!
 //! ## Shape of an operation
 //!
@@ -191,6 +192,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &*self.engine,
             ctx,
             &input.resource_arn,
+            crate::state::AssociationChange::TakeAway,
         ) {
             crate::state::audit(
                 "DisassociateWebACL",

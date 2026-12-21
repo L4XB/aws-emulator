@@ -211,17 +211,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The idempotency token is required ON THE WIRE: a request stating the member not at
-        // all is refused for that member, decided from the REQUEST alone and asked FIRST —
-        // ahead of the EventSource this rotation names, so a request with nothing to be
-        // idempotent on rotates nothing and is answered for the member it left out
-        // (`crate::state::missing_idempotency_token`).
-        if let Some(refusal) = crate::state::missing_idempotency_token(input.client_token.as_deref())
-        {
-            return Err(
-                RotateWebhookCredentialsErrorModeled::InvalidInputException(refusal).into(),
-            );
-        }
+        // The model leaves the idempotency token optional and documents it as one a
+        // code-generated client fills in, so a request stating the member not at all asks for a
+        // NON-IDEMPOTENT rotation and is served on its own merits; the token a request DOES
+        // state decides replay (`crate::state::idempotency_token_of`).
         let Some(store) = crate::state::service_state(&*self.engine) else {
             return Err(RotateWebhookCredentialsErrorModeled::InternalException(
                 InternalException {

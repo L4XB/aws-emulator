@@ -9,13 +9,15 @@
 //! authentication token for the specified session"
 //! (`smithy_query(query="operation",operation="GetDashboardForJobRun,GetSessionEndpoint")`).
 //!
-//! The rule under test: on those reads, a `jobRunId` or `sessionId` that is not of the
-//! form this service's ids take is refused as INPUT VALIDATION — HTTP 400 with the modelled
-//! `ValidationException` shape, both in `__type` and in the `x-amzn-errortype` identity a
-//! client branches on — carrying the fixed sentence for that identifier's class and no part
-//! of the request. A job-run id that IS of that form and names no run is the job run's own
-//! not-found class (HTTP 404 `ResourceNotFoundException`), which is what the reports of the
-//! same run answer too, so the two classes are asserted side by side here.
+//! The rule under test: on those reads, a `jobRunId` or `sessionId` the service cannot
+//! resolve to a resource it could mint for is refused as INPUT VALIDATION — HTTP 400 with
+//! the modelled `ValidationException` shape, both in `__type` and in the `x-amzn-errortype`
+//! identity a client branches on — carrying the fixed sentence for that identifier's class
+//! and no part of the request. That holds for every way the reference fails to resolve: an
+//! identifier of no form this service's ids take, one of that form naming nothing, and a
+//! route whose other label names no application. The operations that REPORT the same job run
+//! or act on it keep the not-found class (HTTP 404 `ResourceNotFoundException`) for an
+//! absent run and echo a malformed id, so both classes are asserted side by side here.
 //!
 //! Every case goes through the real router (restJson1, SigV4 signing name
 //! `emr-serverless`), so each one exercises routing, deserialization, the handler and
@@ -24,22 +26,21 @@
 use smithy_server_runtime::MultiServiceRouter;
 
 use super::application_lifecycle::{
-    call, emulator, get_job_run, minimal_job_run, start_job_run, started_application,
-    wait_for_job_run_to_settle, Answer,
+    call, emulator, get_job_run, minimal_job_run, settled_job_run, start_job_run,
+    started_application, Answer,
 };
 use super::session_lifecycle::{minimal_session, session_application, start_session};
 
-/// The sentence the job-run access-grant path states for a job-run id that is not of this
-/// service's id form at all. Written out here rather than read from `crate::state`, so a
-/// wrong sentence in `src/` cannot make this suite pass. Fixed text for the class,
-/// terminated by a period.
+/// The sentence the job-run access-grant path states for a job-run reference it cannot
+/// resolve. Written out here rather than read from `crate::state`, so a wrong sentence in
+/// `src/` cannot make this suite pass. Fixed text for the class, terminated by a period.
 const JOB_RUN_ID_INVALID: &str = "Job Run with given ID doesn't exist.";
 
 /// The same, for the session access-grant path: it names the INPUT MEMBER whose value
 /// resolved to no session, and carries neither that value nor the application's.
 const SESSION_ID_INVALID: &str = "SessionId is invalid.";
 
-/// What the job-run paths say for an id that IS of this service's form and names no run —
+/// What the job-run REPORTS say for an id that IS of this service's form and names no run —
 /// the not-found class of this service, whose phrase carries no terminating period.
 const JOB_RUN_NOT_FOUND: &str = "Job Run with given ID doesn't exist";
 
@@ -237,10 +238,11 @@ async fn an_access_grant_read_refuses_an_unresolvable_target_as_input_validation
                 shape: "ValidationException",
                 message: SESSION_ID_INVALID.to_string(),
             },
-            // The other side of the rule: an id that IS of this service's form and names
-            // no run is the job run's not-found class, on the grant path and on the report
-            // alike — and so is a job-run route whose APPLICATION label resolves to
-            // nothing, because the route's two labels name one run together.
+            // The other side of the rule: the REPORT of a job run echoes an identifier of
+            // no form this service's ids take, and a job-run route whose APPLICATION label
+            // resolves to nothing is still the run the route's two labels name together —
+            // which on the grant path is a reference there is nothing to mint for, and on
+            // the report is the run's own not-found class.
             Refusal {
                 case: format!("GetJobRun(malformed job run {unknown})"),
                 method: "GET",
@@ -253,6 +255,14 @@ async fn an_access_grant_read_refuses_an_unresolvable_target_as_input_validation
                 case: format!("GetDashboardForJobRun(unknown application {unknown})"),
                 method: "GET",
                 uri: format!("/applications/{unknown}/jobruns/{job_run_id}/dashboard"),
+                status: 400,
+                shape: "ValidationException",
+                message: JOB_RUN_ID_INVALID.to_string(),
+            },
+            Refusal {
+                case: format!("GetJobRun(unknown application {unknown})"),
+                method: "GET",
+                uri: format!("/applications/{unknown}/jobruns/{job_run_id}"),
                 status: 404,
                 shape: "ResourceNotFoundException",
                 message: JOB_RUN_NOT_FOUND.to_string(),
@@ -263,26 +273,32 @@ async fn an_access_grant_read_refuses_an_unresolvable_target_as_input_validation
         }
     }
 
-    // An id that IS of this service's form and names no run: both paths answer the job
-    // run's own not-found class, which is what makes the validation sentence above a
-    // refusal of the identifier's FORM rather than of the resource's absence.
-    for (case, uri) in [
+    // An id that IS of this service's form and names no run: the grant path has nothing to
+    // mint for, so it states its validation sentence there too, while the REPORT of the same
+    // run states the not-found class — which is what keeps the two classes apart.
+    for (case, uri, status, shape, message) in [
         (
             "GetDashboardForJobRun(absent run of this service's id form)",
             format!("/applications/{job_application}/jobruns/{ABSENT_RUN_OF_ID_FORM}/dashboard"),
+            400,
+            "ValidationException",
+            JOB_RUN_ID_INVALID,
         ),
         (
             "GetJobRun(absent run of this service's id form)",
             format!("/applications/{job_application}/jobruns/{ABSENT_RUN_OF_ID_FORM}"),
+            404,
+            "ResourceNotFoundException",
+            JOB_RUN_NOT_FOUND,
         ),
     ] {
         let row = Refusal {
             case: case.to_string(),
             method: "GET",
             uri,
-            status: 404,
-            shape: "ResourceNotFoundException",
-            message: JOB_RUN_NOT_FOUND.to_string(),
+            status,
+            shape,
+            message: message.to_string(),
         };
         assert_refused(&router, &row, ABSENT_RUN_OF_ID_FORM).await;
     }
@@ -348,10 +364,8 @@ async fn a_refused_access_grant_read_leaves_the_stored_resources_alone() {
         .unwrap_or_default()
         .to_string();
     // Read once the run has settled, so the clock owes it no further change and two
-    // reports taken at different instants are comparable.
-    wait_for_job_run_to_settle();
-
-    let before = get_job_run(&router, &application_id, &job_run_id).await;
+    // reports taken at different instants are comparable — polled for that CONDITION.
+    let before = settled_job_run(&router, &application_id, &job_run_id).await;
     assert_eq!(
         before.status, 200,
         "GetJobRun expected 200, got {} with {:?}",
@@ -365,12 +379,12 @@ async fn a_refused_access_grant_read_leaves_the_stored_resources_alone() {
             refused.status, refused.body
         );
     }
-    // The same for an id of this service's own form that names no run, which is refused as
-    // the job run's not-found instead: neither refusal writes anything.
+    // The same for an id of this service's own form that names no run, which the grant path
+    // refuses as input validation as well: neither refusal writes anything.
     let absent = get_dashboard(&router, &application_id, ABSENT_RUN_OF_ID_FORM, "").await;
     assert_eq!(
-        absent.status, 404,
-        "case {ABSENT_RUN_OF_ID_FORM:?}: expected 404, got {} with {:?}",
+        absent.status, 400,
+        "case {ABSENT_RUN_OF_ID_FORM:?}: expected 400, got {} with {:?}",
         absent.status, absent.body
     );
     let after = get_job_run(&router, &application_id, &job_run_id).await;

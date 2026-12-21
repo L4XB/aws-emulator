@@ -87,12 +87,14 @@ async fn a_table_restore_reports_the_volume_it_moves_and_its_progress() {
             writes: {
                 let mut writes =
                     vec!["CREATE TABLE payloads (id INTEGER, body VARCHAR(65535))".to_string()];
-                // Three rows of half a megabyte each, so the copy really moves
-                // more than one megabyte of values.
-                for id in 1..=3 {
+                // Twenty rows of the widest value such a column holds — a
+                // character column's width is a number of bytes the warehouse
+                // holds a value to — so the copy really moves more than one
+                // megabyte of values.
+                for id in 1..=20 {
                     writes.push(format!(
                         "INSERT INTO payloads (id, body) VALUES ({id}, '{}')",
-                        "x".repeat(512 * 1024)
+                        "x".repeat(65_535)
                     ));
                 }
                 writes

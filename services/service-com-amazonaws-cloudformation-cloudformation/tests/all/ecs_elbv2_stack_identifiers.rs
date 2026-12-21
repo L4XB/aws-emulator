@@ -141,11 +141,17 @@ struct Expect {
     /// rather than an id Elastic Load Balancing assigned (lowercase).
     generated: bool,
     /// Whether the whole value is an ADDRESS a client on this machine can dial as it stands —
-    /// the name an APPLICATION or NETWORK load balancer publishes as its `DNSName`, carrying
-    /// the port of the listener the emulator opened for it, because this emulator serves those
-    /// families' traffic. Nothing else about such a value is fixed: the name's own id and the
-    /// port are assigned ([`dialable_authority`]).
+    /// what an APPLICATION or NETWORK load balancer whose clients sit outside this process
+    /// publishes as its `DNSName`, carrying the port of the listener the emulator opened for it,
+    /// because this emulator serves those families' traffic. Nothing else about such a value is
+    /// fixed: the name's own id and the port are assigned ([`dialable_authority`]).
     address: bool,
+    /// Whether the whole value is the host NAME the load balancer publishes — what one every
+    /// client of which is INSIDE the emulated network publishes as its `DNSName` (`Scheme`
+    /// `internal`, whose nodes "have only private IP addresses"): a name in the zone this
+    /// emulator announces its own names in, with no port written into it. Nothing else about
+    /// such a value is fixed: the id in the name is assigned ([`published_host_name`]).
+    published_name: bool,
     tail: String,
 }
 
@@ -204,6 +210,9 @@ fn embedding_with_id(head: impl Into<String>, from: &'static str, digits: usize)
 fn holds(expected: &Expect, actual: &str, values: &BTreeMap<String, String>) -> bool {
     if expected.address {
         return dialable_authority(actual);
+    }
+    if expected.published_name {
+        return published_host_name(actual);
     }
     let Some(mut rest) = actual.strip_prefix(&expected.head) else {
         return false;
@@ -264,11 +273,26 @@ fn dialable_authority(value: &str) -> bool {
     host == LOOPBACK_ZONE || host.ends_with(&format!(".{LOOPBACK_ZONE}"))
 }
 
+/// Whether `value` is a host NAME this emulator publishes: several labels in the zone it
+/// announces its own names in, with no port written into it and no address literal, which is what
+/// a client resolves before it dials.
+fn published_host_name(value: &str) -> bool {
+    let named = value.to_ascii_lowercase();
+    !named.contains(':')
+        && named.parse::<std::net::IpAddr>().is_err()
+        && named.split('.').filter(|label| !label.is_empty()).count() >= 3
+        && named.ends_with(&format!(".{LOOPBACK_ZONE}"))
+}
+
 /// The form `expected` describes, for an assertion message.
 fn described(expected: &Expect, values: &BTreeMap<String, String>) -> String {
     if expected.address {
-        return "the name it publishes, on the port of the listener the emulator opened for it"
+        return "the address this emulator serves it at, on the port of the listener it opened \
+                for it"
             .to_string();
+    }
+    if expected.published_name {
+        return "the host name it publishes, with no port written into it".to_string();
     }
     let embedded = expected
         .embeds
@@ -510,14 +534,15 @@ Outputs:
                     "NlbConventionalArn",
                     embedding(format!("{elb}loadbalancer/"), "NlbFullName"),
                 ),
-                // The host a NETWORK load balancer publishes is the address this emulator
-                // serves it at: the listeners of that family carry a client's own connection,
-                // so the emulator opens a socket for one and publishes it, whatever the load
-                // balancer's scheme ([`Expect::address`]).
+                // The host an INTERNAL load balancer publishes is the NAME Elastic Load
+                // Balancing's own form gives it: every client of such a load balancer is one
+                // inside the emulated network, which resolves the names this emulator publishes,
+                // so the value a client is handed is that name and carries no port
+                // ([`Expect::published_name`]).
                 (
                     "NlbDns",
                     Expect {
-                        address: true,
+                        published_name: true,
                         ..Expect::default()
                     },
                 ),

@@ -44,6 +44,48 @@ use ::sqlparser::dialect::GenericDialect;
 /// the DB process", which is the memory of the DB instance class.
 const CLASS_MEMORY_VARIABLE: &str = "DBInstanceClassMemory";
 
+/// The formula variables the Amazon RDS User Guide DEFINES, which is the vocabulary a formula
+/// may name at all.
+///
+/// Source: the "DB parameter formula variables" table of the User Guide's parameter-group
+/// section, which defines exactly these four — the memory available to the DB process, the
+/// huge-pages memory an Oracle instance may use, the instance class's CPU core count and the
+/// port the DB connects on. A name OUTSIDE this table is no formula variable: the service has
+/// nothing to substitute for it, so an expression naming one is not a value of the formula
+/// grammar ([`is_formula`]) however well formed the arithmetic around it is — which is what
+/// makes a MISSPELLED variable a value the parameter does not permit rather than one stored
+/// and handed to an engine that could never evaluate it.
+///
+/// Resolving a variable is a different question from recognising one: this module computes
+/// [`CLASS_MEMORY_VARIABLE`] alone ([`variable`]) and leaves the rest to the engine, exactly as
+/// it leaves a class whose memory this service does not publish to it.
+const FORMULA_VARIABLES: [&str; 4] = [
+    CLASS_MEMORY_VARIABLE,
+    "DBInstanceClassHugePagesMem",
+    "DBInstanceVCPU",
+    "EndPointPort",
+];
+
+/// Whether `named` is one of the formula variables the User Guide defines
+/// ([`FORMULA_VARIABLES`]). Compared without regard to case, as [`variable`] resolves one.
+fn is_a_formula_variable(named: &str) -> bool {
+    FORMULA_VARIABLES
+        .iter()
+        .any(|defined| named.eq_ignore_ascii_case(defined))
+}
+
+/// Whether `value` is WRITTEN as a DB parameter formula: whether it carries the braces a
+/// formula is enclosed in.
+///
+/// A formula is "written in braces", so a value carrying one is a value the caller submitted as
+/// a formula — whether or not it IS one of the grammar ([`is_formula`]). The two together are
+/// what separates a caller that meant a formula and mistyped it from a caller that meant a
+/// plain value: the first is held to the formula's own form, the second to the parameter's
+/// published domain.
+pub fn is_written_as_a_formula(value: &str) -> bool {
+    value.contains('{') || value.contains('}')
+}
+
 /// The longest text this module reads a formula out of at all.
 ///
 /// The expressions the published parameter catalogs carry are a few dozen characters, and a
@@ -86,9 +128,11 @@ pub fn evaluate(formula: &str, class_memory_bytes: u64) -> Option<i64> {
 /// on. Such a value is therefore not a number, and holding it to the parameter's published
 /// numeric range would refuse a value the service accepts; the question "is this a formula at
 /// all" is this one, asked about the text the request carried rather than about a catalog
-/// column. A variable this module cannot resolve ([`variable`]) still makes the value a
-/// formula — which variables an expression may name is the engine's business, and the value is
-/// one of the grammar either way.
+/// column. The variables it may name are the ones the User Guide DEFINES
+/// ([`FORMULA_VARIABLES`]), which is not the same question as whether this module computes one
+/// ([`variable`] resolves the class memory alone): a defined variable this module leaves to the
+/// engine still makes the value a formula, while a name the table does not define stands for
+/// nothing and leaves the text no formula at all.
 /// An expression past [`MAX_FORMULA_LEN`] or [`MAX_FORMULA_DEPTH`] is not one: the bounds are
 /// what keep the work a caller-supplied value asks of the walk below finite.
 pub fn is_formula(value: &str) -> bool {
@@ -128,7 +172,10 @@ fn follows_the_grammar(expr: &Expr, budget: u32) -> bool {
     };
     match expr {
         Expr::Nested(inner) => follows_the_grammar(inner, budget),
-        Expr::Identifier(_) => true,
+        // An operand that is a NAME is a formula variable, and the variables are the ones the
+        // User Guide defines ([`FORMULA_VARIABLES`]): a name outside that table stands for
+        // nothing any engine could substitute, so the expression carrying it is no formula.
+        Expr::Identifier(ident) => is_a_formula_variable(&ident.value),
         Expr::Value(value) => matches!(&value.value, SqlValue::Number(digits, _)
             if digits.parse::<i64>().is_ok()),
         Expr::UnaryOp { op, expr } => {
@@ -437,6 +484,67 @@ mod tests {
                 is_a_formula,
                 "case {case:?}: expected a value only for an expression of this grammar, got \
                  {evaluated:?}"
+            );
+        }
+    }
+
+    /// The VARIABLES an expression may name are the ones the User Guide defines: a name
+    /// outside that table stands for nothing, so the text carrying it is no formula at all
+    /// and the value it was submitted as is held to its parameter's own domain instead.
+    ///
+    /// The rows span the table — every variable it defines, each written as a formula — and
+    /// the ways a name can fall outside it: a defined variable misspelled, one with a
+    /// character added, and a name of another quantity altogether. Case is not one of those
+    /// ways ([`super::variable`] folds it), so a defined variable in another case is a
+    /// formula too.
+    #[test]
+    fn only_a_variable_the_user_guide_defines_makes_an_expression_a_formula() {
+        // (case, the value, whether it is a formula of this grammar)
+        let mut cases: Vec<(String, String, bool)> = Vec::new();
+        for defined in super::FORMULA_VARIABLES {
+            cases.push((
+                format!("the defined variable {defined}"),
+                format!("{{{defined}/2}}"),
+                true,
+            ));
+            cases.push((
+                format!("{defined} in another case"),
+                format!("{{{}/2}}", defined.to_ascii_lowercase()),
+                true,
+            ));
+            cases.push((
+                format!("{defined} with its last character dropped"),
+                format!("{{{}/2}}", &defined[..defined.len() - 1]),
+                false,
+            ));
+            cases.push((
+                format!("{defined} with a character added"),
+                format!("{{{defined}x/2}}"),
+                false,
+            ));
+        }
+        cases.push((
+            "a name of another quantity altogether".to_string(),
+            "{InstanceMemory/2}".to_string(),
+            false,
+        ));
+        cases.push((
+            "a defined variable inside a function call".to_string(),
+            "LEAST({DBInstanceVCPU*4},1024)".to_string(),
+            true,
+        ));
+        cases.push((
+            "an undefined variable inside a function call".to_string(),
+            "LEAST({DBInstanceCores*4},1024)".to_string(),
+            false,
+        ));
+
+        for (case, value, is_a_formula) in cases {
+            let read = super::is_formula(&value);
+            assert_eq!(
+                read, is_a_formula,
+                "case {case:?}: expected is_formula to answer {is_a_formula} for {value:?}, got \
+                 {read}"
             );
         }
     }

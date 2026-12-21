@@ -60,11 +60,18 @@ macro_rules! params {
     };
 }
 
-/// The sentence the export's source not-found faults carry for a SNAPSHOT source, spelled out
-/// here so the table pins the wording rather than the code under test: the resource the ARN
-/// named and the identifier it carried, which is the only variable part.
-fn snapshot_not_found(resource: &str, identifier: &str) -> String {
-    format!("{resource} {identifier} not found.")
+/// The sentence the export's source not-found fault carries for a DB SNAPSHOT source, spelled
+/// out here so the table pins the wording rather than the code under test: the identifier the
+/// ARN carried is the only variable part, and the fixed text is the one Amazon RDS answers a
+/// snapshot it could not find BY NAME with.
+fn db_snapshot_not_found(identifier: &str) -> String {
+    format!("Could not find snapshot with name {identifier}")
+}
+
+/// The sentence the same fault carries for a DB CLUSTER SNAPSHOT source, which this front door
+/// words in the form a call that REPORTS a resource takes.
+fn cluster_snapshot_not_found(identifier: &str) -> String {
+    format!("DBClusterSnapshot {identifier} not found.")
 }
 
 /// The sentence the same fault carries for a DB CLUSTER source, which Amazon RDS words its
@@ -315,12 +322,12 @@ fn source_refusal(fixture: &Fixture, source: Source) -> Expected {
         Source::AbsentSnapshot(identifier) => Some((
             404,
             "DBSnapshotNotFound",
-            snapshot_not_found("DBSnapshot", identifier),
+            db_snapshot_not_found(identifier),
         )),
         Source::AbsentClusterSnapshot(identifier) => Some((
             404,
             "DBClusterSnapshotNotFoundFault",
-            snapshot_not_found("DBClusterSnapshot", identifier),
+            cluster_snapshot_not_found(identifier),
         )),
         Source::AbsentCluster(identifier) => Some((
             404,

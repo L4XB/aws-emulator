@@ -32,7 +32,7 @@
 //! * Those clauses are the only bounds a range carries: the period is bounded at
 //!   its START alone, and only on the axis this service stamps, so a window they
 //!   admit that the archive holds no fragment in — in a gap, past the stream
-//!   head or ahead of the clock — is the
+//!   head, behind the stream's own creation or ahead of the clock — is the
 //!   no-fragments `ResourceNotFoundException` (404) below rather than an
 //!   argument error.
 //! * The session is RECORDED in state with the selection it plays — its window,

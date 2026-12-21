@@ -152,7 +152,10 @@ pub use client_authentication::{
     CLIENT_AUTHENTICATION_TYPE_SMART_CARD, SUPPORTED_CLIENT_AUTHENTICATION_TYPES,
 };
 pub use diagnostics::*;
-pub use directory_deletion::DirectoryTeardown;
+pub use directory_deletion::{
+    DirectoryTeardown, DIRECTORY_DELETED_SPAN, DIRECTORY_DELETING_SPAN, DIRECTORY_TEARDOWN_STAGES,
+    STAGE_DELETED, STAGE_DELETING,
+};
 pub use directory_updates::{
     SetupChange, UpdateActivityRecord, MAX_SETUP_UPDATES_PER_DIRECTORY,
     UPDATE_INITIATED_BY_CUSTOMER, UPDATE_STATUS_UPDATED, UPDATE_STATUS_UPDATING,
@@ -225,18 +228,20 @@ use crate::ops::types::{
 ///
 /// WHICH transitions are owed to the clock at all: only the ones standing for work whose
 /// OUTCOME this service has not settled when the call is answered — a directory's servers
-/// coming up, a snapshot being taken, an assessment running, whether a peer answers for the
-/// remote domain of a requested trust. A call that TAKES a resource or a relationship away,
-/// or that CONFIRMS one this service already holds, settles its whole outcome inside the
-/// call: nothing is left for a clock to finish, nothing a later call does is gated on an
+/// coming up, a directory's resources being released again, a snapshot being taken, an
+/// assessment running, whether a peer answers for the remote domain of a requested trust. A
+/// call that CONFIRMS a relationship this service already holds, or that takes one away
+/// whose outcome nothing is still working on, settles its whole outcome inside the call:
+/// nothing is left for a clock to finish, nothing a later call does is gated on an
 /// intermediate value, and so the FIRST reporting call after it already reports the settled
-/// result ([`directory_deletion`], `DeleteTrust`, `VerifyTrust`). A span there would gate
-/// nothing and would only hold back the first look a client takes.
+/// result (`DeleteTrust`, `VerifyTrust`). A span there would gate nothing and would only hold
+/// back the first look a client takes.
 ///
-/// A directory's create owes a CHAIN rather than one transition, and each LEG of that
-/// chain ([`DIRECTORY_REQUESTED_SPAN`], [`DIRECTORY_BUILD_SPAN`]) is one whole span of
-/// this length rather than a fraction of one: the legs stand for different work — the
-/// request being accepted, then the servers the directory is made of coming up — and a
+/// A directory's create owes a CHAIN rather than one transition, and so does its teardown
+/// ([`directory_deletion`]); each LEG of either chain ([`DIRECTORY_REQUESTED_SPAN`],
+/// [`DIRECTORY_BUILD_SPAN`], [`DIRECTORY_DELETING_SPAN`], [`DIRECTORY_DELETED_SPAN`]) is one
+/// whole span of this length rather than a fraction of one: the legs stand for different work
+/// — the request being accepted, then the servers the directory is made of coming up — and a
 /// stage no client can observe is a stage whose stage-gated refusals no client can reach.
 pub const TRANSITION_SPAN: Duration = Duration::from_secs(3);
 
@@ -3934,9 +3939,11 @@ impl ComAmazonawsDirectoryserviceDirectoryservice20150416State {
     /// retirement of it ran, a directory's setup update when `UpdateDirectorySetup` ran, a
     /// trust's state when `CreateTrust` ran.
     ///
-    /// What is NOT here is a transition a call already settled: a delete takes its record
-    /// away and a verification records what it confirmed inside the call that ordered it
-    /// ([`TRANSITION_SPAN`]), so there is nothing of either left for this pass to find.
+    /// What is NOT here is a transition a call already settled: a verification records what it
+    /// confirmed inside the call that ordered it ([`TRANSITION_SPAN`]), so there is nothing of
+    /// it left for this pass to find. A DELETE of a directory is the other way round: it is
+    /// accepted rather than finished, so the stages its teardown owes — and the removal of the
+    /// record at the end of them — are materialised here ([`directory_deletion`]).
     pub fn advance_clock(&mut self, now: SystemTime) {
         for directory in self.directories.values_mut() {
             // The stage a create owes is a CHAIN — `Requested`, then `Creating` for the
@@ -4088,6 +4095,12 @@ impl ComAmazonawsDirectoryserviceDirectoryservice20150416State {
                     || controller.status_due_at.is_some_and(|due| now < due)
             });
         }
+        // The legs of a TEARDOWN chain the clock has already made due: the transient
+        // `Deleting` a delete answers in settles on `Deleted`, and the record of a directory
+        // whose teardown has run out leaves the account's directories with everything that
+        // describes nothing without it ([`directory_deletion`]). Walked after the directories
+        // above, because retiring a record reaches into the other maps of this store.
+        self.advance_directory_teardowns(now);
         for snapshot in self.snapshots.values_mut() {
             let Some(due) = snapshot.status_due_at else {
                 continue;
@@ -4183,9 +4196,15 @@ impl ComAmazonawsDirectoryserviceDirectoryservice20150416State {
 
     /// How many stored directories count towards `category` — the current count
     /// `GetDirectoryLimits` reports for that counter of `DirectoryLimits`.
+    ///
+    /// A directory whose teardown is running ([`DIRECTORY_TEARDOWN_STAGES`]) counts towards
+    /// nothing: it has left service with the delete that was answered for it, so the
+    /// allowance it held is free again from that instant and a create the account makes
+    /// straight after its delete is not refused for a directory it no longer has.
     pub fn directories_in_category(&self, category: DirectoryLimitCategory) -> usize {
         self.directories
             .values()
+            .filter(|directory| !DIRECTORY_TEARDOWN_STAGES.contains(&directory.stage.as_str()))
             .filter(|directory| {
                 DirectoryLimitCategory::of(&directory.directory_type) == Some(category)
             })
@@ -4247,11 +4266,14 @@ impl ComAmazonawsDirectoryserviceDirectoryservice20150416State {
     }
 
     /// The DNS domains this service itself serves: the fully qualified domain name of
-    /// every directory it stores, folded by [`domain_key`] so a lookup agrees with DNS.
+    /// every directory it stores that is IN SERVICE, folded by [`domain_key`] so a lookup
+    /// agrees with DNS.
     ///
-    /// A directory this service no longer stores is NOT one of them: a delete releases the
-    /// servers that answered DNS at the addresses `DirectoryDescription$DnsIpAddrs` reported
-    /// for it and takes the record with them ([`directory_deletion`]).
+    /// A directory whose teardown is running, or whose record this service no longer stores
+    /// at all, is NOT one of them: a delete releases the servers that answered DNS at the
+    /// addresses `DirectoryDescription$DnsIpAddrs` reported for it with the call that ordered
+    /// it, whatever stage the record it leaves behind is still reporting
+    /// ([`directory_deletion`]).
     ///
     /// A trust's remote domain is resolved against this set
     /// ([`remote_domain_has_a_peer`]): a directory this service holds IS a peer at its own
@@ -4260,6 +4282,7 @@ impl ComAmazonawsDirectoryserviceDirectoryservice20150416State {
     pub fn domains_served(&self) -> BTreeSet<String> {
         self.directories
             .values()
+            .filter(|directory| !DIRECTORY_TEARDOWN_STAGES.contains(&directory.stage.as_str()))
             .map(|directory| domain_key(&directory.name))
             .collect()
     }

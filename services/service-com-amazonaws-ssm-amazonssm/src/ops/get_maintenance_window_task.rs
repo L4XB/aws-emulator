@@ -6,10 +6,11 @@
 //!
 //! The task is the one `RegisterTaskWithMaintenanceWindow` persisted, in the one store in
 //! [`crate::state::maintenance_window_tasks`], so what this reports is what that register
-//! wrote and what deleting the window takes away. Both ids NAME a resource — "the maintenance
-//! window ID that includes the task to retrieve" and "the maintenance window task ID to
-//! retrieve" — so a window this endpoint holds none of, and a task that window holds none of,
-//! are each refused `DoesNotExistException`.
+//! wrote and what deleting the window takes away. The pair NAMES one resource — "the
+//! maintenance window task ID to retrieve", reached through "the maintenance window ID that
+//! includes the task to retrieve" — so a pair this endpoint holds no task under is refused
+//! `DoesNotExistException` naming the task: a window this endpoint holds none of holds no task
+//! under any id either.
 //!
 //! Nothing is computed here and nothing is written: the report is the record, with the members
 //! the register chose for the task (its id, the bounds a targetless task holds, the cutoff
@@ -226,21 +227,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // credential scope's.
         let region = crate::state::request_region(ctx.parts());
         let store = state.lock();
-        if store
-            .maintenance_window(&region, &input.window_id)
-            .is_none()
-        {
-            return Err(GetMaintenanceWindowTaskErrorModeled::DoesNotExistException(
-                DoesNotExistException {
-                    message: Some(
-                        crate::state::maintenance_windows::maintenance_window_not_found_message(
-                            &input.window_id,
-                        ),
-                    ),
-                },
-            )
-            .into());
-        }
+        // The TASK is what this read addresses, so a pair that resolves to no task is reported
+        // as the task that does not exist, naming the `WindowTaskId` the request carried,
+        // whether it is the window or the task the Region holds none of: a window holds the
+        // tasks registered with it, so a window this endpoint has none of holds no task under
+        // any id either
+        // ([`crate::state::maintenance_window_tasks::task_not_found_message`]).
         let Some(held) =
             store.maintenance_window_task(&region, &input.window_id, &input.window_task_id)
         else {

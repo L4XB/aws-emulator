@@ -22,14 +22,14 @@
 //!   and publishes it in the credential request options the `WEB_AUTHN`
 //!   challenge carries.
 //!
-//! EITHER challenge answers that ONE ceremony: the response that completes it consumes the
-//! challenge, so a second response carrying the same challenge resolves nothing and is refused
-//! as a challenge that cannot be answered — the nonce is what makes a captured response
-//! unreplayable (W3C Web Authentication Level 2 §7.1, step 8, and §13.4.3). A challenge nothing
-//! answered is retired by the CLOCK instead:
+//! EITHER challenge answers that ONE ceremony for the WINDOW it was minted for: the
+//! registration half is answerable until the clock retires it —
 //! `WebAuthnChallengeNotFoundException` is "thrown when the challenge from
-//! StartWebAuthn registration has expired". Both stores are bounded and swept against the clock,
-//! like every other store a caller can grow.
+//! StartWebAuthn registration has expired", which is the one ground it is refused on, so a
+//! second response presenting the same registration challenge is served against the same
+//! registration — while the SIGN-IN half is bound to the session it arrived on and that
+//! session is spent by the response that answers it. Both stores are bounded and swept
+//! against the clock, like every other store a caller can grow.
 //!
 //! One concern of [`super`]'s store, in its own file: the registration half and
 //! the sign-in half reach these rules as `crate::state::…`, so a relying party,

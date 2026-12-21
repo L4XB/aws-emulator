@@ -473,10 +473,23 @@ pub const MAX_DNS_LABEL_LENGTH: usize = 63;
 /// Nothing inlines it again — call this module.
 #[must_use]
 pub fn dns_label(value: &str) -> String {
+    dns_label_as_written(&value.to_ascii_lowercase())
+}
+
+/// [`dns_label`] for a name a service ECHOES as the caller wrote it: the same folding and the
+/// same bound, with the LETTERS left in the case they were submitted in.
+///
+/// A DNS name is compared without regard to case (RFC 4343), so the case of a label carries
+/// nothing for resolution — which is why a service that builds a name out of a resource's own
+/// `Name` hands back that name AS GIVEN rather than a case-folded copy of it, and every reader
+/// of the published name compares it case-insensitively.
+///
+/// Nothing inlines it again — call this module.
+#[must_use]
+pub fn dns_label_as_written(value: &str) -> String {
     let folded: String = value
         .chars()
         .map(|character| {
-            let character = character.to_ascii_lowercase();
             match character.is_ascii_alphanumeric() || character == '-' {
                 true => character,
                 false => '-',

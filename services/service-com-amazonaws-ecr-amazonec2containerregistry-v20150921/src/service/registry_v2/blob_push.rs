@@ -66,15 +66,6 @@ const DIGEST_INVALID_MESSAGE: &str = "provided digest did not match uploaded con
 /// request carried.
 const SIZE_INVALID_MESSAGE: &str = "provided length did not match content length";
 
-/// The body of a refusal that found this registry holding as many in-flight uploads as it
-/// may hold at once ([`crate::state::MAX_LAYER_UPLOADS`]).
-const TOO_MANY_REQUESTS_MESSAGE: &str = "too many requests";
-
-/// This service's store, as the registry plane holds it.
-type Store = ::engine::ServiceState<
-    crate::state::ComAmazonawsEcrAmazonec2containerregistryV20150921State,
->;
-
 /// Open a blob upload session against `repository`, or take the whole blob when the request
 /// carries the digest of what it is sending.
 ///
@@ -101,7 +92,7 @@ pub(super) fn open_upload_session<Eng: Send + Sync + 'static>(
         .repository(repository.region, repository.name)
         .is_err()
     {
-        if let Some(refusal) = created_on_push(&mut store, repository) {
+        if let Some(refusal) = created_on_push(&mut store, repository, BLOB_UPLOAD_OPERATION) {
             return refusal;
         }
     }
@@ -137,53 +128,9 @@ pub(super) fn open_upload_session<Eng: Send + Sync + 'static>(
     response
 }
 
-/// Create the repository this push addresses from the `CREATE_ON_PUSH` repository creation
-/// template covering its name, and answer the refusal the push earns instead — `None` when
-/// there is none to answer, whether the repository was created or no such template covers
-/// the name.
-///
-/// "Repositories created by Amazon ECR on your behalf" is what a creation template is for
-/// (`crate::state::creation_template`), and a push to a name this registry holds no
-/// repository of is one of the scenarios it names: the push and the control plane's
-/// `InitiateLayerUpload` are the same push, so they create the repository the same way and
-/// from the same template. A name no such template covers stays the "no such repository" the
-/// caller is answered with afterwards.
-fn created_on_push(
-    store: &mut crate::state::ComAmazonawsEcrAmazonec2containerregistryV20150921State,
-    repository: &AddressedRepository<'_>,
-) -> Option<RtResponse> {
-    use crate::state::creation_template::{create_from_template, TemplatedCreation, CREATE_ON_PUSH};
-
-    match create_from_template(
-        store,
-        repository.region,
-        repository.name,
-        CREATE_ON_PUSH,
-        ::std::time::SystemTime::now(),
-    ) {
-        TemplatedCreation::Created => {
-            ::tracing::info!(
-                target: "emulator::audit",
-                audit = true,
-                operation = "RegistryBlobUpload",
-                outcome = "repository created from a creation template",
-                registry_id = %crate::state::registry_id(),
-                region = %repository.region,
-                "repository created on push"
-            );
-            None
-        }
-        // A repository this registry has no room for is no repository: the push is refused
-        // for the capacity it met, which is the registry API's own answer to a push this
-        // registry cannot take right now.
-        TemplatedCreation::AtCapacity => Some(registry_error(
-            429,
-            "TOOMANYREQUESTS",
-            TOO_MANY_REQUESTS_MESSAGE,
-        )),
-        TemplatedCreation::NotCovered => None,
-    }
-}
+/// The leg of a push this module serves, as the audit record of a repository created on
+/// push names it ([`created_on_push`]).
+const BLOB_UPLOAD_OPERATION: &str = "RegistryBlobUpload";
 
 /// Append the bytes this request carries to the session `upload_id`.
 ///
@@ -327,7 +274,7 @@ fn store_pushed_blob<Eng: Send + Sync + 'static>(
         .repository(repository.region, repository.name)
         .is_err()
     {
-        if let Some(refusal) = created_on_push(&mut store, repository) {
+        if let Some(refusal) = created_on_push(&mut store, repository, BLOB_UPLOAD_OPERATION) {
             return refusal;
         }
     }
@@ -434,14 +381,6 @@ fn refused_chunk(rejection: crate::state::LayerPartRejection) -> RtResponse {
     }
 }
 
-/// The refusal of a push whose body this server could not read back.
-///
-/// The router buffers every request before dispatch, so a body it cannot hand back is a
-/// failure of this server rather than a caller's malformed push.
-fn unreadable_push() -> RtResponse {
-    registry_error(500, "UNKNOWN", "the pushed content could not be read")
-}
-
 /// The digest a request claims for the content it is sending, read off its `digest` query
 /// parameter — the registry API's own spelling — or `None` when it claims none this
 /// registry addresses content by.
@@ -478,31 +417,3 @@ fn session_path(path_name: &str, upload_id: &str) -> String {
     format!("{REGISTRY_V2_PATH_PREFIX}/{path_name}/blobs/uploads/{upload_id}")
 }
 
-/// One answer of this plane that carries no content: the status, the registry API version
-/// header every answer states, and a length of zero.
-fn empty_registry_response(status_code: u16) -> RtResponse {
-    let mut response = RtResponse::new(status(status_code), SdkBody::empty());
-    registry_headers(&mut response);
-    set_header(&mut response, "content-length", "0");
-    response
-}
-
-/// Put `value` on `response` as the header `name`.
-///
-/// The FALLIBLE insert, never the panicking one: a response of this plane carries values
-/// built from what a request named — a repository path, a session id, a digest — and a value
-/// the HTTP layer will not take is left OFF the response, so no request can turn a header
-/// into an unwound task. The name is a constant of this module.
-fn set_header(response: &mut RtResponse, name: &'static str, value: impl Into<String>) {
-    if response
-        .headers_mut()
-        .try_insert(name, value.into())
-        .is_err()
-    {
-        ::tracing::debug!(
-            header = name,
-            "a registry response header was not a value the HTTP layer takes, and was left \
-             off the response"
-        );
-    }
-}

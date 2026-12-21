@@ -97,12 +97,14 @@
 //! * `ProcurementPortalInstanceEndpoint` (BasicStringWithoutSpace, len 0..1024, pattern
 //!   ^\S+$) — The endpoint URL where e-invoices will be delivered to the procurement portal.
 //!   Must be a valid HTTPS URL. Not supported for a CUSTOM preference.
-//! * `ProcurementPortalName` (ProcurementPortalName, one of: COUPA | CUSTOM | JAGGAER |
-//!   SAP_BUSINESS_NETWORK | ZIP) **required** — The name of the procurement portal. Valid
-//!   values: SAP_BUSINESS_NETWORK (deliver e-invoices to SAP Business Network), COUPA (deliver
-//!   e-invoices to Coupa), CUSTOM (receive an Amazon EventBridge event for each matching
-//!   e-invoice instead of delivering e-invoices to a procurement portal; after you create the
-//!   preference, Amazon Web Services sends one test event with the e-invoice ID
+//! * `ProcurementPortalName` (ProcurementPortalName, one of: ZIP | SAP_BUSINESS_NETWORK |
+//!   JAGGAER | COUPA from `smithy-model/local-additions.json`, this crate's overlay model —
+//!   the snapshot's shared enum declares CUSTOM besides, which this service serves no portal
+//!   for; see `smithy-model/LOCAL-ADDITIONS.md`) **required** — The name of the procurement
+//!   portal. Valid values: SAP_BUSINESS_NETWORK (deliver e-invoices to SAP Business Network),
+//!   COUPA (deliver e-invoices to Coupa), CUSTOM (receive an Amazon EventBridge event for each
+//!   matching e-invoice instead of delivering e-invoices to a procurement portal; after you
+//!   create the preference, Amazon Web Services sends one test event with the e-invoice ID
 //!   TEST-EINVOICE).
 //! * `ProcurementPortalSharedSecret` (SensitiveBasicStringWithoutSpace, len 0..1024, pattern
 //!   ^\S+$) — The shared secret or authentication credential used to establish secure

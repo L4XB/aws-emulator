@@ -644,6 +644,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(token) = input.client_token.clone() {
             store.fleet_client_tokens.insert(token, fleet_id.clone());
         }
+        // Every instance the placement above launched is attributed to THIS fleet, through the
+        // one writer of that system tag
+        // ([`crate::state::ComAmazonawsEc2Amazonec2State::tag_fleet_launched_instances`]):
+        // the fleet's id exists only once the fleet is stored, so the tag is written here
+        // rather than inside the placement.
+        store.tag_fleet_launched_instances(&fleet_id, &placed);
 
         // Answer the fleet as it was STORED, so a caller is told about a fleet a later
         // describe reports rather than about one this handler merely built — its launch

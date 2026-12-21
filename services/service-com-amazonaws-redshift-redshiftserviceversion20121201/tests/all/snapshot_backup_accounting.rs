@@ -316,12 +316,14 @@ async fn a_finished_backup_reports_the_volume_the_snapshot_holds() {
                 let mut writes = vec![
                     "CREATE TABLE payloads (id INTEGER, body VARCHAR(65535))".to_string(),
                 ];
-                // Four rows of a quarter of a megabyte each, so the data really
-                // occupies more engine pages than the small table's does.
-                for id in 1..=4 {
+                // Twenty rows of the widest value such a column holds — a
+                // character column's width is a number of bytes the warehouse
+                // holds a value to — so the data really occupies more engine
+                // pages than the small table's does.
+                for id in 1..=20 {
                     writes.push(format!(
                         "INSERT INTO payloads (id, body) VALUES ({id}, '{}')",
-                        payload(256 * 1024)
+                        payload(65_535)
                     ));
                 }
                 writes

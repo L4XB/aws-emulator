@@ -205,6 +205,37 @@ impl Started {
         Ok((status, String::from_utf8_lossy(&answered).to_string()))
     }
 
+    /// [`Self::call_at`] keeping the error SHAPE the answer NAMED, as `(status, that shape, the
+    /// body text)`.
+    ///
+    /// A `restJson1` answer names a failure's error shape in `x-amzn-errortype` and carries the
+    /// exception's own modelled members in its body, so a suite that asserts the CLASS of a
+    /// refusal of such a service reads it here rather than out of the document. `None` where the
+    /// answer named none, which every success does.
+    pub(crate) fn call_at_naming_its_error_shape(
+        &self,
+        authority: &str,
+        signing_name: &str,
+        method: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: Vec<u8>,
+    ) -> Result<(u16, Option<String>, String), String> {
+        let (status, named, answered) = self.sent_bytes_naming_its_error_shape(
+            (authority, authority, REGION),
+            signing_name,
+            method,
+            path,
+            headers,
+            body,
+        )?;
+        Ok((
+            status,
+            named,
+            String::from_utf8_lossy(&answered).to_string(),
+        ))
+    }
+
     /// The same signed call answered with the BYTES it was answered with, for a body that is
     /// not text: a delivered log file is a gzip stream, and reading one as text loses it.
     pub(crate) fn call_bytes_in_region(
@@ -239,6 +270,29 @@ impl Started {
         headers: &[(&str, &str)],
         body: Vec<u8>,
     ) -> Result<(u16, Vec<u8>), String> {
+        let (status, _named, answered) = self.sent_bytes_naming_its_error_shape(
+            addressed,
+            signing_name,
+            method,
+            path,
+            headers,
+            body,
+        )?;
+        Ok((status, answered))
+    }
+
+    /// The one exchange behind every call above: the response's own bytes, beside the error
+    /// SHAPE it named in `x-amzn-errortype` ([`Self::call_at_naming_its_error_shape`] says why a
+    /// suite needs it).
+    fn sent_bytes_naming_its_error_shape(
+        &self,
+        addressed: (&str, &str, &str),
+        signing_name: &str,
+        method: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: Vec<u8>,
+    ) -> Result<(u16, Option<String>, Vec<u8>), String> {
         let (authority, host, region) = addressed;
         let uri = format!("https://{authority}{path}");
         let mut request = http::Request::builder().method(method).uri(&uri);
@@ -258,7 +312,16 @@ impl Started {
             .execute(sendable)
             .map_err(|error| format!("nothing answered at {uri}: {error}"))?;
         let status = response.status().as_u16();
-        Ok((status, response.bytes().map_or_else(|_| Vec::new(), Vec::from)))
+        let named = response
+            .headers()
+            .get("x-amzn-errortype")
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string);
+        Ok((
+            status,
+            named,
+            response.bytes().map_or_else(|_| Vec::new(), Vec::from),
+        ))
     }
 
     /// One UNSIGNED request, carrying `Host` and nothing of SigV4 — the position a browser

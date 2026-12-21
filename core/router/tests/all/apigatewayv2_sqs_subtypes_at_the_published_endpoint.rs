@@ -198,6 +198,10 @@ fn iam(emulator: &Started, case: &str, action: &str, params: &[(&str, &str)]) ->
 }
 
 /// One API Gateway v2 control-plane call (`restJson1` under `/v2`), as `(status, parsed body)`.
+///
+/// `restJson1` names a failure's error SHAPE in `x-amzn-errortype` and carries the exception's
+/// own modelled members in the body, so the header is folded onto the document under
+/// [`SHAPE_MEMBER`], the member a body of the AWS JSON families would have named it in.
 fn control(
     emulator: &Started,
     case: &str,
@@ -212,8 +216,29 @@ fn control(
         ),
         None => (&[], Vec::new()),
     };
-    let (status, text) = addressed(emulator, case, "apigateway", method, path, headers, payload);
-    (status, serde_json::from_str(&text).unwrap_or(Value::Null))
+    let (status, named, text) = emulator
+        .call_at_naming_its_error_shape(
+            &emulator.authority(),
+            "apigateway",
+            method,
+            path,
+            headers,
+            payload,
+        )
+        .unwrap_or_else(|error| {
+            panic!(
+                "case {case:?}: the emulator must answer apigateway {method} {path}: {error}; its \
+                 log:\n{}",
+                emulator.log()
+            )
+        });
+    let mut document: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+    if let (Some(named), Value::Object(members)) = (named, &mut document) {
+        members
+            .entry(SHAPE_MEMBER)
+            .or_insert_with(|| Value::String(named));
+    }
+    (status, document)
 }
 
 /// The same call, required to have answered `expected`.

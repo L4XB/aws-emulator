@@ -371,6 +371,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     destination,
                 ));
             }
+            // A flow log, the resource it monitors and the destination its records are
+            // delivered to are all in ONE Region — the Region this call was signed for, which
+            // is the Region every flow log it mints lives in (below) — so a destination the
+            // delivery would have to cross Regions to reach is no destination of this flow
+            // log's ([`state::flow_log_destination_is_cross_region`]). A fact of the request
+            // and the endpoint it arrived at, so it is settled here beside the other
+            // destination rules rather than stored as a flow log whose records could never
+            // be delivered.
+            if state::flow_log_destination_is_cross_region(
+                destination,
+                &state::request_region(ctx.parts()),
+            ) {
+                return Err(state::cross_region_flow_log_destination(
+                    &log_destination_type,
+                    destination,
+                ));
+            }
         }
 
         // The roles a delivery is made under: a CROSS-ACCOUNT delivery takes TWO, so a request

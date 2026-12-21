@@ -203,7 +203,8 @@ pub use refusals::{
     max_results_below_minimum, missing_mandatory_parameter, missing_required_parameter,
     not_null_rule, page_size_below_minimum, prompt_not_found,
     referenced_resource_not_found, resource_not_found, resource_not_found_of_type,
-    specified_resource_not_found, storage_config_not_found, value_above_maximum_length,
+    specified_resource_not_found, storage_config_not_found, storage_type_not_supported,
+    value_above_maximum_length,
     value_below_minimum, value_below_minimum_length,
     RetiredInstanceSentence,
     INSTANCE_ID_MAX_LENGTH, INSTANCE_ID_NOT_VALID_MESSAGE, INSTANCE_NOT_FOUND_MESSAGE,
@@ -335,8 +336,8 @@ use crate::ops::types::{
     AvailableNumberSummary, ClaimedPhoneNumberSummary, ContactFlow, ContactFlowSummary,
     EncryptionConfig, HoursOfOperation, HoursOfOperationConfig, HoursOfOperationSummary,
     HoursOfOperationTimeSlice, HoursOfOperationsIdentifier, Instance, InstanceStorageConfig,
-    InstanceSummary, KinesisVideoStreamConfig, OutboundCallerConfig, OutboundEmailConfig,
-    PhoneNumberStatus, Queue, QueueSummary, S3Config, PHONE_NUMBER_TYPE_VALUES,
+    InstanceSummary, InvalidRequestException, KinesisVideoStreamConfig, OutboundCallerConfig,
+    OutboundEmailConfig, PhoneNumberStatus, Queue, QueueSummary, S3Config, PHONE_NUMBER_TYPE_VALUES,
 };
 
 /// The region an unsigned request is served in. The emulator's own shared AWS config
@@ -1865,6 +1866,72 @@ pub fn storage_config_problem(config: &InstanceStorageConfig) -> Option<String> 
             "StorageConfig for StorageType {} must carry {member}",
             config.storage_type
         ))
+    }
+}
+
+/// Which `StorageType`s each `InstanceStorageResourceType` may be stored in: one entry
+/// per value of `com.amazonaws.connect#InstanceStorageResourceType`, naming the storage
+/// resources Amazon Connect documents that kind of instance data being kept in.
+///
+/// Recordings, transcripts, reports, attachments, evaluations and email messages are
+/// kept in an S3 bucket; live media streams in a Kinesis video stream; contact trace
+/// records in a Kinesis data stream or a Firehose delivery stream; agent event streams
+/// and the real-time contact analysis segment streams in a Kinesis data stream.
+///
+/// Every resource type the model names has an entry, so no modelled resource type falls
+/// through this table (the `instance_storage_type_compatibility` suite checks the
+/// catalog against the model's own value lists), and every storage type named here is a
+/// value of
+/// `com.amazonaws.connect#StorageType`, the four [`STORAGE_TYPE_CONFIG_MEMBERS`] pairs a
+/// configuration member with.
+pub const RESOURCE_TYPE_STORAGE_TYPES: [(&str, &[&str]); 13] = [
+    ("CHAT_TRANSCRIPTS", &["S3"]),
+    ("CALL_RECORDINGS", &["S3"]),
+    ("SCHEDULED_REPORTS", &["S3"]),
+    ("MEDIA_STREAMS", &["KINESIS_VIDEO_STREAM"]),
+    (
+        "CONTACT_TRACE_RECORDS",
+        &["KINESIS_STREAM", "KINESIS_FIREHOSE"],
+    ),
+    ("AGENT_EVENTS", &["KINESIS_STREAM"]),
+    ("REAL_TIME_CONTACT_ANALYSIS_SEGMENTS", &["KINESIS_STREAM"]),
+    ("ATTACHMENTS", &["S3"]),
+    ("CONTACT_EVALUATIONS", &["S3"]),
+    ("SCREEN_RECORDINGS", &["S3"]),
+    (
+        "REAL_TIME_CONTACT_ANALYSIS_CHAT_SEGMENTS",
+        &["KINESIS_STREAM"],
+    ),
+    (
+        "REAL_TIME_CONTACT_ANALYSIS_VOICE_SEGMENTS",
+        &["KINESIS_STREAM"],
+    ),
+    ("EMAIL_MESSAGES", &["S3"]),
+];
+
+/// The refusal for a `config` whose storage type does not store `resource_type`, or
+/// `None` when it does.
+///
+/// A resource type's data lives in the storage resources Connect keeps that kind of data
+/// in ([`RESOURCE_TYPE_STORAGE_TYPES`]), so offering any other storage type for it is an
+/// invalid request however the instance is configured — a request defect, not a state
+/// conflict ([`storage_type_not_supported`]). The operations that STORE a configuration
+/// for a resource type — the association and the update that replaces it — are both held
+/// to this, so neither can keep a resource type's data somewhere the other would refuse.
+/// A resource type with no entry is left to the request's own enum validation rather than
+/// refused here.
+pub fn unsupported_storage_type_refusal(
+    resource_type: &str,
+    config: &InstanceStorageConfig,
+) -> Option<InvalidRequestException> {
+    let (_, supported) = RESOURCE_TYPE_STORAGE_TYPES
+        .iter()
+        .copied()
+        .find(|(candidate, _)| *candidate == resource_type)?;
+    if supported.contains(&config.storage_type.as_str()) {
+        None
+    } else {
+        Some(storage_type_not_supported(resource_type))
     }
 }
 

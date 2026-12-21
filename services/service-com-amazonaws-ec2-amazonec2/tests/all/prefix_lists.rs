@@ -223,12 +223,13 @@ async fn each_region_reports_its_own_service_prefix_lists() {
                 "case {region:?}: expected a pl- prefix list id, got {:?}",
                 list.id
             );
-            // A service's address space is a SET of blocks, so the report of one list is a
-            // repeated item list rather than a single range: a client enumerating the ranges
-            // of a service sees every block it publishes.
+            // A list reports the ranges its service publishes, so it carries at least one
+            // block: how MANY is that list's own published fact — a service estate takes
+            // several, while Amazon S3 Express One Zone's IPv6 list of this Region is
+            // published as a single block — which the catalogue suites pin per list.
             assert!(
-                list.cidrs.len() > 1,
-                "case {region:?}: a prefix list reports the SET of ranges the service \
+                !list.cidrs.is_empty(),
+                "case {region:?}: a prefix list reports the ranges the service \
                  publishes, got {list:?}"
             );
             for cidr in &list.cidrs {

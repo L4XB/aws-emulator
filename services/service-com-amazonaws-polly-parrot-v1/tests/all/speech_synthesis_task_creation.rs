@@ -59,6 +59,15 @@ mod task_output_keys_and_billing;
 #[path = "speech_synthesis_task_creation/announced_output_location_per_reader.rs"]
 mod announced_output_location_per_reader;
 
+/// The suite for the RESOLUTION the instants in this service's responses are written at,
+/// which the task-creation response is one reporter of.
+///
+/// Declared here for the same reason as the two suites above: this crate's one test target
+/// is rooted at the hand-declared `tests/all.rs`, which the merge gate refuses any fix to
+/// edit, so a new suite is declared by the suite whose subject it extends.
+#[path = "speech_synthesis_task_creation/reported_timestamp_resolution.rs"]
+mod reported_timestamp_resolution;
+
 /// The status a task is created in, out of the model's `TaskStatus` values
 /// (`scheduled | inProgress | completed | failed`).
 const CREATED_STATUS: &str = "scheduled";

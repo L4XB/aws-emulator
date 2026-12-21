@@ -229,7 +229,21 @@ impl Estate {
             .expect("a well-formed request");
         let response = self.router.dispatch(request).await;
         let status = response.status().as_u16();
-        (status, parsed_body(response.body()))
+        // `restJson1` names a failure's error SHAPE in `x-amzn-errortype` and carries the
+        // exception's own modelled members in the body, so the header is folded onto the value
+        // under the member a body of the AWS JSON families would have named it in.
+        let named = response
+            .headers()
+            .get("x-amzn-errortype")
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string);
+        let mut document = parsed_body(response.body());
+        if let (Some(named), Value::Object(members)) = (named, &mut document) {
+            members
+                .entry("__type")
+                .or_insert_with(|| Value::String(named));
+        }
+        (status, document)
     }
 
     /// One client request to a route of the deployed stage — the invoke the integration is

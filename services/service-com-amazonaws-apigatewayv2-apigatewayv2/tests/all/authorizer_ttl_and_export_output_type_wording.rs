@@ -28,7 +28,7 @@
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::api_export::{export_text, OAS30};
+use crate::api_export::{export_answer, export_text, OAS30};
 use crate::api_lifecycle::{as_str, call, deployable_route, emulator, error_code};
 
 /// The window `AuthorizerResultTtlInSeconds` has to fall in, from the shape every writer of
@@ -283,7 +283,7 @@ async fn an_export_output_type_outside_the_documented_set_is_refused_naming_the_
         ("a name carrying punctuation", "JSON-LD"),
         ("a prefix of a served name", "JS"),
     ] {
-        let (status, refused) = export_text(
+        let (status, headers, refused) = export_answer(
             &emulator,
             &api_id,
             OAS30,
@@ -297,6 +297,9 @@ async fn an_export_output_type_outside_the_documented_set_is_refused_naming_the_
         let body: Value = serde_json::from_str(&refused).unwrap_or_else(|error| {
             panic!("case {label:?}: the refusal must be a JSON envelope, got {refused:?}: {error}")
         });
+        // A failure of this wire names its error SHAPE in `x-amzn-errortype` and carries the
+        // exception's own modelled members in the body, so the class is read off the headers.
+        let body = crate::api_lifecycle::with_the_named_error_shape(&headers, body);
         assert_eq!(
             error_code(&body),
             "BadRequestException",

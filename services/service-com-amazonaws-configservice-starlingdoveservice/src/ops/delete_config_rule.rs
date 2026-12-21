@@ -171,10 +171,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
-        // The NAME is judged before the rule is resolved: a value no Config rule name can
-        // be written with names no rule this account could hold either, so it is a
-        // malformed request rather than a rule that is not there
-        // ([`crate::state::config_rule_name_refusal`], the one reading of that rule).
+        // The NAME is held to the member's OWN rule and to nothing beyond it
+        // ([`crate::state::config_rule_name_refusal`]: a non-whitespace character inside
+        // the modelled length), which the request boundary has already applied — so every
+        // value that reaches here is resolved below, whatever characters it is written
+        // with, and a value this account holds no rule under is the rule that is not there
+        // rather than a malformed request.
         if let Some(message) = crate::state::config_rule_name_refusal(&input.config_rule_name) {
             return Err(crate::scaffolded::Scaffolded::validation(message));
         }
@@ -182,10 +184,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::scaffolded::Scaffolded::validation(crate::state::STATE_UNAVAILABLE)
         })?;
 
-        // Keyed on the TRIMMED name, the way every other handler of this service
-        // keys a rule, so the two maps are looked up under the same key the write
-        // stored the rule under.
-        let name = input.config_rule_name.trim().to_string();
+        // The rule is named by the value the REQUEST carries, exactly as it carries it:
+        // that value is the key a rule is stored under (`PutConfigRule`), so rewriting it
+        // here would resolve a rule the caller did not name and report a string the caller
+        // did not send.
+        let name = input.config_rule_name.clone();
         let mut store = state.lock();
 
         if !store.config_rules.contains_key(&name) {

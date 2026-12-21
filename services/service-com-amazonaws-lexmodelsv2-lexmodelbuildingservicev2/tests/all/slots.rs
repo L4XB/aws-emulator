@@ -437,11 +437,10 @@ async fn a_created_slot_is_stored_and_read_back_through_its_own_intent() {
             (seconds(&described, "creationDateTime") - created_at).abs() < 1e-3,
             "case {case:?}: creationDateTime must be the stored one, got {described:?}"
         );
-        assert_eq!(
-            member(&described, "lastUpdatedDateTime"),
-            Value::Null,
-            "case {case:?}: a slot that has only been created reports no instant of a last \
-             update, got {described:?}"
+        assert!(
+            (seconds(&described, "lastUpdatedDateTime") - created_at).abs() < 1e-3,
+            "case {case:?}: a created slot reports the instant its definition was written \
+             as its last update, got {described:?}"
         );
 
         created.push((slot_id, text(&request, "slotName")));

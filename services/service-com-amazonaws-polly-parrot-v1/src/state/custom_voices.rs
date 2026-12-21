@@ -25,7 +25,7 @@ use std::time::{Duration, SystemTime};
 
 use crate::ops::types::{CustomerManagedEncryption, Recording, RecordingData, Voice, VoiceCreationData};
 
-use super::{reported_engines, reported_list, VOICE_CATALOG};
+use super::{reported_engines, reported_instant, reported_list, VOICE_CATALOG};
 
 /// The key one stored custom voice sits under: the Region it was created in, then its
 /// id.
@@ -236,7 +236,7 @@ pub fn described_custom_voice(stored: &StoredCustomVoice) -> Voice {
         language_code: Some(stored.language_code.clone()),
         language_name: language_name(&stored.language_code).map(str::to_string),
         supported_engines: reported_engines(CUSTOM_VOICE_ENGINES),
-        creation_time: Some(::aws_smithy_types::DateTime::from(stored.creation_time)),
+        creation_time: Some(reported_instant(stored.creation_time)),
         // The members `DescribeVoices` does not report for a custom voice, and the one
         // no custom voice has at all.
         arn: None,

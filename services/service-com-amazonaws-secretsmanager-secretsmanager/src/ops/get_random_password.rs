@@ -314,7 +314,8 @@ const MAX_PASSWORD_LENGTH: i64 = 4096;
 
 /// What `InvalidParameterException` says about a request whose exclusions leave a
 /// character type it draws from without a single character: one of the types it
-/// requires, or every type at once, so that there is nothing left to select from.
+/// requires, or every type left on at once, so that there is nothing left to select
+/// from.
 pub const EXCLUDED_DESIRED_TYPE_MESSAGE: &str =
     "All characters of the desired type have been excluded.";
 

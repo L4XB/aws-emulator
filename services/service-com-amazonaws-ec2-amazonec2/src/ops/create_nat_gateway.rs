@@ -201,7 +201,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             NAT_GATEWAY_ADDRESS_STATUS_ASSOCIATING,
             NAT_GATEWAY_ADDRESS_STATUS_SUCCEEDED, NAT_GATEWAY_ID_PREFIX,
             NAT_GATEWAY_STATE_AVAILABLE, NAT_GATEWAY_STATE_PENDING,
-            NAT_GATEWAY_TAGGABLE_RESOURCE, NETWORK_INTERFACE_ID_PREFIX, PendingStateMove,
+            NAT_GATEWAY_TAGGABLE_RESOURCE, PendingStateMove,
         };
 
         // The Region of the request's SigV4 credential scope: the network border group an
@@ -461,12 +461,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // "This action creates a network interface in the specified subnet": one interface
-        // carries the gateway's traffic, and every address of the gateway is on it.
-        let network_interface_id = store.next_id(NETWORK_INTERFACE_ID_PREFIX);
-        // One private address per address of the gateway — the named one for the first, and
-        // one out of the subnet for every other. Every address is taken BEFORE the gateway is
-        // stored, and handed back when the subnet runs out, so a call that cannot be finished
-        // does not leave the subnet short of addresses nothing holds.
+        // carries the gateway's traffic, and every address of the gateway is on it. The
+        // addresses it holds are resolved first — the named one for the first, and one out of
+        // the subnet for every other — because the interface is stored WITH them. Every
+        // address is taken BEFORE the gateway is stored, and handed back when the subnet runs
+        // out, so a call that cannot be finished does not leave the subnet short of addresses
+        // nothing holds.
         let address_count = allocation_ids.len().max(1);
         let mut private_ips: Vec<String> = Vec::new();
         for index in 0..address_count {
@@ -490,7 +490,43 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // The interface itself, stored in the one interface store every interface read path
+        // of this crate reads ([`crate::state::ComAmazonawsEc2Amazonec2State::insert_network_interface`]),
+        // so the `NetworkInterfaceId` this gateway reports names an interface
+        // `DescribeNetworkInterfaces` and its subnet filter return rather than an id nothing
+        // resolves. It is the GATEWAY's interface, not the caller's: it is attached to nothing
+        // a caller can see, it carries no security group of the caller's, and the gateway
+        // holds it for as long as the gateway exists
+        // ([`crate::state::ComAmazonawsEc2Amazonec2State::hold_nat_gateway_network_interface`]),
+        // which is what makes it `in-use` and keeps a caller from deleting it.
+        let Some(network_interface_id) =
+            store.insert_network_interface(crate::state::NetworkInterfaceSpec {
+                subnet_id: subnet_id.to_string(),
+                vpc_id: address_vpc_id.clone(),
+                availability_zone: availability_zone.clone().unwrap_or_default(),
+                availability_zone_id: availability_zone_id.clone().unwrap_or_default(),
+                region: region.clone(),
+                // Filled in with the gateway it serves once the gateway has its id.
+                description: String::new(),
+                interface_type: crate::state::NETWORK_INTERFACE_TYPE_NAT_GATEWAY.to_string(),
+                private_ip_addresses: private_ips.clone(),
+                groups: Vec::new(),
+                attachment: None,
+                requester: None,
+                // The gateway carries the request's tags; its interface is not the resource
+                // the request tagged.
+                tags: Vec::new(),
+                ..Default::default()
+            })
+        else {
+            for private_ip in &private_ips {
+                store.release_private_ip(&address_vpc_id, private_ip);
+            }
+            return Err(crate::state::network_interface_limit_exceeded());
+        };
+
         let nat_gateway_id = store.next_id(NAT_GATEWAY_ID_PREFIX);
+        store.hold_nat_gateway_network_interface(&nat_gateway_id, &network_interface_id);
         let interface_owner_id = ::engine::emulator_account_id().to_string();
         let mut addresses: Vec<NatGatewayAddress> = Vec::new();
         let mut settling: Vec<String> = Vec::new();

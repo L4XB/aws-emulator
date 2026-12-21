@@ -78,13 +78,14 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::*;
+    use crate::state::delivery::PartitionKeys;
 
     /// The keys of a record falling in the partition `slot`.
     fn slot(slot: usize) -> GroupKeys {
-        GroupKeys::Derived(BTreeMap::from([(
+        GroupKeys::Derived(PartitionKeys::from_query(BTreeMap::from([(
             "slot".to_string(),
             format!("slot-{slot:04}"),
-        )]))
+        )])))
     }
 
     /// How many of `admitted` were diverted to the quota failure.

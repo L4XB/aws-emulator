@@ -1,43 +1,40 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The procurement portal preference that names NO portal, and the contact rule every
-//! preference follows, driven end to end over this service's wire (`POST /` with
+//! The value of `ProcurementPortalName` this service does NOT serve, and the contact rule
+//! every preference follows, driven end to end over this service's wire (`POST /` with
 //! `X-Amz-Target: Invoicing.<OperationName>` and an awsJson1_0 body) through the same
 //! `MultiServiceRouter` the production router mounts, on the harness
 //! `refused_procurement_portal_writes` already carries for this plane.
 //!
-//! RULE 1 — **a member the model documents as unsupported for a value of
-//! `ProcurementPortalName` is refused with the modelled `ValidationException` (HTTP 400)
-//! when a write of a preference naming that value states it, and accepted for every value
-//! it does not say that about.** `CUSTOM` asks for "an Amazon EventBridge event for each
-//! matching e-invoice instead of delivering e-invoices to a procurement portal", so the
-//! members that configure a portal CONNECTION have nothing to be about: the shared secret,
-//! the instance endpoint and the test environment are each "Not supported for a `CUSTOM`
-//! preference", purchase order retrieval "Must be `false`" for one, and the delivery
-//! configuration's own members say the same of attachment types, of the
-//! `AWS_REQUEST_FOR_PAYMENT` document type wherever it is named, and of the
-//! `TEST_ENV_REPLAY_TEST` connection test (`smithy_query(query="shape",
-//! shape="CreateProcurementPortalPreferenceRequest,PutProcurementPortalPreferenceRequest,EinvoiceDeliveryPreference")`).
-//! Each is a combination of two members no modelled constraint can express, so the boundary
-//! validator passes it and the refusal is the service's own.
+//! RULE 1 — **a create naming a value outside the set the boundary request admits is refused
+//! with the modelled `ValidationException` (HTTP 400) stating that set, whatever else the
+//! request states, and mints nothing; the same members are accepted on a preference naming a
+//! portal the service serves. The member rules the model states for that value are keyed on
+//! the value a WRITE reads rather than on the operation, so an update of a preference that
+//! holds it still refuses every member its documentation excludes, naming the member and the
+//! value.** The published model snapshot's shared `ProcurementPortalName`
+//! enum declares one value beside the portals — the one asking for "an Amazon EventBridge
+//! event for each matching e-invoice instead of delivering e-invoices to a procurement
+//! portal" — and this service serves no portal for it, so the create's boundary request
+//! (declared from the crate's overlay model, see `smithy-model/LOCAL-ADDITIONS.md`) does not
+//! admit it. What a refusal of a create is about is therefore the VALUE the request names,
+//! not the members stated beside it, which is what the contrast in each row asserts.
 //!
 //! RULE 2 — **`Contacts`: "specify exactly one contact when `EinvoiceDeliveryEnabled` or
-//! `PurchaseOrderRetrievalEnabled` is `true`, for every procurement portal except `CUSTOM`.
-//! For a `CUSTOM` preference, omit this member"**, and such a preference reports the empty
-//! list (`ProcurementPortalPreference$Contacts`: "This list is empty for a `CUSTOM`
-//! preference"). The member's own `@length(min: 0, max: 1)` admits an empty list and an
-//! absent member either way, so this too is the service's own refusal.
+//! `PurchaseOrderRetrievalEnabled` is `true`, for every procurement portal"**. The member's
+//! own `@length(min: 0, max: 1)` admits an empty list and an absent member either way, so
+//! this is the service's own refusal.
 //!
 //! RULE 3 — **a protocol a write states is one of `Protocol`'s declared values, and the
 //! preference reports the one it stated**: the model declares `CXML` ("for every
 //! procurement portal other than Zip") and `UBL` ("only for Zip"), so a write naming either
 //! is accepted and read back.
 //!
-//! Each rule is a TABLE: rule 1 over every member the model says a `CUSTOM` preference does
-//! not support, each driven through BOTH writes and contrasted with a portal preference
-//! that states exactly the same member; rule 2 over the portal and the non-portal value,
-//! each enable flag, and the member stated as one contact, as an empty list and omitted;
-//! rule 3 over every value `Protocol` declares.
+//! Each rule is a TABLE: rule 1 over the members the request can state beside the portal
+//! value, each driven through BOTH writes — the create, contrasted with a preference that
+//! names a served portal and states exactly the same member, and the update of a preference
+//! seeded with the value; rule 2 over each enable flag and the member stated as one contact,
+//! as an empty list and omitted; rule 3 over every value `Protocol` declares.
 
 use serde_json::{json, Value};
 
@@ -46,9 +43,9 @@ use service_com_amazonaws_invoicing_invoicing::ops::types::{
 };
 
 use crate::refused_procurement_portal_writes::{
-    arn_of, call, emulator_with_engine, error_code, get_preference, minimal_create,
-    minimal_custom_create, ok,
+    arn_of, call, emulator_with_engine, error_code, get_preference, minimal_create, ok,
 };
+use crate::retired_units_and_portal_validation::{preference_arn, seed_preference};
 
 /// The code a write of this plane is refused with for a combination the model excludes
 /// (`smithy_query(query="operation",
@@ -117,7 +114,8 @@ fn test_env_preference() -> Value {
     })
 }
 
-/// One member the model documents as unsupported for a preference that names no portal.
+/// One member a create can state beside the portal value, and that an update of a
+/// preference naming the value that names no portal may not state.
 #[derive(Debug)]
 struct UnsupportedRow {
     case: &'static str,
@@ -125,13 +123,13 @@ struct UnsupportedRow {
     /// delivery configuration is stated by setting that whole configuration.
     request_member: &'static str,
     value: Value,
-    /// The member a refusal of such a preference names.
+    /// The member a refusal of such a preference's update names.
     refused_member: &'static str,
 }
 
-/// Every member the model says a preference naming no portal does not support: the three
-/// that configure the portal connection, the purchase-order flag that has to be false, and
-/// the four statements the delivery configuration's own members carry.
+/// The members a create can state beside the portal value: the three that configure the
+/// portal connection, the purchase-order flag, and the four the delivery configuration
+/// carries.
 fn unsupported_rows() -> Vec<UnsupportedRow> {
     vec![
         UnsupportedRow {
@@ -210,25 +208,50 @@ fn put_request(arn: &str, purchase_order_retrieval_enabled: bool) -> Value {
     })
 }
 
-/// RULE 1, through BOTH writes: every member the model says a preference naming no portal
-/// does not support is refused with the modelled 400 naming that member, while a preference
-/// naming a PORTAL — which the model says nothing of the kind about — accepts exactly the
+/// The values a refusal of the portal value advertises, read out of its message — the only
+/// place a caller learns them — sorted, so the assertion is about the SET.
+fn advertised(case: &str, message: &str) -> Vec<String> {
+    let marker = "Member must satisfy enum value set: [";
+    let listed = message
+        .split_once(marker)
+        .and_then(|(_, rest)| rest.split_once(']'))
+        .map(|(set, _)| set.to_string())
+        .unwrap_or_else(|| panic!("case {case}: expected an enumerated set in {message:?}"));
+    let mut values: Vec<String> = listed.split(", ").map(str::to_string).collect();
+    values.sort_unstable();
+    values
+}
+
+/// The served set, sorted, to compare an advertised set against.
+fn served_sorted() -> Vec<String> {
+    let mut served: Vec<String> = PROCUREMENT_PORTAL_NAMES
+        .iter()
+        .map(|portal| (*portal).to_string())
+        .collect();
+    served.sort_unstable();
+    served
+}
+
+/// RULE 1: a create naming the value the shared enum declares that this service does not
+/// serve is refused with the modelled 400 stating the served set, whatever member it states
+/// besides, and mints nothing — while a create naming a served portal accepts exactly the
 /// same member.
 #[tokio::test]
-async fn a_preference_that_names_no_portal_refuses_the_members_it_does_not_support() {
+async fn a_value_the_service_does_not_serve_is_refused_whatever_else_the_create_states() {
+    let served = served_sorted();
     for (index, row) in unsupported_rows().iter().enumerate() {
         // One emulator per row: each row creates preferences of its own, so a conflicting
         // identity never stands in for the rule's answer.
         let (router, _engine) = emulator_with_engine();
         let case = row.case;
 
-        // THE CREATE, which states the portal value on its own input.
-        let mut created = minimal_custom_create(
-            &format!("custom-create-buyer-{index}"),
-            &format!("custom-create-supplier-{index}"),
+        let mut unserved = minimal_create(
+            PROCUREMENT_PORTAL_NAME_WITHOUT_PORTAL,
+            &format!("unserved-create-buyer-{index}"),
+            &format!("unserved-create-supplier-{index}"),
         );
-        created[row.request_member] = row.value.clone();
-        let (status, body) = call(&router, "CreateProcurementPortalPreference", &created).await;
+        unserved[row.request_member] = row.value.clone();
+        let (status, body) = call(&router, "CreateProcurementPortalPreference", &unserved).await;
         assert_eq!(
             status, 400,
             "case {case}: the create expected HTTP 400, got {status} {body}"
@@ -239,48 +262,19 @@ async fn a_preference_that_names_no_portal_refuses_the_members_it_does_not_suppo
             "case {case}: the create expected {VALIDATION_EXCEPTION}, got {body}"
         );
         let text = refusal_text(&body);
+        assert_eq!(
+            advertised(case, &text),
+            served,
+            "case {case}: the refusal must state the set the service serves, got {text:?}"
+        );
         assert!(
-            text.contains(row.refused_member)
-                && text.contains(PROCUREMENT_PORTAL_NAME_WITHOUT_PORTAL),
-            "case {case}: the refusal must name the member it refuses and the value it \
-             refuses it for, got {text:?}"
+            body.get("ProcurementPortalPreferenceArn").is_none(),
+            "case {case}: a refused create mints nothing, got {body}"
         );
 
-        // THE UPDATE, which reads the portal value off the STORED preference.
-        let baseline = arn_of(
-            &ok(
-                &router,
-                "CreateProcurementPortalPreference",
-                &minimal_custom_create(
-                    &format!("custom-put-buyer-{index}"),
-                    &format!("custom-put-supplier-{index}"),
-                ),
-            )
-            .await,
-        );
-        let before = get_preference(&router, &baseline).await;
-        let mut update = put_request(&baseline, false);
-        update[row.request_member] = row.value.clone();
-        let (status, body) = call(&router, "PutProcurementPortalPreference", &update).await;
-        assert_eq!(
-            status, 400,
-            "case {case}: the update expected HTTP 400, got {status} {body}"
-        );
-        assert_eq!(
-            error_code(&body),
-            VALIDATION_EXCEPTION,
-            "case {case}: the update expected {VALIDATION_EXCEPTION}, got {body}"
-        );
-        let after = get_preference(&router, &baseline).await;
-        assert_eq!(
-            after, before,
-            "case {case}: a refused update writes nothing, so the preference must still \
-             report what its create left, got {after}"
-        );
-
-        // The CONTRAST: the same member, stated for a preference that names a portal, is
-        // accepted — so what the refusal is about is the value the preference names, not
-        // the member.
+        // The CONTRAST: the same member, stated for a preference that names a served portal,
+        // is accepted — so what the refusal is about is the value the preference names, not
+        // the member stated beside it.
         let portal = a_portal();
         let mut created = minimal_create(
             portal,
@@ -293,6 +287,54 @@ async fn a_preference_that_names_no_portal_refuses_the_members_it_does_not_suppo
             status, 200,
             "case {case}: a portal preference stating the same member expected HTTP 200, \
              got {status} {body}"
+        );
+    }
+}
+
+/// RULE 1 on the UPDATE, which reads the portal value off the STORED preference: the member
+/// rules the model states for the value that names no portal are keyed on the value a write
+/// reads rather than on the operation, so an update of a preference holding that value
+/// refuses every member that value's documentation excludes — naming the member and the
+/// value — and writes nothing.
+///
+/// The preference is SEEDED, because the create does not admit that value (rule 1 above):
+/// the registry it is seeded in is the one copy both writes read and write, which is how a
+/// test names a preference a create cannot mint.
+#[tokio::test]
+async fn an_update_of_a_preference_naming_no_portal_refuses_the_members_it_does_not_support() {
+    for (index, row) in unsupported_rows().iter().enumerate() {
+        // One emulator per row: each row holds a preference of its own, so a write of one
+        // row never stands in for another row's answer.
+        let (router, engine) = emulator_with_engine();
+        let case = row.case;
+        let arn = preference_arn(&format!("no-portal-{index}"));
+        seed_preference(&engine, &arn, PROCUREMENT_PORTAL_NAME_WITHOUT_PORTAL);
+        let before = get_preference(&router, &arn).await;
+
+        let mut update = put_request(&arn, false);
+        update[row.request_member] = row.value.clone();
+        let (status, body) = call(&router, "PutProcurementPortalPreference", &update).await;
+        assert_eq!(
+            status, 400,
+            "case {case}: the update expected HTTP 400, got {status} {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            VALIDATION_EXCEPTION,
+            "case {case}: the update expected {VALIDATION_EXCEPTION}, got {body}"
+        );
+        let text = refusal_text(&body);
+        assert!(
+            text.contains(row.refused_member)
+                && text.contains(PROCUREMENT_PORTAL_NAME_WITHOUT_PORTAL),
+            "case {case}: the refusal must name the member it refuses and the value it \
+             refuses it for, got {text:?}"
+        );
+        let after = get_preference(&router, &arn).await;
+        assert_eq!(
+            after, before,
+            "case {case}: a refused update writes nothing, so the preference must still \
+             report what it held, got {after}"
         );
     }
 }
@@ -312,43 +354,10 @@ struct ContactRow {
     refused: bool,
 }
 
-/// Every combination the contact rule reads: the value that names no portal and a value
-/// that names one, each enable flag, and the member stated as one contact, as an empty list
-/// and omitted.
+/// Every combination the contact rule reads: each enable flag, and the member stated as one
+/// contact, as an empty list and omitted.
 fn contact_rows(portal: &'static str) -> Vec<ContactRow> {
     vec![
-        ContactRow {
-            case: "no portal, no contact",
-            portal: PROCUREMENT_PORTAL_NAME_WITHOUT_PORTAL,
-            contacts: None,
-            einvoice_delivery_enabled: true,
-            purchase_order_retrieval_enabled: false,
-            refused: false,
-        },
-        ContactRow {
-            case: "no portal, an empty contact list",
-            portal: PROCUREMENT_PORTAL_NAME_WITHOUT_PORTAL,
-            contacts: Some(json!([])),
-            einvoice_delivery_enabled: true,
-            purchase_order_retrieval_enabled: false,
-            refused: false,
-        },
-        ContactRow {
-            case: "no portal, one contact",
-            portal: PROCUREMENT_PORTAL_NAME_WITHOUT_PORTAL,
-            contacts: Some(one_contact()),
-            einvoice_delivery_enabled: true,
-            purchase_order_retrieval_enabled: false,
-            refused: true,
-        },
-        ContactRow {
-            case: "no portal, one contact, both planes disabled",
-            portal: PROCUREMENT_PORTAL_NAME_WITHOUT_PORTAL,
-            contacts: Some(one_contact()),
-            einvoice_delivery_enabled: false,
-            purchase_order_retrieval_enabled: false,
-            refused: true,
-        },
         ContactRow {
             case: "a portal, one contact, e-invoice delivery enabled",
             portal,
@@ -409,9 +418,8 @@ fn contact_rows(portal: &'static str) -> Vec<ContactRow> {
 }
 
 /// RULE 2 on the create: the contacts a write leaves on a preference are exactly one while
-/// either plane is enabled for a preference naming a portal, none at all for one naming no
-/// portal, and a write leaving any other list is refused with the modelled 400 naming the
-/// member.
+/// either plane is enabled, and a write leaving any other list is refused with the modelled
+/// 400 naming the member.
 #[tokio::test]
 async fn the_contacts_a_preference_holds_follow_its_portal_and_its_enabled_planes() {
     let (router, _engine) = emulator_with_engine();
@@ -451,15 +459,10 @@ async fn the_contacts_a_preference_holds_follow_its_portal_and_its_enabled_plane
             continue;
         }
 
-        // Accepted: what the preference reports is the list the rule leaves it holding —
-        // the empty list for a preference naming no portal, whatever the request stated.
+        // Accepted: what the preference reports is the list the rule leaves it holding.
         let preference = get_preference(&router, &arn_of(&body)).await;
         let reported = preference.get("Contacts").cloned();
-        let expected = if row.portal == PROCUREMENT_PORTAL_NAME_WITHOUT_PORTAL {
-            Some(json!([]))
-        } else {
-            row.contacts.clone()
-        };
+        let expected = row.contacts.clone();
         assert_eq!(
             reported, expected,
             "case {case}: expected the preference to report {expected:?}, got {reported:?}"

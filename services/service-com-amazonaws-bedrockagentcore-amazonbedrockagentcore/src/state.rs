@@ -1069,8 +1069,12 @@ impl ComAmazonawsBedrockagentcoreAmazonbedrockagentcoreState {
                 last_seq: seq,
                 events: VecDeque::new(),
                 ingestions: VecDeque::new(),
+                holds_a_conversation: true,
             });
         session.last_seq = seq;
+        // The session now holds a conversation, whether it came into being with this event or
+        // had only received submitted content until now.
+        session.holds_a_conversation = true;
         session.events.push_back(event);
         while session.events.len() > MAX_EVENTS_PER_SESSION {
             session.events.pop_front();
@@ -1201,6 +1205,9 @@ impl ComAmazonawsBedrockagentcoreAmazonbedrockagentcoreState {
                 last_seq: seq,
                 events: VecDeque::new(),
                 ingestions: VecDeque::new(),
+                // Submitted content is no conversation: a session that received only this
+                // is reported by no listing of the actor's sessions.
+                holds_a_conversation: false,
             });
         session.last_seq = seq;
         session.ingestions.push_back(ingestion);
@@ -1889,6 +1896,18 @@ pub struct SessionStore {
     /// content is not a short-term event, so it is never reported by `ListEvents` or
     /// `GetEvent`.
     pub ingestions: VecDeque<IngestedContent>,
+    /// Whether this session is a CONVERSATION: whether an event was ever created in it.
+    ///
+    /// A session comes into being with the first thing written into it, and the two writes
+    /// are not the same: `CreateEvent` stores a short-term event, which is a conversation the
+    /// container had, while `IngestData` submits content for long-term extraction and stores
+    /// no event. So a session only ingested content was submitted under is no conversation,
+    /// and `ListSessions` — which reports the sessions of an actor's conversations — reports
+    /// none of those. It stays `true` once an event has been written, so a session a caller
+    /// has since EMPTIED through `DeleteEvent` is still the conversation it was (AWS reports
+    /// such a session until its own cleanup removes an empty one), which is what the modelled
+    /// `HAS_EVENTS` condition then narrows away.
+    pub holds_a_conversation: bool,
 }
 
 impl SessionStore {

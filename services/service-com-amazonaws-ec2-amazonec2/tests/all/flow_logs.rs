@@ -1436,11 +1436,13 @@ async fn every_flow_log_reports_its_delivery_outcome_beside_its_flow_log_status(
     let subnet_id = create_subnet(&router, &vpc_id, "10.227.1.0/24").await;
     let network_interface_id = create_network_interface(&router, &subnet_id).await;
 
-    // The destination forms `CreateFlowLogsRequest$LogDestination` documents, in Regions and
-    // accounts that are deliberately not the emulator's own.
-    const GROUP_ARN: &str = "arn:aws:logs:eu-west-1:111122223333:log-group:delivery-group";
+    // The destination forms `CreateFlowLogsRequest$LogDestination` documents, in accounts
+    // that are deliberately not the emulator's own and in the Region these calls are signed
+    // for — a flow log's destination is in the flow log's own Region
+    // (`flow_log_destination_region.rs`).
+    const GROUP_ARN: &str = "arn:aws:logs:us-east-1:111122223333:log-group:delivery-group";
     const BUCKET_ARN: &str = "arn:aws:s3:::flow-log-delivery-bucket/vpc/";
-    const STREAM_ARN: &str = "arn:aws:firehose:eu-central-1:111122223333:deliverystream:delivered";
+    const STREAM_ARN: &str = "arn:aws:firehose:us-east-1:111122223333:deliverystream:delivered";
     const CROSS_ACCOUNT_ROLE_ARN: &str = "arn:aws:iam::111122223333:role/flow-logs-cross-account";
 
     let mut cross_account = cloud_watch_logs_params("VPC", &vpc_id, "cross-account-group");
@@ -1619,14 +1621,15 @@ async fn destination_arn_reports_only_what_the_request_gave() {
     // CloudWatch Logs log group ("arn:aws:logs:region:account_id:log-group:my_group"), an S3
     // bucket with an optional subfolder ("arn:aws:s3:::my_bucket/my_subfolder/") and a
     // Kinesis Data Firehose delivery stream
-    // ("arn:aws:firehose:region:account_id:deliverystream:my_stream"). Their Regions and
-    // account ids are deliberately NOT the emulator's own, so a reported ARN can only have
-    // come from the request.
-    const GROUP_ARN: &str = "arn:aws:logs:eu-west-1:111122223333:log-group:arn-named-group";
+    // ("arn:aws:firehose:region:account_id:deliverystream:my_stream"). Their account ids are
+    // deliberately NOT the emulator's own, so a reported ARN can only have come from the
+    // request; their Regions are the signed one, because a flow log's destination is in the
+    // flow log's own Region (`flow_log_destination_region.rs`).
+    const GROUP_ARN: &str = "arn:aws:logs:us-east-1:111122223333:log-group:arn-named-group";
     const WILDCARD_GROUP_ARN: &str =
-        "arn:aws:logs:ap-south-1:444455556666:log-group:wildcard-group:*";
+        "arn:aws:logs:us-east-1:444455556666:log-group:wildcard-group:*";
     const BUCKET_ARN: &str = "arn:aws:s3:::flow-log-bucket/vpc-flow-logs/";
-    const STREAM_ARN: &str = "arn:aws:firehose:eu-central-1:111122223333:deliverystream:flow-logs";
+    const STREAM_ARN: &str = "arn:aws:firehose:us-east-1:111122223333:deliverystream:flow-logs";
 
     let cases = [
         DestinationCase {

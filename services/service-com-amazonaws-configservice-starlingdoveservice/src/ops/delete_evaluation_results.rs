@@ -162,9 +162,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::scaffolded::Scaffolded::validation(crate::state::STATE_UNAVAILABLE)
         })?;
 
-        // Keyed on the TRIMMED name, the way a rule is stored (`PutConfigRule`) and the
-        // way the other single-name rule handlers look one up.
-        let name = input.config_rule_name.trim();
+        // The rule is named by the value the REQUEST carries, exactly as it carries it:
+        // that value is the key a rule is stored under (`PutConfigRule`), so rewriting it
+        // here would resolve a rule the caller did not name and report a string the caller
+        // did not send.
+        let name = input.config_rule_name.as_str();
         let mut store = state.lock();
 
         // "You can specify one Config rule per request": a name this account holds no

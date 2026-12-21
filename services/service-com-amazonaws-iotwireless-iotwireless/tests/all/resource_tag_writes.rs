@@ -60,7 +60,7 @@ const TOO_MANY_TAGS_MESSAGE: &str =
 const UNMINTED_KEY: &str = "7c1d2e3f-4a5b-4c6d-8e9f-0a1b2c3d4e5f";
 
 /// Write tags: `POST /tags?resourceArn=<arn>`, the binding the model publishes.
-async fn tag_resource(
+pub(crate) async fn tag_resource(
     router: &MultiServiceRouter,
     resource_arn: &str,
     tags: Value,
@@ -76,7 +76,7 @@ async fn tag_resource(
 
 /// The `(Key, Value)` pairs a tag list carries IN THE ORDER the response gives them, so a
 /// case about where a tag sits is asserted on that order rather than on the set.
-fn ordered_pairs(tags: &Value) -> Vec<(String, String)> {
+pub(crate) fn ordered_pairs(tags: &Value) -> Vec<(String, String)> {
     tags.as_array()
         .cloned()
         .unwrap_or_default()
@@ -101,7 +101,7 @@ fn many_tags(count: usize) -> Value {
 
 /// Create one service profile — the cheapest taggable kind — carrying `tags`, and answer its
 /// ARN.
-async fn seed_service_profile(router: &MultiServiceRouter, tags: Value) -> String {
+pub(crate) async fn seed_service_profile(router: &MultiServiceRouter, tags: Value) -> String {
     let (status, created) = call(
         router,
         Method::POST,

@@ -14,7 +14,7 @@
 //! Both ARNs the call names are judged before anything is bound, and the PERMISSION is
 //! judged before either of them: putting a web ACL in front of a resource acts on that
 //! resource, so what authorizes it is the action the service that OWNS it publishes for
-//! setting a web ACL in front of it, on the resource's own ARN
+//! putting a web ACL in front of one of its resources, on the resource's own ARN
 //! ([`crate::service::association_authorization`]) — "this call requires permissions that
 //! are specific to the protected resource type" (below). A caller whose identity-based
 //! policies do not allow it is refused with `AccessDeniedException` and nothing is bound.
@@ -235,6 +235,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &*self.engine,
             ctx,
             &input.resource_arn,
+            crate::state::AssociationChange::PutInFront,
         ) {
             crate::state::audit(
                 "AssociateWebACL",

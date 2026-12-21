@@ -356,6 +356,8 @@ impl Default for ComAmazonawsEc2Amazonec2State {
             released_vpn_concentrator_identifiers: ::std::collections::BTreeSet::new(),
             released_vpn_concentrator_identifier_floor: 0,
             transit_gateway_attachments: BTreeMap::new(),
+            transit_gateway_attachment_nat_configurations: BTreeMap::new(),
+            transit_gateway_attachment_nat_settle_at: BTreeMap::new(),
             transit_gateway_multicast_domains: BTreeMap::new(),
             // A fresh account holds no multicast domain, so no group is registered in one
             // either.

@@ -469,7 +469,7 @@ async fn a_request_no_password_can_satisfy_is_refused() {
         ),
         (
             // The space widens a selection, it is not one of its own: with every
-            // character type switched off there is nothing for it to widen.
+            // character type switched off there is no type for it to widen.
             "every-character-type-switched-off-with-the-space-included",
             json!({
                 "IncludeSpace": true,
@@ -496,6 +496,8 @@ async fn a_request_no_password_can_satisfy_is_refused() {
             ALL_CHARACTERS_EXCLUDED_MESSAGE,
         ),
         (
+            // The space would have been the one character left, and the request names
+            // it as unwanted too, so no type and no character remain.
             "every-character-type-switched-off-and-the-space-excluded-by-name",
             json!({
                 "IncludeSpace": true,

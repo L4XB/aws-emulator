@@ -13,6 +13,11 @@
 //! A duplicate name in one request is therefore reported as deleted once and as a miss
 //! afterwards, because the second entry addresses a connection the first one removed.
 //!
+//! The Secrets Manager secret GLUE OWNS for a deleted connection's inline credentials is
+//! scheduled for deletion with it, exactly as the single-connection delete retires one
+//! ([`crate::state::retire_connection_credentials_secret`]); a secret the CALLER owns is left
+//! standing.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -191,33 +196,42 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        let mut store = state.lock();
         // A connection definition is stored under its name exactly as sent (the model
         // documents no case fold for `Connection$Name`), so each entry is looked up the
         // same way the single-connection read looks one up.
         let mut succeeded: Vec<String> = Vec::new();
         let mut errors: ::std::collections::HashMap<String, ErrorDetail> =
             ::std::collections::HashMap::new();
-        for name in &input.connection_name_list {
-            // The same removal the single-connection `DeleteConnection` performs, so a
-            // name this batch deletes is gone for every later reader and frees its tags
-            // with it.
-            if store.remove_connection(&catalog_id, name).is_some() {
-                succeeded.push(name.clone());
-            } else {
-                // The per-entry failure carries this batch's own per-entry code
-                // (`CONNECTION_MISS_ERROR_CODE`) and the sentence the single-connection
-                // READ answers for the same miss — not the write sentence
-                // `DeleteConnection` answers, even though this is a delete: the recorded
-                // `Errors` entry of this batch carries the read sentence, so that is what
-                // a client matching on the message sees here.
-                errors.insert(
-                    name.clone(),
-                    crate::state::catalog_error_detail(
-                        CONNECTION_MISS_ERROR_CODE,
-                        crate::state::messages::connection_not_found(name, &catalog_id),
-                    ),
-                );
+        // The secrets GLUE OWNS for the credentials of the connections this batch deleted,
+        // retired once the store's guard is released: a guard is never held across a call to
+        // another service.
+        let mut retired: Vec<(String, String)> = Vec::new();
+        {
+            let mut store = state.lock();
+            for name in &input.connection_name_list {
+                // The same removal the single-connection `DeleteConnection` performs, so a
+                // name this batch deletes is gone for every later reader and frees its tags
+                // with it.
+                if let Some(removed) = store.remove_connection(&catalog_id, name) {
+                    if let Some(secret_arn) = removed.glue_owned_secret_arn {
+                        retired.push((removed.name, secret_arn));
+                    }
+                    succeeded.push(name.clone());
+                } else {
+                    // The per-entry failure carries this batch's own per-entry code
+                    // (`CONNECTION_MISS_ERROR_CODE`) and the sentence the single-connection
+                    // READ answers for the same miss — not the write sentence
+                    // `DeleteConnection` answers, even though this is a delete: the recorded
+                    // `Errors` entry of this batch carries the read sentence, so that is what
+                    // a client matching on the message sees here.
+                    errors.insert(
+                        name.clone(),
+                        crate::state::catalog_error_detail(
+                            CONNECTION_MISS_ERROR_CODE,
+                            crate::state::messages::connection_not_found(name, &catalog_id),
+                        ),
+                    );
+                }
             }
         }
         ::tracing::info!(
@@ -227,6 +241,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             failed = errors.len(),
             "deleted Glue connection definitions in a batch"
         );
+        // Each deleted connection's own secret, exactly as the single-connection delete
+        // retires one: a secret the CALLER owns is left standing either way.
+        let region = crate::state::request_region(ctx.parts());
+        for (connection_name, secret_arn) in &retired {
+            crate::state::retire_connection_credentials_secret(
+                &*self.engine,
+                ctx,
+                &region,
+                connection_name,
+                secret_arn,
+            )
+            .await;
+        }
 
         // Both members are reported whether or not anything failed: an empty `Errors` is
         // the positive statement that every named connection was deleted, which is what a

@@ -157,32 +157,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // The id the route names is read BEFORE anything is resolved: a value that is not
-        // of this service's id form at all names no job run of any application, so it is a
-        // fault in the request rather than a resource that went missing. This path words
-        // that fault with the job-run class's own sentence rather than echoing the id
-        // (`crate::state::job_run_id_invalid`), as the grant path's recorded refusal does.
-        if !crate::state::is_resource_id_form(&input.job_run_id) {
-            return Err(GetDashboardForJobRunErrorModeled::ValidationException(
-                crate::state::job_run_id_invalid(),
-            )
-            .into());
-        }
-
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
         // The operation "Creates and returns a URL": it MINTS a grant rather than
         // reporting one, so the grant it mints is recorded on the job run. The only
         // other write is materialising the state changes the clock already owed.
         //
-        // The route's two labels name ONE run together (`settled_job_run_mut`), so a pair
-        // naming none is the JOB RUN's not-found refusal, whichever half of it did not
-        // resolve.
+        // The grant is minted FOR the run the route's two labels name, and those labels name
+        // ONE run together (`settled_job_run_mut`), so the run reference is resolved as a
+        // whole: a label pair naming no stored run — an id of no form this service's ids
+        // take, an application holding no such run, a run owned by another application, an
+        // application that does not exist — is a request naming a run there is no grant to
+        // mint for, which this service refuses as input validation
+        // (`crate::state::job_run_id_invalid`) rather than as a resource that went missing,
+        // as the other access-grant read of this API does for a session reference
+        // (`crate::state::session_id_invalid`).
         let job_run = store
             .settled_job_run_mut(&input.application_id, &input.job_run_id, now)
             .ok_or_else(|| {
-                GetDashboardForJobRunErrorModeled::ResourceNotFoundException(
-                    crate::state::job_run_not_found(),
+                GetDashboardForJobRunErrorModeled::ValidationException(
+                    crate::state::job_run_id_invalid(),
                 )
             })?;
 

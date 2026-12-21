@@ -22,13 +22,14 @@
 //! this account, in the Region the request is scoped to, and only while one of the
 //! aggregator's sources names that account and Region
 //! ([`crate::state::ConfigurationAggregatorEntry::aggregates_source`]) and the request's
-//! own `Filters` do not exclude it. An admitted source is a row only while it HOLDS a
-//! conformance pack — the summary rolls the packs the aggregated scope holds up, so a
-//! scope holding none has nothing to summarise — and a source holding no pack, one the
-//! aggregator does not take in, and one the filters exclude are all the empty result
-//! page this operation documents. The counts' zero is what a group that exists reports
-//! for a verdict none of its packs carries, not a row for a group nothing was
-//! aggregated under.
+//! own `Filters` do not exclude it. What an admitted source then contributes depends on
+//! whether the request asked the result to be GROUPED: a named group is a roll-up OF the
+//! packs aggregated under it, so one holding no conformance pack has nothing to summarise
+//! and leaves the empty result page this operation documents, while a request that names
+//! no `GroupByKey` asks for the roll-up of the aggregated scope AS A WHOLE, which an
+//! aggregated scope has whether or not anything is aggregated under it and which reports
+//! both counts at zero while it holds no pack. A source the aggregator does not take in
+//! and one the filters exclude contribute nothing either way.
 //!
 //! It is a REPORT: it writes nothing, so the packs and the results a later caller sees
 //! are the ones this call saw.
@@ -341,19 +342,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // The groups this store contributes: its own source, named by the group key,
-        // while the aggregator takes that source in, the filters admit it and there are
-        // conformance packs to summarise. A group is a roll-up OF the packs aggregated
-        // under it, so it exists only once at least one pack is aggregated under it — a
-        // scope holding no pack has nothing to roll up and leaves the empty result page
-        // this operation documents, exactly as a source the filters exclude and one the
-        // aggregator does not take in do. The two counts' zero is the value a group that
-        // EXISTS reports for a verdict none of its packs carries, never a licence to
-        // report a group nothing was aggregated under. Collected as a list so the page
-        // walk below is the one every group takes, however many a group key resolves to —
-        // this store's one account in one Region is why at most one group reaches it.
+        // while the aggregator takes that source in and the filters admit it. A NAMED
+        // group is a roll-up OF the packs aggregated under it, so it exists only once at
+        // least one pack is aggregated under it — a scope holding no pack has nothing to
+        // roll up and leaves the empty result page this operation documents, exactly as a
+        // source the filters exclude and one the aggregator does not take in do. A request
+        // that names no `GroupByKey` asks for something else: the roll-up of the
+        // aggregated scope AS A WHOLE, which the scope has whether or not anything is
+        // aggregated under it, so that row is reported with both counts at zero rather
+        // than withheld — otherwise the ungrouped read of an aggregator could not be told
+        // apart from a read of a scope nothing aggregates. The two counts' zero is the
+        // value a row that EXISTS reports for a verdict none of its packs carries, never a
+        // licence to report a named group nothing was aggregated under. Collected as a list
+        // so the page walk below is the one every group takes, however many a group key
+        // resolves to — this store's one account in one Region is why at most one group
+        // reaches it.
         let contributes = !excluded_by_filters
             && aggregator.aggregates_source(account_id, &region)
-            && !store.conformance_packs.is_empty();
+            && (!grouping_requested || !store.conformance_packs.is_empty());
         let mut groups: Vec<&str> = Vec::new();
         if contributes {
             groups.push(group_name);

@@ -598,6 +598,27 @@ pub static INVALID_RESOURCE_ID_SCHEMA: Schema = Schema::new_struct(
     &[&INVALID_RESOURCE_ID_MESSAGE],
 );
 
+/// See [`ACCESS_DENIED_SCHEMA`].
+static ACCESS_DENIED_MESSAGE: Schema = capital_message_member!("AccessDeniedException");
+
+/// Schema for the synthetic `AccessDeniedException` error shape.
+///
+/// In the `smithy.framework` namespace for the same reason as the shapes above: the
+/// `AccessDeniedException` this service's model declares is not bound to the operations that
+/// answer under that code, so it is not that shape and must not collide with it. The service
+/// DOES word this refusal — a resource member whose value names no resource the call could be
+/// authorized for is answered under that code, before the resource is looked up. The wire
+/// `__type` comes from [`OperationError::shape_name`] below.
+pub static ACCESS_DENIED_SCHEMA: Schema = Schema::new_struct(
+    ShapeId::from_static(
+        "smithy.framework#AccessDeniedException",
+        "smithy.framework",
+        "AccessDeniedException",
+    ),
+    ShapeType::Structure,
+    &[&ACCESS_DENIED_MESSAGE],
+);
+
 /// See [`INVALID_PARAMETER_COMBINATION_SCHEMA`].
 static INVALID_PARAMETER_COMBINATION_MESSAGE: Schema =
     capital_message_member!("InvalidParameterCombinationException");
@@ -874,6 +895,25 @@ impl<E> Scaffolded<E> {
             code: "OpsCenterInvalidArgumentException",
             shape: &OPS_CENTER_INVALID_ARGUMENT_SCHEMA,
             member: &OPS_CENTER_INVALID_ARGUMENT_MESSAGE,
+            message: message.into(),
+        })
+    }
+
+    /// Refuse a call whose resource member names nothing the caller could be authorized for,
+    /// with HTTP 400 `AccessDeniedException` carrying `message` in a `Message` member.
+    ///
+    /// The class Systems Manager answers when the id a call addresses its resource by is not a
+    /// name that resource type is published under, so no ARN of the resource can be built to
+    /// authorize the call against: the refusal happens before anything is looked up, and says
+    /// nothing about whether such a resource exists. This service's model declares a shape of
+    /// that name but binds it to no operation that answers under this code, so the code and the
+    /// member it travels in are the service's own ([`ACCESS_DENIED_SCHEMA`]); `message` is the
+    /// sentence the service words such a refusal with.
+    pub fn access_denied(message: impl Into<String>) -> Self {
+        Self::Worded(WordedRefusal {
+            code: "AccessDeniedException",
+            shape: &ACCESS_DENIED_SCHEMA,
+            member: &ACCESS_DENIED_MESSAGE,
             message: message.into(),
         })
     }

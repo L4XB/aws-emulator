@@ -299,11 +299,11 @@ async fn a_filter_naming_a_member_the_listing_does_not_filter_on_is_refused() {
     given_recipes(&router).await;
 
     /// The sentence a filter name this listing does not serve is refused with: the member the
-    /// value arrived in, then the names it admits, in the order the `filters` member states
-    /// them.
+    /// value arrived in, then the names it admits, in the order this API's own refusal of
+    /// this operation states them (`crate::state::CONTAINER_RECIPE_FILTER_NAMES`).
     const UNSUPPORTED: &str = "The value supplied for parameter 'filters' is not valid. Allowed \
-                               filters for ListContainerRecipes are: containerType, name, \
-                               parentImage, platform.";
+                               filters for ListContainerRecipes are: name, platform, \
+                               parentImage, containerType.";
 
     // (case, the filter name the request carried)
     let rows: &[(&str, &str)] = &[

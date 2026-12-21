@@ -68,11 +68,6 @@ const RENEWED_CERTIFICATE: &str =
 const US_WEST_2_CERTIFICATE: &str =
     "arn:aws:acm:us-west-2:000000000000:certificate/66666666-7777-8888-9999-aaaaaaaaaaaa";
 
-/// The Region these requests are signed for, so the Region every pool this suite
-/// creates lives in — the one holding its PRIMARY replica, which
-/// `ListUserPoolReplicas` reports `ACTIVE`.
-const PRIMARY_REGION: &str = "us-east-1";
-
 /// A `KeyConfiguration.KmsKeyArn`-shaped ARN standing for the multi-Region
 /// customer-managed key a pool has to hold to be replicated at all ("you must use
 /// a multi-region key to enable multi-region replication for a user pool",
@@ -679,11 +674,6 @@ async fn a_request_the_documented_rules_forbid_is_refused() {
     let before_prefix = wait_until_active(&router, "the prefix domain", "refusal-prefix").await;
     let before_custom = wait_until_active(&router, "the custom domain", "refusal-custom").await;
 
-    // The Region this failover names is the pool's OWN, which holds its primary
-    // replica and which the pool is therefore ACTIVE in: the row below is about
-    // the KIND of domain routing may be set on, so the Region it names must not
-    // be what refuses it.
-    let routing = failover(PRIMARY_REGION, "abcdef01-2345-6789-abcd-ef0123456789");
     // (case, the request, the status and error code it must answer)
     for (label, body, expected) in [
         (
@@ -700,15 +690,11 @@ async fn a_request_the_documented_rules_forbid_is_refused() {
             }),
             (400, "InvalidParameterException"),
         ),
-        (
-            "routing on a prefix domain",
-            json!({
-                "UserPoolId": user_pool_id,
-                "Domain": "refusal-prefix",
-                "Routing": routing.clone(),
-            }),
-            (400, "InvalidParameterException"),
-        ),
+        // A `Routing` is NOT refused for the kind of domain it is submitted for:
+        // the custom-domain-only sentence belongs to `CreateUserPoolDomain`, and
+        // this operation's own `Routing` member states none, so a prefix domain
+        // takes the failover an update gives it
+        // (`domain_failover_routing_regions.rs` asserts that end to end).
         // The pair `UserPoolId` + `Domain` addresses an EXISTING domain record,
         // so a pair that holds no stored domain — whichever half of it is wrong
         // — names a resource the service cannot find, not a bad parameter. A

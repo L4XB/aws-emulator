@@ -50,9 +50,16 @@ fn key_not_accessible(key_id: &str) -> String {
     format!("The KMS key {key_id} doesn't exist or is disabled.")
 }
 
-/// The sentence a snapshot source this Region holds nothing under is refused with.
-fn snapshot_not_found(resource: &str, identifier: &str) -> String {
-    format!("{resource} {identifier} not found.")
+/// The sentence a DB SNAPSHOT source this Region holds nothing under is refused with: the one
+/// Amazon RDS answers a snapshot it could not find BY NAME with.
+fn db_snapshot_not_found(identifier: &str) -> String {
+    format!("Could not find snapshot with name {identifier}")
+}
+
+/// The sentence a DB CLUSTER SNAPSHOT source this Region holds nothing under is refused with,
+/// which this front door words in the form a call that REPORTS a resource takes.
+fn cluster_snapshot_not_found(identifier: &str) -> String {
+    format!("DBClusterSnapshot {identifier} not found.")
 }
 
 /// The sentence a DB CLUSTER source this Region holds no cluster under is refused with.
@@ -157,12 +164,12 @@ fn expected(fixture: &Fixture, key: Key, source: Source) -> Expected {
         Source::AbsentSnapshot => Some((
             404,
             "DBSnapshotNotFound",
-            snapshot_not_found("DBSnapshot", ABSENT_SNAPSHOT),
+            db_snapshot_not_found(ABSENT_SNAPSHOT),
         )),
         Source::AbsentClusterSnapshot => Some((
             404,
             "DBClusterSnapshotNotFoundFault",
-            snapshot_not_found("DBClusterSnapshot", ABSENT_CLUSTER_SNAPSHOT),
+            cluster_snapshot_not_found(ABSENT_CLUSTER_SNAPSHOT),
         )),
         Source::AbsentCluster => Some((
             404,

@@ -10,6 +10,11 @@ build = "build.rs"
 # The shared request-claim rule for a SigV4 signing name several services share, and the
 # tree's one base64url coding of a compact-JWS segment.
 service-common = { path = "../common" }
+# Puts this service's own Smithy model into the build as one compressed stream, which
+# `src/service/element_constraint_sets.rs` reads an element shape's declared constraint set
+# out of: a structured refusal carries only the constraints that FAILED, and the clause a
+# collection earns states the element shape's whole declared set.
+smithy-model-embed = { path = "../smithy-model-embed" }
 # `bigdecimal`: `AmountValue` is an exact decimal string of up to 18 integer and 18 fraction
 # digits, which no binary float and no fixed 96-bit decimal holds, so the payment-intent
 # plane adds and compares money with the same arbitrary-precision library this emulator's
@@ -169,6 +174,8 @@ service-com-amazonaws-cognitoidentityprovider-awscognitoidentityproviderservice 
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
+# Writes the compressed, facts-only copy of this crate's model the crate embeds.
+smithy-model-embed = { path = "../smithy-model-embed" }
 
 [dev-dependencies]
 # Declares one module per `tests/all/<name>.rs`, so a new suite is picked up by being

@@ -338,6 +338,81 @@ pub const GP3_THROUGHPUT_RANGE: (i32, i32) = (125, 2_000);
 /// [`GP3_THROUGHPUT_RANGE`], which is what AWS provisions by default.
 pub const DEFAULT_GP3_THROUGHPUT: i32 = GP3_THROUGHPUT_RANGE.0;
 
+/// How much throughput, in MiB/s, one provisioned IOPS of a volume may carry: the Amazon EBS
+/// User Guide's "General Purpose SSD volumes" ratio for gp3 — at most a quarter of a MiB/s
+/// per provisioned IOPS.
+///
+/// `Throughput` and `Iops` are plain integers with no `@range` tying them to each other
+/// (`smithy_query(query="operation",operation="CreateVolume")`), and each is satisfiable
+/// while the PAIR is not, so the RELATION is held to where a request provisions the pair.
+pub const MAX_THROUGHPUT_MIB_PER_IOPS: f64 = 0.25;
+
+/// The most IOPS one GiB of a volume may carry, per volume type whose IOPS a request
+/// provisions outright ([`PROVISIONED_IOPS_VOLUME_TYPES`]), as `(type, IOPS per GiB)`.
+///
+/// Source: the Amazon EBS User Guide's "Provisioned IOPS SSD volumes" ratios of provisioned
+/// IOPS to the volume's size in GiB — io1 "a maximum ratio of 50:1", io2 (which that guide
+/// now describes as io2 Block Express throughout) "a maximum ratio of 1,000:1". A type absent
+/// from this table is bounded by its IOPS range alone ([`VOLUME_IOPS_RANGES`]): the types that
+/// provision throughput carry a documented default every size of them is given
+/// ([`DEFAULT_GP3_IOPS`]) rather than a figure the request has to provision, and the rest
+/// provision no IOPS at all.
+pub const VOLUME_IOPS_PER_GIB_MAXIMA: [(&str, i32); 3] =
+    [("io1", 50), ("io2", 1_000), ("io2a", 1_000)];
+
+/// The most IOPS one GiB of a `volume_type` volume may carry, or `None` for a type
+/// [`VOLUME_IOPS_PER_GIB_MAXIMA`] publishes no ratio for.
+pub fn volume_iops_per_gib_maximum(volume_type: &str) -> Option<i32> {
+    VOLUME_IOPS_PER_GIB_MAXIMA
+        .iter()
+        .find(|(name, _)| *name == volume_type)
+        .map(|(_, maximum)| *maximum)
+}
+
+/// The refusal the performance a request asks for earns on a volume of `volume_type` and
+/// `size` GiB, and `None` when the three figures hold together.
+///
+/// A volume's size, IOPS and throughput are not independent: the IOPS provisioned may not
+/// exceed the ratio per GiB the type publishes ([`volume_iops_per_gib_maximum`]) and the
+/// throughput provisioned may not exceed [`MAX_THROUGHPUT_MIB_PER_IOPS`] for each of those
+/// IOPS. Each figure is inside its own published range by the time this is asked, so what is
+/// left is the RELATION between them, which no range can express.
+///
+/// Shared by every operation that provisions a volume's performance — the create, the copy
+/// and the modify — because a configuration has to hold together however it is asked for: the
+/// ratio each sentence states is computed from the figures the REQUEST would leave the volume
+/// with and reported to six decimal places beside the maximum in the same form, while the
+/// comparisons themselves are made in whole IOPS and MiB/s, so a volume exactly at either
+/// bound is accepted. A size of zero or less has no ratio to report and is refused by the
+/// size rule instead.
+pub fn volume_performance_refusal<E>(
+    volume_type: &str,
+    size: i32,
+    iops: Option<i32>,
+    throughput: Option<i32>,
+) -> Option<Scaffolded<E>> {
+    if let (Some(iops), Some(maximum)) = (iops, volume_iops_per_gib_maximum(volume_type)) {
+        if size > 0 && i64::from(iops) > i64::from(size) * i64::from(maximum) {
+            let ratio = f64::from(iops) / f64::from(size);
+            let maximum = f64::from(maximum);
+            return Some(invalid_parameter_value(format!(
+                "Iops to volume size ratio of {ratio:.6} is too high; \
+                 maximum is {maximum:.6} IOPS per GiB"
+            )));
+        }
+    }
+    if let (Some(iops), Some(throughput)) = (iops, throughput) {
+        if iops > 0 && f64::from(throughput) > f64::from(iops) * MAX_THROUGHPUT_MIB_PER_IOPS {
+            let ratio = f64::from(throughput) / f64::from(iops);
+            return Some(invalid_parameter_value(format!(
+                "Throughput (MiBps) to iops ratio of {ratio:.6} is too high; \
+                 maximum is {MAX_THROUGHPUT_MIB_PER_IOPS:.6} MiBps per iops"
+            )));
+        }
+    }
+    None
+}
+
 /// The `VolumeAttributeName` enum's `autoEnableIO` member.
 ///
 /// Named here so the handlers and [`VolumeRecord`] spell one attribute one way; the

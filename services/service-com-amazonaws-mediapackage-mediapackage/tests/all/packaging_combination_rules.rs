@@ -149,7 +149,7 @@ async fn refused_on_create(
     );
     assert_eq!(
         refusal.pointer(&format!("/errors/{member}")),
-        Some(&json!(requirement)),
+        Some(&json!([requirement])),
         "case {case:?}: the refusal must be keyed by {member:?} and state the requirement, \
          got {refusal:?}"
     );
@@ -687,7 +687,7 @@ async fn a_refused_update_leaves_the_stored_endpoint_alone() {
         );
         assert_eq!(
             refusal.pointer(&format!("/errors/{}", (update.member)())),
-            Some(&json!((update.requirement)())),
+            Some(&json!([(update.requirement)()])),
             "case {:?}: the refusal must be keyed by {:?} and state the requirement, \
              got {refusal:?}",
             update.case,

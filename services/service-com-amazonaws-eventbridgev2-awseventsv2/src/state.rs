@@ -17,7 +17,7 @@
 //! [`bus_states`] which lifecycle states of a bus each operation is served in,
 //! with the refusal every other one takes.
 //! [`idempotency_token`] is the one reading of the `ClientToken` member every call that
-//! is idempotent on a token declares, and the refusal of a request stating none.
+//! is idempotent on a token declares, which is what decides replay.
 //! [`pagination`] is the one reading of the page size and the page token every
 //! List operation shares, and the `tags` module resolves one taggable ARN
 //! against all three registries, because tagging spans them.

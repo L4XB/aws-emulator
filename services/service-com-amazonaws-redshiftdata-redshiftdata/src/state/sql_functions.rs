@@ -18,6 +18,8 @@
 //! registers on every database's connection because the data warehouse has them
 //! and the engine does not ([`INSTALLED_FUNCTIONS`]).
 
+use super::character_width;
+
 /// Whether a statement on one of this service's databases may call
 /// `function_name`.
 ///
@@ -48,8 +50,9 @@ pub(super) fn permitted(function_name: &str) -> bool {
 /// [`super::date_parts::install`], the ones whose first argument is a date-part
 /// keyword; [`super::warehouse_types::install`], the geometric and currency
 /// types' constructors; [`super::semi_structured::install`], the
-/// semi-structured type's; and [`super::load_counters::install`], what the last
-/// load of a connection reports.
+/// semi-structured type's; [`super::load_counters::install`], what the last load
+/// of a connection reports; and [`super::character_width::install`], the width a
+/// character column declares.
 const INSTALLED_FUNCTIONS: &[&str] = &[
     // `super::functions`: the hashes.
     "md5",
@@ -100,6 +103,9 @@ const INSTALLED_FUNCTIONS: &[&str] = &[
     "super",
     // `super::load_counters`: what the connection's last `COPY` loaded.
     "pg_last_copy_count",
+    // `super::character_width`: the constraint a value written into a character
+    // column passes through, which carries the width that column declares.
+    character_width::WIDTH_FUNCTION,
     // The SERVER functions a NATIVE session's own front end registers on this
     // connection before it runs a statement
     // (`::service_common::sql_wire_planes::sql_engine::install_server_functions`),

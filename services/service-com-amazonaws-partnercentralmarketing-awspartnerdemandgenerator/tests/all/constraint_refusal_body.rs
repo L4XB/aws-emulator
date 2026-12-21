@@ -17,7 +17,10 @@
 //! * the value the caller submitted appears NOWHERE: the member and the requirement are
 //!   the whole clause;
 //! * a `@pattern` requirement quotes the expression without the `^`…`$` pair the model
-//!   writes around it to make the match total.
+//!   writes around it to make the match total;
+//! * a member outside SEVERAL of its constraints at once contributes one entry per
+//!   constraint, all naming that member, with its `@pattern` stated ahead of either
+//!   `@length` bound in `FieldList` and in `Message` alike.
 //!
 //! The same refusal carries the other two members of the shape beside `Message`: `Reason`
 //! (`FIELD_VALIDATION_FAILED`, the class of failure) and `FieldList`, "Every field that
@@ -36,12 +39,12 @@ use ciborium::value::Value as CborValue;
 use service_com_amazonaws_partnercentralmarketing_awspartnerdemandgenerator::ops::types::{
     BatchCreateCampaignAssetEntry, BatchCreateCampaignAssetInput, DeactivateCampaignAssetInput,
     GetCampaignAssetExportTaskInput, GetCampaignTemplateInput, ListCampaignsInput,
-    StartCampaignAssetExportTaskInput, Tag, TagResourceInput,
+    SearchCampaignTemplatesInput, StartCampaignAssetExportTaskInput, Tag, TagResourceInput,
     BATCH_CREATE_CAMPAIGN_ASSET_INPUT_SCHEMA, DEACTIVATE_CAMPAIGN_ASSET_INPUT_SCHEMA,
     GET_CAMPAIGN_ASSET_EXPORT_TASK_INPUT_SCHEMA, GET_CAMPAIGN_TEMPLATE_INPUT_SCHEMA,
-    LIST_CAMPAIGNS_INPUT_SCHEMA, START_CAMPAIGN_ASSET_EXPORT_TASK_INPUT_SCHEMA,
-    TAG_RESOURCE_INPUT_SCHEMA, VALIDATION_EXCEPTION_FIELD_CODE_VALUES,
-    VALIDATION_EXCEPTION_REASON_VALUES,
+    LIST_CAMPAIGNS_INPUT_SCHEMA, SEARCH_CAMPAIGN_TEMPLATES_INPUT_SCHEMA,
+    START_CAMPAIGN_ASSET_EXPORT_TASK_INPUT_SCHEMA, TAG_RESOURCE_INPUT_SCHEMA,
+    VALIDATION_EXCEPTION_FIELD_CODE_VALUES, VALIDATION_EXCEPTION_REASON_VALUES,
 };
 
 use crate::campaign_lifecycle::{
@@ -492,6 +495,194 @@ async fn a_request_breaking_two_constraints_states_both() {
         vec!["MaxResults", "NextToken"],
         "case {case:?}: expected an entry per failing member, got {named:?}"
     );
+}
+
+/// The envelope two violations are stated in, the clauses joined the way the shared
+/// rendering joins them.
+fn two(first: &str, second: &str) -> String {
+    format!("2 validation errors detected: {first}; {second}")
+}
+
+/// One member broken twice over — outside its `@pattern` AND outside one of its `@length`
+/// bounds — and the two clauses the refusal must carry, in the order it must carry them.
+struct DoubleFailure {
+    case: &'static str,
+    /// The member as the request names it, which both entries name.
+    member: &'static str,
+    /// The expression the value does not match, as the service quotes it: unanchored.
+    expression: &'static str,
+    /// The requirement of the `@length` bound the same value broke.
+    bound: &'static str,
+    /// The `ValidationExceptionFieldCode` naming that bound's class.
+    bound_code: &'static str,
+}
+
+/// RULE: when ONE member breaks its `@pattern` and a `@length` bound at once, the pattern
+/// clause is stated first — in `FieldList` and in the `Message` sentence alike — whichever
+/// bound was broken.
+#[tokio::test]
+async fn one_member_outside_its_pattern_and_a_length_bound_states_the_pattern_first() {
+    let emulator = Emulator::new();
+    // The rows differ along the bound that was broken (floor and ceiling), the member, the
+    // operation and whether the member is `@required`. Every pattern and bound is the
+    // model's own (`smithy_query(query="shape",shape="TemplateSearchText,CampaignTemplateId,\
+    // CampaignAssetId,ClientToken")`: TemplateSearchText @length 1..512 @pattern ^[^\n\r]+$;
+    // CampaignTemplateId @length 18..18 @pattern ^tmpl-[0-9a-z]{13}$; CampaignAssetId
+    // @length 17..17 @pattern ^ast-[0-9a-z]{13}$; ClientToken @length 1..128 @pattern
+    // ^[\x21-\x7E]+$).
+    let rows: Vec<(DoubleFailure, Answer)> = vec![
+        (
+            DoubleFailure {
+                // The recorded instance of cause 1.
+                case: "a SearchText under its length floor and outside its pattern",
+                member: "SearchText",
+                expression: "[^\\n\\r]+",
+                bound: "Member must have length greater than or equal to 1",
+                bound_code: "VALUE_TOO_SHORT",
+            },
+            emulator
+                .call(
+                    "SearchCampaignTemplates",
+                    SEARCH_CAMPAIGN_TEMPLATES_INPUT_SCHEMA,
+                    &SearchCampaignTemplatesInput {
+                        catalog: CATALOG.to_string(),
+                        // Empty: too short for the floor of 1, and the expression admits no
+                        // empty value either.
+                        search_text: Some(String::new()),
+                        ..Default::default()
+                    },
+                )
+                .await,
+        ),
+        (
+            DoubleFailure {
+                // The recorded instance of cause 2: the OTHER bound of the same rule.
+                case: "an Identifier past its length ceiling and outside its pattern",
+                member: "Identifier",
+                expression: "tmpl-[0-9a-z]{13}",
+                bound: "Member must have length less than or equal to 18",
+                bound_code: "VALUE_TOO_LONG",
+            },
+            emulator
+                .call(
+                    "GetCampaignTemplate",
+                    GET_CAMPAIGN_TEMPLATE_INPUT_SCHEMA,
+                    &GetCampaignTemplateInput {
+                        catalog: CATALOG.to_string(),
+                        // 22 characters, and uppercase where the expression admits only
+                        // lowercase and digits.
+                        identifier: "tmpl-A1B2C3D4E5F6G7H8I".to_string(),
+                    },
+                )
+                .await,
+        ),
+        (
+            DoubleFailure {
+                case: "an Identifier under its length floor and outside its pattern",
+                member: "Identifier",
+                expression: "tmpl-[0-9a-z]{13}",
+                bound: "Member must have length greater than or equal to 18",
+                bound_code: "VALUE_TOO_SHORT",
+            },
+            emulator
+                .call(
+                    "GetCampaignTemplate",
+                    GET_CAMPAIGN_TEMPLATE_INPUT_SCHEMA,
+                    &GetCampaignTemplateInput {
+                        catalog: CATALOG.to_string(),
+                        identifier: "tmpl-9".to_string(),
+                    },
+                )
+                .await,
+        ),
+        (
+            DoubleFailure {
+                case: "a CampaignAssetIdentifier under its length floor and outside its pattern",
+                member: "CampaignAssetIdentifier",
+                expression: "ast-[0-9a-z]{13}",
+                bound: "Member must have length greater than or equal to 17",
+                bound_code: "VALUE_TOO_SHORT",
+            },
+            emulator
+                .call(
+                    "DeactivateCampaignAsset",
+                    DEACTIVATE_CAMPAIGN_ASSET_INPUT_SCHEMA,
+                    &DeactivateCampaignAssetInput {
+                        catalog: CATALOG.to_string(),
+                        campaign_identifier: WELL_FORMED_CAMPAIGN.to_string(),
+                        campaign_asset_identifier: "ast-NOPE".to_string(),
+                    },
+                )
+                .await,
+        ),
+        (
+            DoubleFailure {
+                // An OPTIONAL member, and the ceiling of a bound whose floor is 1.
+                case: "a ClientToken past its length ceiling and outside its pattern",
+                member: "ClientToken",
+                expression: "[\\x21-\\x7E]+",
+                bound: "Member must have length less than or equal to 128",
+                bound_code: "VALUE_TOO_LONG",
+            },
+            emulator
+                .call(
+                    "StartCampaignAssetExportTask",
+                    START_CAMPAIGN_ASSET_EXPORT_TASK_INPUT_SCHEMA,
+                    &StartCampaignAssetExportTaskInput {
+                        catalog: CATALOG.to_string(),
+                        campaign_identifier: WELL_FORMED_CAMPAIGN.to_string(),
+                        // 129 characters, one of them a space the expression excludes.
+                        client_token: Some("a".repeat(128) + " "),
+                    },
+                )
+                .await,
+        ),
+    ];
+
+    for (row, answered) in &rows {
+        let case = row.case;
+        let exception = refused(case, answered);
+        let pattern_clause = clause(row.member, &pattern(row.expression));
+        let bound_clause = clause(row.member, row.bound);
+        let expected_message = two(&pattern_clause, &bound_clause);
+        assert_eq!(
+            exception.message, expected_message,
+            "case {case:?}: expected {expected_message:?}, got {:?}",
+            exception.message
+        );
+        let expected_fields = vec![
+            Field {
+                name: row.member.to_string(),
+                message: pattern(row.expression),
+                code: Some("PATTERN_MISMATCH".to_string()),
+            },
+            Field {
+                name: row.member.to_string(),
+                message: row.bound.to_string(),
+                code: Some(row.bound_code.to_string()),
+            },
+        ];
+        assert_eq!(
+            exception.field_list.as_deref(),
+            Some(expected_fields.as_slice()),
+            "case {case:?}: expected the pattern entry first, got {:?}",
+            exception.field_list
+        );
+        assert_eq!(
+            exception.reason.as_deref(),
+            Some(REASON_FIELD_VALIDATION_FAILED),
+            "case {case:?}: expected the reason {REASON_FIELD_VALIDATION_FAILED:?}, got {:?}",
+            exception.reason
+        );
+        for code in ["PATTERN_MISMATCH", row.bound_code] {
+            assert!(
+                VALIDATION_EXCEPTION_FIELD_CODE_VALUES.contains(&code),
+                "case {case:?}: {code:?} is not a value the modelled \
+                 ValidationExceptionFieldCode declares \
+                 ({VALIDATION_EXCEPTION_FIELD_CODE_VALUES:?})"
+            );
+        }
+    }
 }
 
 /// RULE: the refusal is stated for a request that breaks a constraint and for no other —

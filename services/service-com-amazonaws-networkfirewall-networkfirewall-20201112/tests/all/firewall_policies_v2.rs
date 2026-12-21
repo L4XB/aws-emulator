@@ -26,11 +26,12 @@ const INVALID_REQUEST: &str = "InvalidRequestException";
 /// The error code a miss carries.
 const NOT_FOUND: &str = "ResourceNotFoundException";
 
-/// The ARN a firewall policy of `name` carries in the region these tests sign
-/// for. Both generations of policy mint the same `firewall-policy/<name>` ARN,
-/// since a firewall names the policy it uses through one `FirewallPolicyArn`.
+/// The ARN a Next Generation policy of `name` carries in the region these tests
+/// sign for. A Next Generation policy is its own resource type, so its ARN names
+/// `firewall-policy-v2` where a first-generation policy's names
+/// `firewall-policy`.
 fn policy_arn(name: &str) -> String {
-    format!("arn:aws:network-firewall:{REGION}:{ACCOUNT}:firewall-policy/{name}")
+    format!("arn:aws:network-firewall:{REGION}:{ACCOUNT}:firewall-policy-v2/{name}")
 }
 
 /// An embedded firewall engine rule group carrying `rules` as a
@@ -158,7 +159,7 @@ fn policy_cases() -> Vec<PolicyCase> {
 }
 
 /// RULE: a Next Generation policy is a resource of this service: the create
-/// stores the submitted document under a `firewall-policy/<name>` ARN with a
+/// stores the submitted document under a `firewall-policy-v2/<name>` ARN with a
 /// server-minted id and token, a read reports back exactly what was stored
 /// together with the capacity its sections consume, and the listing carries its
 /// name and ARN until a delete removes it.
@@ -523,9 +524,9 @@ async fn a_dry_run_reports_the_outcome_and_stores_nothing() {
 }
 
 /// RULE: a firewall-policy NAME identifies one policy whichever generation
-/// created it, because both generations mint the same `firewall-policy/<name>`
-/// ARN — so a create under a name either generation already holds is refused
-/// with this service's constant already-exists message, and nothing is stored.
+/// created it — so a create under a name either generation already holds is
+/// refused with this service's constant already-exists message, and nothing is
+/// stored, while each generation's reads still report only its own policies.
 ///
 /// The rows span both orders: the first-generation create first, then the Next
 /// Generation one, and the reverse.

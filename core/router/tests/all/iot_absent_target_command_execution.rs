@@ -1,36 +1,37 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The ABSENT-TARGET command-execution flow across TWO services: the device's own plane
-//! starts a command execution against a `targetArn` whose thing the IoT registry does not
-//! hold (`iot-jobs-data` `StartCommandExecution`), and the control plane then reads it,
-//! lists it and removes it (`iot` `GetCommandExecution`, `ListCommandExecutions`,
-//! `DeleteCommandExecution`).
+//! The DELETED-DEVICE command-execution flow across TWO services: the device's own plane
+//! starts a command execution on a registered device (`iot-jobs-data`
+//! `StartCommandExecution`), the control plane then DELETES that device's registry record
+//! (`iot` `DeleteThing`), and every reader of the execution still answers about it (`iot`
+//! `GetCommandExecution`, `ListCommandExecutions`, `DeleteCommandExecution`).
 //!
 //! This suite needs the WHOLE router: the execution is written by one crate and read by
 //! another, and the point under test is that the reader addresses the very record the
 //! start left — a single-service test cannot see the hand-off.
 //!
 //! The rule under test: a command-execution `targetArn` names its DEVICE by the ARN — its
-//! form, service, partition, account and resource type. A start the registry
-//! does not back is accepted, and from then
-//! on every reader of that execution answers from the EXECUTION store: 200 with the record
+//! form, service, partition, account and resource type — so an execution OUTLIVES the
+//! registry record of the device it was started on. A start needs that record (a target the
+//! registry does not hold is refused the modelled not-found error, pinned in the Jobs data
+//! plane's own `command_execution_target_registry.rs`), and from the moment the execution
+//! exists every reader of it answers from the EXECUTION store: 200 with the record
 //! and the `targetArn` echoed verbatim, the `TIMED_OUT` its armed timer owes
 //! (`StartCommandExecution$executionTimeoutSeconds`: "A timer is started as soon as the
 //! command execution is created. If the command execution status is not set to another
 //! terminal state before the timer expires, it will automatically update to TIMED_OUT"),
 //! the same record in the listing, the modelled 404 for an `executionId` that device holds
-//! nothing under — before any execution was addressed to it and after the last one is
-//! deleted alike — and reading or deleting it registers no thing, so `ListThings` never
-//! reports the device. What the account HOLDS of the device is what a REMOVAL is authorized
-//! against: a device the thing registry does not hold is one the account holds something of
-//! once a start has addressed an execution to it, and an ARN of another account names no
-//! device of the caller on either operation.
+//! nothing under — and reading or deleting it registers no thing, so `ListThings` never
+//! reports the deleted device again. What the account HOLDS of the device is what a REMOVAL
+//! is authorized against: a device the thing registry no longer holds is one the account
+//! holds something of while an execution is addressed to it, and an ARN of another account
+//! names no device of the caller on either operation.
 //!
 //! The rows differ along what the rule generalises over: whether the start arms a timer and
 //! how long for (none at all, and a span no walk outlasts — with the modelled minimum of 1
 //! second armed on an execution of its own, beside the row that waits a timer out, so the
 //! calls that read an execution BEFORE it fires never share that one-second budget), the form
-//! of the absent device's name (`ThingName`: len 1..128,
+//! of the deleted device's name (`ThingName`: len 1..128,
 //! `^[a-zA-Z0-9:_-]+$`), and whether a device ever reports an outcome for the execution.
 //!
 //! Assembling the router costs stack (see `boot_serve.rs`), so it is built — and the
@@ -97,11 +98,12 @@ fn authorization(signing_name: &str) -> String {
     )
 }
 
-/// One row of the absent-target table.
+/// One row of the deleted-device table.
 struct AbsentTargetCase {
     case: &'static str,
     command_id: &'static str,
-    /// The device the execution is started against. NO `CreateThing` is ever made for it.
+    /// The device the execution is started on: registered for the start, then DELETED, so
+    /// every call after it addresses a device the registry does not hold.
     thing_name: &'static str,
     /// `executionTimeoutSeconds` the start carries, when the row arms a timer
     /// (`CommandExecutionTimeoutInSeconds` is modelled `range 1..`).
@@ -142,7 +144,7 @@ const ABSENT_TARGET_CASES: &[AbsentTargetCase] = &[
 ];
 
 #[test]
-fn a_command_execution_of_an_unregistered_target_is_read_listed_and_deleted() {
+fn a_command_execution_of_a_deleted_device_is_read_listed_and_deleted() {
     std::thread::Builder::new()
         .name("iot-absent-target-command-execution".to_string())
         .stack_size(BOOT_STACK_SIZE)
@@ -233,16 +235,18 @@ fn a_command_execution_of_an_unregistered_target_is_read_listed_and_deleted() {
                      {rendered}"
                 );
 
-                // The premise of the row: the DEVICE is in no registry, and stays out of
-                // it for the whole case. Nothing here ever calls `CreateThing` for it.
-                let registered = registered_things();
-                assert!(
-                    !registered.iter().any(|held| held == thing),
-                    "case {label:?}: the device must be absent from the registry, got \
-                     {registered:?}"
+                // The premise of the row: the device is REGISTERED for the start — an
+                // execution is started only on a device the account holds — and its record
+                // is deleted immediately afterwards, so every call below addresses a device
+                // the registry no longer holds.
+                let (status, _, rendered, _) =
+                    control("POST", format!("/things/{thing}"), "{}".to_string());
+                assert_eq!(
+                    status, 200,
+                    "case {label:?}: CreateThing must answer 200, got {status} with {rendered}"
                 );
 
-                // The DEVICE plane starts the execution against that absent target.
+                // The DEVICE plane starts the execution on that device.
                 let mut start = json!({
                     "targetArn": target,
                     "commandArn": command,
@@ -255,7 +259,7 @@ fn a_command_execution_of_an_unregistered_target_is_read_listed_and_deleted() {
                     device("POST", "/command-executions".to_string(), start.to_string());
                 assert_eq!(
                     status, 200,
-                    "case {label:?}: StartCommandExecution against an absent target must \
+                    "case {label:?}: StartCommandExecution on the registered device must \
                      answer 200, got {status} with {rendered}"
                 );
                 let execution_id = parsed["executionId"]
@@ -266,6 +270,25 @@ fn a_command_execution_of_an_unregistered_target_is_read_listed_and_deleted() {
                     !execution_id.is_empty(),
                     "case {label:?}: the start must mint an executionId, got {rendered}"
                 );
+
+                // The device's registry record is REMOVED, so every call below addresses a
+                // device the registry does not hold while its execution lives on.
+                let delete_the_device = || {
+                    let (status, _, rendered, _) =
+                        control("DELETE", format!("/things/{thing}"), String::new());
+                    assert_eq!(
+                        status, 200,
+                        "case {label:?}: DeleteThing must answer 200, got {status} with \
+                         {rendered}"
+                    );
+                    let registered = registered_things();
+                    assert!(
+                        !registered.iter().any(|held| held == thing),
+                        "case {label:?}: the deleted device must be out of the registry, got \
+                         {registered:?}"
+                    );
+                };
+                delete_the_device();
 
                 let read = |execution_id: &str, target_arn: &str| {
                     control(
@@ -356,6 +379,17 @@ fn a_command_execution_of_an_unregistered_target_is_read_listed_and_deleted() {
                     // with a timer that is about to fire: on a loaded host any of those calls
                     // could land after one second had passed, and the walk would read
                     // `TIMED_OUT` where it asked about `CREATED`.
+                    //
+                    // A start needs the device in the registry, which is the START's rule and
+                    // not the reader's, so the record is put back for the moment this one is
+                    // made and removed again at once.
+                    let (status, _, rendered, _) =
+                        control("POST", format!("/things/{thing}"), "{}".to_string());
+                    assert_eq!(
+                        status, 200,
+                        "case {label:?}: CreateThing must answer 200, got {status} with \
+                         {rendered}"
+                    );
                     let armed = json!({
                         "targetArn": target,
                         "commandArn": command,
@@ -378,6 +412,7 @@ fn a_command_execution_of_an_unregistered_target_is_read_listed_and_deleted() {
                         "case {label:?}: that start must mint an executionId of its own, got \
                          {rendered}"
                     );
+                    delete_the_device();
 
                     // "A timer is started as soon as the command execution is created…it
                     // will automatically update to TIMED_OUT": the poll looks again until

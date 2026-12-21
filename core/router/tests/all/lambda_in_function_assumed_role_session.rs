@@ -46,9 +46,7 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::cloudformation_firehose_stream_stabilisation::wait_for_stack_status;
-use crate::query_wire::{
-    elements, form_encode, physical_ids_of, without_its_authorization_id,
-};
+use crate::query_wire::{elements, form_encode, physical_ids_of, without_its_authorization_id};
 
 /// The Region every request here is signed for.
 const REGION: &str = "us-east-1";

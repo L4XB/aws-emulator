@@ -13,7 +13,8 @@ use super::{
     admissible_program, delivery_window, flush_turn_at_or_after, hadoop_snappy, snappy,
     BufferingHints, BYTES_PER_MIB, DEFAULT_BUFFER_INTERVAL, DEFAULT_BUFFER_SIZE_IN_MIB,
     FULL_BUFFER_DELIVERY_SPAN, MAX_PROGRAM_CONSTRUCTIONS, MAX_PROGRAM_ITERATIONS,
-    SNAPPY_STREAM_BLOCK_BYTES, SNAPPY_STREAM_MAGIC, UNSTATED_BUFFER_DELIVERY_SPAN,
+    MAX_PROGRAM_VALUE_GROWTH, SNAPPY_STREAM_BLOCK_BYTES, SNAPPY_STREAM_MAGIC,
+    UNSTATED_BUFFER_DELIVERY_SPAN,
 };
 
 /// RULE: the window a buffer is held for is the `IntervalInSeconds` its hints ask for, to
@@ -342,6 +343,71 @@ fn one_construction_is_admitted_whatever_precedes_it() {
             "case {two:?}: a second construction is past the cap"
         );
     }
+}
+
+/// RULE: what a construction multiplies the record by is its WIDTH — each of the elements it
+/// collects may be the whole input — and the growth of a chain of constructions is the PRODUCT
+/// of their widths, so a program is refused once that product passes
+/// [`MAX_PROGRAM_VALUE_GROWTH`], however few constructions it carries.
+#[test]
+fn constructions_whose_widths_multiply_past_the_growth_bound_are_refused() {
+    /// A construction of `width` elements, each of them the whole input.
+    fn wide_array(width: usize) -> String {
+        let elements: Vec<&str> = ::std::iter::repeat_n(".", width).collect();
+        format!("[{}]", elements.join(","))
+    }
+
+    let refusal = Err("it builds a value larger than this emulator runs");
+    // The published bound itself, which a program deriving the most partition keys a delivery
+    // takes needs.
+    let at_the_bound = wide_array(MAX_PROGRAM_VALUE_GROWTH);
+    assert_eq!(
+        admissible_program(&at_the_bound),
+        Ok(()),
+        "case \"a construction exactly as wide as the bound\": expected it admitted, got {:?}",
+        admissible_program(&at_the_bound)
+    );
+    // And one element past it.
+    let past_the_bound = wide_array(MAX_PROGRAM_VALUE_GROWTH + 1);
+    assert_eq!(
+        admissible_program(&past_the_bound),
+        refusal,
+        "case \"a construction one element past the bound\": expected it refused as {refusal:?}, \
+         got {:?}",
+        admissible_program(&past_the_bound)
+    );
+    // Two narrow constructions whose widths MULTIPLY past it: each on its own is well inside
+    // the bound, and the second is applied to what the first built.
+    let chained = format!("{}|{}", wide_array(6), wide_array(6));
+    assert_eq!(
+        admissible_program(&chained),
+        refusal,
+        "case \"narrow constructions whose widths multiply past the bound\": expected it refused \
+         as {refusal:?}, got {:?}",
+        admissible_program(&chained)
+    );
+    // The same product reached by NESTING rather than by piping.
+    let nested = format!("[{},.,.,.,.,.,.]", wide_array(6));
+    assert_eq!(
+        admissible_program(&nested),
+        refusal,
+        "case \"a construction nested inside a wider one\": expected it refused as {refusal:?}, \
+         got {:?}",
+        admissible_program(&nested)
+    );
+    // An object construction is charged by its width in the same way: its members are the
+    // elements it collects.
+    let members: Vec<String> = (0..=MAX_PROGRAM_VALUE_GROWTH)
+        .map(|ordinal| format!("k{ordinal}:."))
+        .collect();
+    let wide_object = format!("{{{}}}", members.join(","));
+    assert_eq!(
+        admissible_program(&wide_object),
+        refusal,
+        "case \"an object construction one member past the bound\": expected it refused as \
+         {refusal:?}, got {:?}",
+        admissible_program(&wide_object)
+    );
 }
 
 /// RULE: a word is read as the word it is whatever ENDS it — an operator, a string

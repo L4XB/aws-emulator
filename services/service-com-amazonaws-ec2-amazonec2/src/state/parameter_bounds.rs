@@ -752,6 +752,21 @@ pub const RECORDED_PAGE_SIZE_WORDINGS: &[RecordedPageSizeRefusal] = &[
             clause: "than or equal to",
         },
     },
+    // `DescribeNetworkInterfaces` publishes `DescribeNetworkInterfacesMaxResults`, `@range`
+    // 5..1000 (`smithy_query(query="operation",operation="DescribeNetworkInterfaces")`), and
+    // its recorded refusals name the member as the MODEL declares it and admit the bound
+    // itself, on EITHER side of that range, under the code EC2 answers for a parameter
+    // carrying a value it cannot use — the same pair the VPC describe beside it was recorded
+    // with, rather than this service's own page-size code on the floor.
+    RecordedPageSizeRefusal {
+        input_shape: "DescribeNetworkInterfacesRequest",
+        below_smallest_code: INVALID_PARAMETER_VALUE,
+        above_largest_code: INVALID_PARAMETER_VALUE,
+        wording: PageSizeWording::ValueForParameter {
+            parameter: "MaxResults",
+            clause: "than or equal to",
+        },
+    },
     // The route table describe is recorded answering the code EC2 gives for a parameter value
     // it cannot use rather than its own page-size code, in the sentence that names the member as
     // the model declares it (`DescribeRouteTablesMaxResults`, `@range` 5..100, so the bound it

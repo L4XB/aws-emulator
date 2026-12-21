@@ -3672,13 +3672,19 @@ static ACCESS_POINT_NAME_MEMBER: Schema = Schema::new_member(
     ShapeId::from_static(
         "com.amazonaws.s3control#ErrorDetails$AccessPointName",
         "com.amazonaws.s3control",
-        "AccessPointName",
+        ACCESS_POINT_NAME_ELEMENT,
     ),
     ShapeType::String,
-    "AccessPointName",
+    ACCESS_POINT_NAME_ELEMENT,
     1,
 )
-.with_xml_name("AccessPointName");
+.with_xml_name(ACCESS_POINT_NAME_ELEMENT);
+
+/// [`ACCESS_POINT_NAME_MEMBER`] as the wire spells it, for the refusals that are
+/// answered BEFORE an operation runs: `crate::service::envelope` writes those
+/// documents' elements by name rather than through a schema, so both spell the
+/// member from this one place.
+pub const ACCESS_POINT_NAME_ELEMENT: &str = "AccessPointName";
 
 /// `NoSuchAccessPointPolicy` (HTTP 404): the access point exists but carries no
 /// policy, because none was ever put on it (or it was deleted).

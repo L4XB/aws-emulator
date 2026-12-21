@@ -209,6 +209,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // A resource type's data is stored in the storage resources Connect keeps that
+        // kind of data in, so a storage type that stores something else is an invalid
+        // request whatever the instance already holds. It is therefore refused BEFORE
+        // the token and conflict gates below, which read existing state: a caller gets
+        // the same answer whether or not this resource type is already associated, and
+        // never a state conflict for a request no state could make valid.
+        if let Some(refusal) = crate::state::unsupported_storage_type_refusal(
+            &input.resource_type,
+            &input.storage_config,
+        ) {
+            return Err(
+                AssociateInstanceStorageConfigErrorModeled::InvalidRequestException(refusal).into(),
+            );
+        }
+
         // `ClientToken` is `@idempotencyToken`: the call that carried it already
         // associated this resource type, so the retry — the same configuration under
         // the same token — reports that association rather than minting a second id

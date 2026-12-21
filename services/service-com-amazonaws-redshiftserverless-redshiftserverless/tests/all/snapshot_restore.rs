@@ -440,11 +440,11 @@ async fn a_restore_makes_the_named_workgroup_serve_the_snapshots_databases() {
             label: "a target workgroup that already held data of its own",
             database: "dev",
             writes: &[
-                "CREATE TABLE ledger (entry VARCHAR(8))",
+                "CREATE TABLE ledger (entry VARCHAR(16))",
                 "INSERT INTO ledger (entry) VALUES ('kept')",
             ],
             stale_writes: &[
-                "CREATE TABLE ledger (entry VARCHAR(8))",
+                "CREATE TABLE ledger (entry VARCHAR(16))",
                 "INSERT INTO ledger (entry) VALUES ('stale'), ('also-stale')",
             ],
             read: "SELECT entry FROM ledger ORDER BY entry",

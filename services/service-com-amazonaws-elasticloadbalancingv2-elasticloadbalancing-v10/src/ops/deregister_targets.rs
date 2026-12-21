@@ -5,8 +5,10 @@
 //! Deregisters the named registrations from a persisted target group. A registration a
 //! load balancer is sending traffic to does not vanish: it enters `draining` — "the load
 //! balancer is draining connections to the target" — receives no new request from then
-//! on, and leaves the group once the group's `deregistration_delay.timeout_seconds` has
-//! passed, which is the state machine in [`crate::state::target_health`] and what
+//! on, and leaves the group once the drain it is owed has passed — the group's own
+//! `deregistration_delay.timeout_seconds` where a caller wrote one, and otherwise the span
+//! this emulator settles its own transitions in — which is the state machine in
+//! [`crate::state::target_health`] and what
 //! `DescribeTargetHealth` reports in the meantime. A registration nothing is sending
 //! traffic to has no connections to drain, so it leaves the group at once.
 //!

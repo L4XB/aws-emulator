@@ -1420,6 +1420,11 @@ impl Provisioner {
             Self::HealthLakeDataTransformationProfile => {
                 delete_data_transformation_profile(ctx, region, physical_resource_id).await
             }
+            // The delete addresses the data store by the `datastoreId` AWS HealthImaging
+            // minted for it, which is this resource's physical id.
+            Self::HealthImagingDatastore => {
+                delete_health_imaging_datastore(ctx, region, physical_resource_id).await
+            }
             // The delete addresses the manager by the `ManagerArn` Quick Setup minted for it,
             // which is this resource's physical id.
             Self::SsmQuickSetupConfigurationManager => {

@@ -22,12 +22,12 @@
 //!    declares. A resource that is not an ARN at all is reported in neither.
 //! 3. Every entry of a refusal's `fieldList` names its own shape in the `__type`
 //!    discriminator, the way the envelope names its own.
-//! 4. The portal catalog is exactly the value set `ProcurementPortalName` declares, minus
-//!    the one value of it that names no portal: one portal per modelled portal value, every
-//!    modelled value accepted by a create, and nothing else served.
+//! 4. The portal catalog is exactly the value set this service serves: one entry per served
+//!    portal, every served value accepted by a create, and nothing else served — not even
+//!    the one value the published snapshot's shared enum declares beside them.
 //!
-//! The rows are read from the model's own value set
-//! (`service_com_amazonaws_invoicing_invoicing::ops::types::PROCUREMENT_PORTAL_NAME_VALUES`),
+//! The rows are read from the crate's own portal list
+//! (`service_com_amazonaws_invoicing_invoicing::ops::types::PROCUREMENT_PORTAL_NAMES`),
 //! so they follow the model rather than restating a value list.
 
 use std::collections::BTreeSet;
@@ -37,8 +37,7 @@ use serde_json::{json, Value};
 use smithy_server_runtime::multi_service_router::MultiServiceRouter;
 
 use service_com_amazonaws_invoicing_invoicing::ops::types::{
-    PROCUREMENT_PORTAL_NAMES, PROCUREMENT_PORTAL_NAME_VALUES,
-    PROCUREMENT_PORTAL_NAME_WITHOUT_PORTAL,
+    PROCUREMENT_PORTAL_NAMES, PROCUREMENT_PORTAL_NAME_WITHOUT_PORTAL,
 };
 
 /// The member the procurement-portal plane reports a failure's text in.
@@ -133,22 +132,7 @@ fn contacts(label: &str) -> Value {
 }
 
 /// A `CreateProcurementPortalPreference` request for one portal and identity.
-///
-/// The one value of `ProcurementPortalName` that names NO portal documents two of those
-/// members differently — purchase order retrieval "Must be `false`" for it and `Contacts`
-/// is omitted — so a request naming it states what its own documentation states.
 fn create_preference_request(portal: &str, label: &str) -> Value {
-    if portal == PROCUREMENT_PORTAL_NAME_WITHOUT_PORTAL {
-        return json!({
-            "ProcurementPortalName": portal,
-            "BuyerDomain": "NetworkID",
-            "BuyerIdentifier": format!("{label}-buyer"),
-            "SupplierDomain": "NetworkID",
-            "SupplierIdentifier": format!("{label}-supplier"),
-            "EinvoiceDeliveryEnabled": true,
-            "PurchaseOrderRetrievalEnabled": false,
-        });
-    }
     json!({
         "ProcurementPortalName": portal,
         "BuyerDomain": "NetworkID",
@@ -220,7 +204,7 @@ async fn a_failure_reports_its_text_and_its_resource_in_this_services_own_member
     let held_preference = ok(
         &router,
         "CreateProcurementPortalPreference",
-        &create_preference_request(PROCUREMENT_PORTAL_NAME_VALUES[0], "held"),
+        &create_preference_request(PROCUREMENT_PORTAL_NAMES[0], "held"),
     )
     .await
     .get("ProcurementPortalPreferenceArn")
@@ -328,7 +312,7 @@ async fn a_failure_reports_its_text_and_its_resource_in_this_services_own_member
         Row {
             case: "create a preference whose identity is already held",
             operation: "CreateProcurementPortalPreference",
-            request: create_preference_request(PROCUREMENT_PORTAL_NAME_VALUES[0], "held"),
+            request: create_preference_request(PROCUREMENT_PORTAL_NAMES[0], "held"),
             status: 409,
             error_code: "ConflictException",
             detail_member: PORTAL_PLANE_DETAIL_MEMBER,
@@ -556,11 +540,11 @@ async fn a_refusal_of_the_request_names_every_detail_entry_by_its_shape() {
     }
 }
 
-/// RULE 4: the values this service serves are exactly the value set the model declares —
-/// every modelled value is accepted by a create, the catalog reports every one of them that
-/// NAMES a portal, and the catalog reports nothing else.
+/// RULE 4: the values this service serves are exactly the portals it connects to — every
+/// served value is accepted by a create, the catalog reports every one of them, and the
+/// catalog reports nothing else.
 #[tokio::test]
-async fn the_portal_catalog_is_the_modelled_value_set() {
+async fn the_portal_catalog_is_the_served_value_set() {
     let router = emulator();
 
     let listed = ok(&router, "ListProcurementPortals", &json!({})).await;
@@ -577,12 +561,12 @@ async fn the_portal_catalog_is_the_modelled_value_set() {
         .collect();
     assert_eq!(
         reported, modelled,
-        "expected the catalog to report exactly the modelled portal names, got {listed}"
+        "expected the catalog to report exactly the served portal names, got {listed}"
     );
 
-    // Every modelled value is one a preference can be created against, and the
+    // Every served value is one a preference can be created against, and the
     // created preference reports the value it was created for.
-    for (index, portal) in PROCUREMENT_PORTAL_NAME_VALUES.iter().enumerate() {
+    for (index, portal) in PROCUREMENT_PORTAL_NAMES.iter().enumerate() {
         let label = format!("catalog-{index}");
         let created = ok(
             &router,
@@ -611,9 +595,16 @@ async fn the_portal_catalog_is_the_modelled_value_set() {
         );
     }
 
-    // A name the model does not declare is refused rather than served, so the catalog is
-    // the model's set and not merely a superset of it.
-    for unmodelled in ["coupa", "COUPA_SANDBOX", "NOT_A_PORTAL", ""] {
+    // A name the service does not serve is refused rather than served — including the one
+    // value the shared enum of the snapshot declares beside the served set — so the catalog
+    // is the served set and not merely a superset of it.
+    for unmodelled in [
+        "coupa",
+        "COUPA_SANDBOX",
+        "NOT_A_PORTAL",
+        "",
+        PROCUREMENT_PORTAL_NAME_WITHOUT_PORTAL,
+    ] {
         let (status, body) = call(
             &router,
             "CreateProcurementPortalPreference",

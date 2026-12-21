@@ -284,6 +284,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     CreateGatewayTargetErrorModeled::ValidationException(refusal).into(),
                 );
             }
+            // And the judgement of what the target would authenticate to its endpoint
+            // WITH: `credentialProviderConfigurations` says how the gateway authenticates
+            // to the target endpoint, which is the call the GATEWAY makes, so a
+            // configuration its target shape cannot present — the CALLER's own IAM
+            // credentials for any target, and a type outside the set the target's own shape
+            // supports — is refused rather than stored
+            // (`crate::state::outbound_credential_provider_refusal`). Judged on the
+            // credential the target would carry, so a request that defines none is judged
+            // on the gateway-role default it is given.
+            if let Some(refusal) = crate::state::outbound_credential_provider_refusal(
+                &input.target_configuration,
+                &credential_provider_configurations,
+            ) {
+                return Err(
+                    CreateGatewayTargetErrorModeled::ValidationException(refusal).into(),
+                );
+            }
             // A target is served BY the gateway, so the gateway has to be ready
             // to serve it: while the gateway is still in the transient status the
             // clock owes a transition for (`CREATING` after a create, `UPDATING`

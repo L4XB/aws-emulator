@@ -71,7 +71,7 @@ fn assert_refused(case: &str, status: u16, refusal: &Value, requirement: &str) {
     );
     assert_eq!(
         refusal.pointer(&format!("/errors/{}", state::CMAF_HLS_MANIFESTS_MEMBER)),
-        Some(&json!(requirement)),
+        Some(&json!([requirement])),
         "case {case:?}: the refusal must be keyed by {:?} and state {requirement:?}, \
          got {refusal:?}",
         state::CMAF_HLS_MANIFESTS_MEMBER

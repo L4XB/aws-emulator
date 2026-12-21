@@ -175,12 +175,40 @@ pub fn too_many_tags(resource_arn: &str) -> TooManyTagsException {
     }
 }
 
-/// Why a tag WRITE is refused: either the ARN reaches no stored resource, exactly as a tag
-/// read is refused, or the resource it reaches has no room for the tags asked for.
+/// The key prefix AWS keeps for its own, system-generated tags, which a caller therefore
+/// cannot write: a tag whose `Key` begins with it belongs to the service's own namespace.
+pub const RESERVED_TAG_KEY_PREFIX: &str = "aws:";
+
+/// The sentence a tag write carrying a key in the reserved namespace is refused with. Fixed
+/// text for this error class: it names no value the request carried, so no part of it varies.
+pub const RESERVED_TAG_KEY_MESSAGE: &str =
+    "Tag keys beginning with aws: are reserved for system use";
+
+/// Whether `key` lies in the namespace reserved for the service's own tags.
+#[must_use]
+pub fn is_reserved_tag_key(key: &str) -> bool {
+    key.starts_with(RESERVED_TAG_KEY_PREFIX)
+}
+
+/// The `ValidationException` body for a tag write that asks for a key in the reserved
+/// namespace: the fixed sentence of the class and nothing else.
+#[must_use]
+pub fn reserved_tag_key() -> ValidationException {
+    ValidationException {
+        message: Some(RESERVED_TAG_KEY_MESSAGE.to_string()),
+    }
+}
+
+/// Why a tag WRITE is refused: the ARN reaches no stored resource, exactly as a tag read is
+/// refused; the write asks for a key the caller may not write; or the resource it reaches has
+/// no room for the tags asked for.
 #[derive(Debug)]
 pub enum RefusedTagWrite {
     /// The `ResourceArn` reaches no stored resource of this service.
     Unreachable(UnreachableTaggedResource),
+    /// Some requested `Key` lies in the reserved namespace
+    /// ([`RESERVED_TAG_KEY_PREFIX`]). `ValidationException`, HTTP 400.
+    ReservedKey(ValidationException),
     /// The resource would carry more than [`MAX_TAGS_PER_RESOURCE`] tags.
     /// `TooManyTagsException`, HTTP 400.
     TooManyTags(TooManyTagsException),
@@ -388,11 +416,20 @@ impl ComAmazonawsIotwirelessIotwirelessState {
     /// after the ones already held. A key the same request names twice is one tag, so the
     /// last value given for it is the one recorded. The whole write is planned before any of
     /// it is applied, so a resource with no room for it keeps exactly the tags it had.
+    ///
+    /// Keys in the namespace the service keeps for its own tags are not a caller's to write,
+    /// so a request naming one is refused as bad input — whole, including the keys travelling
+    /// beside it, since one request records either all of its tags or none.
     pub fn tag_resource_arn(
         &mut self,
         resource_arn: &str,
         requested: &[Tag],
     ) -> Result<(), RefusedTagWrite> {
+        // A reserved key is a property of the request alone, so it is refused before any
+        // lookup and before any of the write lands.
+        if requested.iter().any(|tag| is_reserved_tag_key(&tag.key)) {
+            return Err(RefusedTagWrite::ReservedKey(reserved_tag_key()));
+        }
         let resource = self.resolve_tagged_resource(resource_arn)?;
         // The resolution above found the record under this same borrow of the store.
         let Some(held) = self.tags_mut(&resource) else {
@@ -409,6 +446,31 @@ impl ComAmazonawsIotwirelessIotwirelessState {
             return Err(RefusedTagWrite::TooManyTags(too_many_tags(resource_arn)));
         }
         *held = merged;
+        Ok(())
+    }
+
+    /// Remove the tags held under `keys` from the resource `resource_arn` names, or the
+    /// refusal that removal earns.
+    ///
+    /// The other half of a tag WRITE, against the same record the merge writes and the read
+    /// reports: a tag is held under its key, so exactly the named keys leave the list and
+    /// every other key stays where it sits. A key the resource does not carry is nothing to
+    /// remove rather than a failure — removing it leaves the resource with the tag set the
+    /// request asked for — so a removal of none, of a key never written, or of a key already
+    /// removed is served and changes nothing. A removal can only shorten the list, so the
+    /// per-resource bound cannot be the reason one is refused: the only refusals are the ones
+    /// an unresolvable `ResourceArn` earns, worded exactly as a read words them.
+    pub fn untag_resource_arn(
+        &mut self,
+        resource_arn: &str,
+        keys: &[String],
+    ) -> Result<(), UnreachableTaggedResource> {
+        let resource = self.resolve_tagged_resource(resource_arn)?;
+        // The resolution above found the record under this same borrow of the store.
+        let Some(held) = self.tags_mut(&resource) else {
+            return Ok(());
+        };
+        held.retain(|tag| !keys.contains(&tag.key));
         Ok(())
     }
 }

@@ -313,6 +313,15 @@ impl FleetPoolPlacement {
     }
 }
 
+/// The key of the system tag an instance launched by an EC2 Fleet carries, whose value is
+/// the `FleetId` of the fleet that launched it.
+///
+/// RECORDED behaviour: the model declares no such member, and AWS was recorded reporting
+/// this tag on the instances a fleet launches. It sits in the reserved
+/// [`RESERVED_TAG_PREFIX`] namespace, which is what makes it the service's tag rather than
+/// one a request could have set.
+pub const FLEET_ID_TAG_KEY: &str = "aws:ec2:fleet-id";
+
 /// What one EC2 Fleet's placement is made of, for
 /// [`ComAmazonawsEc2Amazonec2State::place_fleet_instances`].
 #[derive(Debug, Clone)]
@@ -770,6 +779,34 @@ impl ComAmazonawsEc2Amazonec2State {
             }
         }
         placed
+    }
+
+    /// Stamp the system tag that attributes each instance in `placed` to the fleet
+    /// `fleet_id` that launched it.
+    ///
+    /// RECORDED behaviour: an instance a fleet launches carries `aws:ec2:fleet-id` whose
+    /// value is that fleet's own id, which is how a client attributes an instance back to the
+    /// fleet and how a fleet-scoped tag filter selects one. It is a SERVICE tag, not a
+    /// caller's: it carries the reserved `aws:` prefix no request may set
+    /// ([`RESERVED_TAG_PREFIX`]), its key and value are the service's own, and it is
+    /// reported beside the fleet's `instance` tag specifications rather than replacing them.
+    ///
+    /// The ONE writer of it, so the placement a create makes and the one a scale-up makes
+    /// leave the same tag behind. Nothing caller-chosen is stored — the key is fixed and the
+    /// value is an id this store minted — so there is no byte charge to make. An instance
+    /// this store no longer holds is skipped.
+    pub fn tag_fleet_launched_instances(
+        &mut self,
+        fleet_id: &str,
+        placed: &[FleetInstanceRecord],
+    ) {
+        for record in placed {
+            if let Some(instance) = self.instances.get_mut(&record.instance_id) {
+                instance
+                    .tags
+                    .insert(FLEET_ID_TAG_KEY.to_string(), fleet_id.to_string());
+            }
+        }
     }
 
     /// Place one Spot Instance of a fleet: mint the Spot Instance request the fleet places

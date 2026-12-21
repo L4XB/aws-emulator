@@ -178,6 +178,32 @@ a refusal of it states.
   them, because a restated structure's targets have to resolve in the overlay it is declared
   from.
 
+## `DescribeDocumentRequest$Name` / `ListDocumentVersionsRequest$Name` — the expression the service applies
+
+- **What AWS does**: the `Name` of a document READ addresses a document, and the expression the
+  service publishes for it is the same one it publishes at every parameter that addresses one:
+  `^[a-zA-Z0-9_\-.:/]{3,200}$`. A name of 129 to 200 characters names a document — the read is
+  then answered about the DOCUMENT (`Document with name <name> does not exist.`, under the
+  modelled `InvalidDocument`) rather than about the name — and a name outside the expression is
+  refused with that expression quoted. RECORDED BEHAVIOUR: corpus `simparity-wire-aws-v1`,
+  fixtures `ssm-describe-document-name-and-version-pattern` (steps `task#2` and `task#4`) and
+  `ssm-list-document-versions-name-pattern-edge` (steps `task#3` and `task#6`).
+- **What the snapshot declares**: `com.amazonaws.ssm#DocumentARN` with
+  `^[a-zA-Z0-9_\-.:/]{3,128}$`, so every name between 129 and 200 characters was refused as a
+  value outside the expression — a `ValidationException` about the NAME where the service
+  answers `InvalidDocument` about the document — and the refusal of any other name quoted an
+  expression the service does not publish.
+- **Where it is declared**: `src/ops/types/describe_document_types.rs` and
+  `src/ops/types/list_document_versions_types.rs` (each read's input, whose `Name` targets that
+  shape). Which expression a REFUSAL of one quotes is not a property of the model and lives
+  where every other published expression of this service does, in
+  `src/service/refusal/stated_constraints.rs`; whether the document a read addresses EXISTS is
+  the handlers' own (`src/state/documents.rs`'s `resolve_document_for_request`).
+- The overlay restates the other shapes those inputs' members target (`DocumentVersion`,
+  `DocumentVersionName`, `MaxResults`, `NextToken`) exactly as the snapshot spells them,
+  because a restated structure's targets have to resolve in the overlay it is declared from —
+  all four are already in it for the shapes above.
+
 ## `AssociationFilter$key` — the value set the service accepts
 
 - **What AWS does**: `ListAssociations` accepts a filter key naming the step of a
@@ -269,7 +295,8 @@ element name, all restated exactly as the snapshot spells them.
 `tests/all/automation_execution_filter_local_addition.rs`,
 `tests/all/compliance_filter_local_addition.rs`,
 `tests/all/association_filter_local_addition.rs`,
-`tests/all/document_requires_local_addition.rs` and
+`tests/all/document_requires_local_addition.rs`,
+`tests/all/document_read_name_local_addition.rs` and
 `tests/all/instance_patch_states_page_size_local_addition.rs` pin both halves of
 each: the
 overlay against the snapshot, declaration for declaration, so a restatement that

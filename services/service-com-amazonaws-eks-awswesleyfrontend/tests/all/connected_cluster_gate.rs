@@ -26,7 +26,7 @@
 //! helpers are `cluster_lifecycle`'s: no suite grows its own client.
 
 use service_com_amazonaws_eks_awswesleyfrontend::state::{
-    CONNECTED_CLUSTER_REFUSAL_MESSAGE, LIST_INCLUDE_ALL,
+    eks_service_linked_role_arn, CONNECTED_CLUSTER_REFUSAL_MESSAGE, LIST_INCLUDE_ALL,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -1256,8 +1256,8 @@ async fn deleting_one_entry_takes_its_policies_and_leaves_the_others() {
         "the policies of a deleted entry are gone with it, got {policies:?}"
     );
 
-    // The cluster's other entry is untouched, and the listing reports exactly it:
-    // Amazon EKS files no entry of its own beside the caller's (see
+    // The cluster's other entry is untouched, and the listing reports it beside the
+    // entry Amazon EKS provisions for its own service-linked role (see
     // `service_linked_role_access_entry.rs`).
     let survived = describe_entry(&router, cluster, &survivor).await;
     assert_eq!(
@@ -1281,9 +1281,10 @@ async fn deleting_one_entry_takes_its_policies_and_leaves_the_others() {
                 .collect()
         })
         .unwrap_or_default();
+    let mut expected = vec![survivor.clone(), eks_service_linked_role_arn()];
+    expected.sort();
     assert_eq!(
-        entries,
-        vec![survivor.clone()],
-        "expected only the surviving entry to be listed, got {entries:?}"
+        entries, expected,
+        "expected the surviving entry and the service's own to be listed, got {entries:?}"
     );
 }

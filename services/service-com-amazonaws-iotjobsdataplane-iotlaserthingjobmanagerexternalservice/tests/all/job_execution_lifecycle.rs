@@ -147,6 +147,7 @@ async fn every_started_command_is_persisted_as_a_queued_execution_of_its_thing()
     ];
 
     for (case, thing_name, parameters, timeout) in cases {
+        emulator.register_thing(thing_name);
         let mut request = json!({
             "targetArn": format!("arn:aws:iot:us-east-1:111122223333:thing/{thing_name}"),
             "commandArn": COMMAND_ARN,
@@ -338,6 +339,7 @@ async fn every_enqueue_announces_the_device_s_next_pending_execution() {
     ];
 
     for (case, thing, starts, takes_up_first, finishes_first, announced, status) in cases {
+        emulator.register_thing(thing);
         subscribe_to_announcements(&emulator, thing);
         let last = starts.len() - 1;
         let mut ids: Vec<String> = Vec::new();
@@ -462,12 +464,14 @@ async fn every_enqueue_announces_the_device_s_next_pending_execution() {
 ///
 /// The rows differ in why nothing was enqueued: an idempotent replay, a token reused with
 /// other parameters, a command the shared index does not hold, a target that names no
-/// thing, and a device already at its concurrency limit.
+/// thing, a target naming a device the thing registry does not hold, and a device already
+/// at its concurrency limit.
 #[tokio::test]
 async fn a_call_that_enqueues_nothing_announces_nothing() {
     let emulator = Emulator::new();
     let thing = "laser-silent";
     let target = format!("arn:aws:iot:us-east-1:111122223333:thing/{thing}");
+    emulator.register_thing(thing);
     subscribe_to_announcements(&emulator, thing);
 
     // The replay's FIRST call is an enqueue, so it is announced; everything after it
@@ -514,6 +518,14 @@ async fn a_call_that_enqueues_nothing_announces_nothing() {
                 "commandArn": COMMAND_ARN,
             }),
             400,
+        ),
+        (
+            "a target naming a device the registry does not hold",
+            json!({
+                "targetArn": "arn:aws:iot:us-east-1:111122223333:thing/laser-never-created",
+                "commandArn": COMMAND_ARN,
+            }),
+            404,
         ),
     ];
 
@@ -564,6 +576,7 @@ async fn client_token_replays_return_the_first_execution_and_differing_replays_c
     let emulator = Emulator::new();
     let thing = "laser-idem";
     let target = format!("arn:aws:iot:us-east-1:111122223333:thing/{thing}");
+    emulator.register_thing(thing);
 
     // Each row is one request shape; replaying it under its own token must be a
     // no-op, and reusing that token with any OTHER row's parameters must conflict.
@@ -1311,6 +1324,7 @@ async fn start_command_execution_refuses_arns_that_name_no_thing_or_command() {
             "plant:laser:3",
         ),
     ] {
+        emulator.register_thing(thing);
         let (status, body) = emulator
             .start_command_body(json!({"targetArn": target_arn, "commandArn": COMMAND_ARN}))
             .await;
@@ -1338,6 +1352,7 @@ async fn the_execution_store_is_bounded_per_thing() {
     let emulator = Emulator::new();
 
     let thing = "laser-quota";
+    emulator.register_thing(thing);
     for index in 0..MAX_CONCURRENT_COMMAND_EXECUTIONS_PER_THING {
         let (status, body) = emulator
             .start_command_body(json!({

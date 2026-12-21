@@ -24,9 +24,10 @@
 //! answers that same 403 for one more condition: an ARN of this account's own form naming a
 //! device the account holds NOTHING of ([`command_execution_device`]). What the account holds
 //! of a device is the thing REGISTRY holding a thing of that name, or the EXECUTION store
-//! holding an execution addressed to it: a command execution is started against a `targetArn`
-//! whatever the registry holds, so the record such a start leaves is addressed by the very
-//! same ARN and the device it names is one the account holds something of.
+//! holding an execution addressed to it: a command execution OUTLIVES the registry record of
+//! the device it was started on ([`registry_holds_device`] is what a start asks), so the
+//! record such a start left is still addressed by the very same ARN once the thing is deleted
+//! and the device it names is one the account holds something of.
 //!
 //! The REPORT of one execution takes no such condition: `GetCommandExecution` answers from
 //! the execution store, so whether the device holds the named EXECUTION is the question it
@@ -111,9 +112,10 @@ pub fn command_execution_target(
 /// execution store, which answers a device holding no such execution as the modelled
 /// not-found error.
 ///
-/// The execution store counts because a start is OVER-PERMISSIVE about its target: it
-/// enqueues an execution against a `targetArn` the registry does not hold, and the record it
-/// leaves is addressed by that same ARN, so the deleter of that record must resolve it.
+/// The execution store counts because an execution OUTLIVES the device record it was started
+/// against: a start enqueues it only for a device the registry holds
+/// ([`registry_holds_device`]), but the thing can be deleted afterwards and the record it
+/// left is still addressed by that same ARN, so the deleter of that record must resolve it.
 /// Requiring registry membership alone would make such a record permanently undeletable.
 ///
 /// LOCK ORDER: the service's own store first, the shared execution store second — the order
@@ -123,8 +125,7 @@ pub fn command_execution_device<Eng: ::std::marker::Send + ::std::marker::Sync +
     target_arn: &str,
 ) -> Result<String, CommandExecutionTargetRefusal> {
     let thing_name = command_execution_target(target_arn)?;
-    let registered = super::service_state(engine)
-        .is_some_and(|state| state.lock().things.contains_key(&thing_name));
+    let registered = registry_holds_device(engine, &thing_name).unwrap_or(false);
     let addressed = || {
         super::job_execution_store(engine)
             .is_some_and(|store| !store.lock().executions_for(&thing_name).is_empty())
@@ -133,6 +134,31 @@ pub fn command_execution_device<Eng: ::std::marker::Send + ::std::marker::Sync +
         return Ok(thing_name);
     }
     Err(CommandExecutionTargetRefusal::NotInAccount)
+}
+
+/// Whether this account's thing REGISTRY holds a device named `thing_name`, and `None`
+/// when no registry of this service is in the assembly at all.
+///
+/// Work is enqueued on a device the account HOLDS: the plane that starts a command
+/// execution on one device asks this before it enqueues anything, exactly as the
+/// operations that point a JOB at devices resolve their targets against the same map
+/// ([`ComAmazonawsIotAwsiotserviceState::job_target_devices`]), and refuses a target the
+/// registry does not hold with the modelled `ResourceNotFoundException` worded by
+/// [`super::not_found::missing_job_target_thing_message`]. The registry is this service's
+/// own store, so the membership question is answered HERE rather than by another crate
+/// reaching into the map.
+///
+/// `None` is not "no such device": it is a process in which this service's state cannot be
+/// reached, which a caller answers with its own modelled server error rather than by
+/// refusing a device it could not look up.
+///
+/// LOCK ORDER: this service's store is taken for this read ALONE and released before the
+/// caller takes the shared execution store — the order every writer of both keeps.
+pub fn registry_holds_device<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
+    engine: &Eng,
+    thing_name: &str,
+) -> Option<bool> {
+    super::service_state(engine).map(|state| state.lock().things.contains_key(thing_name))
 }
 
 #[cfg(test)]
@@ -168,8 +194,9 @@ mod tests {
                 Ok("laser-1".to_string()),
             ),
             (
-                // A start enqueues an execution against a target the registry does not
-                // hold, so the ARN that addresses that record names its device here too.
+                // A start enqueues an execution only for a device the registry holds, but
+                // the thing can be DELETED afterwards, so the ARN that addresses the record
+                // it left names its device here too.
                 "a thing ARN of this account naming a device the registry does not hold",
                 format!("arn:aws:iot:us-east-1:{account}:thing/laser-never-created"),
                 Ok("laser-never-created".to_string()),
@@ -249,6 +276,50 @@ mod tests {
                 actual,
                 Ok(thing_name.to_string()),
                 "case {case:?}: expected {thing_name:?} for {target_arn:?}, got {actual:?}"
+            );
+        }
+    }
+
+    /// RULE: the registry membership a START of work on one device asks about is the thing
+    /// REGISTRY holding a thing of exactly that name — a name it holds answers `true`, every
+    /// other name answers `false`, and nothing of the execution store enters it.
+    ///
+    /// The rows span what the rule generalises over: a registered name, a name nothing was
+    /// created for, a name that only PREFIXES a registered one, one that extends it, a
+    /// registered name in another case (the registry is keyed by the name as created), and a
+    /// name of the modelled maximum length.
+    #[test]
+    fn the_registry_answers_membership_for_exactly_the_name_it_holds() {
+        let engine = ::engine::InMemoryEngine::new();
+        let longest = "a".repeat(LONGEST_THING_NAME_LENGTH);
+        for created in ["laser-registered", longest.as_str()] {
+            super::super::service_state(&engine)
+                .expect("the registry")
+                .lock()
+                .register_thing(
+                    "us-east-1",
+                    created.to_string(),
+                    super::super::ThingConfiguration::default(),
+                )
+                .unwrap_or_else(|refusal| panic!("register {created}: {refusal:?}"));
+        }
+
+        // (case, the name asked about, whether the registry holds it)
+        let rows: [(&str, &str, bool); 6] = [
+            ("a name the registry holds", "laser-registered", true),
+            ("a name at the modelled maximum length", longest.as_str(), true),
+            ("a name nothing was created for", "laser-never-created", false),
+            ("a name that only prefixes a registered one", "laser-register", false),
+            ("a name that extends a registered one", "laser-registered-2", false),
+            ("a registered name in another case", "Laser-Registered", false),
+        ];
+
+        for (case, thing_name, expected) in rows {
+            let actual = registry_holds_device(&engine, thing_name);
+            assert_eq!(
+                actual,
+                Some(expected),
+                "case {case:?}: expected {expected:?} for {thing_name:?}, got {actual:?}"
             );
         }
     }

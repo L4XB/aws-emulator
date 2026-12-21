@@ -553,8 +553,9 @@ pub fn check_stored_text(member: &str, value: &str, max: usize) -> Result<(), St
 }
 
 /// Refuse a `Tags` list this service will not store: more tags than one resource may
-/// carry, or a key or value past AWS's published tag lengths. Every tag a create stores is
-/// request data, so all three bounds are checked before the store is touched.
+/// carry, a key or value past AWS's published tag lengths, or a key or value carrying a
+/// control character ([`check_no_control_characters`]). Every tag a create stores is
+/// request data, so all of those are checked before the store is touched.
 ///
 /// The rules `Tag$Key` documents for the key ITSELF — that a key is required, and that
 /// neither key nor value may carry a reserved prefix — belong to a caller's own tag write
@@ -566,10 +567,37 @@ pub fn check_tags(tags: &[Tag]) -> Result<(), String> {
     for tag in tags {
         if let Some(key) = &tag.key {
             check_stored_text("Tags.Key", key, MAX_TAG_KEY_LEN)?;
+            check_no_control_characters(key)?;
         }
         if let Some(value) = &tag.value {
             check_stored_text("Tags.Value", value, MAX_TAG_VALUE_LEN)?;
+            check_no_control_characters(value)?;
         }
+    }
+    Ok(())
+}
+
+/// How Amazon RDS refuses text carrying a CONTROL CHARACTER: one fixed sentence, which is why
+/// it is a constant — it names neither the member nor the character, so the same text answers
+/// every such request.
+pub const CONTROL_CHARACTERS_MESSAGE: &str =
+    "The input isn't valid. Input can't contain control characters.";
+
+/// Refuse caller-supplied text carrying a control character.
+///
+/// A tag is text a client hands over and this service hands BACK, on a wire whose documents
+/// carry no control character at all: Amazon RDS accepts none in such a value and answers
+/// [`CONTROL_CHARACTERS_MESSAGE`] instead of storing it — a value that went in would come back
+/// out of every later read of the resource, in a response body a client cannot parse. The test
+/// is Unicode's own (`char::is_control`, the `Cc` category), so the C0 range, the delete
+/// character and the C1 range are all refused, whichever of them the text carries, while every
+/// printable character — of any script — is text this service stores unchanged.
+///
+/// The caller answers it with the Query API's `InvalidParameterValue`: it is the value of a
+/// parameter that cannot be served.
+pub fn check_no_control_characters(value: &str) -> Result<(), String> {
+    if value.chars().any(char::is_control) {
+        return Err(CONTROL_CHARACTERS_MESSAGE.to_string());
     }
     Ok(())
 }

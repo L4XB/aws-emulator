@@ -5,21 +5,24 @@
 //! README.md / OPERATIONS.md "Wire protocol").
 //!
 //! The rule under test: a prefix list AWS manages stands for ONE SERVICE'S published address
-//! space in one scope, so it reports the SET of IP address ranges AWS publishes for that
-//! service — one entry per block, several per list, never a single range — and the three
-//! reads that reach a list agree about them: `DescribeManagedPrefixLists` reports the list and
-//! the address family those blocks are in, `DescribePrefixLists` reports the same blocks as
-//! the `cidrSet` of the gateway-endpoint lists it carries, and
-//! `GetManagedPrefixListEntries` reports one entry per block. The list's ID is in the form AWS
-//! publishes that class of list under: the short eight-digit form for the gateway-endpoint
-//! family, which was published before EC2 moved to the long resource id, and the long
-//! seventeen-digit form for every other list AWS manages.
+//! space in one scope, so it reports the IP address ranges AWS publishes for that service — one
+//! entry per block, as MANY blocks as the service publishes and in the order it publishes them
+//! — and the three reads that reach a list agree about them: `DescribeManagedPrefixLists`
+//! reports the list and the address family those blocks are in, `DescribePrefixLists` reports
+//! the same blocks as the `cidrSet` of the gateway-endpoint lists it carries, and
+//! `GetManagedPrefixListEntries` reports one entry per block. That entry report is PAGED, so it
+//! carries the blocks in ascending block order — the order its page cursor is a position in —
+//! while the `cidrSet`, which is reported whole, keeps the published sequence. The list's ID is
+//! in the form AWS publishes that class of list under: the short eight-digit form for the
+//! gateway-endpoint family, which was published before EC2 moved to the long resource id, and
+//! the long seventeen-digit form for every other list AWS manages.
 //!
 //! The rows below span what that generalises over rather than one recorded list: a gateway
-//! list whose published ranges this crate records and one it does not, a list AWS manages for
-//! another service, the same list in a second Region, a list published globally rather than
-//! per Region, and an IPv6 list of each — so neither the id form, nor the address family, nor
-//! the "several blocks" rule is asserted on one row alone.
+//! list whose published ranges this crate records and one it does not, a published estate of
+//! ten blocks and one of a single block, a list AWS manages for another service, the same list
+//! in a second Region, a list published globally rather than per Region, and an IPv6 list of
+//! each — so neither the id form, nor the address family, nor the published cardinality is
+//! asserted on one row alone.
 //!
 //! Reading is a read: every row is read twice and must answer identically, the catalogue
 //! being a fact of the Region rather than stored state.
@@ -59,9 +62,32 @@ const LONG_ID_DIGITS: usize = 17;
 /// gateway-endpoint list for the service carries.
 ///
 /// Published data: the service's blocks for that Region in AWS's public IP-range feed, which
-/// is what a client resolving the service's space by prefix list id is given. In lexicographic
-/// block order, the order an entry set is reported in.
+/// is what a client resolving the service's space by prefix list id is given. In the order the
+/// feed publishes them, which is the order the legacy report's `cidrSet` carries.
 const DYNAMODB_US_WEST_2_RANGES: [&str; 3] = ["35.71.64.0/22", "52.94.10.0/24", "52.94.28.0/23"];
+
+/// The ranges Amazon S3 publishes in the same Region, which its gateway-endpoint list carries.
+///
+/// Published data from the same feed, and the contrast the DynamoDB row above cannot draw: a
+/// service estate takes as many blocks as AWS publishes for it — ten here, three there — and
+/// the published ORDER is neither the numeric nor the lexicographic order of the blocks, so a
+/// report that sorted them would answer a sequence the service does not publish.
+const S3_US_WEST_2_RANGES: [&str; 10] = [
+    "3.5.76.0/22",
+    "16.12.96.0/20",
+    "16.12.112.0/21",
+    "3.5.80.0/21",
+    "16.15.32.0/20",
+    "18.34.48.0/20",
+    "18.34.244.0/22",
+    "16.12.88.0/21",
+    "52.92.128.0/17",
+    "52.218.128.0/17",
+];
+
+/// The IPv6 range Amazon S3 Express One Zone publishes in that Region, which its IPv6
+/// gateway-endpoint list carries: a published list of ONE block.
+const S3EXPRESS_IPV6_US_WEST_2_RANGES: [&str; 1] = ["2600:1f68:4000::/39"];
 
 /// The ranges of the Amazon Route 53 HEALTH CHECKERS, which the `route53-healthchecks` list of
 /// every Region carries.
@@ -69,12 +95,9 @@ const DYNAMODB_US_WEST_2_RANGES: [&str; 3] = ["35.71.64.0/22", "52.94.10.0/24", 
 /// Published data: the health-checker addresses AWS publishes (the Amazon Route 53 Developer
 /// Guide's "IP address ranges of Amazon Route 53 servers"). They are the checkers' whole
 /// estate rather than one Region's, so every Region's list reports the same set — which is the
-/// contrast the two Region rows below are about. In lexicographic block order.
+/// contrast the two Region rows below are about. In the order the guide publishes them.
 const ROUTE53_HEALTH_CHECKER_RANGES: [&str; 17] = [
-    "107.23.255.0/26",
     "15.177.0.0/18",
-    "176.34.159.192/26",
-    "177.71.207.128/26",
     "54.183.255.128/26",
     "54.228.16.0/26",
     "54.232.40.64/26",
@@ -85,15 +108,28 @@ const ROUTE53_HEALTH_CHECKER_RANGES: [&str; 17] = [
     "54.248.220.0/26",
     "54.250.253.192/26",
     "54.251.31.128/26",
-    "54.252.254.192/26",
     "54.252.79.128/26",
+    "54.252.254.192/26",
     "54.255.254.192/26",
+    "107.23.255.0/26",
+    "176.34.159.192/26",
+    "177.71.207.128/26",
 ];
+
+/// `blocks` in ascending order of the block's text — the order the PAGED entry report carries
+/// them in, its page cursor naming the block a page stopped at.
+fn ascending(blocks: &[&str]) -> Vec<String> {
+    let mut ordered: Vec<String> = blocks.iter().map(|block| (*block).to_string()).collect();
+    ordered.sort();
+    ordered
+}
 
 /// What one row expects of the ranges a list reports.
 #[derive(Debug, Clone, Copy)]
 enum Ranges {
-    /// Exactly these blocks, in this order: a list whose published ranges this crate records.
+    /// Exactly these blocks: a list whose published ranges this crate records. The sequence is
+    /// the PUBLISHED one, which the whole `cidrSet` of the legacy report carries as it stands,
+    /// while the paged entry report carries the same blocks in ascending block order.
     Published(&'static [&'static str]),
     /// Several blocks of the list's own address family: a list with no published ranges, whose
     /// blocks are derived. The COUNT and the blocks are not the rule; that there is more than
@@ -133,9 +169,27 @@ fn rows() -> Vec<Row> {
             ranges: Ranges::Published(&DYNAMODB_US_WEST_2_RANGES),
         },
         Row {
-            case: "a gateway list with no recorded ranges",
+            case: "a gateway list of ten published blocks",
             region: REGION,
             name: "com.amazonaws.us-west-2.s3",
+            family: FAMILY_IPV4,
+            id_digits: SHORT_ID_DIGITS,
+            legacy: true,
+            ranges: Ranges::Published(&S3_US_WEST_2_RANGES),
+        },
+        Row {
+            case: "an IPv6 gateway list of one published block",
+            region: REGION,
+            name: "com.amazonaws.us-west-2.ipv6.s3express",
+            family: FAMILY_IPV6,
+            id_digits: SHORT_ID_DIGITS,
+            legacy: true,
+            ranges: Ranges::Published(&S3EXPRESS_IPV6_US_WEST_2_RANGES),
+        },
+        Row {
+            case: "a gateway list with no recorded ranges",
+            region: REGION,
+            name: "com.amazonaws.us-west-2.s3express",
             family: FAMILY_IPV4,
             id_digits: SHORT_ID_DIGITS,
             legacy: true,
@@ -352,12 +406,13 @@ async fn a_managed_prefix_list_reports_the_published_ranges_of_its_service() {
             "case {case:?}: expected the ARN of a service-owned list, got {list:?}"
         );
 
-        // The entries of the list: one per published block, several of them, and the same
-        // blocks the list's own address family declares.
+        // The entries of the list: one per published block and the same blocks the list's own
+        // address family declares, in the ascending order the paged entry report carries.
         let reported = entries(case, &router, row.region, &prefix_list_id).await;
         match row.ranges {
             Ranges::Published(expected) => assert_eq!(
-                reported, expected,
+                reported,
+                ascending(expected),
                 "case {case:?}: expected the ranges the service publishes, got {reported:?}"
             ),
             Ranges::Several => assert!(
@@ -374,14 +429,23 @@ async fn a_managed_prefix_list_reports_the_published_ranges_of_its_service() {
         }
 
         // The legacy report of the same list carries the same blocks, so a client that reads
-        // a service's ranges through either report builds the same routes.
+        // a service's ranges through either report builds the same routes. That member is
+        // reported whole rather than paged, so it carries the service's PUBLISHED sequence.
         if row.legacy {
             let legacy = legacy_cidrs(case, &router, row.region, row.name).await;
+            let mut same_blocks = legacy.clone();
+            same_blocks.sort();
             assert_eq!(
-                legacy, reported,
+                same_blocks, reported,
                 "case {case:?}: the legacy report must carry the entries of the same list, \
                  got {legacy:?}"
             );
+            if let Ranges::Published(expected) = row.ranges {
+                assert_eq!(
+                    legacy, expected,
+                    "case {case:?}: expected the published sequence of blocks, got {legacy:?}"
+                );
+            }
         }
 
         // A read: asking again answers the same list, the same id and the same blocks.

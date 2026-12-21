@@ -757,31 +757,31 @@ async fn a_filter_narrows_the_listing_to_the_baselines_it_selects() {
         );
     }
 
-    // The published ceiling of the filter list is accepted: five filters one baseline meets.
-    let at_ceiling: Vec<Value> = vec![
+    // The longest filter list this listing SERVES: one filter per key it narrows by, since no
+    // key may narrow it twice (`all/patch_baseline_reference_and_filter_refusals.rs` pins that
+    // refusal). The model admits [`MAX_FILTERS`] entries, which is more than the keys the
+    // listing takes, so the rule about repeats is what the longest served list follows from.
+    let one_per_key: Vec<Value> = vec![
         filter(FILTER_KEY_OWNER, &[OWNER_SELF]),
         filter(FILTER_KEY_OPERATING_SYSTEM, &["UBUNTU"]),
-        filter(FILTER_KEY_NAME_PREFIX, &["Filter."]),
         filter(FILTER_KEY_NAME_PREFIX, &["Filter.Alpha."]),
-        filter(FILTER_KEY_NAME_PREFIX, &["Filter.Alpha.Ubuntu"]),
     ];
-    assert_eq!(
-        at_ceiling.len(),
-        MAX_FILTERS,
-        "case the filter ceiling: the row carries the published maximum of filters"
+    assert!(
+        one_per_key.len() <= MAX_FILTERS,
+        "case one filter per key: the row stays inside the published maximum of filters"
     );
     let listed = list_all(
         &router,
-        "the filter ceiling",
+        "one filter per key",
         REGION,
-        Some(&json!(at_ceiling)),
+        Some(&json!(one_per_key)),
         None,
     )
     .await;
     assert_eq!(
         ids(&listed),
         vec![alpha_ubuntu],
-        "case the filter ceiling: expected the one baseline every filter selects, got {listed:?}"
+        "case one filter per key: expected the one baseline every filter selects, got {listed:?}"
     );
 }
 

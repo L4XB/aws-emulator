@@ -26,6 +26,10 @@ tracing = { workspace = true }
 sha2 = { workspace = true }
 # Renders those digests as the [a-zA-Z0-9] text the modelled nextToken pattern allows.
 hex = { workspace = true }
+# `validation_message`: the AWS wording of a constraint refusal, shared by every service
+# that states one — the `@pattern` requirement quoted without the whole-value anchors the
+# model wraps it in, and a collection's length clause stated with no value.
+service-common = { path = "../common" }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

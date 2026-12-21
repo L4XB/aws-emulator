@@ -106,8 +106,8 @@ use serde_json::{json, Map, Value};
 use smithy_server_runtime::{http, BoxFuture, ErasedOperation, OperationContext, Service};
 
 use crate::ops::types::{
-    ApiGatewayTargetConfiguration, McpTargetConfiguration, SchemaDefinition, TargetConfiguration,
-    ToolDefinition,
+    ApiGatewayTargetConfiguration, HttpTargetConfiguration, McpTargetConfiguration,
+    SchemaDefinition, TargetConfiguration, ToolDefinition,
 };
 use crate::state;
 
@@ -138,6 +138,10 @@ pub(crate) mod role_signed_call;
 /// interceptor is handed and what the gateway does with what it answers; in a file of its
 /// own.
 mod interceptors;
+
+/// The request a gateway FORWARDS to an HTTP PASSTHROUGH target, on the path that target
+/// publishes beside the gateway's own transport path; in a file of its own.
+mod passthrough;
 
 /// The POLICY ENGINE a gateway carries: the authorization decision a `tools/call` is taken
 /// under, and what a call its policies deny is answered with; in a file of its own.
@@ -293,10 +297,17 @@ impl<Eng: Send + Sync + 'static> GatewayMcpSurface<Eng> {
             // rather than panicking keeps the handler total.
             return aws_error(404, RESOURCE_NOT_FOUND, NO_GATEWAY_HERE);
         };
-        if !addressed.addresses_mcp_path() {
+        // The two kinds of resource a gateway endpoint publishes: its own protocol's
+        // transport path, and one path per target it forwards ([`passthrough`]). A path that
+        // is neither addresses nothing here.
+        let forwarded = match addressed.addresses_mcp_path() {
+            true => None,
+            false => passthrough::addressed_target(addressed.transport_path),
+        };
+        if forwarded.is_none() && !addressed.addresses_mcp_path() {
             return aws_error(404, RESOURCE_NOT_FOUND, NO_SUCH_PATH);
         }
-        if req.method() != ALLOWED_METHOD {
+        if forwarded.is_none() && req.method() != ALLOWED_METHOD {
             let mut answer = aws_error(
                 405,
                 RESOURCE_NOT_FOUND,
@@ -334,6 +345,21 @@ impl<Eng: Send + Sync + 'static> GatewayMcpSurface<Eng> {
         };
         if let Some(refusal) = gateway.refuse_unauthorized(req) {
             return refusal;
+        }
+
+        // A request on a TARGET's own path is forwarded to the endpoint that target names,
+        // and the answer to it is what the caller reads: there is no JSON-RPC exchange on
+        // that path to read, intercept or decide a tool call over.
+        if let Some((target_name, at_target)) = forwarded {
+            return passthrough::serve(
+                &*self.engine,
+                ctx,
+                req,
+                &gateway.passthrough_targets,
+                target_name,
+                at_target,
+            )
+            .await;
         }
 
         // Which transport the answer travels as is the client's own statement of what it
@@ -685,6 +711,9 @@ struct ServingGateway {
     /// service each connector integrates that the target's configuration selects
     /// ([`connector::projected_tools`]).
     connector_tools: Vec<connector::ConnectorTool>,
+    /// Every `READY` HTTP PASSTHROUGH target, each of which publishes a path of its own on
+    /// the gateway's endpoint and forwards what arrives there ([`passthrough`]).
+    passthrough_targets: Vec<passthrough::PassthroughTarget>,
     /// The Region the gateway was created in, which is where the resources its targets name
     /// live and the Region a call it makes is signed for.
     region: String,
@@ -740,6 +769,7 @@ impl ServingGateway {
         let mut tools = Vec::new();
         let mut rest_api_stage_targets = Vec::new();
         let mut connector_tools = Vec::new();
+        let mut passthrough_targets = Vec::new();
         for target in gateway.targets.values() {
             // A target that is not READY is not serving: its tools are not aggregated
             // into the gateway's listing, and a call naming one of them resolves to no
@@ -748,6 +778,22 @@ impl ServingGateway {
                 continue;
             }
             let configuration = &target.target_configuration;
+            // A passthrough target declares no tool at all: it publishes a path of its own on
+            // the gateway's endpoint and forwards what arrives there to the endpoint it
+            // names, as the credential provider it is configured with.
+            if let TargetConfiguration::Http(HttpTargetConfiguration::Passthrough(forwarding)) =
+                configuration
+            {
+                passthrough_targets.push(passthrough::PassthroughTarget::of(
+                    &target.name,
+                    forwarding,
+                    state::FetchCredential::of(
+                        gateway,
+                        &target.credential_provider_configurations,
+                    ),
+                ));
+                continue;
+            }
             // A target over an API Gateway REST API stage declares no tool of its own: its
             // tools are the operations of that api its configuration exposes, which are
             // read from the api when the gateway is asked.
@@ -789,6 +835,7 @@ impl ServingGateway {
             tools,
             rest_api_stage_targets,
             connector_tools,
+            passthrough_targets,
             region: gateway
                 .region()
                 .unwrap_or(state::DEFAULT_REGION)
@@ -1281,7 +1328,7 @@ const TOOL_INVOCATION_FAILED: &str = "An internal error occurred. Please retry l
 /// instead.
 fn stage_call_result(answer: rest_api_stage::StageAnswer) -> Value {
     match answer {
-        rest_api_stage::StageAnswer::Answered { status, body } => {
+        rest_api_stage::StageAnswer::Answered { status, body, .. } => {
             if served(status) {
                 return served_result(payload_text(&body));
             }
@@ -1321,7 +1368,7 @@ fn connector_call_result(
     error_type_in_body: bool,
 ) -> Value {
     match answer {
-        rest_api_stage::StageAnswer::Answered { status, body } => {
+        rest_api_stage::StageAnswer::Answered { status, body, .. } => {
             if served(status) {
                 return served_result(payload_text(&body));
             }
@@ -1921,6 +1968,7 @@ mod tests {
         for (case, status, body, expected) in rows {
             let result = stage_call_result(rest_api_stage::StageAnswer::Answered {
                 status,
+                content_type: None,
                 body: body.as_bytes().to_vec(),
             });
             assert_eq!(
@@ -2037,6 +2085,7 @@ mod tests {
             let result = connector_call_result(
                 rest_api_stage::StageAnswer::Answered {
                     status,
+                    content_type: None,
                     body: body.as_bytes().to_vec(),
                 },
                 SERVICE,
@@ -2070,6 +2119,7 @@ mod tests {
         let served = connector_call_result(
             rest_api_stage::StageAnswer::Answered {
                 status: 200,
+                content_type: None,
                 body: br#"{"executionArn":"arn:aws:states:us-west-2:000000000000:execution:a:b"}"#
                     .to_vec(),
             },
@@ -2152,6 +2202,7 @@ mod tests {
             let result = connector_call_result(
                 rest_api_stage::StageAnswer::Answered {
                     status,
+                    content_type: None,
                     body: body.as_bytes().to_vec(),
                 },
                 SERVICE,

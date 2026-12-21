@@ -240,6 +240,15 @@ fn a_recorded_deprecation_refuses_a_start_by_naming_the_command_it_deprecated() 
                     .unwrap_or_else(|| panic!("case {case:?}: no commandArn in {rendered}"))
                     .to_string();
 
+                // The DEVICE the command is started on has to be one the registry holds: a
+                // start is served only on a device the account created.
+                let (status, _, rendered, _) =
+                    control("POST", format!("/things/{thing}"), "{}".to_string());
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: CreateThing must answer 200, got {status} with {rendered}"
+                );
+
                 let start_body = {
                     let mut request = json!({
                         "targetArn": target_arn,

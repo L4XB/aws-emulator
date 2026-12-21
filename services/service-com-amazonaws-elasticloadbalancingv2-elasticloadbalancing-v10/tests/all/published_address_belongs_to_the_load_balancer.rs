@@ -57,7 +57,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::alb_data_plane::{settle, still_answers};
 use crate::alb_desync_mitigation_and_forwarded_for::raw_exchange;
-use crate::load_balancer_dns_name_form::published_port;
+use crate::load_balancer_dns_name_form::{dialable_address, published_port};
 use crate::provisioning_loop::{action, call, emulator, p};
 use service_common::data_plane_addressing::authority_names_a_bound_socket;
 
@@ -240,12 +240,13 @@ fn assert_dialable(case: &str, incarnation: Incarnation, published: &str) {
     );
 }
 
-/// Dial `published` as it stands, stating it as the request's `Host` exactly as a client that read
-/// `DNSName` writes it, and answer the status and the whole answer off the connection.
-async fn dial(case: &str, published: &str) -> (u16, String) {
+/// Dial `address` — the address this emulator serves the load balancer at — stating the value
+/// it PUBLISHED as the request's `Host`, exactly as a client that read `DNSName` writes it, and
+/// answer the status and the whole answer off the connection.
+async fn dial(case: &str, address: &str, published: &str) -> (u16, String) {
     let request =
         format!("GET {ASKED_FOR} HTTP/1.1\r\nHost: {published}\r\nConnection: close\r\n\r\n");
-    raw_exchange(case, published, &request).await
+    raw_exchange(case, address, &request).await
 }
 
 /// Look again until `published` stops answering at all, which is what the delete owes: dropping
@@ -276,13 +277,14 @@ async fn a_name_taken_again_is_served_at_the_new_load_balancers_own_published_ad
 
         // The first incarnation: an address a client dials as it stands, answering its own body.
         let (first_arn, first) = deploy(&router, &engine, row, Incarnation::First).await;
-        assert_dialable(case, Incarnation::First, &first);
+        let first_address = dialable_address(&engine, &first);
+        assert_dialable(case, Incarnation::First, &first_address);
         assert_eq!(
             described(&router, case, &first_arn).await,
             first,
             "case {case:?}: a read must report the address the create published"
         );
-        let (status, raw) = dial(case, &first).await;
+        let (status, raw) = dial(case, &first_address, &first).await;
         assert_eq!(
             status, OK,
             "case {case:?}: expected HTTP {OK} from {first}, got {status} in {raw:?}"
@@ -302,7 +304,7 @@ async fn a_name_taken_again_is_served_at_the_new_load_balancers_own_published_ad
             "case {case:?}: expected DeleteLoadBalancer to be served, got {} body {}",
             deleted.status, deleted.body
         );
-        wait_until_withdrawn(case, &first).await;
+        wait_until_withdrawn(case, &first_address).await;
 
         // The name is taken again, by a load balancer of its own with a listener of its own.
         let (second_arn, second) = deploy(&router, &engine, row, Incarnation::Second).await;
@@ -310,7 +312,7 @@ async fn a_name_taken_again_is_served_at_the_new_load_balancers_own_published_ad
             second_arn, first_arn,
             "case {case:?}: expected the name to carry a load balancer of its own"
         );
-        assert_dialable(case, Incarnation::Second, &second);
+        assert_dialable(case, Incarnation::Second, &dialable_address(&engine, &second));
         assert_eq!(
             described(&router, case, &second_arn).await,
             second,
@@ -320,7 +322,7 @@ async fn a_name_taken_again_is_served_at_the_new_load_balancers_own_published_ad
         // And the address it published answers the SECOND incarnation's own configuration: a
         // value composed out of the caller's name alone would have been the first incarnation's
         // string, published for a socket that is closed.
-        let (status, raw) = dial(case, &second).await;
+        let (status, raw) = dial(case, &dialable_address(&engine, &second), &second).await;
         assert_eq!(
             status, OK,
             "case {case:?}: expected HTTP {OK} from {second}, got {status} in {raw:?}"

@@ -369,7 +369,44 @@ pub(crate) async fn call_at_host_reading_headers(
     } else {
         serde_json::from_slice(&bytes).unwrap_or(Value::Null)
     };
+    let parsed = with_the_named_error_shape(&headers, parsed);
     (status, headers, parsed)
+}
+
+/// The response header a `restJson1` answer names its error SHAPE in, and the body member the
+/// AWS JSON families name it in — the one this crate's suites read it through.
+///
+/// `restJson1` conveys a failure's error shape in the HEADER and carries the exception's own
+/// modelled members in the body (`src/service.rs`, "What the body of a FAILURE carries"), so the
+/// class a case asserts is a property of the headers. The header is folded onto the value these
+/// helpers hand a suite back, under the member a body would otherwise have named it in, so one
+/// accessor ([`error_code`]) reads either — the reading the router's own suites make of every
+/// JSON wire. What the WIRE body carries is asserted on the response itself in
+/// `tests/all/tag_entry_bound_refusals.rs`.
+pub(crate) const ERROR_TYPE_HEADER: &str = "x-amzn-errortype";
+
+/// `parsed` with the error shape `headers` named folded in ([`ERROR_TYPE_HEADER`]).
+///
+/// A response naming no shape, a body that already names one, and a body that is not a JSON
+/// object (the `null` an empty answer parses to) are handed back exactly as they were.
+///
+/// `pub(crate)` for the suites that read an answer through a harness of their own — one that
+/// keeps the body's own bytes, or dials a data plane's socket: a failure's class is a property
+/// of the HEADERS on every one of those paths too, so they fold it the same way rather than each
+/// reading the wire differently.
+pub(crate) fn with_the_named_error_shape(headers: &http::HeaderMap, mut parsed: Value) -> Value {
+    let Some(named) = headers
+        .get(ERROR_TYPE_HEADER)
+        .and_then(|value| value.to_str().ok())
+    else {
+        return parsed;
+    };
+    if let Some(members) = parsed.as_object_mut() {
+        members
+            .entry("__type")
+            .or_insert_with(|| Value::from(named));
+    }
+    parsed
 }
 
 /// [`call`] keeping the response headers: `(status, headers, parsed body)`.
@@ -390,7 +427,9 @@ pub(crate) async fn call_reading_headers(
     .await
 }
 
-/// The `__type` / error code a failure response carries.
+/// The error code a failure response names: the shape its body names, and otherwise the one
+/// `x-amzn-errortype` named, which these helpers fold onto the value a suite reads
+/// ([`with_the_named_error_shape`]) — without the namespace a renderer may qualify it with.
 pub(crate) fn error_code(body: &Value) -> String {
     body.get("__type")
         .and_then(Value::as_str)

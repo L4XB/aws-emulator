@@ -130,37 +130,26 @@ pub fn invalid_owner_message(value: &str) -> String {
 }
 
 /// The key one `Filters` entry is COUNTED under when a listing checks that no key narrows it
-/// twice: `tag` for every tag filter, whatever tag it names, and the key itself for each of
+/// twice: `tag:` for every tag filter, whatever tag it names, and the key itself for each of
 /// the Amazon Web Services-provided ones ([`DOCUMENT_KEY_VALUES_FILTER_KEYS`]).
 ///
-/// A tag filter counts under the PREFIX's own name — the prefix without the separator it
-/// spells a tag's name after — because the filter plane takes one of them: "this API
-/// operation only supports filtering documents by using a single tag key and one or more tag
-/// values" (`ListDocumentsRequest$Filters`), so two `tag:<tagName>` entries are the one tag
-/// key named twice rather than two keys named once.
+/// A tag filter counts under the PREFIX's own name, separator included, because the filter
+/// plane takes one of them: "this API operation only supports filtering documents by using a
+/// single tag key and one or more tag values" (`ListDocumentsRequest$Filters`), so two
+/// `tag:<tagName>` entries are the one tag key named twice rather than two keys named once.
 #[must_use]
 pub fn counted_filter_key(key: &str) -> &str {
     if key.starts_with(TAG_FILTER_KEY_PREFIX) {
-        return TAG_FILTER_KEY_PREFIX.trim_end_matches(':');
+        return TAG_FILTER_KEY_PREFIX;
     }
     key
 }
 
-/// How this service states a `Filters` key the request names more than once: the key as a
-/// listing counts one ([`counted_filter_key`]), then the fixed sentence Systems Manager words
-/// a repeated filter key with.
-///
-/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
-/// `ssm-list-documents-filters-count-bound` step `task#5`): a `ListDocuments` narrowed by two
-/// `tag:<tagName>` filters is refused 400 `ValidationException` with
-/// `tag: should not be specified more than one time.` — the one key the two entries count
-/// under, and the sentence stating that it was named twice, rather than the rule's own
-/// documented wording ("this API operation only supports filtering documents by using a
-/// single tag key and one or more tag values").
-#[must_use]
-pub fn repeated_filter_key_message(key: &str) -> String {
-    format!("{key}: should not be specified more than one time.")
-}
+/// How this service states a `Filters` key the request names more than once: the one sentence
+/// every listing of this service words such a refusal with
+/// ([`super::node_filters::repeated_filter_key_message`]), over the key as a listing counts one
+/// ([`counted_filter_key`]).
+pub use super::node_filters::repeated_filter_key_message;
 
 /// The key `filters` names more than once, as a listing counts one ([`counted_filter_key`]),
 /// or `None` when every key narrows the listing at most once.

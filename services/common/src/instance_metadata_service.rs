@@ -122,13 +122,25 @@ const TOKEN_BYTES: usize = 32;
 /// * a path the service publishes nothing at is not found;
 /// * a method the addressed path does not take is not allowed;
 /// * a request this process could not complete at all — a session token it could not mint —
-///   leaves the service unable to serve it.
+///   leaves the service unable to serve it;
+/// * a token request carrying a forwarding header is forbidden, the service's own defence
+///   against a request that reached it through a proxy ([`FORWARDED_FOR_HEADER`]).
 const SERVED: u16 = 200;
 const BAD_REQUEST: u16 = 400;
 const UNAUTHORIZED: u16 = 401;
+const FORBIDDEN: u16 = 403;
 const NOT_FOUND: u16 = 404;
 const METHOD_NOT_ALLOWED: u16 = 405;
 const SERVICE_UNAVAILABLE: u16 = 503;
+
+/// The header a proxy names the client it forwarded a request for in.
+///
+/// A token request carrying it did not come from a program ON the node: "in addition, the PUT
+/// request is rejected if it contains an `X-Forwarded-For` header" (the Amazon EC2 User
+/// Guide's "Add defense in depth against open firewalls, reverse proxies, and SSRF
+/// vulnerabilities"), which is what stops a reverse proxy or a server-side request forgery
+/// from obtaining a session token of the node.
+pub const FORWARDED_FOR_HEADER: &str = "x-forwarded-for";
 
 /// The lowest status that is an error of the request or of the service, which is the class
 /// `-f`/`--fail` reports as the client's own failure rather than serving.
@@ -324,6 +336,15 @@ impl MetadataClient {
             // alone.
             if path != METADATA_TOKEN_PATH {
                 return Answer::refused(METHOD_NOT_ALLOWED);
+            }
+            // "In addition, the PUT request is rejected if it contains an `X-Forwarded-For`
+            // header": such a request was FORWARDED to the service rather than made by a
+            // program on the node, so no session token is issued for it — the service's own
+            // defence in depth against an open proxy and against server-side request forgery.
+            // Asked before the lifetime the request states, because it is a fact of where the
+            // request came from rather than of what it asked for.
+            if invocation.header(FORWARDED_FOR_HEADER).is_some() {
+                return Answer::refused(FORBIDDEN);
             }
             // A token request states how long the token is to be good for, and one that states
             // none — or a lifetime outside the range the service issues a token for

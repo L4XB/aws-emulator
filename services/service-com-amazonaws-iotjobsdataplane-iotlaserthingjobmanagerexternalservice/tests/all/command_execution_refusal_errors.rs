@@ -3,13 +3,15 @@
 //! Which modelled error each refusal of the command-execution surface carries, and
 //! where this plane's 404 actually belongs.
 //!
-//! RULE: `StartCommandExecution` refuses every request it declines on the caller's
-//! side with the modelled `ValidationException` (HTTP 400) and a message built from
-//! that refusal's own rule — including a start whose `commandArn` names no command
-//! that exists, whose values are otherwise all well formed. The 404
-//! `ResourceNotFoundException` this plane also models answers the operations that
-//! address ONE execution: a `jobId`/`thingName` pair the service holds no execution
-//! for.
+//! RULE: `StartCommandExecution` refuses a request it declines for what the request
+//! SAYS, or for what the command it names ADMITS, with the modelled
+//! `ValidationException` (HTTP 400) and a message built from that refusal's own rule —
+//! including a start whose `commandArn` names no command that exists, whose values are
+//! otherwise all well formed. The 404 `ResourceNotFoundException` this plane also
+//! models answers a request that names a resource the account does not hold: the
+//! operations that address ONE execution, for a `jobId`/`thingName` pair the service
+//! holds no execution for, and a start whose `targetArn` names a device the thing
+//! registry does not hold (`command_execution_target_registry.rs`).
 //!
 //! The evidence for the start's 400 is the recorded service, not the declared error
 //! set: the wire recording `iotjobsdata-command-execution-validation-refusals`
@@ -87,11 +89,14 @@ struct Row {
     refusal: Option<Refusal>,
 }
 
-/// RULE: every caller-side refusal of a start is the modelled `ValidationException`
-/// (HTTP 400) — a `commandArn` naming no existing command as much as one naming no
-/// command at all, an untargetable `targetArn`, a deprecated command or `parameters`
-/// against a static payload — each with the message its own rule builds, and none of
-/// them answers the 404 the operation also declares.
+/// RULE: a refusal of a start for what the request SAYS or for what the command it
+/// names admits is the modelled `ValidationException` (HTTP 400) — a `commandArn`
+/// naming no existing command as much as one naming no command at all, an untargetable
+/// `targetArn`, a deprecated command or `parameters` against a static payload — each
+/// with the message its own rule builds, and none of them answers the 404 the operation
+/// also declares. Every row's target device is one the registry HOLDS, so what each row
+/// varies is the fault it carries; the refusal of a target the registry does not hold is
+/// the 404 pinned in `command_execution_target_registry.rs`.
 ///
 /// The rows span what the rule generalises over: for the absent command, every way an
 /// ARN can fail to name a registered one (an id nobody created, a registered id in
@@ -267,6 +272,9 @@ async fn every_refused_start_is_the_modelled_validation_error() {
                 panic!("case {case:?}: the row's parameters must be JSON: {why}")
             })
         });
+        // The device every row names is one the registry HOLDS: what a row varies is the
+        // fault its start carries, not whether its target exists.
+        emulator.register_thing(thing);
         let (status, body) = emulator
             .start_command(&target_arn, command_arn, parameters.as_ref())
             .await;
@@ -304,8 +312,9 @@ async fn every_refused_start_is_the_modelled_validation_error() {
             continue;
         };
 
-        // EVERY caller-side refusal of a start is the 400, whichever rule refused it:
-        // the operation's declared 404 is not an answer this operation gives.
+        // EVERY refusal of a start for what it SAYS or for what its command admits is
+        // the 400, whichever rule refused it: the operation's declared 404 answers a
+        // resource the account does not hold, which no row here names.
         assert_eq!(
             (status, error_code(&body)),
             (400, "ValidationException"),

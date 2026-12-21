@@ -117,6 +117,7 @@ use crate::ops::types::{
 // that exist are the ones this front door's engine-version catalogue publishes.
 pub use service_common::rds_cluster_parameters::{
     change_is_pending, change_is_pending_for, default_apply_method, default_apply_method_for,
+    invalid_parameter_value_message,
     minimum_engine_version_in_family, not_a_valid_identifier_message,
     parameter_cannot_be_modified_message, parameter_group_family_not_valid_message,
     parameter_has_pending_changes_message, parameter_not_found_message, parameter_source_filter,

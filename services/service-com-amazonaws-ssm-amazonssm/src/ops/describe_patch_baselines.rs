@@ -193,6 +193,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             filters.push((key, values));
         }
 
+        // No key narrows one listing twice, which is a rule about the filter LIST rather than
+        // about any one key: a request naming a key more than once is refused with one sentence
+        // per repeat ([`crate::state::repeated_filter_keys_message`]), the way every listing of
+        // this service refuses a repeated filter key. The list's own length is a MODELLED bound
+        // the boundary states, and this rule is read ahead of it (`crate::service`), so a
+        // request repeating a key past that length is refused for the repeats rather than for
+        // the length.
+        if let Some(repeated) = crate::state::repeated_filter_keys_message(
+            filters.iter().map(|(key, _)| *key),
+        ) {
+            return Err(crate::scaffolded::Scaffolded::validation(repeated));
+        }
+
         let page_size = patch_baseline_page_size(input.max_results)
             .map_err(crate::scaffolded::Scaffolded::validation)?;
 

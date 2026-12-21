@@ -654,6 +654,11 @@ pub mod email_address;
 /// leading digits against the published country-code assignments — for every service that
 /// reports, prices or applies a country's rules to a caller-supplied number.
 pub mod e164_numbering_plan;
+/// The ONE table of the Route 53 hosted zones Elastic Load Balancing publishes per Region —
+/// what a load balancer reports as the zone it is aliased through, and what an alias target
+/// declared under one of those ids is held against — so the service that reports an id and the
+/// service that resolves it cannot disagree about which zones exist.
+pub mod elb_hosted_zones;
 /// The ONE renaming of the body member a JSON error carries its DETAIL TEXT in, for every
 /// service whose wire form reports that text under a different member name from the one its
 /// model declares — so a client reads one member whichever layer answered.

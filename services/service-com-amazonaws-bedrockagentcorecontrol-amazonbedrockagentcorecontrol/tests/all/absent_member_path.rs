@@ -269,7 +269,7 @@ async fn a_configuration_defining_every_required_member_is_not_refused_for_one()
                 "name": "completetarget",
                 "targetConfiguration": configuration,
                 "credentialProviderConfigurations": [
-                    {"credentialProviderType": "CALLER_IAM_CREDENTIALS"}
+                    {"credentialProviderType": "GATEWAY_IAM_ROLE"}
                 ],
             }),
         )

@@ -1,15 +1,24 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ModifyTransitGatewayAttachmentNatConfiguration
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ModifyTransitGatewayAttachmentNatConfiguration`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: applies the members the request carries to the NAT configuration of the
+//! transit gateway attachment it names — whether NAT gateway support is on, whether the
+//! gateway installs routes for the translated ranges, and the rules it translates by — leaving
+//! every member the request does not carry as it was, and answers the configuration in the
+//! transient state the change starts in with the instant the clock owes it its terminal state
+//! recorded beside it
+//! ([`crate::state::ComAmazonawsEc2Amazonec2State::modify_transit_gateway_attachment_nat_configuration`]),
+//! which is the very record `GetTransitGatewayAttachmentNatConfiguration` reads.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ModifyTransitGatewayAttachmentNatConfiguration::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! This is the ONLY file to touch for this operation.
+//!
+//! Every rule is held to the rules the model publishes for one: a rule number in range and
+//! unique within the request, a translated range of the same prefix length as the source range
+//! and inside a private (RFC 1918) or shared (RFC 6598) range, a source range clear of the
+//! multicast and link-local ranges, and translated ranges that do not overlap each other.
+//! Support cannot be enabled over no rules, the rule set cannot be both replaced and reset in
+//! one request, and a configuration the gateway is still applying a change to is refused for
+//! the state it is in.
 //!
 //! ## Shape of an operation
 //!
@@ -171,18 +180,150 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ModifyTransitGatewayAttachmentNatConfiguration` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ModifyTransitGatewayAttachmentNatConfigurationErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ModifyTransitGatewayAttachmentNatConfiguration"))
+        // `ctx` carries request metadata only; this operation reads none of it — the
+        // attachment is named by id and resolved against the store, which is reached through
+        // the engine held on `self`.
+        let _ = ctx;
+        use crate::state;
+
+        // The request's own form first, before anything is resolved, so "not an id of this
+        // kind" never reads as "no such attachment" and is never answered by the DryRun arm
+        // below either.
+        state::require_well_formed_transit_gateway_attachment_id(
+            &input.transit_gateway_attachment_id,
+        )?;
+
+        // "You can't specify this parameter together with NatGatewayRules"
+        // (`ResetNatGatewayRules`): the two ask for opposite things about the same rule set,
+        // so a request carrying both asks for nothing coherent and is refused before anything
+        // is resolved.
+        let reset_rules = input.reset_nat_gateway_rules.unwrap_or(false);
+        let requested_rules = input.nat_gateway_rules.as_deref();
+        if reset_rules && requested_rules.is_some_and(|rules| !rules.is_empty()) {
+            return Err(state::invalid_parameter_combination(
+                "ResetNatGatewayRules cannot be specified together with NatGatewayRules",
+            ));
+        }
+
+        // Every rule the request carries, read through the ONE reader of a NAT gateway rule
+        // this crate has — so the prefix lengths, the address ranges and the rule numbers are
+        // judged the same way whatever call carries them, and before anything is looked up:
+        // a rule that cannot be read is a fact of the request, not of the attachment.
+        let rules = match requested_rules {
+            None => None,
+            Some(requested) => Some(state::transit_gateway_nat_rules_from_requests(requested)?),
+        };
+
+        // "Modifies the NAT configuration for the specified transit gateway attachment": every
+        // member but the id and the dry run IS the modification, so a request carrying none
+        // asks for nothing and is told which parameters carry a modification rather than
+        // answered with an untouched configuration.
+        if rules.is_none()
+            && !reset_rules
+            && input.nat_gateway_support.is_none()
+            && input.nat_system_route_support.is_none()
+        {
+            return Err(state::missing_parameter(
+                "The request must contain at least one of the parameters NatGatewaySupport, \
+                 NatSystemRouteSupport, NatGatewayRules and ResetNatGatewayRules",
+            ));
+        }
+
+        // "Checks whether you have the required permissions for the action, without actually
+        // making the request" (`DryRun`): the flag asks about PERMISSION, not about the named
+        // resource, so it is answered once the request's own form has been read and before
+        // anything is resolved — the order every operation of this attachment family answers
+        // it in — and every caller of this emulator is permitted.
+        if input.dry_run.unwrap_or(false) {
+            return Err(state::dry_run_operation());
+        }
+
+        let service_state = state::require_service_state(&*self.engine)?;
+        let mut store = service_state.lock();
+        // The clock first: whether the configuration admits this call is asked of the state it
+        // is ACTUALLY in rather than of the one its last writer left it in.
+        store.materialize_due_transitions();
+
+        // "The ID of the transit gateway attachment" (`TransitGatewayAttachmentId`): every
+        // attachment kind shares one id space, so an id this account holds no attachment for
+        // names nothing this operation can configure.
+        if !store
+            .transit_gateway_attachments
+            .contains_key(&input.transit_gateway_attachment_id)
+        {
+            return Err(state::transit_gateway_attachment_deleted_or_absent(
+                &input.transit_gateway_attachment_id,
+            ));
+        }
+
+        let held = store
+            .transit_gateway_attachment_nat_configuration(&input.transit_gateway_attachment_id);
+        // "You can't modify the NAT configuration while NAT gateway support is enabling or
+        // disabling" (`NatGatewaySupport`): a change the transit gateway is still applying is
+        // the one in flight, so a second one is refused for the state the configuration is in
+        // — the refusal the attachment family answers a call that came at the wrong time with.
+        if matches!(
+            held.nat_gateway_support.as_str(),
+            state::NAT_GATEWAY_SUPPORT_STATE_ENABLING | state::NAT_GATEWAY_SUPPORT_STATE_DISABLING
+        ) {
+            return Err(state::transit_gateway_attachment_invalid_state(
+                &input.transit_gateway_attachment_id,
+            ));
+        }
+
+        let modification = state::TransitGatewayAttachmentNatModification {
+            transit_gateway_attachment_id: input.transit_gateway_attachment_id.clone(),
+            nat_gateway_support: input.nat_gateway_support.clone(),
+            nat_system_route_support: input.nat_system_route_support.clone(),
+            rules,
+            reset_rules,
+        };
+        // "To enable NAT gateway support, the attachment must have at least one NAT gateway
+        // rule" (`NatGatewaySupport`): the rules this call leaves behind are what that asks
+        // about, so a request that turns support on while taking every rule away — or while
+        // the attachment has none — is refused rather than leaving support enabled over
+        // nothing.
+        let after = store.transit_gateway_attachment_nat_after(&modification);
+        let enabling = matches!(
+            after.nat_gateway_support.as_str(),
+            state::NAT_GATEWAY_SUPPORT_STATE_ENABLED | state::NAT_GATEWAY_SUPPORT_STATE_ENABLING
+        );
+        let rules_left = after.rules.iter().any(|rule| {
+            rule.state.as_deref() != Some(state::TRANSIT_GATEWAY_NAT_RULE_STATE_DELETING)
+        });
+        if enabling && !rules_left {
+            return Err(state::invalid_parameter_value(
+                "To enable NAT gateway support, the attachment must have at least one NAT \
+                 gateway rule",
+            ));
+        }
+
+        // The rules a request carries are caller-chosen text, so the store's byte budget is
+        // asked about the NET change the way every other replacement path of this crate asks
+        // it: this call stores no further record, so the record ceiling cannot bound it.
+        let refund = state::transit_gateway_attachment_nat_payload_bytes(&held);
+        let charge = state::transit_gateway_attachment_nat_payload_bytes(&after);
+        if store.would_exceed_stored_bytes_after_refund(charge, refund) {
+            return Err(state::resource_limit_exceeded(format!(
+                "This emulator holds {held} of at most {max} bytes of caller-supplied data, \
+                 so it cannot store this modification's {charge} bytes",
+                held = store.stored_bytes(),
+                max = state::MAX_STORED_BYTES,
+            )));
+        }
+
+        // Written through the store's ONE writer of this configuration, so what this answers
+        // is the stored record a later `GetTransitGatewayAttachmentNatConfiguration` reports.
+        // "The transit gateway applies changes asynchronously": what comes back is the
+        // TRANSIENT state the change starts in, and the clock owes it the terminal one.
+        let applied = store.modify_transit_gateway_attachment_nat_configuration(&modification);
+        store.release_stored_bytes(refund);
+        store.add_stored_bytes(charge);
+        Ok(ModifyTransitGatewayAttachmentNatConfigurationOutput {
+            transit_gateway_attachment_id: Some(input.transit_gateway_attachment_id.clone()),
+            nat_gateway_support: Some(applied.nat_gateway_support),
+            nat_system_route_support: Some(applied.nat_system_route_support),
+            nat_gateway_rules: Some(applied.rules),
+        })
     }
 }

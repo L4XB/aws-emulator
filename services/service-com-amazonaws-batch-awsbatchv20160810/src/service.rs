@@ -109,6 +109,23 @@ const TAGS_MEMBER: &str = "tags";
 pub(crate) const TAGGING_ENDPOINT_OPERATIONS: [&str; 3] =
     ["TagResource", "UntagResource", "ListTagsForResource"];
 
+/// The operations of Batch's OWN plane whose `tags` member the tagging layer judges as well:
+/// the CONSUMABLE RESOURCE plane's create.
+///
+/// How many user tags a resource ends up holding is one rule, but which LAYER weighs the map
+/// a create carried differs by plane, and the wire is what says which: a
+/// `CreateConsumableResource` carrying 51 tags answers the tagging layer's own code over its
+/// fixed sentence about the RESULTANT set ([`crate::state::tag_set_limit_message`]), bare,
+/// while a `CreateComputeEnvironment` carrying 51 answers the `ClientException` Batch's own
+/// frontend declares, with the count rule inside that frontend's envelope
+/// ([`crate::state::tag_count_message`]). Nothing in the model separates them — every `tags`
+/// member of this service targets `TagrisTagsMap` with the same declared length
+/// (`smithy_query(query="operation", operation="CreateConsumableResource,\
+/// CreateComputeEnvironment")`) — so the plane whose create the tag layer judges is named
+/// here, beside the endpoint's own operations, and every other create keeps Batch's frontend
+/// refusal.
+const TAG_LAYER_JUDGED_OPERATIONS: [&str; 1] = ["CreateConsumableResource"];
+
 /// Whether `violation` is about the tag map (the member itself, or a key or value inside
 /// it), which is what sends the refusal through the tag map's own wording
 /// ([`tag_map_refusal`]).
@@ -128,15 +145,19 @@ fn is_tag_count_violation(violation: &Violation) -> bool {
     violation.path == TAGS_MEMBER && matches!(violation.kind, ViolationKind::MaxLength(_))
 }
 
-/// Whether the request being served reached the TAGGING ENDPOINT rather than an operation of
-/// Batch's own control plane ([`TAGGING_ENDPOINT_OPERATIONS`]), which is what decides who a
-/// refusal of its tag map belongs to.
+/// Whether the tag map of the request being served is judged by the TAGGING LAYER rather than
+/// by Batch's own frontend: a call to the tagging endpoint itself
+/// ([`TAGGING_ENDPOINT_OPERATIONS`]), or a create of the plane whose map that layer judges
+/// too ([`TAG_LAYER_JUDGED_OPERATIONS`]). That is what decides who a refusal of the map
+/// belongs to.
 ///
 /// A refusal raised outside a served request names no operation, so it keeps the tagging
 /// layer's classification — the layer in front answers whatever it is handed.
-fn on_tagging_endpoint() -> bool {
+fn tag_map_judged_by_the_tag_layer() -> bool {
     served_request::with_served_request(|served| {
-        TAGGING_ENDPOINT_OPERATIONS.contains(&served.operation.as_str())
+        let operation = served.operation.as_str();
+        TAGGING_ENDPOINT_OPERATIONS.contains(&operation)
+            || TAG_LAYER_JUDGED_OPERATIONS.contains(&operation)
     })
     .unwrap_or(true)
 }
@@ -148,23 +169,24 @@ fn on_tagging_endpoint() -> bool {
 /// RESULTANT tag set of the resource, and refuses one past the ceiling under its own code
 /// ([`FRONTEND_REFUSAL_CODE`], HTTP 400) with its one fixed sentence about that set
 /// ([`crate::state::tag_set_limit_message`]) — bare, with nothing of the request and no
-/// envelope. An operation of Batch's OWN plane — where `tags` is an optional member beside the
-/// resource being created — validates the map THE REQUEST CARRIED in its own frontend, and so
-/// answers the `ClientException` (HTTP 400) its model declares, stating the count rule
-/// ([`crate::state::tag_count_message`]) inside that frontend's envelope
+/// envelope. It judges the map a create of the consumable-resource plane carried as well
+/// ([`TAG_LAYER_JUDGED_OPERATIONS`]). An operation of Batch's OWN frontend — where `tags` is an
+/// optional member beside the resource being created — validates the map THE REQUEST CARRIED
+/// itself, and so answers the `ClientException` (HTTP 400) its model declares, stating the
+/// count rule ([`crate::state::tag_count_message`]) inside that frontend's envelope
 /// ([`crate::state::client_exception_message`]). Recorded evidence:
 /// `CreateComputeEnvironment` carrying 51 tags answers `ClientException` with
 /// `Error executing request, Exception : Number of tags exceeds 50., RequestId: <id>`, where
-/// the tagging endpoint's own write of a map past the ceiling answers
-/// [`FRONTEND_REFUSAL_CODE`] with the resultant-set sentence. An SDK built from this model
-/// could not match the tag layer's shape on a create at all: that operation's error set does
-/// not declare it.
+/// `CreateConsumableResource` carrying 51 and the tagging endpoint's own write of a map past
+/// the ceiling both answer [`FRONTEND_REFUSAL_CODE`] with the resultant-set sentence. An SDK
+/// built from this model could not match the tag layer's shape on a create at all: that
+/// operation's error set does not declare it.
 ///
 /// Every other bound of the map is a bound of the KEY or the VALUE shape inside it, and keeps
 /// the clause the framework built from the request — it names the member and the bound it
 /// failed, which is what the caller has to fix — classified by the layer that was called.
 fn tag_map_refusal(violations: &[Violation]) -> Refused {
-    let on_the_tagging_endpoint = on_tagging_endpoint();
+    let on_the_tagging_endpoint = tag_map_judged_by_the_tag_layer();
     let code = if on_the_tagging_endpoint {
         FRONTEND_REFUSAL_CODE
     } else {

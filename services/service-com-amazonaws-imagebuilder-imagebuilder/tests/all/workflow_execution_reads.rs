@@ -88,7 +88,7 @@ const WORKFLOW_EXECUTION_ID_PATTERN: &str =
 /// admit, which this suite walks the listing at as well as at its smallest: the maximum this
 /// crate's overlay model declares for `RestrictedInteger`
 /// (`smithy-model/local-additions.json`, `crate::state::MAX_LIST_PAGE_SIZE`). This listing
-/// serves larger pages still (`crate::state::MAX_WORKFLOW_EXECUTION_PAGE_SIZE`), which
+/// serves larger pages still (`crate::state::MODELLED_MAX_LIST_PAGE_SIZE`), which
 /// `tests/all/listing_page_size.rs` owns.
 const MAX_PAGE_SIZE: i64 = 25;
 

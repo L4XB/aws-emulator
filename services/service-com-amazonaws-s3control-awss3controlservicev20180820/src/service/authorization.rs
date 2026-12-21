@@ -24,6 +24,14 @@
 //! holds, and nothing is written, so a request for another account cannot change
 //! this one.
 //!
+//! WHETHER the request states an account at all is a different question from
+//! whose it is: a value written in a shape the account id is not written in
+//! ([`account_id_shaped`]) names no account, so a request carrying one is a
+//! request this service could not read rather than one it will not act for. The
+//! two are kept apart here ([`names_a_misshapen_account`]) because the surface
+//! that reads the shape ahead of the authorization decides which answer such a
+//! request gets (see [`super::envelope::Dispatch`]).
+//!
 //! The decision is read off the REQUEST rather than off a deserialized member,
 //! for the same reason the access point name rules are
 //! ([`super::envelope::Dispatch`]): it is answered ahead of the boundary's own
@@ -59,6 +67,17 @@ const ENDPOINT_PREFIXES: [&str; 2] = ["s3-control", "s3express-control"];
 /// this service does not recognize is still the account when it is shaped the
 /// way that host label is.
 const ACCOUNT_ID_DIGITS: usize = 12;
+
+/// Whether `account` is written the way the modelled account id is written:
+/// exactly [`ACCOUNT_ID_DIGITS`] digits and nothing else
+/// (`smithy_query(query="shape", shape="AccountId")`: `@pattern ^\d{12}$`).
+///
+/// The shape of the value, not whose account it names: a value of another shape
+/// names no account at all, which is what tells a request this service cannot
+/// READ the account of from one naming an account it will not act for.
+pub fn account_id_shaped(account: &str) -> bool {
+    account.len() == ACCOUNT_ID_DIGITS && account.bytes().all(|byte| byte.is_ascii_digit())
+}
 
 /// The account this emulator's caller is authorized for: the single account
 /// every emulated service presents, and the one every ARN it emits carries.
@@ -111,9 +130,7 @@ fn host_prefix_account(authority: &str) -> Option<&str> {
     if ahead_of_this_endpoint {
         return Some(label);
     }
-    let account_shaped =
-        label.len() == ACCOUNT_ID_DIGITS && label.bytes().all(|byte| byte.is_ascii_digit());
-    account_shaped.then_some(label)
+    account_id_shaped(label).then_some(label)
 }
 
 /// Every account `req` names: the one its `x-amz-account-id` header carries —
@@ -140,6 +157,19 @@ pub fn named_accounts(req: &RtRequest) -> Vec<String> {
     .flatten()
     .filter(|account| !account.is_empty())
     .collect()
+}
+
+/// Whether `req` names an account in a shape the account id is not written in
+/// ([`account_id_shaped`]) — a request whose account this service cannot read at
+/// all, as against one naming an account it will not act for.
+///
+/// A request that names NO account is not one of these: the member is absent
+/// rather than misshapen, and the boundary answers that by naming the member the
+/// caller has to send.
+pub fn names_a_misshapen_account(req: &RtRequest) -> bool {
+    named_accounts(req)
+        .iter()
+        .any(|account| !account_id_shaped(account))
 }
 
 /// An account `req` names that the caller is NOT authorized for, and `None` when
@@ -308,6 +338,60 @@ mod tests {
                 "case {case:?}: expected the named accounts {expected:?}, got {named:?}"
             );
         }
+    }
+
+    #[test]
+    fn an_account_is_shaped_the_way_the_model_writes_one_or_it_is_not_one() {
+        // The rows differ along what the shape rule reads: the number of digits,
+        // at the published count and on each side of it, and the characters the
+        // value is written in.
+        let cases: [(&str, String, bool); 9] = [
+            ("the published digit count", "1".repeat(ACCOUNT_ID_DIGITS), true),
+            ("another account of that count", "210987654321".to_string(), true),
+            ("one digit short", "1".repeat(ACCOUNT_ID_DIGITS - 1), false),
+            ("one digit long", "1".repeat(ACCOUNT_ID_DIGITS + 1), false),
+            ("far past the count", "1".repeat(ACCOUNT_ID_DIGITS * 3), false),
+            ("no digits at all", String::new(), false),
+            ("letters", "notanaccountid".to_string(), false),
+            ("digits with a letter among them", "12345678901a".to_string(), false),
+            ("digits with a separator among them", "1234-5678-901".to_string(), false),
+        ];
+        for (case, account, expected) in cases {
+            let shaped = account_id_shaped(&account);
+            assert_eq!(
+                shaped, expected,
+                "case {case:?}: expected account_id_shaped({account:?})={expected}, got {shaped}"
+            );
+            if account.is_empty() {
+                // An empty value names no account at all, which is an absent
+                // member rather than a misshapen one.
+                continue;
+            }
+            // The same reading off a whole request, in each of the two places an
+            // account travels: the header the member is bound from, and the host
+            // prefix ahead of this service's endpoint.
+            let prefixed = format!("{account}.s3express-control.us-west-2.amazonaws.com");
+            for (place, headers) in [
+                ("the header", vec![(ACCOUNT_ID_HEADER, account.as_str())]),
+                ("the host prefix", vec![(HOST_HEADER, prefixed.as_str())]),
+            ] {
+                let req = request("/v20180820/accesspoint/reports-ap/scope", &headers);
+                let misshapen = names_a_misshapen_account(&req);
+                assert_eq!(
+                    misshapen,
+                    !expected,
+                    "case {case:?} in {place:?}: expected the request to name a misshapen \
+                     account={}, got {misshapen}",
+                    !expected
+                );
+            }
+        }
+        // A request naming no account at all names no misshapen one either.
+        let none = request("/v20180820/accesspoint/reports-ap/scope", &[]);
+        assert!(
+            !names_a_misshapen_account(&none),
+            "case \"no account at all\": expected no misshapen account to be named"
+        );
     }
 
     #[test]

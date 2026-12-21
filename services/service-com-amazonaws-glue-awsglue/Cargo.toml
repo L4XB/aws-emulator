@@ -158,6 +158,13 @@ service-com-amazonaws-sqs-amazonsqs = { workspace = true }
 # `service_common::sqs_client` builds (no network client feature is enabled: the transport is
 # the emulator's own, so no socket is opened and no host is resolved).
 aws-sdk-sqs = { version = "1", default-features = false, features = ["rt-tokio", "behavior-version-latest"] }
+# The Amazon Web Services Secrets Manager client Glue creates and retires the secret it OWNS
+# for a connection's inline credentials through, over the in-process callback into this same
+# emulator (`state::connection_credentials_secret`): Secrets Manager owns a secret's lifecycle,
+# so the secret a connection's `SecretArn` reports is one that service really holds. No network
+# client feature is enabled: the transport is the emulator's own, so no socket is opened and no
+# host is resolved.
+aws-sdk-secretsmanager = { version = "1", default-features = false, features = ["rt-tokio", "behavior-version-latest"] }
 # The AWS CodeCommit client a synchronization of a job FROM source control reads that job's
 # artifacts through: the repository is CodeCommit's resource, so the definition a pull applies
 # is read from that service's own API over the in-process callback into this same emulator
@@ -201,6 +208,11 @@ service-com-amazonaws-dynamodb-dynamodb-20120810 = { workspace = true }
 # it which permissions the caller holds. It depends on this crate (a grant names a Data
 # Catalog resource), so it is a dev-dependency here and never a dependency.
 service-com-amazonaws-lakeformation-awslakeformation = { workspace = true }
+# Secrets Manager, mounted beside Glue on one engine in the suite that creates a connection
+# whose credentials are stated inline (`tests/all/connection_credentials_secret.rs`): the secret
+# Glue owns for those credentials is that service's resource, so without it mounted there is
+# nothing for the create to put them in and nothing for the delete to retire.
+service-com-amazonaws-secretsmanager-secretsmanager = { workspace = true }
 # CloudFormation, mounted beside Glue on one engine in the suite that deploys a whole job-run
 # event pipeline from ONE template (`tests/all/cfn_deployed_job_state_rule_to_sqs.rs`): the
 # stack creates the bucket, the role, the job, the queues, the queue policies and the rule

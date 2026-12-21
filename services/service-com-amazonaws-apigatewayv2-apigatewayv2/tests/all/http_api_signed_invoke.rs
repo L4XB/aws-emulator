@@ -43,7 +43,7 @@
 use serde_json::{json, Value};
 use smithy_server_runtime::{http, EmbeddedEmulator, MultiServiceRouter};
 
-use crate::api_lifecycle::{as_str, call, emulator};
+use crate::api_lifecycle::{as_str, call, emulator, error_code};
 use crate::websocket_handshake_data_plane::{message, send, Answer};
 
 /// The Region the control-plane requests are signed for, and so the Region the api's own
@@ -276,12 +276,11 @@ async fn deploy(emulator: &MultiServiceRouter) -> Deployed {
 /// routing failure would also produce.
 async fn assert_authenticating(emulator: &MultiServiceRouter) {
     let (status, body) = call(emulator, "GET", "/v2/apis", None).await;
-    let code = body
-        .get("__type")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
+    // This wire names a failure's error SHAPE in `x-amzn-errortype` rather than in the body,
+    // which is what `error_code` reads (`crate::api_lifecycle`).
+    let code = error_code(&body);
     assert_eq!(
-        (status, code),
+        (status, code.as_str()),
         (403, CREDENTIAL_GATE_CODE),
         "case \"the control: request authentication is on\": expected the credential gate's \
          403 {CREDENTIAL_GATE_CODE}, got {status} {body}"

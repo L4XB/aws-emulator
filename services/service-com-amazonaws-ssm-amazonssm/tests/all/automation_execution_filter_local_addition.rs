@@ -113,6 +113,8 @@ const RESTATED_ELSEWHERE: &[&str] = &[
     "com.amazonaws.ssm#DocumentVersion",
     "com.amazonaws.ssm#RequireType",
     "com.amazonaws.ssm#DocumentVersionName",
+    "com.amazonaws.ssm#DescribeDocumentRequest",
+    "com.amazonaws.ssm#ListDocumentVersionsRequest",
     "com.amazonaws.ssm#DescribeInstancePatchStatesRequest",
     "com.amazonaws.ssm#InstanceIdList",
     "com.amazonaws.ssm#PatchComplianceMaxResults",

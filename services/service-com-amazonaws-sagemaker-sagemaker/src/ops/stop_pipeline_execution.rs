@@ -17,9 +17,10 @@
 //! materialise. A run that has already stopped, succeeded or failed is
 //! past stopping, so the stop of one is refused with the sentence SageMaker words for a run
 //! whose status an action does not act on
-//! ([`crate::state::pipeline_execution_status_refuses`]); a second stop of a
-//! run already `Stopping` changes nothing and hands no second message over, which is what
-//! `ClientRequestToken`'s idempotency asks for.
+//! ([`crate::state::pipeline_execution_status_refuses`]); so is a SECOND stop of a run
+//! already `Stopping`, while a RETRY of the stop that was accepted — the same
+//! `ClientRequestToken` — changes nothing and hands no second message over, which is what
+//! that member's idempotency asks for.
 //!
 //! ## Shape of an operation
 //!
@@ -174,7 +175,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Everything the STORE decides about the stop happens in [`ask_to_stop`], which
         // gives its guard up when it answers: the messages below reach ANOTHER service, so
         // no guard may be held across them.
-        let deliveries = ask_to_stop(&state, &region, &input.pipeline_execution_arn)?;
+        let deliveries = ask_to_stop(
+            &state,
+            &region,
+            &input.pipeline_execution_arn,
+            &input.client_request_token,
+        )?;
         for delivery in &deliveries {
             // A queue that takes no message leaves the worker untold, and the step waiting
             // for its token: the run stays `Stopping`, which is what a reader then
@@ -208,6 +214,7 @@ fn ask_to_stop(
     state: &::engine::ServiceState<crate::state::ComAmazonawsSagemakerSagemakerState>,
     region: &str,
     execution_arn: &str,
+    client_request_token: &str,
 ) -> Result<Vec<crate::state::CallbackDelivery>, StopPipelineExecutionError> {
     let now = ::std::time::SystemTime::now();
     let mut store = state.lock();
@@ -226,9 +233,16 @@ fn ask_to_stop(
     // stored instant whether or not anybody called, so a run that had already ended is
     // refused for THAT rather than stopped a second time.
     execution.settle_status(now);
-    // A retry of the stop finds the run already `Stopping` and changes nothing: the
-    // message the stop owed was handed over by the call that asked for it.
-    if execution.status == crate::state::PIPELINE_EXECUTION_STATUS_STOPPING {
+    // A RETRY of the stop — the very call that was accepted, presenting its own
+    // `ClientRequestToken` again — finds the run already `Stopping` and changes nothing: the
+    // message the stop owed was handed over by the call that asked for it, and "an
+    // idempotent operation completes no more than once". A stop presenting ANY OTHER token
+    // is a second stop, which the status gate below refuses like every other action on a run
+    // whose status does not admit it: the run is already winding down, so there is nothing
+    // left for this call to ask of it.
+    if execution.status == crate::state::PIPELINE_EXECUTION_STATUS_STOPPING
+        && execution.stop_requested_by.as_deref() == Some(client_request_token)
+    {
         return Ok(Vec::new());
     }
     if !execution.status_is_one_of(&crate::state::PIPELINE_EXECUTION_STOPPABLE_STATUSES) {
@@ -247,6 +261,8 @@ fn ask_to_stop(
     execution.status = crate::state::PIPELINE_EXECUTION_STATUS_STOPPING.to_string();
     execution.last_modified_time = now;
     execution.stops_at = Some(now + crate::state::PIPELINE_EXECUTION_STOPS_AFTER);
+    // The token THIS call presented is the one a retry of it is recognised by.
+    execution.stop_requested_by = Some(client_request_token.to_string());
     // "A pipeline execution won't stop while a callback step is running ... only when
     // SageMaker Pipelines receives one of these calls will it stop the pipeline execution":
     // a stop that finds a step still awaiting the outcome its worker holds the token for does

@@ -242,6 +242,7 @@ async fn a_token_reused_for_a_different_double_is_the_tokens_conflict() {
         } = row;
         let emulator = Emulator::new();
         let thing = format!("laser-token-{index}");
+        emulator.register_thing(&thing);
         let target_arn = format!("arn:aws:iot:us-east-1:111122223333:thing/{thing}");
         let token = format!("token-{index}");
         let start = |value: Value| {

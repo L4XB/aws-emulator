@@ -428,7 +428,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateVolume<Eng>
             availability_zones_in_region, default_trim_on_attach,
             multi_az_configuration_requested, provisions_throughput, request_region,
             require_service_state, tag_list, validate_tag_size, volume_iops_range,
-            volume_limit_exceeded, volume_payload_bytes, volume_size_range,
+            volume_limit_exceeded, volume_payload_bytes, volume_performance_refusal,
+            volume_size_range,
             volume_source_snapshot_unresolvable, volume_types_phrase,
             DEFAULT_GP3_IOPS,
             DEFAULT_GP3_THROUGHPUT, DEFAULT_VOLUME_TYPE, GP3_THROUGHPUT_RANGE,
@@ -783,6 +784,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateVolume<Eng>
         // applies). Read HERE as well so the idempotency comparison below asks about the
         // volume this request would create rather than about the members it named.
         let iops = iops.or_else(|| crate::state::default_volume_iops(&volume_type, Some(size)));
+
+        // Each of the size, the IOPS and the throughput is inside its own published range by
+        // now; what is left is the RELATION between them, which no range expresses and which
+        // the crate holds every provisioning path to in one place
+        // ([`crate::state::volume_performance_refusal`]). Asked once the size is resolved,
+        // because a request may take its size from the snapshot it restores, and before
+        // anything is written: a volume AWS would never provision is refused rather than
+        // created.
+        if let Some(refusal) = volume_performance_refusal(&volume_type, size, iops, throughput) {
+            return Err(refusal);
+        }
 
         // The encryption state the volume is created in: what the request asks for, OR the
         // state the snapshot it restores has ("volumes that are created from encrypted

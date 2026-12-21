@@ -28,7 +28,8 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use super::wire::{
-    bedrock_target, call, error_code, function_body, passthrough_target, poll_until, router,
+    bedrock_target, call, error_code, function_body, message_of, passthrough_target, poll_until,
+    router,
 };
 
 /// One row of the media-context table: an expression, and the `contextTypes` the service
@@ -83,8 +84,34 @@ fn context_cases() -> Vec<ContextCase> {
             expression: "{\"a\": mymedia.frames, \"b\": media.framesPerSecond}",
             derived: json!([]),
         },
+        ContextCase {
+            label: "a path spelled only inside a double-quoted string literal",
+            expression: "{\"scene\": media.contextual.scene.summary, \"label\": \"media.frames\"}",
+            derived: json!(["CONTEXTUAL_METADATA"]),
+        },
+        ContextCase {
+            label: "two paths spelled only inside a single-quoted string literal",
+            expression: "{\"note\": 'media.transcript beside media.clip'}",
+            derived: json!([]),
+        },
+        ContextCase {
+            label: "an escaped delimiter does not end the literal it sits in",
+            expression: "{\"note\": \"a quote \\\" then media.frames\", \"clip\": media.clip}",
+            derived: json!(["CLIP_METADATA"]),
+        },
+        ContextCase {
+            label: "a path both read off the media root and spelled inside a literal",
+            expression: "{\"t\": media.transcript, \"label\": \"media.transcript\"}",
+            derived: json!(["SUBTITLES"]),
+        },
     ]
 }
+
+/// The sentence a passthrough function whose request expression READS frames is refused
+/// with — the rule, its reason and its remedy, with no part of the expression in it.
+const PASSTHROUGH_FRAMES: &str =
+    "A passthrough function invokes no model, so its request expression can't reference \
+     media.frames. Remove it, or use a Bedrock target.";
 
 /// Create one function, asserting it is accepted, and return the create's answer.
 async fn create_function(router: &MultiServiceRouter, body: Value, case: &str) -> Value {
@@ -210,6 +237,154 @@ async fn an_expression_outside_the_media_context_rules_is_refused() {
         (status, listed["functions"].as_array().map(Vec::len)),
         (200, Some(0)),
         "a refused create mints no function, got {status} with {listed}"
+    );
+}
+
+/// A media path spelled inside a QUOTED STRING LITERAL is data the expression produces,
+/// not a path it reads: it earns no media context, so a passthrough function that only
+/// quotes `media.frames` is created, while one that reads it off the media root is
+/// refused. Checked on both write paths, which derive the context from the same component.
+#[tokio::test]
+async fn a_media_path_inside_a_string_literal_references_nothing() {
+    let router = router();
+
+    // Each row: the expression a PASSTHROUGH create states, and either the media context
+    // the service then reports or `None` for the refusal. The rows differ along where the
+    // path text sits (code or literal), which delimiter quotes the literal, how many paths
+    // the expression reads, the order the two appear in, and whether the expression is
+    // well formed at all — a literal left open, or an escape left dangling, is scanned to
+    // the end rather than read past. The last row is as long as `JsonataExpression`'s
+    // modelled `@length` of up to 5,120 characters admits
+    // (`smithy_query(query="shape",shape="JsonataExpression")`), so the scan is shown to
+    // hold at the published bound.
+    let at_maximum_length = format!(
+        "{{\"pad\": \"{}\", \"f\": media.frames}}",
+        "a".repeat(5120 - "{\"pad\": \"\", \"f\": media.frames}".len())
+    );
+    let rows: Vec<(&str, String, Option<Value>)> = vec![
+        (
+            "frames quoted beside a contextual path that is read",
+            "{\"scene\": media.contextual.scene.summary, \"label\": \"media.frames\"}".to_string(),
+            Some(json!(["CONTEXTUAL_METADATA"])),
+        ),
+        (
+            "frames quoted with the other delimiter, nothing read",
+            "{\"label\": 'media.frames'}".to_string(),
+            Some(json!([])),
+        ),
+        (
+            "frames quoted after a clip path that is read",
+            "{\"k\": media.clip, \"label\": \"media.frames\"}".to_string(),
+            Some(json!(["CLIP_METADATA"])),
+        ),
+        (
+            "frames quoted twice in one expression",
+            "{\"a\": \"media.frames\", \"b\": \"media.frames\"}".to_string(),
+            Some(json!([])),
+        ),
+        (
+            "a literal left open to the end of the expression",
+            "{\"label\": \"media.frames".to_string(),
+            Some(json!([])),
+        ),
+        (
+            "an escape left dangling at the end of an open literal",
+            "{\"k\": media.clip, \"label\": \"media.frames\\".to_string(),
+            Some(json!(["CLIP_METADATA"])),
+        ),
+        (
+            "frames read off the media root",
+            "{\"f\": media.frames}".to_string(),
+            None,
+        ),
+        (
+            "frames read after a literal that quotes another path",
+            "{\"label\": \"media.clip\", \"f\": $count(media.frames)}".to_string(),
+            None,
+        ),
+        (
+            "frames read at the end of an expression of the modelled maximum length",
+            at_maximum_length,
+            None,
+        ),
+    ];
+
+    for (index, (label, expression, admitted)) in rows.into_iter().enumerate() {
+        let (status, body) = call(
+            &router,
+            "POST",
+            "/v1/function",
+            Some(function_body(
+                &format!("quotedfn{index}"),
+                passthrough_target(),
+                &expression,
+            )),
+        )
+        .await;
+        let Some(derived) = admitted else {
+            assert_eq!(
+                (status, error_code(&body), message_of(&body)),
+                (400, "ValidationException", PASSTHROUGH_FRAMES),
+                "case {label:?}: reading media.frames is refused, got {status} with {body}"
+            );
+            continue;
+        };
+        assert_eq!(
+            (status, body["contextTypes"].clone()),
+            (202, derived.clone()),
+            "case {label:?}: the passthrough create is served, reporting the media context \
+             the expression reads, got {status} with {body}"
+        );
+        // What the create reported is what the store holds: the expression came back
+        // verbatim, quoted literal included, with the same derived context.
+        let id = body["id"].as_str().unwrap_or_default().to_string();
+        let (status, read) = call(&router, "GET", &format!("/v1/function/{id}"), None).await;
+        assert_eq!(
+            (
+                status,
+                read["contextTypes"].clone(),
+                read["requestExpression"].clone()
+            ),
+            (200, derived, json!(expression.clone())),
+            "case {label:?}: the stored function holds the expression and its derived \
+             context, got {status} with {read}"
+        );
+    }
+
+    // The same derivation decides an UPDATE: a passthrough function may be patched to an
+    // expression that quotes the path, and may not be patched to one that reads it.
+    let created = create_function(
+        &router,
+        function_body("quotedpatchfn", passthrough_target(), "{\"k\": media.clip}"),
+        "the passthrough function an update patches",
+    )
+    .await;
+    let id = created["id"].as_str().unwrap_or_default().to_string();
+    let (status, patched) = call(
+        &router,
+        "PATCH",
+        &format!("/v1/function/{id}"),
+        Some(json!({"requestExpression": "{\"label\": \"media.frames\"}"})),
+    )
+    .await;
+    assert_eq!(
+        (status, patched["contextTypes"].clone()),
+        (200, json!([])),
+        "an update to an expression that only quotes the path is served, got {status} with \
+         {patched}"
+    );
+    let (status, refused) = call(
+        &router,
+        "PATCH",
+        &format!("/v1/function/{id}"),
+        Some(json!({"requestExpression": "{\"f\": media.frames}"})),
+    )
+    .await;
+    assert_eq!(
+        (status, error_code(&refused), message_of(&refused)),
+        (400, "ValidationException", PASSTHROUGH_FRAMES),
+        "an update to an expression that reads the path is refused, got {status} with \
+         {refused}"
     );
 }
 

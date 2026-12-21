@@ -146,9 +146,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
-        // The NAME is judged before anything is resolved, wherever a member carries one:
-        // a value no Config rule name can be written with names no rule this account
-        // could hold either ([`crate::state::config_rule_name_refusal`]).
+        // The NAME is held to the member's OWN rule and to nothing beyond it
+        // ([`crate::state::config_rule_name_refusal`]: a non-whitespace character inside
+        // the modelled length), which the request boundary has already applied — so every
+        // value that reaches here goes to the lookup below, whatever characters it is
+        // written with. What this call resolves is the rule's REMEDIATION CONFIGURATION,
+        // and a value this account holds none under is the precondition the model
+        // documents for it (`NoSuchRemediationConfigurationException`, below) rather than
+        // a malformed request.
         if let Some(message) = crate::state::config_rule_name_refusal(&input.config_rule_name) {
             return Err(crate::scaffolded::Scaffolded::validation(message));
         }
@@ -156,7 +161,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::scaffolded::Scaffolded::validation(crate::state::STATE_UNAVAILABLE)
         })?;
 
-        let name = input.config_rule_name.trim();
+        // The rule is named by the value the REQUEST carries, exactly as it carries it:
+        // the name is what the configuration is keyed by, so rewriting it here would
+        // resolve a configuration the caller did not name and report a string the caller
+        // did not send.
+        let name = input.config_rule_name.as_str();
         let mut store = state.lock();
 
         let requested_resource_type = input

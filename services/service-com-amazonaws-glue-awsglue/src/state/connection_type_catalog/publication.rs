@@ -375,6 +375,14 @@ pub const CONNECTION_TYPE_DISPLAY_NAMES: &[(&str, &str)] = &[
     ("TIMESTREAM", "Amazon Timestream"),
     ("TPCDS", "TPC-DS"),
     ("VERTICA", "Vertica"),
+    // The connectors reaching an application or a model provider with a key or a token the
+    // vendor issues, each displayed under the product's own name
+    // ([`CONNECTION_TYPE_CATALOG`](super::CONNECTION_TYPE_CATALOG) records their rows).
+    ("ADYEN", "Adyen"),
+    ("AIRSHIP", "Airship"),
+    ("AMPLITUDE", "Amplitude"),
+    ("ANTHROPIC", "Anthropic"),
+    ("APOLLO", "Apollo"),
 ];
 
 #[cfg(test)]

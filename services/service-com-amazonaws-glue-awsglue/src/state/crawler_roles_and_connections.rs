@@ -775,6 +775,15 @@ pub struct ConnectionEntry {
     pub definition: Connection,
     /// `CreateConnectionRequest$Tags`.
     pub tags: HashMap<String, String>,
+    /// The Secrets Manager secret GLUE OWNS for this connection's credentials, where the
+    /// create stated them inline and Glue therefore minted one
+    /// ([`crate::state::mint_connection_credentials_secret`]); `None` for a connection whose
+    /// credentials are the caller's own secret, or which carries none at all.
+    ///
+    /// It is the one thing that tells the two apart, and what the delete reads: a secret Glue
+    /// owns is retired with the connection, and a secret the CALLER owns is left standing —
+    /// the connection only ever read it.
+    pub glue_owned_secret_arn: Option<String>,
 }
 
 impl ConnectionEntry {
@@ -882,7 +891,28 @@ impl ConnectionEntry {
                 ),
             },
             tags: tags.cloned().unwrap_or_default(),
+            // The handle of a secret Glue owns is not in any `ConnectionInput`: it is what the
+            // create minted for the credentials the input stated inline, so the handler
+            // records it on the entry it has just built ([`Self::holds_credentials_in`]).
+            glue_owned_secret_arn: None,
         }
+    }
+
+    /// Record that this connection's credentials are held in the secret `secret_arn` names,
+    /// which GLUE owns: the create stated them inline, so there is nowhere else for them to
+    /// live and no handle to them but this one.
+    ///
+    /// The ARN is also what the connection reports as its `SecretArn`, because that member is
+    /// "the secret manager ARN to store credentials in" and this is the secret they were
+    /// stored in — so a client reads the credentials it supplied back from the secret the
+    /// connection names.
+    pub fn holds_credentials_in(&mut self, secret_arn: &str) {
+        self.glue_owned_secret_arn = Some(secret_arn.to_string());
+        let configuration = self
+            .definition
+            .authentication_configuration
+            .get_or_insert_with(Default::default);
+        configuration.secret_arn = Some(secret_arn.to_string());
     }
 
     /// Overwrite this connection's definition with the one the client submitted.
@@ -899,6 +929,15 @@ impl ConnectionEntry {
     /// The submitted `Name` is written like any other member; relocating the entry under
     /// a new key would be the caller's job, since the key lives in
     /// [`Catalog::connections`].
+    ///
+    /// The secret GLUE OWNS for this connection's credentials is not in any `ConnectionInput`
+    /// either: an update that states credentials inline keeps the handle the connection was
+    /// created with — which is what makes `SecretArn` stable across an update, the update
+    /// writing the stated credentials into that same secret — and so does one that names THAT
+    /// same secret back, which is what a client replaying a definition it read does. An update
+    /// that names a DIFFERENT secret, one of the caller's own, gives the handle up, because
+    /// that secret is then what the connection reads its credentials from. The caller of this
+    /// method is what retires a handle given up here and what re-values a handle kept.
     pub fn apply_input(
         &mut self,
         input: &ConnectionInput,
@@ -912,6 +951,16 @@ impl ConnectionEntry {
         self.name = rewritten.name;
         self.definition = rewritten.definition;
         self.definition.creation_time = created_at;
+        if input
+            .authentication_configuration
+            .as_ref()
+            .and_then(|configuration| configuration.secret_arn.as_deref())
+            .is_some_and(|stated| self.glue_owned_secret_arn.as_deref() != Some(stated))
+        {
+            self.glue_owned_secret_arn = None;
+        } else if let Some(secret_arn) = self.glue_owned_secret_arn.clone() {
+            self.holds_credentials_in(&secret_arn);
+        }
     }
 
     /// What a read of this connection reports.

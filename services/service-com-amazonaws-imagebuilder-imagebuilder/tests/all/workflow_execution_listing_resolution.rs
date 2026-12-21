@@ -80,10 +80,10 @@ const RESOURCE_NOT_FOUND: &str = "ResourceNotFoundException";
 const ENFORCED_CEILING: i64 =
     service_com_amazonaws_imagebuilder_imagebuilder::state::MAX_LIST_PAGE_SIZE as i64;
 
-/// The largest page size THIS listing serves: the maximum its own model states
-/// (`crate::state::MAX_WORKFLOW_EXECUTION_PAGE_SIZE`).
+/// The largest page size THIS listing serves: the maximum the published model states
+/// (`crate::state::MODELLED_MAX_LIST_PAGE_SIZE`).
 const MODELLED_CEILING: i64 =
-    service_com_amazonaws_imagebuilder_imagebuilder::state::MAX_WORKFLOW_EXECUTION_PAGE_SIZE as i64;
+    service_com_amazonaws_imagebuilder_imagebuilder::state::MODELLED_MAX_LIST_PAGE_SIZE as i64;
 
 /// A component document with one build phase, which is all a recipe these cases build needs.
 const BUILD_DOCUMENT: &str = concat!(

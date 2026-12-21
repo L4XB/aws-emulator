@@ -4,20 +4,22 @@
 //! given beside it.
 //!
 //! The rule under test: **`LoadBalancer$DNSName` is "the public DNS name of the load
-//! balancer" — the ONE value a client is handed, and what a client does with it is OPEN A
-//! CONNECTION, so the member carries the `host:port` this emulator SERVES that load balancer at:
-//! a host naming the interface the core binds its listeners on, on the port of the socket opened
-//! for that load balancer. Beside that address the load balancer keeps the NAME Elastic Load
-//! Balancing DERIVES from its own `Name`, an id generated for the name, the Region it was created
-//! in and — for an Application Load Balancer — its `Scheme`:
+//! balancer" — the ONE value a client is handed. A load balancer every client of which is one
+//! INSIDE the emulated network (`Scheme` `internal`, whose nodes "have only private IP
+//! addresses", so it "can route requests only from clients with access to the VPC for the load
+//! balancer") publishes the NAME itself, with no port; any other load balancer publishes the
+//! `host:port` this emulator SERVES it at, because a client of one sits outside this process and
+//! resolves no name this emulator minted. The NAME Elastic Load Balancing DERIVES from its own
+//! `Name`, an id generated for the name, the Region it was created in and — for an Application
+//! Load Balancer — its `Scheme` is kept either way:
 //! `internal-<name>-<id>.<region>.elb.<zone>` for an internal one and the same form without that
 //! fixed prefix for an internet-facing one, while a Network or Gateway Load Balancer's name puts
 //! the `elb` label ahead of the Region and states no scheme at all.**
 //!
-//! Two things about the value are this emulator's and are asserted as such. The ADDRESS the
-//! `DNSName` member carries is the socket's own, since the core assigns the bind interface and
-//! the port of every socket it opens, and a host only the resolvers INSIDE this emulator answer
-//! leads a client outside this process nowhere. The NAME beside it is the load balancer's
+//! Two things about the value are this emulator's and are asserted as such. The ADDRESS this
+//! emulator serves the load balancer at is the socket's own, since the core assigns the bind
+//! interface and the port of every socket it opens, and a host only the resolvers INSIDE this
+//! emulator answer leads a client outside this process nowhere. The NAME is the load balancer's
 //! ([`service_com_amazonaws_elasticloadbalancingv2_elasticloadbalancing_v10::state::LoadBalancerRecord::published_host`]),
 //! read here off the one store the control plane writes, and it is written over the zone this
 //! emulator may announce a name of its own in — the loopback zone RFC 6761 reserves for the
@@ -32,7 +34,8 @@
 //! name has to carry. Every assertion is made on what a later
 //! `DescribeLoadBalancers` reports as well as on what the create answered, and no row asserts a
 //! literal port or a literal generated id: the core assigns the one and the service mints the
-//! other, so what is under test is the FORM of the name, that the published value is DIALABLE,
+//! other, so what is under test is the FORM of the name, that this emulator SERVES the load
+//! balancer at an address a client can dial,
 //! that the two reads agree on it, and that no two load balancers publish the same one.
 //!
 //! The wire harness (`emulator`, `call_in_region`, `action`, `p`) comes from
@@ -92,8 +95,9 @@ pub(crate) fn published_port(published: &str) -> u16 {
 
 /// The host NAME Elastic Load Balancing's form gives the load balancer that published
 /// `published`, read off the one store the control plane writes — the name every resolver of
-/// this emulator answers with that load balancer's nodes, which the `DNSName` member does not
-/// carry because that member is the address a client dials.
+/// this emulator answers with that load balancer's nodes, which is the `DNSName` member itself
+/// for a load balancer that publishes its name and the value kept beside the address for one
+/// that publishes the address this emulator serves it at.
 ///
 /// `pub(crate)` so every suite that reads that name reads it one way.
 pub(crate) fn published_host(engine: &Arc<engine::InMemoryEngine>, published: &str) -> String {
@@ -105,6 +109,51 @@ pub(crate) fn published_host(engine: &Arc<engine::InMemoryEngine>, published: &s
         .find(|record| record.dns_name == published)
         .map(|record| record.published_host.clone())
         .unwrap_or_else(|| panic!("no load balancer of this store is served at {published:?}"))
+}
+
+/// Whether a load balancer of `scheme` publishes as its `DNSName` the NAME Elastic Load
+/// Balancing's form gives it rather than the address this emulator serves it at.
+///
+/// `internal` is the value of the model's `LoadBalancerSchemeEnum` whose nodes "have only
+/// private IP addresses", so such a load balancer "can route requests only from clients with
+/// access to the VPC for the load balancer" (`CreateLoadBalancerInput$Scheme`): every client of
+/// one is a client inside the emulated network, and those resolve the names this emulator
+/// publishes, so the member carries the name. Written out here rather than read from the
+/// service, so the suite asserts the rule and not the implementation.
+///
+/// `pub(crate)` so every suite reading a published value tells the two apart one way.
+pub(crate) fn publishes_its_name(scheme: Option<&str>) -> bool {
+    scheme.is_some_and(|scheme| scheme.eq_ignore_ascii_case("internal"))
+}
+
+/// The address a client DIALS to reach the load balancer that published `published`: the value
+/// itself where that value is an address, and the `host:port` this emulator SERVES the load
+/// balancer at where the published value is the NAME it publishes — which is what an internal
+/// load balancer publishes, since every client of one is a client inside the emulated network
+/// and resolves the names this emulator publishes.
+///
+/// Read off the one store the control plane writes, so it is the address the create really
+/// opened rather than one recomposed here.
+///
+/// `pub(crate)` so every suite that DIALS a load balancer reaches it one way.
+pub(crate) fn dialable_address(engine: &Arc<engine::InMemoryEngine>, published: &str) -> String {
+    if is_reachable_authority(published) {
+        return published.to_string();
+    }
+    let state = engine.state::<ElbState>();
+    let store = state.lock();
+    let served = store
+        .load_balancers
+        .values()
+        .find(|record| record.dns_name == published)
+        .map(|record| record.served_authority.clone())
+        .unwrap_or_else(|| panic!("no load balancer of this store publishes {published:?}"));
+    assert!(
+        is_reachable_authority(&served),
+        "the load balancer that publishes {published:?} is served at {served:?}, which is no \
+         address a client can dial"
+    );
+    served
 }
 
 /// One row: the case name, the load balancer's `Name`, the `Type` it is created with, the
@@ -223,21 +272,30 @@ fn assert_published_form(
     published: &str,
     name: &str,
 ) {
-    // What the MEMBER carries: an address a client dials as it stands.
-    assert!(
-        is_reachable_authority(published),
-        "case {case:?}: expected an address a client can dial, got {published:?}"
-    );
-    let (host, _port) = published_host_and_port(published);
-    // And its HOST is an interface THIS EMULATOR is reached at — the only interface a listener
-    // of this process answers on — never a name that only the resolvers inside this emulator
-    // answer, which leads a client outside this process nowhere
-    // ([`authority_names_a_bound_socket`], the tree's one reading of a published address).
-    assert!(
-        authority_names_a_bound_socket(published),
-        "case {case:?}: expected an authority a client outside this process reaches as it \
-         stands, got {host:?} in {published:?}"
-    );
+    // What the MEMBER carries: the NAME itself for a load balancer every client of which is
+    // one inside the emulated network, and an address a client dials as it stands otherwise.
+    match publishes_its_name(row.scheme) {
+        true => assert_eq!(
+            published, name,
+            "case {case:?}: expected the name it publishes, got {published:?}"
+        ),
+        false => {
+            assert!(
+                is_reachable_authority(published),
+                "case {case:?}: expected an address a client can dial, got {published:?}"
+            );
+            let (host, _port) = published_host_and_port(published);
+            // And its HOST is an interface THIS EMULATOR is reached at — the only interface a
+            // listener of this process answers on — never a name that only the resolvers inside
+            // this emulator answer, which leads a client outside this process nowhere
+            // ([`authority_names_a_bound_socket`], the tree's one reading of such an address).
+            assert!(
+                authority_names_a_bound_socket(published),
+                "case {case:?}: expected an authority a client outside this process reaches as \
+                 it stands, got {host:?} in {published:?}"
+            );
+        }
+    }
     let lowered = name.to_ascii_lowercase();
     // And the NAME beside it is never a host AWS publishes its own endpoints at: such a value
     // resolves nowhere near this process, or worse at genuine AWS infrastructure.
@@ -342,7 +400,8 @@ async fn create(router: &MultiServiceRouter, region: &str, row: &Row) -> Reply {
 }
 
 /// RULE: see the module docs — every family and scheme is given the name Elastic Load
-/// Balancing's form gives it, and publishes as its `DNSName` an address a client can dial; a
+/// Balancing's form gives it, and publishes as its `DNSName` that name where every client of it
+/// is one inside the emulated network and the address this emulator serves it at otherwise; a
 /// later read reports the very value the create answered, and no two load balancers publish the
 /// same one.
 #[tokio::test]
@@ -441,13 +500,14 @@ async fn the_published_value_opens_with_the_prefix_of_its_scheme_and_family() {
                 .unwrap_or_else(|| panic!("case {case:?}: no DNSName in {}", read.body));
 
             for (stage, value) in [("the create", &published), ("a later read", &reported)] {
-                // The MEMBER is the address this emulator serves the load balancer at, at either
-                // stage, and the NAME its form gives it is the value kept beside that address
-                // ([`published_host`]) — which is where the prefix and the first label are read.
+                // The MEMBER is the NAME its form gives the load balancer where every client of
+                // it is one inside the emulated network, and the address this emulator serves it
+                // at otherwise — and the name is kept beside that address either way
+                // ([`published_host`]), which is where the prefix and the first label are read.
                 assert!(
-                    is_reachable_authority(value),
-                    "case {case:?} in {region} ({stage}): expected an address a client can dial, \
-                     got {value:?}"
+                    is_reachable_authority(&dialable_address(&engine, value)),
+                    "case {case:?} in {region} ({stage}): expected this emulator to serve the \
+                     load balancer at an address a client can dial, got {value:?}"
                 );
                 let lowered = published_host(&engine, value).to_ascii_lowercase();
                 assert_eq!(

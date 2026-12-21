@@ -29,6 +29,12 @@
 //!   error output instead ([`super::error_output_prefix`]), under the code that says the
 //!   function marked it so, carrying the record's own SOURCE bytes.
 //!
+//! Beside the `data` of a record it delivered, an entry may carry a `metadata` object whose
+//! `partitionKeys` are the PARTITION KEYS the function derived for that record: the values the
+//! `!{partitionKeyFromLambda:<name>}` expressions of the destination's prefix are expanded from
+//! ([`super::expand_prefix`]), so the object such a record lands in is named by what the
+//! function returned for it rather than by the whole buffer's prefix.
+//!
 //! A record the answer places in none of those ways is a record the transformation did not
 //! place: an id the answer never mentions, an id it mentions twice, a `result` that is not
 //! one of the three, and an `Ok` carrying no readable data each send their record to the
@@ -95,6 +101,15 @@ const REGION_MEMBER: &str = "region";
 
 /// The member of one answer entry carrying the function's verdict for that record.
 const RESULT_MEMBER: &str = "result";
+
+/// The member of one answer entry carrying what the function derived ABOUT the record beside
+/// the data it returned for it.
+const METADATA_MEMBER: &str = "metadata";
+
+/// The member of that object carrying the record's PARTITION KEYS: the values a destination's
+/// `!{partitionKeyFromLambda:<name>}` prefix expressions are expanded from
+/// ([`super::expand_prefix`]).
+const PARTITION_KEYS_MEMBER: &str = "partitionKeys";
 
 /// The verdict of a record the function transformed: deliver it, carrying the data the answer
 /// returned.
@@ -254,6 +269,11 @@ pub(super) struct Transformed<'r> {
     /// The records to deliver, in arrival order, each beside the data the function returned
     /// for it.
     pub records: Vec<(&'r StoredRecord, Vec<u8>)>,
+    /// The partition keys the function returned BESIDE a record, by that record's id: the
+    /// values the `partitionKeyFromLambda` expressions of the destination's prefix are
+    /// expanded from, so the object a record lands in is named by what the transformation
+    /// derived for it. A record the answer returned none for has no entry.
+    pub partition_keys: BTreeMap<String, BTreeMap<String, String>>,
     /// The records the transformation did not place, each beside the failure that says why.
     /// The record is the SOURCE record, so its error-output document carries the bytes the
     /// producer sent.
@@ -276,6 +296,7 @@ pub(super) async fn transform<'r>(
         return Some(Transformed {
             records: Vec::new(),
             failed: Vec::new(),
+            partition_keys: BTreeMap::new(),
         });
     }
     let Some(emulator) = hop.emulator() else {
@@ -367,6 +388,7 @@ fn spent_or_owed<'r>(
             .into_iter()
             .map(|(record, _)| (record, failure))
             .collect(),
+        partition_keys: BTreeMap::new(),
     })
 }
 
@@ -389,13 +411,19 @@ fn verdicts<'r>(
     }
     let mut records = Vec::with_capacity(processed.len());
     let mut failed = Vec::new();
+    let mut partition_keys = BTreeMap::new();
     for (record, _) in processed {
         match answered
             .get(record.record_id.as_str())
             .map(::std::vec::Vec::as_slice)
         {
             Some([entry]) => match verdict(entry) {
-                Verdict::Delivered(data) => records.push((record, data)),
+                Verdict::Delivered(data, keys) => {
+                    if !keys.is_empty() {
+                        partition_keys.insert(record.record_id.clone(), keys);
+                    }
+                    records.push((record, data));
+                }
                 Verdict::Dropped => {}
                 Verdict::Failed(failure) => failed.push((record, failure)),
             },
@@ -403,13 +431,18 @@ fn verdicts<'r>(
             None | Some([]) => failed.push((record, LAMBDA_MISSING_RECORD_ID)),
         }
     }
-    Transformed { records, failed }
+    Transformed {
+        records,
+        failed,
+        partition_keys,
+    }
 }
 
 /// What one answer entry says becomes of its record.
 enum Verdict {
-    /// Deliver it, carrying these bytes.
-    Delivered(Vec<u8>),
+    /// Deliver it, carrying these bytes, under the partition keys the entry returned for it —
+    /// empty for an entry that returned none.
+    Delivered(Vec<u8>, BTreeMap<String, String>),
     /// Deliver it nowhere.
     Dropped,
     /// Write it to the error output under this failure.
@@ -427,7 +460,7 @@ fn verdict(entry: &::serde_json::Value) -> Verdict {
             .and_then(::serde_json::Value::as_str)
             .and_then(|data| ::aws_smithy_types::base64::decode(data).ok())
         {
-            Some(data) => Verdict::Delivered(data),
+            Some(data) => Verdict::Delivered(data, returned_partition_keys(entry)),
             // A transformed record with no readable data is nothing the destination can be
             // given: there is no record to deliver for that entry.
             None => Verdict::Failed(LAMBDA_JSON_PROCESSING),
@@ -436,6 +469,22 @@ fn verdict(entry: &::serde_json::Value) -> Verdict {
         Some(PROCESSING_FAILED_RESULT) => Verdict::Failed(LAMBDA_PROCESSING_FAILED),
         _ => Verdict::Failed(LAMBDA_JSON_PROCESSING),
     }
+}
+
+/// The partition keys one answer entry returned beside its record: the `partitionKeys` of that
+/// entry's `metadata` object, read as the object of scalars a prefix can carry its values as
+/// ([`super::scalar_object`]).
+///
+/// Empty for an entry that returned no metadata at all, and for one whose keys are not such an
+/// object: a record the function derived no usable key for is one whose partition keys were not
+/// determined, which is what the destination's prefix expansion then reports — never a value
+/// invented for it.
+fn returned_partition_keys(entry: &::serde_json::Value) -> BTreeMap<String, String> {
+    entry
+        .get(METADATA_MEMBER)
+        .and_then(|metadata| metadata.get(PARTITION_KEYS_MEMBER))
+        .and_then(scalar_object)
+        .unwrap_or_default()
 }
 
 /// The JSON document one invocation carries: the invocation's own id, the stream the records

@@ -759,7 +759,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // `AllocatedStorage` is bounded by the (engine, storage type) pair the restored
             // instance ends up on, exactly as a create and a modification are; a request
             // that names no type is held to the widest range the engine's types reach
-            // between them (`crate::ops::describe_orderable_db_instance_options`).
+            // between them (`crate::ops::describe_orderable_db_instance_options`). A size that
+            // pair does not take is a fault of the parameters TOGETHER, so it carries the
+            // combination code every door that sizes a volume answers it under.
             if let Some(allocated_storage) = input.allocated_storage {
                 crate::ops::describe_orderable_db_instance_options::
                     check_requested_allocated_storage(
@@ -768,7 +770,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         &storage_type,
                         allocated_storage,
                     )
-                    .map_err(RestoreDBInstanceFromDBSnapshotError::invalid_parameter_value)?;
+                    .map_err(RestoreDBInstanceFromDBSnapshotError::invalid_parameter_combination)?;
             }
             let db_parameter_group_name = input.db_parameter_group_name.clone().or_else(|| {
                 resolved_version.map(|entry| {

@@ -446,6 +446,79 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The documented constraints of the remaining values, each refused with the Query API
         // error code the real service answers it with — never with a 501.
+        // One half of the `DBName` rule is a fact of the VALUE ITSELF and is answered ahead of
+        // everything the request's parameters say together, exactly as `CreateDBInstance`
+        // answers it: a name carrying a character the class its engine's line publishes
+        // excludes is no name of that engine's whatever else the request asks for
+        // ([`crate::state::check_db_name_characters`]).
+        if let Some(db_name) = &input.db_name {
+            crate::state::check_db_name_characters(&input.engine, db_name)
+                .map_err(RestoreDBInstanceFromS3Error::invalid_parameter_value)?;
+        }
+        // The STORAGE the restored instance's volume would be created with is settled before
+        // the initial database's name is held to its form, exactly as `CreateDBInstance`
+        // settles the two: a request that is wrong in both is refused for the storage it asked
+        // for, and the name never decides the response.
+        let storage_type = input
+            .storage_type
+            .clone()
+            .unwrap_or_else(|| crate::state::default_storage_type(input.iops).to_string());
+        // The TYPE is resolved against the value list `StorageType` publishes for the
+        // engine the restored instance runs before the size it bounds is: a value that
+        // list does not carry names no storage this service can provision, which is the
+        // modelled unsupported-type fault
+        // ([`crate::ops::describe_orderable_db_instance_options::check_requested_storage_type`]).
+        if let Some(requested_type) = &input.storage_type {
+            if let Err(message) =
+                crate::ops::describe_orderable_db_instance_options::check_requested_storage_type(
+                    &input.engine,
+                    requested_type,
+                )
+            {
+                return Err(
+                    RestoreDBInstanceFromS3ErrorModeled::StorageTypeNotSupportedFault(
+                        StorageTypeNotSupportedFault {
+                            message: Some(message),
+                        },
+                    )
+                    .into(),
+                );
+            }
+            // The restored instance's volume is provisioned by this call, so the type it
+            // names is held to what Amazon RDS still provisions: legacy magnetic storage
+            // is refused as the parameter value it is, and nothing is stored
+            // (`crate::ops::describe_orderable_db_instance_options::check_provisionable_storage_type`).
+            crate::ops::describe_orderable_db_instance_options::check_provisionable_storage_type(
+                &input.engine,
+                requested_type,
+            )
+            .map_err(RestoreDBInstanceFromS3Error::invalid_parameter_value)?;
+        }
+        // `AllocatedStorage` is bounded by the (engine, storage type) pair the restored
+        // instance ends up on, exactly as a create and a modification are; a request that
+        // names no type is held to the widest range the engine's types reach between them
+        // (`crate::ops::describe_orderable_db_instance_options`). A size that pair does not
+        // take is a fault of the parameters TOGETHER, so it carries the combination code every
+        // door that sizes a volume answers it under.
+        if let Some(allocated_storage) = input.allocated_storage {
+            crate::ops::describe_orderable_db_instance_options::check_requested_allocated_storage(
+                &input.engine,
+                input.storage_type.as_deref(),
+                &storage_type,
+                allocated_storage,
+            )
+            .map_err(RestoreDBInstanceFromS3Error::invalid_parameter_combination)?;
+        }
+        // `MaxAllocatedStorage` is the ceiling Amazon RDS autoscales the restored
+        // instance's storage TO, held to the published headroom over the allocation the
+        // request names for it
+        // ([`crate::state::storage_autoscaling::check_max_allocated_storage`]).
+        if let (Some(ceiling), Some(allocated)) =
+            (input.max_allocated_storage, input.allocated_storage)
+        {
+            crate::state::storage_autoscaling::check_max_allocated_storage(allocated, ceiling)
+                .map_err(RestoreDBInstanceFromS3Error::invalid_parameter_combination)?;
+        }
         if let Some(db_name) = &input.db_name {
             // `DBName` on this operation is "the name of the database to create when the DB
             // instance is created. Follow the naming rules specified in `CreateDBInstance`",
@@ -793,60 +866,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
 
             let mint = store.next_mint();
-            let storage_type = input.storage_type.clone().unwrap_or_else(|| {
-                crate::state::default_storage_type(input.iops).to_string()
-            });
-            // The TYPE is resolved against the value list `StorageType` publishes for the
-            // engine the restored instance runs before the size it bounds is: a value that
-            // list does not carry names no storage this service can provision, which is the
-            // modelled unsupported-type fault
-            // ([`crate::ops::describe_orderable_db_instance_options::check_requested_storage_type`]).
-            if let Some(requested_type) = &input.storage_type {
-                if let Err(message) =
-                    crate::ops::describe_orderable_db_instance_options::
-                        check_requested_storage_type(&input.engine, requested_type)
-                {
-                    return Err(
-                        RestoreDBInstanceFromS3ErrorModeled::StorageTypeNotSupportedFault(
-                            StorageTypeNotSupportedFault {
-                                message: Some(message),
-                            },
-                        )
-                        .into(),
-                    );
-                }
-                // The restored instance's volume is provisioned by this call, so the type it
-                // names is held to what Amazon RDS still provisions: legacy magnetic storage
-                // is refused as the parameter value it is, and nothing is stored
-                // (`crate::ops::describe_orderable_db_instance_options::check_provisionable_storage_type`).
-                crate::ops::describe_orderable_db_instance_options::
-                    check_provisionable_storage_type(&input.engine, requested_type)
-                    .map_err(RestoreDBInstanceFromS3Error::invalid_parameter_value)?;
-            }
-            // `AllocatedStorage` is bounded by the (engine, storage type) pair the restored
-            // instance ends up on, exactly as a create and a modification are; a request
-            // that names no type is held to the widest range the engine's types reach
-            // between them (`crate::ops::describe_orderable_db_instance_options`).
-            if let Some(allocated_storage) = input.allocated_storage {
-                crate::ops::describe_orderable_db_instance_options::
-                    check_requested_allocated_storage(
-                        &input.engine,
-                        input.storage_type.as_deref(),
-                        &storage_type,
-                        allocated_storage,
-                    )
-                    .map_err(RestoreDBInstanceFromS3Error::invalid_parameter_value)?;
-            }
-            // `MaxAllocatedStorage` is the ceiling Amazon RDS autoscales the restored
-            // instance's storage TO, held to the published headroom over the allocation the
-            // request names for it
-            // ([`crate::state::storage_autoscaling::check_max_allocated_storage`]).
-            if let (Some(ceiling), Some(allocated)) =
-                (input.max_allocated_storage, input.allocated_storage)
-            {
-                crate::state::storage_autoscaling::check_max_allocated_storage(allocated, ceiling)
-                    .map_err(RestoreDBInstanceFromS3Error::invalid_parameter_combination)?;
-            }
             let db_parameter_group_name = input.db_parameter_group_name.clone().or_else(|| {
                 resolved_version.map(|entry| {
                     crate::state::default_db_parameter_group_name(entry.parameter_group_family)

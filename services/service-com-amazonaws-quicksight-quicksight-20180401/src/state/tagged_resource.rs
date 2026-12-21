@@ -71,6 +71,8 @@ pub enum TaggedResourceKind<'a> {
     Folder(&'a str),
     /// `topic/<TopicId>` — a [`TopicRecord`]'s tags.
     Topic(&'a str),
+    /// `custompermissions/<CustomPermissionsName>` — a [`CustomPermissionsRecord`]'s tags.
+    CustomPermissions(&'a str),
     /// `namespace/<Namespace>` — a [`NamespaceRecord`]'s tags.
     Namespace(&'a str),
     /// `user/<Namespace>/<UserName>` — a [`UserRecord`]'s tags. A user is addressed by
@@ -122,6 +124,7 @@ fn tagged_resource_kind(resource: &str) -> TaggedResourceKind<'_> {
         THEME_ARN_SEGMENT => TaggedResourceKind::Theme(rest),
         FOLDER_ARN_SEGMENT => TaggedResourceKind::Folder(rest),
         TOPIC_ARN_SEGMENT => TaggedResourceKind::Topic(rest),
+        CUSTOM_PERMISSIONS_ARN_SEGMENT => TaggedResourceKind::CustomPermissions(rest),
         NAMESPACE_ARN_SEGMENT => TaggedResourceKind::Namespace(rest),
         USER_ARN_SEGMENT => match rest.split_once('/') {
             Some((namespace, user_name)) => TaggedResourceKind::User {
@@ -152,6 +155,7 @@ impl TaggedResource<'_> {
             TaggedResourceKind::Theme(_) => "Theme",
             TaggedResourceKind::Folder(_) => "Folder",
             TaggedResourceKind::Topic(_) => "Topic",
+            TaggedResourceKind::CustomPermissions(_) => "CustomPermissions",
             TaggedResourceKind::Namespace(_) => "Namespace",
             TaggedResourceKind::User { .. } => "User",
             TaggedResourceKind::Other => RESOURCE,
@@ -173,6 +177,7 @@ impl TaggedResource<'_> {
             | TaggedResourceKind::Theme(_)
             | TaggedResourceKind::Folder(_)
             | TaggedResourceKind::Topic(_)
+            | TaggedResourceKind::CustomPermissions(_)
             | TaggedResourceKind::Other => None,
         }
     }
@@ -219,6 +224,11 @@ impl ComAmazonawsQuicksightQuicksight20180401State {
             TaggedResourceKind::Topic(id) => self
                 .topics
                 .get(&key(id))
+                .filter(|record| names(&record.arn))
+                .map(|record| record.tags.as_slice()),
+            TaggedResourceKind::CustomPermissions(name) => self
+                .custom_permissions
+                .get(&key(name))
                 .filter(|record| names(&record.arn))
                 .map(|record| record.tags.as_slice()),
             // A namespace is read the way every namespace read of this store reads one:
@@ -286,6 +296,11 @@ impl ComAmazonawsQuicksightQuicksight20180401State {
             TaggedResourceKind::Topic(id) => self
                 .topics
                 .get_mut(&key(id))
+                .filter(|record| names(&record.arn))
+                .map(|record| &mut record.tags),
+            TaggedResourceKind::CustomPermissions(name) => self
+                .custom_permissions
+                .get_mut(&key(name))
                 .filter(|record| names(&record.arn))
                 .map(|record| &mut record.tags),
             TaggedResourceKind::Namespace(name) => {

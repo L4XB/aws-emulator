@@ -4,12 +4,13 @@
 //! actually declared:
 //!
 //! 1. `TaskDefinition$requiresAttributes` ("The container instance attributes required by
-//!    your task") carries one container-agent capability per FEATURE the revision declares
-//!    and nothing else — a revision that declares one reports exactly the capabilities that
-//!    feature needs, and a revision that declares none reports only what the network stack
-//!    its containers are created on needs: the EC2 stack's floor for `host`, that floor and
-//!    the interface capability for `awsvpc`, and the container runtime's own API version for
-//!    the virtualized stack `bridge` (the documented default) and `none` give it. A revision
+//!    your task") carries one container-agent capability per FEATURE the revision declares,
+//!    beside the container-runtime API version the CONTAINER-CREATE call Amazon ECS makes for
+//!    a task's containers is served at, which every revision needs whatever it declares — so a
+//!    revision that declares no such feature reports that attribute and what the network stack
+//!    its containers are created on needs (the EC2 stack's floor for `host`, that floor and the
+//!    interface capability for `awsvpc`, nothing further for the virtualized stack `bridge`,
+//!    the documented default, and `none` give it). A revision
 //!    whose containers accept fault-injection requests
 //!    (`RegisterTaskDefinition$enableFaultInjection`: "Enables fault injection ... and
 //!    allows for fault injection requests to be accepted from the task's containers") needs
@@ -81,8 +82,7 @@ struct AttributeRow {
     execution_role: bool,
     /// Whether the registration turns fault injection on.
     fault_injection: bool,
-    /// The attribute names the revision must require, in order; empty means the member is
-    /// absent.
+    /// The attribute names the revision must require, in order.
     expected: &'static [&'static str],
 }
 
@@ -143,7 +143,7 @@ const ATTRIBUTE_ROWS: &[AttributeRow] = &[
         declares: plain,
         execution_role: false,
         fault_injection: false,
-        expected: &[DOCKER_1_18],
+        expected: &[DOCKER_1_21, DOCKER_1_18],
     },
     AttributeRow {
         case: "awsvpc, whose task is allocated an interface of its own",
@@ -151,7 +151,7 @@ const ATTRIBUTE_ROWS: &[AttributeRow] = &[
         declares: plain,
         execution_role: false,
         fault_injection: false,
-        expected: &[DOCKER_1_18, TASK_ENI],
+        expected: &[DOCKER_1_21, DOCKER_1_18, TASK_ENI],
     },
     AttributeRow {
         case: "one Secrets Manager secret and nothing else",
@@ -209,9 +209,9 @@ fn required_attributes(definition: &Value, case: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// RULE 1: every attribute a revision requires is one a feature it declares needs, or the one
-/// the network stack its containers are created on needs — read back through BOTH projections
-/// of the stored revision.
+/// RULE 1: every attribute a revision requires beyond the container-create version every
+/// revision needs is one a feature it declares needs, or the one the network stack its
+/// containers are created on needs — read back through BOTH projections of the stored revision.
 #[tokio::test]
 async fn a_revision_requires_the_capabilities_its_features_need_and_no_others() {
     let router = service();
@@ -260,13 +260,6 @@ async fn a_revision_requires_the_capabilities_its_features_need_and_no_others() 
                  {definition}",
                 row.expected
             );
-            if row.expected.is_empty() {
-                assert!(
-                    definition["requiresAttributes"].is_null(),
-                    "case {case:?}: {source} expected no requiresAttributes member, got \
-                     {definition}"
-                );
-            }
         }
     }
 }

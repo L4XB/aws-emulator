@@ -153,11 +153,9 @@ impl Harness {
     }
 
     /// Backdate the control-plane record of `stream` so the stream has EXISTED
-    /// for `age_secs` seconds, which is what lets a row reach back that far: a
-    /// stream's retention period never reaches behind its own creation — nothing
-    /// was stamped into a stream that did not exist yet — so a suite about how
-    /// far the RETENTION span reaches gives each stream an age past every window
-    /// its rows name.
+    /// for `age_secs` seconds: a suite about how far the RETENTION span reaches
+    /// gives each stream an age past every window its rows name, so that what a
+    /// row is read against is a stream that was really there over it.
     fn existing_since(&self, stream: &str, age_secs: i64) {
         let registry =
             control_plane::state::service_state(&*self.engine).expect("the control-plane store");
@@ -315,8 +313,8 @@ const STREAM_AGE_SECS: i64 = 600 * 24 * HOUR_SECS;
 /// and whatever the stream's `DataRetentionInHours` is.
 ///
 /// The period of a stream reaches its whole retention back from the clock and,
-/// where the archive holds older media, back over that media too — and never
-/// behind the stream's own creation; the rows are placed relative to the stream
+/// where the archive holds older media, back over that media too; the rows are
+/// placed relative to the stream
 /// head, on streams this suite gives an age past every window it names.
 ///
 /// The rows differ along what the rule generalises over: the retention the
@@ -461,8 +459,8 @@ async fn how_far_back_a_session_range_reaches_is_bounded_by_the_streams_retentio
         streams.push((*retention, name.clone()));
         harness.seed_archive(&name, &arn, Some(head_secs));
         // Every stream has EXISTED longer than any window the rows reach back
-        // to, so what bounds a row is the retention span and the media held,
-        // never the stream's own creation.
+        // to, so each row reads a stream that was really there over the window
+        // it names, bounded by the retention span and the media held.
         harness.existing_since(&name, STREAM_AGE_SECS);
     }
     for (_, name) in &streams {

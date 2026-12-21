@@ -504,6 +504,24 @@ impl ComplianceFilterRejection {
     }
 }
 
+/// The most characters an ATTRIBUTE NAME of this service can be spelled with, which is the
+/// ceiling the model declares for the one shape that names one
+/// (`smithy_query(query="shape",shape="AttributeName")`: `length 1..64`).
+///
+/// A compliance filter's key has to NAME an attribute of a compliance item
+/// ([`COMPLIANCE_FILTER_KEYS`]), while the member it is carried at admits 200 characters
+/// (`ComplianceStringFilterKey`), so the two bands differ: a key longer than an attribute name
+/// can be names no attribute at all, whatever it spells, and is a fault in the SHAPE of the
+/// request rather than a filter name that does not resolve.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-list-compliance-items-filter-key-length-bounds` step `task#3`): a `ListComplianceItems`
+/// whose filter `Key` is 200 characters — inside the member's own band — is refused 400
+/// `ValidationException` with [`COMPLIANCE_FILTER_VALIDATION`], where a key short enough to
+/// name an attribute is refused as the undefined attribute it names (fixture
+/// `ssm-compliance-items-filter-name-not-defined` step `task#2`).
+pub const MAX_ATTRIBUTE_NAME_CHARACTERS: usize = 64;
+
 /// Why one `Filters` entry of a request cannot be served, or `None` for a filter this read
 /// can narrow by.
 ///
@@ -523,6 +541,11 @@ pub fn compliance_filter_rejection(
     let Some(key) = key.filter(|key| !key.is_empty()) else {
         return Some(ComplianceFilterRejection::InvalidRequest);
     };
+    // A key too long to be an attribute name names no attribute, so it is the request-shape
+    // refusal rather than the undefined-attribute one ([`MAX_ATTRIBUTE_NAME_CHARACTERS`]).
+    if key.chars().count() > MAX_ATTRIBUTE_NAME_CHARACTERS {
+        return Some(ComplianceFilterRejection::InvalidRequest);
+    }
     if !COMPLIANCE_FILTER_KEYS.contains(&key) {
         return Some(ComplianceFilterRejection::UndefinedAttribute(
             key.to_string(),

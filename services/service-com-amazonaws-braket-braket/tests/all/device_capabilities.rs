@@ -2062,3 +2062,167 @@ async fn an_openqasm_entry_publishes_the_schema_s_catalogs_whole_and_in_order() 
          and {noise_forbidden_devices}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// The shot range a published result type is askable over.
+// ---------------------------------------------------------------------------
+
+/// What a result type's value is arrived at FROM, which is what decides the shots a run
+/// asking for it may take.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ArrivedFrom {
+    /// The measurement itself, so a run asking for it takes at least one shot.
+    Measurements,
+    /// The measurements of a run that takes shots, or the whole state of one that takes
+    /// none — either kind of run produces it.
+    Either,
+    /// The whole state only a shot-less run reports, so no number of shots produces it.
+    WholeState,
+}
+
+/// Every result type a Braket program can ask for, with what its value is arrived at from.
+///
+/// Source: the result-type documentation of the Amazon Braket developer guide, which states
+/// which result types a run that takes NO shots may ask for and which a run that takes shots
+/// may — `Sample` is the measurement itself; `Expectation`, `Variance` and `Probability` are
+/// estimated from the measurements of a shot-taking run and computed exactly by a shot-less
+/// one; and `StateVector`, `DensityMatrix`, `Amplitude` and `AdjointGradient` are properties
+/// of the whole state, which only a shot-less run reports. Written out here rather than read
+/// from the service, so the service and this suite cannot agree on a wrong classification.
+const RESULT_TYPE_VALUE_SOURCES: &[(&str, ArrivedFrom)] = &[
+    ("Sample", ArrivedFrom::Measurements),
+    ("Expectation", ArrivedFrom::Either),
+    ("Variance", ArrivedFrom::Either),
+    ("Probability", ArrivedFrom::Either),
+    ("StateVector", ArrivedFrom::WholeState),
+    ("DensityMatrix", ArrivedFrom::WholeState),
+    ("Amplitude", ArrivedFrom::WholeState),
+    ("AdjointGradient", ArrivedFrom::WholeState),
+];
+
+/// The named member as a shot count, or a panic naming the case.
+fn shot_bound(value: &Value, name: &str, case: &str) -> i64 {
+    value
+        .get(name)
+        .and_then(Value::as_i64)
+        .unwrap_or_else(|| panic!("case {case}: expected an integer {name}, got {value}"))
+}
+
+/// RULE: a published result-type entry states the shot range a run may ask that result type
+/// for over, which is where the result type's own requirement and the device's published
+/// shot range meet — a value only the whole state yields is published over no shots at all
+/// (`0`..`0`), a value only a measurement yields starts at the first shot, a value either
+/// kind of run yields starts where the device's own range starts, and the upper bound is
+/// always the device's own.
+///
+/// The table is the whole published inventory crossed with every gate-model action entry of
+/// each device, so its rows differ in what the value is arrived at from (all three classes),
+/// in where the device's own range starts (a simulator that runs shot-less starts at no
+/// shots, hardware at the first shot) and in where it ends (several distinct maxima), and in
+/// the action language the entry belongs to. Rows the issue did not cite — the density-matrix
+/// simulator's `DensityMatrix`, the tensor-network simulator's `Amplitude`, a QPU's
+/// `Probability` — are covered by the same table.
+#[tokio::test]
+async fn a_published_result_type_is_askable_over_the_shots_its_value_needs() {
+    let braket = Braket::new();
+
+    // What the table saw, so the assertions above cannot all be vacuous: the classes
+    // published, the published minima per class, and the devices' own range minima.
+    let mut classes: Vec<ArrivedFrom> = Vec::new();
+    let mut either_minima: Vec<i64> = Vec::new();
+    let mut device_minima: Vec<i64> = Vec::new();
+    let mut entries = 0_usize;
+
+    for summary in braket.inventory().await {
+        let arn = member(&summary, "deviceArn");
+        let case = format!("device {arn}");
+        let document = capabilities(&braket, arn).await;
+        let service = document
+            .get("service")
+            .unwrap_or_else(|| panic!("case {case}: no service section: {document}"));
+        let bounds = array(service, "shotsRange", &case);
+        let device_min = bounds[0]
+            .as_i64()
+            .unwrap_or_else(|| panic!("case {case}: shotsRange holds integers, got {bounds:?}"));
+        let device_max = bounds[1]
+            .as_i64()
+            .unwrap_or_else(|| panic!("case {case}: shotsRange holds integers, got {bounds:?}"));
+        device_minima.push(device_min);
+
+        for (action_type, entry) in gate_model_entries(&document, &case) {
+            let case = format!("device {arn} action {action_type}");
+            for result_type in array(&entry, "supportedResultTypes", &case) {
+                let name = member(result_type, "name").to_string();
+                let arrived = RESULT_TYPE_VALUE_SOURCES
+                    .iter()
+                    .find(|(known, _)| *known == name)
+                    .map(|(_, arrived)| *arrived)
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "case {case}: {name:?} is not a result type a Braket program can \
+                             ask for, so no shot range of it is publishable"
+                        )
+                    });
+                let expected = match arrived {
+                    ArrivedFrom::Measurements => (device_min.max(1), device_max),
+                    ArrivedFrom::Either => (device_min, device_max),
+                    ArrivedFrom::WholeState => (0, 0),
+                };
+                let published = (
+                    shot_bound(result_type, "minShots", &case),
+                    shot_bound(result_type, "maxShots", &case),
+                );
+                assert_eq!(
+                    published, expected,
+                    "case {case} result type {name} ({arrived:?}, device range \
+                     {device_min}..{device_max}): expected minShots..maxShots \
+                     {}..{}, got {}..{}",
+                    expected.0, expected.1, published.0, published.1
+                );
+                classes.push(arrived);
+                if arrived == ArrivedFrom::Either {
+                    either_minima.push(published.0);
+                }
+                entries += 1;
+            }
+        }
+    }
+
+    // The table spans the class: all three kinds of value, and a device's own range both
+    // starting at no shots and starting at the first shot — so a published minimum that
+    // ignored either half of the rule fails on some row.
+    for class in [
+        ArrivedFrom::Measurements,
+        ArrivedFrom::Either,
+        ArrivedFrom::WholeState,
+    ] {
+        assert!(
+            classes.contains(&class),
+            "case the published catalog: expected the rule to be checked on a {class:?} \
+             result type, got {classes:?}"
+        );
+    }
+    either_minima.sort_unstable();
+    either_minima.dedup();
+    assert_eq!(
+        either_minima,
+        vec![0, 1],
+        "case the published catalog: a result type either kind of run yields is published \
+         from no shots on a device that runs shot-less and from the first shot on one that \
+         does not, so both minima must appear, got {either_minima:?}"
+    );
+    device_minima.sort_unstable();
+    device_minima.dedup();
+    assert_eq!(
+        device_minima,
+        vec![0, 1],
+        "case the published catalog: the inventory must hold devices whose own shot range \
+         starts at no shots and devices whose range starts at the first shot, got \
+         {device_minima:?}"
+    );
+    assert!(
+        entries >= 10,
+        "case the published catalog: expected the rule to be checked over the inventory's \
+         result-type entries, got {entries}"
+    );
+}

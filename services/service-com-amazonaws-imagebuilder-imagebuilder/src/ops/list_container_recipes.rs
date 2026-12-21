@@ -14,8 +14,11 @@
 //!   `parentImage`, `platform`), case-sensitively, and any other name is refused rather than
 //!   ignored ([`crate::state::CONTAINER_RECIPE_FILTER_NAMES`]);
 //! * `maxResults` bounds the page, with the documented default of 25 entries when the request
-//!   names none, and a page that does not exhaust the listing answers with a `nextToken` that
-//!   continues it — a token this operation did not issue for this listing is refused.
+//!   names none and the published maximum of 100 as its ceiling
+//!   ([`crate::state::MODELLED_MAX_LIST_PAGE_SIZE`] — this listing is recorded refusing a page
+//!   size against that published range rather than a narrower one), and a page that does not
+//!   exhaust the listing answers with a `nextToken` that continues it — a token this operation
+//!   did not issue for this listing is refused.
 //!
 //! A pure read: it answers from the store and writes nothing a later caller sees. The page
 //! token CARRIES the position it continues rather than being filed in the store, so listing
@@ -65,8 +68,8 @@
 //!
 //! * `filters` (FilterList, len 1..10) — Use the following filters to streamline results:
 //!   containerType name parentImage platform
-//! * `maxResults` (RestrictedInteger, range 1..25) — The maximum number of items to return in
-//!   a single request.
+//! * `maxResults` (RestrictedInteger, range 1..100) — The maximum number of items to return
+//!   in a single request.
 //! * `nextToken` (PaginationToken, len 1..65535) — A token to specify where to start
 //!   paginating. Use the nextToken value from a previously truncated response.
 //! * `owner` (Ownership, one of: AWSMarketplace | Amazon | Self | Shared | ThirdParty) —
@@ -285,13 +288,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             });
         }
 
-        // A page carries at most `maxResults` entries, held to the modelled maximum, and at
-        // most the documented default when the request names no page size.
+        // A page carries at most `maxResults` entries, held to the maximum THIS listing serves
+        // ([`crate::state::MODELLED_MAX_LIST_PAGE_SIZE`], the range its own model states), and
+        // at most the documented default when the request names no page size.
         let page_size = input
             .max_results
             .and_then(|requested| usize::try_from(requested).ok())
             .unwrap_or(crate::state::DEFAULT_LIST_PAGE_SIZE)
-            .clamp(1, crate::state::MAX_LIST_PAGE_SIZE);
+            .clamp(1, crate::state::MODELLED_MAX_LIST_PAGE_SIZE);
 
         // A pure read: the guard is taken, this page is copied out as modelled summaries, and
         // nothing is written. The store is keyed by the ARN each entry reports, so walking it

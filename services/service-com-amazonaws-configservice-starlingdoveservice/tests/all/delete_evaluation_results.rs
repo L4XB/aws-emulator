@@ -509,19 +509,39 @@ async fn refuses_a_name_this_account_holds_no_rule_under_and_deletes_nothing() {
          got {status} {code}"
     );
 
-    // The name is keyed the way the rule was stored, so one padded with whitespace
-    // names the same rule and deletes its results.
-    delete_results(
-        "a held name padded with whitespace",
-        &emulator,
-        &format!("  {UNDER_TEST}  "),
-    )
-    .await;
+    // The rule is named by the value the request carries, exactly as it carries it, so a
+    // name padded with whitespace names no rule this account holds: it is answered as a
+    // missing rule quoting the value as sent, and the held rule's results stay.
+    let padded = format!("  {UNDER_TEST}  ");
+    let (status, parsed) = emulator
+        .call(
+            "DeleteEvaluationResults",
+            &json!({ "ConfigRuleName": &padded }),
+        )
+        .await;
+    let expected = format!(
+        "The ConfigRule '{padded}' provided in the request is invalid. Please check the \
+         configRule name."
+    );
+    assert_eq!(
+        (
+            status,
+            parsed["__type"]
+                .as_str()
+                .map(|wire| wire.rsplit('#').next().unwrap_or(wire))
+                .unwrap_or("<none>"),
+            parsed["message"].as_str().unwrap_or("<none>"),
+        ),
+        (400, "NoSuchConfigRuleException", expected.as_str()),
+        "case \"a held name padded with whitespace\": expected the missing-rule refusal \
+         quoting the value as sent, got {status} with {parsed}"
+    );
     let after = reported("a held name padded with whitespace", &emulator, UNDER_TEST).await;
-    assert!(
-        after.is_empty(),
-        "case \"a held name padded with whitespace\": expected the rule's results to be \
-         discarded, got {after:#?}"
+    assert_eq!(
+        after.len(),
+        1,
+        "case \"a held name padded with whitespace\": a refused delete discards nothing, got \
+         {after:#?}"
     );
 }
 

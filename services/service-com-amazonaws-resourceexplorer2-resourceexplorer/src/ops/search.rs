@@ -219,6 +219,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // and the owning services read, BEFORE this service's store is locked: reading
         // them takes their own locks.
         let queried_region = crate::state::queried_region(ctx.parts(), input.view_arn.as_deref());
+        let grants = crate::state::authorization::grants(&*self.engine, ctx);
         let owned = crate::state::owners::indexed_resources(&*self.engine, &queried_region);
 
         let region = crate::state::request_region(ctx.parts());
@@ -238,6 +239,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     message: Some(crate::state::UNAUTHORIZED_MESSAGE.to_string()),
                 })
             })?;
+
+        if !crate::state::authorization::allowed(grants.as_ref(), "Search", &view.view_arn) {
+            return Err(
+                SearchErrorModeled::AccessDeniedException(AccessDeniedException {
+                    message: Some("Access denied".to_string()),
+                })
+                .into(),
+            );
+        }
 
         // "The results are the logical intersection of the results that match both the
         // QueryString parameter supplied to this operation and the SearchFilter

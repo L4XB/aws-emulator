@@ -152,7 +152,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let Some(store) = crate::state::service_state(&*self.engine) else {
             return Err(GetViewErrorModeled::InternalServerException(
@@ -162,6 +162,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
+        let grants = crate::state::authorization::grants(&*self.engine, ctx);
+        if !crate::state::authorization::allowed(grants.as_ref(), "GetView", &input.view_arn) {
+            return Err(
+                GetViewErrorModeled::AccessDeniedException(AccessDeniedException {
+                    message: Some("Access denied".to_string()),
+                })
+                .into(),
+            );
+        }
+
         let now = ::std::time::SystemTime::now();
         let mut guard = store.lock();
         // A read, so the only write is the index lifecycle the clock already owed at

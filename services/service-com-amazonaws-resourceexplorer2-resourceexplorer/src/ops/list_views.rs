@@ -167,6 +167,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
+        let grants = crate::state::authorization::grants(&*self.engine, ctx);
+        if !crate::state::authorization::allowed(grants.as_ref(), "ListViews", "*") {
+            return Err(
+                ListViewsErrorModeled::AccessDeniedException(AccessDeniedException {
+                    message: Some("Access denied".to_string()),
+                })
+                .into(),
+            );
+        }
+
         let region = crate::state::request_region(ctx.parts());
         let now = ::std::time::SystemTime::now();
         let mut guard = store.lock();

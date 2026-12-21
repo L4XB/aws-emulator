@@ -54,6 +54,7 @@ use sha2::{Digest, Sha256};
 mod setup_tasks;
 pub use setup_tasks::*;
 
+pub(crate) mod authorization;
 pub mod owners;
 
 pub mod supported_types;

@@ -8,7 +8,9 @@
 //! SNS really holds for this account, and one Amazon SES may publish to — a topic
 //! standing on a customer managed key publishes nothing Amazon SES may not seal
 //! under that key — before it is bound
-//! ([`crate::state::notification_topics`]).
+//! ([`crate::state::notification_topics`]). A topic this call binds is VALIDATED as
+//! it is bound, which Amazon SES says on the topic itself
+//! ([`crate::state::notification_topics::TOPIC_VALIDATED_NOTIFICATION_TYPE`]).
 //!
 //! ## Shape of an operation
 //!
@@ -231,6 +233,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(unverified());
         };
 
+        // The ARN of the identity whose notifications this call binds a topic for, which
+        // is the resource the publish is made on behalf of — read once, for the
+        // pre-flight that judges the topic's key and for the notice the binding
+        // publishes below.
+        let identity_arn = crate::service::authorization::identity_arn(&region, &identity_name);
         // The topic then has to BE there: it is Amazon SNS's resource, so it is
         // resolved against Amazon SNS before anything is stored, and a value
         // naming a topic Amazon SNS holds nothing under is refused instead of
@@ -245,7 +252,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     ctx,
                     &region,
                     topic,
-                    &crate::service::authorization::identity_arn(&region, &identity_name),
+                    &identity_arn,
                 )
                 .await
             {
@@ -263,7 +270,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         record
             .notifications
-            .set_topic(notification_type, stored_topic);
+            .set_topic(notification_type, stored_topic.clone());
+
+        // A topic this call BOUND is validated as it is bound, and Amazon SES says so
+        // on the topic itself, so a subscriber can tell a topic that really takes this
+        // identity's notifications from one nothing reaches
+        // (`crate::state::notification_topics::TOPIC_VALIDATED_NOTIFICATION_TYPE`). A call that
+        // cleared the topic bound nothing and publishes nothing. Published behind the
+        // answer, on a task of its own, like every other notification of this service.
+        if let Some(topic) = stored_topic.as_deref() {
+            crate::state::sending_events::publish(
+                ctx,
+                &region,
+                vec![crate::state::notification_topics::topic_validated_notice(
+                    topic,
+                    &identity_name,
+                    notification_type.as_wire(),
+                )],
+            );
+        }
 
         // `SetIdentityNotificationTopicResponse` has no members: what the call
         // produced is the state it wrote, which

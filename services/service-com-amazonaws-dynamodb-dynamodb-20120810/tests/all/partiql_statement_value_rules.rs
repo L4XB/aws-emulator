@@ -11,8 +11,9 @@
 //!   from the ATTRIBUTE a value is stored under — so a document at the quota is stored and
 //!   reads back whole, whichever surface wrote it and whether the statement spelled it or
 //!   bound it to a `?` marker, and one level past it is refused with the quota's fixed
-//!   sentence — the quota and the clause that says what about the item was too deeply nested,
-//!   stated bare, without the validation envelope a write's clause carries;
+//!   lead-in sentence — stated alone on the surface that runs one statement, without the
+//!   detail clause the surfaces that refuse the quota about an item's attributes name the
+//!   over-nested input with, and without the validation envelope a write's clause carries;
 //! * `set_add`, `set_delete` and `list_append` each take exactly two arguments
 //!   (<https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ql-reference.update.html>),
 //!   and a call given any other number is refused with the function's name in upper case and
@@ -37,12 +38,11 @@ const TABLE: &str = "PartiqlValueRules";
 const MAX_NESTING_LEVELS: usize = 32;
 
 /// AWS's sentence for a value that nests past the quota, as a SINGLE STATEMENT earns it: the
-/// quota lead-in, the `: ` separator and the clause naming what about the request nested too
-/// deeply — the one sentence every surface that holds a value to this quota states. What a
-/// statement surface drops is the validation envelope the item API's clause carries, never a part
-/// of the sentence itself.
-const NESTING_EXCEEDED: &str = "Nesting Levels have exceeded supported limits: Attributes in the \
-                                item have nested levels beyond supported limit";
+/// quota lead-in alone, which is the whole message on the surface that runs one statement. The
+/// surfaces that refuse the quota about an ITEM's attributes follow it with `: ` and a detail
+/// clause naming them, and the item API states the result inside its validation envelope; a
+/// single statement states the quota and stops.
+const NESTING_EXCEEDED: &str = "Nesting Levels have exceeded supported limits";
 
 /// A value nesting `levels` levels deep: `levels - 1` wrapping maps around one scalar leaf,
 /// which is the level the leaf itself stands at.

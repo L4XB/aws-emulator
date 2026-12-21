@@ -11,6 +11,11 @@
 //! mode: "The ARN of the runtime the function is configured to use. If the runtime
 //! update mode is manual, the ARN is returned, otherwise null is returned."
 //!
+//! The configuration belongs to a VERSION — "Specify a version of the function. This can be
+//! $LATEST or a published version number" — so a qualifier naming an ALIAS addresses none and
+//! is refused `InvalidParameterValueException`, before anything is looked up
+//! ([`crate::state::alias_qualifier_unsupported_message`]).
+//!
 //! The operation is `@readonly`: it resolves the `FunctionName` and `Qualifier` to one
 //! stored record through [`crate::state::resolve_function`] and answers out of what is
 //! stored. The only thing that resolution writes is the `Pending` -> `Active` move the
@@ -186,6 +191,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
         let region = crate::state::request_region(ctx);
+
+        // "Specify a version of the function. This can be $LATEST or a published version
+        // number": a runtime management configuration belongs to ONE VERSION of a function,
+        // and an alias is a pointer to a version rather than a version itself, so a
+        // qualifier naming one — in the `Qualifier` parameter or in the name itself — names
+        // no configuration this operation serves. Which of the two a qualifier names is a
+        // fact about the REQUEST (`crate::state::named_alias`), so it is settled before
+        // anything is looked up: a function that exists is not reported as missing because
+        // the qualifier it was addressed by is one this operation does not take.
+        if let Some(message) = crate::state::alias_qualifier_unsupported_message(
+            &region,
+            &input.function_name,
+            input.qualifier.as_deref(),
+        ) {
+            return Err(invalid_parameter(message));
+        }
+
         let mut store = state.lock();
         // "Specify a version of the function [...] If no value is specified, the
         // configuration for the $LATEST version is returned", which is what resolution
@@ -223,4 +245,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             runtime_version_arn: stored.runtime_version_arn,
         })
     }
+}
+
+/// The modelled 400 this operation refuses a request it cannot satisfy with.
+fn invalid_parameter(message: String) -> GetRuntimeManagementConfigError {
+    GetRuntimeManagementConfigErrorModeled::InvalidParameterValueException(
+        InvalidParameterValueException {
+            r#type: None,
+            message: Some(message),
+        },
+    )
+    .into()
 }

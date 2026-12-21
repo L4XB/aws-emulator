@@ -324,13 +324,21 @@ pub fn effective_target_status(
 }
 
 /// The lifecycle events one target reports: its OWN, where it ran any, and
-/// otherwise the deployment's ([`target_lifecycle::events_of`]); see
+/// otherwise the ones its deployment holds — which for an EC2/on-premises host no
+/// agent has reported for is the sequence that agent runs, none of it run yet
+/// ([`target_lifecycle::awaited_instance_events`]); see
 /// [`effective_target_status`].
 pub fn effective_target_events(
     deployment: &Deployment,
     target: &DeploymentTargetSnapshot,
 ) -> Option<Vec<crate::ops::types::LifecycleEvent>> {
-    non_empty(&target.lifecycle_events).or_else(|| target_lifecycle::events_of(deployment))
+    if let Some(own) = non_empty(&target.lifecycle_events) {
+        return Some(own);
+    }
+    if target.target_type == DEPLOYMENT_TARGET_TYPE_INSTANCE {
+        return non_empty(&target_lifecycle::awaited_instance_events(deployment));
+    }
+    target_lifecycle::events_of(deployment)
 }
 
 /// When one target's status last changed: the instant ITS own run was recorded,

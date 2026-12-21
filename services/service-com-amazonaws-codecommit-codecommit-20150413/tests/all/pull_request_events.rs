@@ -684,7 +684,10 @@ async fn a_request_the_log_cannot_be_read_for_is_refused_with_the_modeled_error(
                 "pullRequestEventType": "PULL_REQUEST_COMMENTED",
             }),
             code: "InvalidPullRequestEventTypeException",
-            message: "The pull request event type is not valid.",
+            // This class is answered with the error type ALONE: no message content
+            // comes back with it, which `error_with_message` reads as the empty
+            // string.
+            message: "",
         },
         Refusal {
             case: "a declared event type in the wrong case",
@@ -693,7 +696,7 @@ async fn a_request_the_log_cannot_be_read_for_is_refused_with_the_modeled_error(
                 "pullRequestEventType": "pull_request_created",
             }),
             code: "InvalidPullRequestEventTypeException",
-            message: "The pull request event type is not valid.",
+            message: "",
         },
         Refusal {
             case: "an actor that is not an ARN",

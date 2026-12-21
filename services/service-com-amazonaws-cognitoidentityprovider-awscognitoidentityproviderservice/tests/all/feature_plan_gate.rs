@@ -251,8 +251,9 @@ fn plan_includes(tier: &str, floor: &str) -> bool {
     rank(tier) >= rank(floor)
 }
 
-/// The refusal a pool on `tier` owes a request for `feature`.
-fn tier_refusal_message(tier: &str, feature: &str) -> String {
+/// The refusal a pool on `tier` owes a request for `feature`. Shared with the
+/// sibling suites that pin one plan-gated feature each.
+pub(crate) fn tier_refusal_message(tier: &str, feature: &str) -> String {
     format!("The following feature is not available for the {tier} pricing tier configured: {feature}")
 }
 

@@ -502,12 +502,17 @@ fn refusal_for(violation: &Violation) -> Option<Refused> {
         ),
         // `pullRequestEventType` is a modelled enum, so a value outside it is
         // refused at the boundary rather than by the handler that reads the log;
-        // the code and sentence are the ones `DescribePullRequestEvents` models
-        // for that member.
-        ("pullRequestEventType", _) => (
-            "InvalidPullRequestEventTypeException",
-            crate::state::INVALID_PULL_REQUEST_EVENT_TYPE_MESSAGE,
-        ),
+        // the code is the one `DescribePullRequestEvents` models for that member.
+        // This is one of the classes the service answers with the error type ALONE,
+        // so the refusal carries no message CONTENT
+        // (`crate::state::unworded_boundary_refusal`, which is where that absence is
+        // stated for this path and for the handlers alike).
+        ("pullRequestEventType", _) => {
+            return Some(Refused {
+                code: "InvalidPullRequestEventTypeException".to_string(),
+                message: crate::state::unworded_boundary_refusal(),
+            })
+        }
         // `pullRequestStatus` is a modelled enum too, so a value outside it is
         // likewise refused at the boundary rather than by the handler that reads
         // the pull requests; the code and sentence are the ones the pull request

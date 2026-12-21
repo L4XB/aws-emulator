@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateSourceUpload
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateSourceUpload`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateSourceUpload::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Creating a source upload RESERVES one .zip artifact and publishes the destination its
+//! bytes are written to: the record, that destination's path and the digest every write
+//! to it is held to all live in [`crate::state::source_uploads`], and the destination
+//! itself is served by `crate::service`, because its path binds no modelled operation.
+//! `GetSourceUpload` reads the reservation back, reporting the size of whatever artifact
+//! has landed there.
 //!
 //! ## Shape of an operation
 //!
@@ -149,18 +147,76 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateSourceUpload` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateSourceUploadErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateSourceUpload"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(internal_failure());
+        };
+
+        let created_at = crate::state::now();
+        // The id addresses the reservation and the receipt addresses the one destination
+        // it publishes; both are drawn before the store is locked, because neither
+        // depends on what the store holds.
+        let source_upload_id = crate::state::mint_source_upload_id();
+        let upload_token = crate::state::mint_upload_token();
+        // The destination is PRESIGNED against the base this emulator publishes, so the
+        // URL this call hands out leads back here and the signature a caller presents when
+        // it follows the URL is verified before anything is written — see
+        // [`crate::state::source_upload_zip_url`], and `crate::service::source_upload_zip`
+        // for the route that serves it. A destination that cannot be signed is not
+        // published at all: the create answers the modelled server error instead.
+        let Some(upload_url) =
+            crate::state::source_upload_zip_url(ctx, &source_upload_id, &upload_token)
+        else {
+            return Err(internal(crate::state::UPLOAD_URL_UNAVAILABLE_MESSAGE.to_string()));
+        };
+
+        let upload = crate::state::SourceUpload {
+            source_upload_id: source_upload_id.clone(),
+            // The digest the request states is what the reservation is FOR: the artifact
+            // written to the destination is held to it.
+            digest: input.zip_upload.digest,
+            upload_token,
+            upload_url,
+            created_at,
+            upload_expires_at: created_at + crate::state::SOURCE_UPLOAD_WINDOW,
+            url_expires_at: created_at + crate::state::SOURCE_UPLOAD_URL_VALIDITY,
+            // Nothing has been uploaded yet, which is what makes a read of this upload
+            // report a size of zero.
+            zip: Vec::new(),
+        };
+
+        let mut store = state.lock();
+        // The reservations this emulator holds are bounded: past the ceiling no further
+        // source upload is created.
+        if store.source_uploads.len() >= crate::state::MAX_SOURCE_UPLOADS {
+            return Err(invalid(crate::state::too_many_source_uploads_message()));
+        }
+        // What this call answers is what it STORED: the same id, the same destination and
+        // the same expiry a later `GetSourceUpload` reports off the stored record.
+        let reported = CreateSourceUploadOutput {
+            source_upload_id: upload.source_upload_id.clone(),
+            zip_upload: upload.reported_zip_upload(),
+            upload_expires_at: crate::state::wire_timestamp(upload.upload_expires_at),
+        };
+        store.source_uploads.insert(source_upload_id, upload);
+        Ok(reported)
     }
+}
+
+/// A 400 `ValidationException` carrying `message`.
+fn invalid(message: String) -> CreateSourceUploadError {
+    CreateSourceUploadErrorModeled::ValidationException(ValidationException { message }).into()
+}
+
+/// The 500 for a service mounted on an engine that holds no state for it.
+fn internal_failure() -> CreateSourceUploadError {
+    internal(crate::state::state_unavailable_message())
+}
+
+/// A 500 `InternalServerException` carrying `message`.
+fn internal(message: String) -> CreateSourceUploadError {
+    CreateSourceUploadErrorModeled::InternalServerException(InternalServerException {
+        message,
+        retry_after_seconds: None,
+    })
+    .into()
 }

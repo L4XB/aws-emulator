@@ -648,9 +648,15 @@ pub fn foreign_resource_arn(arn: &str) -> Option<String> {
 ///
 /// A pipe's batch size is bounded by what the TARGET takes in ONE delivery, not by the
 /// source: each entry is the maximum number of entries that target service's own batch API
-/// accepts per call — Amazon SQS `SendMessageBatch` and EventBridge `PutEvents` 10 entries,
-/// Kinesis Data Streams `PutRecords` and Amazon Data Firehose `PutRecordBatch` 500 records,
-/// CloudWatch Logs `PutLogEvents` 10,000 events.
+/// accepts per call — Amazon SQS `SendMessageBatch`, EventBridge `PutEvents` and Amazon SNS
+/// `PublishBatch` 10 entries, Kinesis Data Streams `PutRecords` and Amazon Data Firehose
+/// `PutRecordBatch` 500 records, CloudWatch Logs `PutLogEvents` 10,000 events.
+///
+/// Amazon SNS' figure is its own model's: `PublishBatch` "publishes up to 10 messages to the
+/// specified topic in a single batch" and "if you try to send more than 10 messages in a
+/// single batch" it is refused
+/// (`smithy_query(query="doc",shape="PublishBatch",model_path="services/service-com-amazonaws-sns-amazonsimplenotificationservice/smithy-model/com-amazonaws-sns-amazonsimplenotificationservice.json")`),
+/// so a topic target takes no more records per batch than a queue target does.
 ///
 /// A target whose delivery is ONE call per batch (Lambda, Step Functions, ECS, Batch,
 /// SageMaker, an API destination, Timestream, Redshift Data) is deliberately absent: it has
@@ -661,6 +667,7 @@ const TARGET_BATCH_SIZE_CAPS: &[(&str, i32)] = &[
     ("firehose", 500),
     ("kinesis", 500),
     ("logs", 10_000),
+    (PIPES_SERVICE_SNS, 10),
     (PIPES_SERVICE_SQS, 10),
 ];
 
@@ -668,8 +675,8 @@ const TARGET_BATCH_SIZE_CAPS: &[(&str, i32)] = &[
 /// the service whose FIFO queues need a message group id.
 const PIPES_SERVICE_SQS: &str = "sqs";
 
-/// The ARN service namespace of Amazon SNS: the service whose FIFO topics are no pipe
-/// target at all ([`unsupported_target_type`]).
+/// The ARN service namespace of Amazon SNS: both a batch cap above and the service whose
+/// FIFO topics are no pipe target at all ([`unsupported_target_type`]).
 const PIPES_SERVICE_SNS: &str = "sns";
 
 /// The suffix the NAME of a FIFO resource carries — an Amazon SQS FIFO queue's or an Amazon

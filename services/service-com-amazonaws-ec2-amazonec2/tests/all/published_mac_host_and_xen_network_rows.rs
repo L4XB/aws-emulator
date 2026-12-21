@@ -13,10 +13,12 @@
 //!    whole host reports its own figure as both the figure it sustains and the figure it
 //!    reaches.
 //! 2. Every other per-type published fact — the EBS bandwidth and IOPS dedicated to the type,
-//!    how many EBS volumes it holds and whether that limit is shared, its memory, its
-//!    interfaces and the addresses each takes, the ENA queues one interface is given, the
-//!    local devices it presents, its accelerators and the host features it is offered — is the
-//!    one its published row carries rather than one derived from its size.
+//!    how many EBS volumes it holds and whether that limit is shared, its memory, its cores and
+//!    the threads each runs, its processor's frequency, its interfaces and the addresses each
+//!    takes, the ENA queues one interface is given, the local devices it presents, its
+//!    accelerators and the host features it is offered — is the one its published row carries
+//!    rather than one derived from its size, its architecture or its silicon generation. Two
+//!    hosts of one Mac family therefore disagree wherever AWS publishes them differently.
 //!
 //! The rows span the class along what the rules generalise over: three pre-Nitro families and
 //! four sizes of each ladder, every EC2 Mac host (the Intel one and all eight Apple silicon
@@ -80,8 +82,9 @@ async fn a_network_card_reports_the_adapter_its_own_type_publishes() {
         // bursts to four times what it sustains.
         ("t1.micro", 0.07, 0.28, "Very Low"),
         // The EC2 Mac hosts: one whole host, so the figure it sustains IS the figure it
-        // reaches, whichever Mac it is.
-        ("mac1.metal", 10.0, 10.0, "10 Gigabit"),
+        // reaches, whichever Mac it is — and the Intel Mac mini host publishes a figure of its
+        // own, well above every Apple silicon host's.
+        ("mac1.metal", 25.0, 25.0, "25 Gigabit"),
         ("mac2.metal", 10.0, 10.0, "10 Gigabit"),
         ("mac-m4max.metal", 10.0, 10.0, "10 Gigabit"),
     ];
@@ -129,10 +132,11 @@ async fn an_interface_reports_the_queues_its_published_adapter_gives_it() {
         ("c4.large", "unsupported", Some(8)),
         ("c4.xlarge", "unsupported", Some(8)),
         ("c4.8xlarge", "unsupported", Some(8)),
-        // The Mac hosts: two generations' own counts, and the host whose count the catalog
-        // does not hold, which reports the default count of its adapter.
+        // The Mac hosts: the one host whose published count is 32, the count every other host
+        // publishes, and the hosts whose count the catalog does not hold, which report the
+        // default count of their adapter.
         ("mac2.metal", "required", Some(32)),
-        ("mac2-m2pro.metal", "required", Some(32)),
+        ("mac2-m2pro.metal", "required", Some(8)),
         ("mac-m4max.metal", "required", Some(8)),
         ("mac-m4.metal", "required", Some(8)),
         // A pre-ENA family the catalog holds no queue count for: the single queue its device
@@ -162,79 +166,152 @@ async fn an_interface_reports_the_queues_its_published_adapter_gives_it() {
     }
 }
 
-/// One row of the EC2 Mac table: the type, the Mbps and IOPS its Nitro controller dedicates to
-/// EBS, how many EBS volumes it holds, its interfaces and the private addresses one of them
-/// takes, and its vCPUs and memory in MiB.
-type MacCase<'a> = (&'a str, f64, f64, f64, f64, f64, f64, f64);
+/// One row of the EC2 Mac table: the facts one host publishes.
+struct MacCase {
+    instance_type: &'static str,
+    /// The Mbps and the IOPS its Nitro controller dedicates to EBS.
+    mbps: f64,
+    iops: f64,
+    /// `EbsInfo$MaximumEbsAttachments`: how many EBS volumes the whole host holds.
+    attachments: f64,
+    /// Its interfaces and the private addresses one of them takes.
+    interfaces: f64,
+    addresses: f64,
+    /// Its vCPUs and its memory in MiB.
+    vcpus: f64,
+    memory_mib: f64,
+    /// Whether the packets of a session can be copied on it
+    /// (`networkInfo.trafficMirroringSupport`).
+    mirroring: &'static str,
+}
 
 /// Rule 2 over every EC2 Mac host: the EBS, attachment, interface, address and host-size
-/// figures each one publishes.
+/// figures each one publishes, and whether its packets can be copied.
 #[tokio::test]
 async fn an_ec2_mac_host_serves_its_published_figures() {
     let router = emulator();
     let cases: [MacCase; 9] = [
         // The Intel Mac mini host, whose controller dedicates more of both figures than the
         // Apple silicon ones and whose volumes are limited to 16 attachments.
-        ("mac1.metal", 14_000.0, 80_000.0, 16.0, 8.0, 30.0, 12.0, 32_768.0),
-        ("mac2.metal", 10_000.0, 55_000.0, 27.0, 8.0, 30.0, 8.0, 16_384.0),
-        (
-            "mac2-m1ultra.metal",
-            10_000.0,
-            55_000.0,
-            27.0,
-            8.0,
-            30.0,
-            20.0,
-            131_072.0,
-        ),
-        ("mac2-m2.metal", 10_000.0, 55_000.0, 27.0, 8.0, 30.0, 8.0, 24_576.0),
-        (
-            "mac2-m2pro.metal",
-            10_000.0,
-            55_000.0,
-            27.0,
-            8.0,
-            30.0,
-            12.0,
-            32_768.0,
-        ),
-        (
-            "mac-m3ultra.metal",
-            10_000.0,
-            55_000.0,
-            27.0,
-            8.0,
-            30.0,
-            28.0,
-            262_144.0,
-        ),
-        ("mac-m4.metal", 10_000.0, 55_000.0, 27.0, 8.0, 30.0, 10.0, 24_576.0),
-        (
-            "mac-m4pro.metal",
-            10_000.0,
-            55_000.0,
-            27.0,
-            8.0,
-            30.0,
-            14.0,
-            49_152.0,
-        ),
-        // The M4 Max host, whose volumes are limited to 10 attachments.
-        (
-            "mac-m4max.metal",
-            10_000.0,
-            55_000.0,
-            10.0,
-            8.0,
-            30.0,
-            16.0,
-            131_072.0,
-        ),
+        MacCase {
+            instance_type: "mac1.metal",
+            mbps: 14_000.0,
+            iops: 80_000.0,
+            attachments: 16.0,
+            interfaces: 8.0,
+            addresses: 30.0,
+            vcpus: 12.0,
+            memory_mib: 32_768.0,
+            mirroring: "supported",
+        },
+        MacCase {
+            instance_type: "mac2.metal",
+            mbps: 10_000.0,
+            iops: 55_000.0,
+            attachments: 10.0,
+            interfaces: 8.0,
+            addresses: 30.0,
+            vcpus: 8.0,
+            memory_mib: 16_384.0,
+            mirroring: "supported",
+        },
+        MacCase {
+            instance_type: "mac2-m1ultra.metal",
+            mbps: 10_000.0,
+            iops: 55_000.0,
+            attachments: 10.0,
+            interfaces: 8.0,
+            addresses: 30.0,
+            vcpus: 20.0,
+            memory_mib: 131_072.0,
+            mirroring: "supported",
+        },
+        // The M2 generation hosts, whose controller dedicates the narrower of the two published
+        // bandwidths beside the same IOPS.
+        MacCase {
+            instance_type: "mac2-m2.metal",
+            mbps: 8_000.0,
+            iops: 55_000.0,
+            attachments: 10.0,
+            interfaces: 8.0,
+            addresses: 30.0,
+            vcpus: 8.0,
+            memory_mib: 24_576.0,
+            mirroring: "supported",
+        },
+        MacCase {
+            instance_type: "mac2-m2pro.metal",
+            mbps: 8_000.0,
+            iops: 55_000.0,
+            attachments: 10.0,
+            interfaces: 8.0,
+            addresses: 30.0,
+            vcpus: 12.0,
+            memory_mib: 32_768.0,
+            mirroring: "supported",
+        },
+        // The M3 Ultra and M4 generation hosts, whose controller copies no session's packets.
+        MacCase {
+            instance_type: "mac-m3ultra.metal",
+            mbps: 10_000.0,
+            iops: 55_000.0,
+            attachments: 10.0,
+            interfaces: 8.0,
+            addresses: 30.0,
+            vcpus: 28.0,
+            memory_mib: 262_144.0,
+            mirroring: "unsupported",
+        },
+        // The two hosts that hold 31 volumes, the widest published Mac attachment limit.
+        MacCase {
+            instance_type: "mac-m4.metal",
+            mbps: 8_000.0,
+            iops: 55_000.0,
+            attachments: 31.0,
+            interfaces: 8.0,
+            addresses: 30.0,
+            vcpus: 10.0,
+            memory_mib: 24_576.0,
+            mirroring: "unsupported",
+        },
+        MacCase {
+            instance_type: "mac-m4pro.metal",
+            mbps: 8_000.0,
+            iops: 55_000.0,
+            attachments: 31.0,
+            interfaces: 8.0,
+            addresses: 30.0,
+            vcpus: 14.0,
+            memory_mib: 49_152.0,
+            mirroring: "unsupported",
+        },
+        // The M4 Max host, whose EBS bandwidth and frequency are the ones published for it
+        // rather than the figures its M4 and M4 Pro siblings publish.
+        MacCase {
+            instance_type: "mac-m4max.metal",
+            mbps: 10_000.0,
+            iops: 55_000.0,
+            attachments: 10.0,
+            interfaces: 8.0,
+            addresses: 30.0,
+            vcpus: 16.0,
+            memory_mib: 131_072.0,
+            mirroring: "unsupported",
+        },
     ];
 
-    for (instance_type, mbps, iops, attachments, interfaces, addresses, vcpus, memory_mib) in
-        cases
-    {
+    for case in cases {
+        let MacCase {
+            instance_type,
+            mbps,
+            iops,
+            attachments,
+            interfaces,
+            addresses,
+            vcpus,
+            memory_mib,
+            mirroring,
+        } = case;
         let body = described_instance_type(instance_type, &router, REGION, instance_type).await;
         // A whole host has no larger share to burst into, so its dedicated figure is both the
         // baseline and the maximum of its published row, and the MB/s columns are the Mbps
@@ -274,14 +351,10 @@ async fn an_ec2_mac_host_serves_its_published_figures() {
             );
         }
         // Every Mac host shares its EBS attachments with its interfaces and its local devices,
-        // and the packets of a session are copied on none of them: the network of a Mac host is
-        // the Mac's own.
+        // while whether the packets of a session are copied on it is published per host.
         for (path, expected) in [
             (vec!["ebsInfo", "attachmentLimitType"], "shared"),
-            (
-                vec!["networkInfo", "trafficMirroringSupport"],
-                "unsupported",
-            ),
+            (vec!["networkInfo", "trafficMirroringSupport"], mirroring),
         ] {
             let reported = required_instance_type_member(instance_type, &body, &path);
             assert_eq!(
@@ -306,7 +379,7 @@ async fn a_mac_host_serves_the_devices_and_queues_its_row_publishes() {
     let cases: [(&str, Option<f64>, Option<i32>); 6] = [
         ("mac1.metal", None, Some(8)),
         ("mac2.metal", None, Some(32)),
-        ("mac2-m2pro.metal", None, Some(32)),
+        ("mac2-m2pro.metal", None, Some(8)),
         ("mac-m3ultra.metal", None, Some(8)),
         ("mac-m4.metal", Some(1_900.0), Some(8)),
         ("mac-m4max.metal", None, Some(8)),
@@ -377,19 +450,19 @@ async fn a_mac_host_serves_the_devices_and_queues_its_row_publishes() {
 /// Rule 2 for the host features the catalog publishes per type, each reported as the enum
 /// member or flag its own member takes.
 ///
-/// The rows differ along what the rule generalises over: the Mac hosts, whose Nitro controller
-/// carries the local clock whichever silicon the Mac itself carries, an accelerated type whose
-/// row publishes neither the clock nor reboot migration nor ENA Express, and a pre-Nitro type
-/// for contrast.
+/// The rows differ along what the rule generalises over: the Mac hosts, where the controller of
+/// the M3 Ultra and M4 generation carries the local clock and the controller of the hosts before
+/// them does not, an accelerated type whose row publishes neither the clock nor reboot migration
+/// nor ENA Express, and a pre-Nitro type for contrast.
 #[tokio::test]
 async fn a_published_row_serves_the_host_features_of_its_type() {
     let router = emulator();
     // (the type, the member path, the value its row publishes)
     let cases: [(&str, [&str; 2], &str); 10] = [
         ("mac-m3ultra.metal", ["", "phcSupport"], "supported"),
-        ("mac2.metal", ["", "phcSupport"], "supported"),
+        ("mac2.metal", ["", "phcSupport"], "unsupported"),
         ("mac-m4.metal", ["", "phcSupport"], "supported"),
-        ("mac1.metal", ["", "phcSupport"], "supported"),
+        ("mac1.metal", ["", "phcSupport"], "unsupported"),
         ("gr6f.4xlarge", ["", "phcSupport"], "unsupported"),
         ("gr6f.4xlarge", ["", "rebootMigrationSupport"], "unsupported"),
         ("c4.large", ["", "rebootMigrationSupport"], "supported"),
@@ -405,6 +478,71 @@ async fn a_published_row_serves_the_host_features_of_its_type() {
         assert_eq!(
             reported, expected,
             "case {instance_type:?}: expected {path:?} {expected:?}, got {reported:?}"
+        );
+    }
+}
+
+/// Rule 2 for the two facts of a whole host that carry no size at all: how its vCPUs are split
+/// into cores and threads, and the frequency its processor publishes.
+///
+/// A Mac host's vCPU count comes from the host configuration, but the cores those vCPUs sit on,
+/// the threads each core runs and the GHz the processor sustains are published per host: the
+/// rows below differ along what the rule generalises over — a host whose published cores each
+/// run two threads beside hosts that run one, two hosts of one silicon generation publishing one
+/// frequency, two hosts of the SAME generation publishing different ones, and a type whose cores
+/// and threads do follow from its name for contrast.
+#[tokio::test]
+async fn a_whole_host_serves_the_cores_threads_and_frequency_its_row_publishes() {
+    let router = emulator();
+    // (the type, its vCPUs, the cores they sit on, the threads one core runs, the GHz its
+    // processor sustains)
+    let cases: [(&str, f64, f64, f64, f64); 10] = [
+        // The Intel Mac mini host, whose six cores each run two threads.
+        ("mac1.metal", 12.0, 6.0, 2.0, 3.2),
+        // The Apple M1 Mac mini host, whose eight vCPUs are published as four cores of two
+        // threads each rather than as the one thread per core its architecture would give.
+        ("mac2.metal", 8.0, 4.0, 2.0, 3.2),
+        // The other Apple silicon hosts, whose cores each run one thread.
+        ("mac2-m1ultra.metal", 20.0, 20.0, 1.0, 3.2),
+        ("mac2-m2.metal", 8.0, 8.0, 1.0, 3.5),
+        ("mac2-m2pro.metal", 12.0, 12.0, 1.0, 3.5),
+        ("mac-m3ultra.metal", 28.0, 28.0, 1.0, 4.0),
+        // The M4 and M4 Pro hosts publish one frequency, and the M4 Max host of the same
+        // silicon generation publishes its own.
+        ("mac-m4.metal", 10.0, 10.0, 1.0, 3.5),
+        ("mac-m4pro.metal", 14.0, 14.0, 1.0, 3.5),
+        ("mac-m4max.metal", 16.0, 16.0, 1.0, 4.0),
+        // A sized type for contrast, whose cores and threads its size ladder does give.
+        ("m6i.large", 2.0, 1.0, 2.0, 3.5),
+    ];
+
+    for (instance_type, vcpus, cores, threads, ghz) in cases {
+        let body = described_instance_type(instance_type, &router, REGION, instance_type).await;
+        for (member, expected) in [
+            ("defaultVCpus", vcpus),
+            ("defaultCores", cores),
+            ("defaultThreadsPerCore", threads),
+        ] {
+            let actual = instance_type_member_number(instance_type, &body, &["vCpuInfo", member]);
+            assert!(
+                (actual - expected).abs() < FIGURE_TOLERANCE,
+                "case {instance_type:?}: expected vCpuInfo {member} {expected}, got {actual}"
+            );
+        }
+        // The three readings are one fact: the threads of every core make up the vCPUs.
+        let threads_in_cores = cores * threads;
+        assert!(
+            (threads_in_cores - vcpus).abs() < FIGURE_TOLERANCE,
+            "case {instance_type:?}: {cores} cores of {threads} threads are not {vcpus} vCPUs"
+        );
+        let actual = instance_type_member_number(
+            instance_type,
+            &body,
+            &["processorInfo", "sustainedClockSpeedInGhz"],
+        );
+        assert!(
+            (actual - ghz).abs() < FIGURE_TOLERANCE,
+            "case {instance_type:?}: expected sustainedClockSpeedInGhz {ghz}, got {actual}"
         );
     }
 }

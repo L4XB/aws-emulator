@@ -1038,6 +1038,53 @@ pub(crate) async fn logs(
     (status, parsed)
 }
 
+/// One AWS Secrets Manager call that must succeed, the way a client makes it: `POST /` with
+/// `X-Amz-Target: secretsmanager.<operation>` and a credential scoped to `secretsmanager`,
+/// which is what the router picks the service from.
+///
+/// A secret a `secrets` reference of a container definition names is created and versioned
+/// through the OWNING service's own API, so what a container is given is what a client reads
+/// back from that service rather than anything written into a store by hand.
+pub(crate) async fn secrets_manager(
+    router: &MultiServiceRouter,
+    operation: &str,
+    body: Value,
+    case: &str,
+) -> Value {
+    let request = http::Request::builder()
+        .method("POST")
+        .uri("/")
+        .header("host", format!("secretsmanager.{SIGNED_REGION}.amazonaws.com"))
+        .header("content-type", "application/x-amz-json-1.1")
+        .header("x-amz-target", format!("secretsmanager.{operation}"))
+        .header(
+            "authorization",
+            format!(
+                "AWS4-HMAC-SHA256 Credential=AKIDECSTEST/20260101/{SIGNED_REGION}\
+                 /secretsmanager/aws4_request, SignedHeaders=host;x-amz-target, Signature=00"
+            ),
+        )
+        .body(bytes::Bytes::from(
+            serde_json::to_vec(&body).expect("the request body serializes"),
+        ))
+        .expect("a well-formed request");
+    let response = router.dispatch(request).await;
+    let status = response.status().as_u16();
+    let payload = response.into_body();
+    let parsed = if payload.is_empty() {
+        json!({})
+    } else {
+        serde_json::from_slice(&payload)
+            .unwrap_or_else(|_| json!({ "__unparsed": String::from_utf8_lossy(&payload) }))
+    };
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected Secrets Manager {operation} to answer 200, got {status} with \
+         {parsed}"
+    );
+    parsed
+}
+
 /// One `x-amz-json-1.0` call to the CloudWatch service, the way a client makes it, returning
 /// its parsed body. A metric or an alarm these suites read or move is read and moved through
 /// CloudWatch's OWN API, never written into a store by hand.

@@ -765,16 +765,19 @@ async fn a_comment_is_edited_and_deleted_only_by_its_author() {
     }
 }
 
-/// Every form of every reaction, with the reaction VALUE it is reported as on a
-/// comment (`callerReactions` and the keys of `reactionCounts`, both
-/// `ReactionValue` —
+/// Every form of every reaction, with the reaction VALUE the caller reads it back
+/// as in `callerReactions` and the KEY it is counted under in `reactionCounts`
+/// (both `ReactionValue` —
 /// `smithy_query(query="shape",shape="ReactionCountsMap,CallerReactions")`). The
 /// rows are projected out of the crate's one test-side reaction catalog
 /// ([`crate::comment_reaction_surfacing::CATALOG`]), which names its source.
-fn reaction_forms() -> Vec<(String, &'static str)> {
+fn reaction_forms() -> Vec<(String, &'static str, &'static str)> {
     crate::comment_reaction_surfacing::sent_forms()
         .into_iter()
-        .map(|(sent, row)| (sent, row.name))
+        .map(|(sent, row)| {
+            let held = crate::comment_reaction_surfacing::held_as(row, &sent);
+            (sent, held, row.name)
+        })
         .collect()
 }
 
@@ -810,8 +813,9 @@ async fn a_reaction_is_one_per_caller_and_counted_from_state() {
     }
 
     // Every accepted form of every reaction: the caller holds exactly that one
-    // reaction afterwards, reported under the reaction's own name.
-    for (sent, reported) in reaction_forms() {
+    // reaction afterwards, read back as the published form of what it sent and
+    // counted under the reaction's own name.
+    for (sent, held, counted) in reaction_forms() {
         ok(
             &fixture.router,
             "PutCommentReaction",
@@ -821,11 +825,11 @@ async fn a_reaction_is_one_per_caller_and_counted_from_state() {
         let comment = read(&fixture.router, DEFAULT_ACCESS_KEY_ID, &comment_id).await;
         assert_eq!(
             comment.pointer("/comment/callerReactions"),
-            Some(&json!([reported])),
+            Some(&json!([held])),
             "case {sent:?}: expected the caller's one reaction, got {comment}"
         );
         assert_eq!(
-            comment.pointer(&format!("/comment/reactionCounts/{reported}")),
+            comment.pointer(&format!("/comment/reactionCounts/{counted}")),
             Some(&json!(1)),
             "case {sent:?}: expected one principal holding it, got {comment}"
         );
@@ -840,7 +844,15 @@ async fn a_reaction_is_one_per_caller_and_counted_from_state() {
     }
 
     // A second caller's reaction is counted beside the first, and each caller
-    // sees only its own in `callerReactions`.
+    // sees only its own in `callerReactions`. The author's own is set here rather
+    // than left wherever the loop above ended, so the two callers hold two
+    // DIFFERENT reactions whatever the catalog's last row is.
+    ok(
+        &fixture.router,
+        "PutCommentReaction",
+        &json!({ "commentId": comment_id, "reactionValue": ":heart:" }),
+    )
+    .await;
     ok_as(
         &fixture.router,
         OTHER_ACCESS_KEY_ID,
@@ -851,18 +863,18 @@ async fn a_reaction_is_one_per_caller_and_counted_from_state() {
     let as_author = read(&fixture.router, DEFAULT_ACCESS_KEY_ID, &comment_id).await;
     assert_eq!(
         as_author.pointer("/comment/reactionCounts"),
-        Some(&json!({ "ROCKET": 1, "HOORAY": 1 })),
+        Some(&json!({ "HEART": 1, "HOORAY": 1 })),
         "case \"two callers\": expected one count per reaction held, got {as_author}"
     );
     assert_eq!(
         as_author.pointer("/comment/callerReactions"),
-        Some(&json!(["ROCKET"])),
+        Some(&json!([":heart:"])),
         "case \"two callers\": expected the author's own reaction, got {as_author}"
     );
     let as_other = read(&fixture.router, OTHER_ACCESS_KEY_ID, &comment_id).await;
     assert_eq!(
         as_other.pointer("/comment/callerReactions"),
-        Some(&json!(["HOORAY"])),
+        Some(&json!([":hooray:"])),
         "case \"two callers\": expected the other caller's own reaction, got {as_other}"
     );
 
@@ -894,7 +906,7 @@ async fn a_reaction_is_one_per_caller_and_counted_from_state() {
     }
 
     // A value no row of the reaction table names — in any of the four forms — is
-    // refused.
+    // refused; the sibling suite below spans that class and its invariant.
     for invalid in [":shrug:", "SHRUG", "LIKE", "😀", ":+2:", "U+1F600", "thumbs up"] {
         let code = error(
             &fixture.router,
@@ -914,6 +926,92 @@ async fn a_reaction_is_one_per_caller_and_counted_from_state() {
 /// `state::MAX_REACTIONS_PER_COMMENT`: the principal a reaction is keyed by comes
 /// from the caller's own credential, so the comment is bounded on it.
 const MAX_REACTIONS_PER_COMMENT: usize = 100;
+
+#[tokio::test]
+async fn a_reaction_value_outside_the_catalog_is_refused_and_changes_nothing() {
+    let fixture = fixture("comment-reaction-refusal-repo").await;
+    let posted = ok(
+        &fixture.router,
+        "PostCommentForComparedCommit",
+        &json!({
+            "repositoryName": fixture.repository,
+            "afterCommitId": fixture.after_commit,
+            "content": "react to me with something the catalog does not hold",
+            "clientRequestToken": crate::wire::fresh_client_request_token(),
+        }),
+    )
+    .await;
+    let comment_id = string_at(&posted, "/comment/commentId");
+
+    // The caller holds one reaction of the catalog, so each refusal below can be
+    // shown to have left it exactly as it stood.
+    ok(
+        &fixture.router,
+        "PutCommentReaction",
+        &json!({ "commentId": comment_id, "reactionValue": ":heart:" }),
+    )
+    .await;
+
+    // The rows span the ways a value can fall outside the catalog
+    // (`crate::comment_reaction_surfacing::CATALOG`, which names its source): a short
+    // code no row holds — including `:rocket:`, familiar from other services and not
+    // a reaction this one accepts — that short code's name, graphic and codepoint
+    // forms, a graphic no row holds, a codepoint no row holds, prose, and a value
+    // that is only partly a published form.
+    for sent in [
+        ":rocket:",
+        "ROCKET",
+        "\u{1f680}",
+        "U+1F680",
+        ":shrug:",
+        ":+2:",
+        "\u{1f600}",
+        "U+1F600",
+        "thumbs up",
+        "LIKE",
+        "thumbsup:",
+        ":thumbsup",
+    ] {
+        let (code, message) = crate::harness::error_with_message(
+            &fixture.router,
+            "PutCommentReaction",
+            &json!({ "commentId": comment_id, "reactionValue": sent }),
+            400,
+        )
+        .await;
+        assert_eq!(
+            code, "InvalidReactionValueException",
+            "case {sent:?}: expected InvalidReactionValueException, got {code:?} with {message:?}"
+        );
+        // The template for this class: the fixed prefix and the value the request
+        // sent, as it sent it.
+        assert_eq!(
+            message,
+            format!("Unrecognized Reaction Value: {sent}"),
+            "case {sent:?}: expected the service's text naming the rejected value, got {message:?}"
+        );
+
+        // Nothing was recorded: the caller still holds the reaction it had, counted
+        // once, and no reaction entry names the refused value.
+        let comment = ok(
+            &fixture.router,
+            "GetComment",
+            &json!({ "commentId": comment_id }),
+        )
+        .await;
+        assert_eq!(
+            comment.pointer("/comment/callerReactions"),
+            Some(&json!([":heart:"])),
+            "case {sent:?}: a refused reaction must leave the caller's own as it stood, got \
+             {comment}"
+        );
+        assert_eq!(
+            comment.pointer("/comment/reactionCounts"),
+            Some(&json!({ "HEART": 1 })),
+            "case {sent:?}: a refused reaction must leave the counts as they stood, got {comment}"
+        );
+    }
+}
 
 #[tokio::test]
 async fn a_comment_holds_a_bounded_number_of_principals_reactions() {
@@ -966,7 +1064,7 @@ async fn a_comment_holds_a_bounded_number_of_principals_reactions() {
         &fixture.router,
         "AKIDREACTOR0",
         "PutCommentReaction",
-        &json!({ "commentId": comment_id, "reactionValue": ":rocket:" }),
+        &json!({ "commentId": comment_id, "reactionValue": ":heart:" }),
     )
     .await;
     let comment = ok_as(
@@ -978,12 +1076,12 @@ async fn a_comment_holds_a_bounded_number_of_principals_reactions() {
     .await;
     assert_eq!(
         comment.pointer("/comment/callerReactions"),
-        Some(&json!(["ROCKET"])),
+        Some(&json!([":heart:"])),
         "case \"a change at the bound\": expected the changed reaction, got {comment}"
     );
     assert_eq!(
         comment.pointer("/comment/reactionCounts"),
-        Some(&json!({ "EYES": MAX_REACTIONS_PER_COMMENT - 1, "ROCKET": 1 })),
+        Some(&json!({ "EYES": MAX_REACTIONS_PER_COMMENT - 1, "HEART": 1 })),
         "case \"a change at the bound\": expected the counts to stay at the bound, got {comment}"
     );
 }

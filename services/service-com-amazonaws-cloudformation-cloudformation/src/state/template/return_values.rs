@@ -682,6 +682,16 @@ pub fn identity_is_service_assigned(resource_type: &str) -> bool {
         // NOT in it: each is identified by the PAIR its own API addresses it by, which the
         // declaration itself states — see [`composite_identity_properties`].)
         || resource_type == crate::state::provisioning::sagemaker_studio::SAGEMAKER_DOMAIN
+        // The lineage ARTIFACT and the MODEL PACKAGE of that same service are two more:
+        // `CreateArtifact` takes no identifier for the artifact — its `ArtifactName` is optional
+        // and names an artifact in no call at all, while `DescribeArtifact` and `DeleteArtifact`
+        // each take the `ArtifactArn` that service minted — and a model package registered IN a
+        // group carries the VERSION that service allocated inside the `ModelPackageArn`
+        // `CreateModelPackage` answers, which no template states and which every later call on
+        // the package takes ([`crate::state::provisioning::sagemaker_ai_entities`]).
+        || resource_type == crate::state::provisioning::sagemaker_ai_entities::SAGEMAKER_ARTIFACT
+        || resource_type
+            == crate::state::provisioning::sagemaker_ai_entities::SAGEMAKER_MODEL_PACKAGE
         || resource_type == AOSS_COLLECTION
         // An OpenSearch Serverless managed interface ENDPOINT is the same case:
         // `CreateVpcEndpoint` takes the endpoint's `name` and no identifier for it, and

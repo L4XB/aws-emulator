@@ -2677,6 +2677,12 @@ pub use function_record::{FunctionRecord, FunctionTeardown, ServingDeployment};
 /// is nothing to re-export here.
 pub mod function_store;
 
+/// Whether the regional endpoint a request reached serves this account AT ALL: the Region
+/// opt-in the Account API owns, and the code and sentence a Region the account has not turned
+/// on is refused with; see the module's own header. The rule is applied to every request this
+/// service's API front door serves by [`crate::service::region_admission`].
+pub mod region_opt_in;
+
 /// `CapacityProviderState` values this slice moves a capacity provider through, from
 /// the model's `CapacityProviderState` enum (`Pending | Active | Failed | Deleting`).
 pub const CAPACITY_PROVIDER_STATE_PENDING: &str = "Pending";

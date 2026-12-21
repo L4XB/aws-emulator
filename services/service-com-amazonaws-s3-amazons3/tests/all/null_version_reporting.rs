@@ -435,11 +435,12 @@ async fn a_write_names_only_the_version_id_the_bucket_generated() {
     }
 }
 
-/// RULE 1 for the SOURCE of a copy: "the version of the source object that was copied, if
-/// you have enabled versioning on the source bucket"
+/// RULE 1 for the SOURCE of a copy: "the version of the source object that was copied"
 /// (`CopyObjectOutput$CopySourceVersionId`) — the id the version the copy read is addressed
 /// by, which is the `null` one for a source bucket carrying a versioning configuration that
-/// is not `Enabled`, and none at all for a source bucket carrying none.
+/// is not `Enabled` and for one carrying no configuration at all: a copy always names the
+/// version it read, and `null` is the id of a version its bucket minted none for (recorded
+/// behaviour), where a READ of that same version names no version at all.
 #[tokio::test]
 async fn a_copy_names_the_source_version_by_the_id_it_is_addressed_by() {
     let router = router();
@@ -463,11 +464,13 @@ async fn a_copy_names_the_source_version_by_the_id_it_is_addressed_by() {
             copied.status,
             text(&copied)
         );
+        // A bucket that mints no ids at all addresses its only version by `null` as far as a
+        // copy is concerned, so every row reports an id here.
+        let named = row.addressed.unwrap_or(NULL_VERSION_ID);
         assert_eq!(
             copied.header("x-amz-copy-source-version-id").as_deref(),
-            row.addressed,
-            "case {case:?}: the source version copied is addressed by {:?}, got {:?}",
-            row.addressed,
+            Some(named),
+            "case {case:?}: the source version copied is addressed by {named:?}, got {:?}",
             copied.header("x-amz-copy-source-version-id")
         );
     }

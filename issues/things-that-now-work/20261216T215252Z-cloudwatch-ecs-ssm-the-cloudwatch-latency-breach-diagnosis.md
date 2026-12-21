@@ -9,6 +9,41 @@ Issue-Commit: abafe1f8861317210adcb1f8c3ed1f1a5f690f85
 
 # cloudwatch__ecs__ssm: the CloudWatch latency-breach diagnosis lifecycle never completes
 
+## Resolution (cause 1 of 1 DECLINED: the transition is produced; what is left is the span the alarm's own declaration asks for)
+
+Every leg of this lifecycle is served by this checkout, and each one settles in about a second. The
+whole lifecycle was driven end to end over one shared engine
+(`core/router/tests/all/cloudwatch_latency_breach_diagnose_estate.rs`) with each leg timed: the stack
+settles `CREATE_COMPLETE` with all of its declared outputs in 0.79 s, the deployed service reaches
+`runningCount == desiredCount` in 1.02 s, the container's first `awslogs` stream appears under the
+declared prefix in 0.002 s, a backfill window published through the stack's own function is readable
+in 1.8 s, the newest p90 window of the alarmed series crosses the threshold 0.25 s after the latency
+flag is written `degraded`, the dependency component appears 1.02 s after its own flag is written,
+the service drains in 0.003 s and the stack deletes in 0.81 s. Nothing is refused, stubbed or absent,
+and no wait of the lifecycle is unsatisfiable.
+
+The two legs that cost more than a second cost exactly ONE window of the period the declaration
+named: the same series falling back under the threshold on `healthy` takes 20.7 s (a 30 s window has
+to roll over before its percentile can drop), the alarm declared over two 10 s windows reports
+`ALARM` on the workload's own readings after 13.4 s, and the alarm declared over three 30 s windows
+leaves `ALARM` again after 28.0 s. Over windows that are already filled, the same alarm's verdict is
+served in 0.91 s — so the span is the data's, not the emulator's.
+
+A declaration of `Period` 30 over `EvaluationPeriods` 3 therefore cannot report `ALARM` on a series
+that starts breaching now until 90 s of closed breaching windows stand behind it, which is longer on
+its own than the whole 60 s this replay run gives the check — a budget this report itself lists among
+the values that are per-run and "not requirements", and which the sibling report
+`20261104T034544Z-cloudwatch-ecs-ssm-xray-a-launched-fargate-task.md` records as "shorter than a real
+Fargate task's time to RUNNING". Compressing a period the caller declared is the only way to fit the
+lifecycle inside it, and it would make a correct answer wrong, so the cause is declined rather than
+implemented.
+
+What the resolution ADDS is the rule that decides that span, pinned over a table:
+`services/service-com-amazonaws-cloudwatch-graniteserviceversion20100801/tests/all/alarm_verdict_counts_periods_not_publishes.rs`
+asserts that an alarm's verdict counts the PERIODS its declaration names and not the publishes inside
+them — at either cadence, at either storage resolution, under a percentile and an aggregate, and in
+both directions.
+
 > _Note: this issue was identified against the code base at commit `abafe1f8861317210adcb1f8c3ed1f1a5f690f85`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation

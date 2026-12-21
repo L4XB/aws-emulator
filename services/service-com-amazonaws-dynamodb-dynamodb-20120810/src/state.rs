@@ -156,25 +156,34 @@ pub const EXPRESSION_ATTRIBUTE_VALUES_TOO_LARGE_MESSAGE: &str =
 /// internal to the check; the caller is told which quota it crossed.
 pub const ITEM_SIZE_EXCEEDED_MESSAGE: &str = "Item size has exceeded the maximum allowed size";
 
-/// How a write of an item whose attributes nest deeper than [`MAX_ATTRIBUTE_DEPTH`] is
-/// refused: AWS's FIXED sentence for that quota, WHOLE — the quota lead-in, a `: `
-/// separator and the detail clause that says WHAT about the request nested too deeply,
-/// the attributes of the item it carried. Both halves are fixed text: the sentence names
-/// neither the attribute that reached the depth nor the limit itself, and nothing of the
-/// request or of this emulator's own measurements is interpolated into it.
+/// The LEAD-IN of AWS's fixed sentence for a value nesting deeper than
+/// [`MAX_ATTRIBUTE_DEPTH`]: the half that states WHICH quota the request crossed, fixed
+/// text naming neither the attribute that reached the depth nor the limit itself, with
+/// nothing of the request or of this emulator's own measurements interpolated into it.
 ///
-/// The detail clause is part of the sentence rather than an addition to it, because the
-/// lead-in alone says only that SOME nesting limit was reached; the clause is what tells a
-/// caller which nested input to shrink, so it is stated wherever the quota is. Stated here,
-/// beside the other quota sentences this store refuses with, rather than among the types
-/// rendered from the model: a wording is this emulator's own and a rendered file is
-/// rewritten by the next model update.
+/// It is the WHOLE sentence on the surface that runs ONE statement, which states the quota
+/// and stops ([`stated_for_a_single_statement`]). Every surface that refuses the quota
+/// ABOUT AN ITEM's attributes follows it with `: ` and the clause that says what about the
+/// request nested too deeply ([`nesting_levels_exceeded_message`]): the item writers, the
+/// batched write, the transactional write and statement surfaces, and the batched statement
+/// surface reporting a slot.
 ///
-/// Every surface that holds a value to that depth states it: the item writers, the batched and
-/// transactional writes, and the batched statement surface reporting a slot. What the
-/// SINGLE-STATEMENT surface states is its own, shorter form, worded beside that surface's reader.
-pub const NESTING_LEVELS_EXCEEDED_MESSAGE: &str = "Nesting Levels have exceeded supported \
-     limits: Attributes in the item have nested levels beyond supported limit";
+/// Stated here, beside the other quota sentences this store refuses with, rather than among
+/// the types rendered from the model: a wording is this emulator's own and a rendered file
+/// is rewritten by the next model update.
+pub const NESTING_LEVELS_EXCEEDED_LEAD_IN: &str = "Nesting Levels have exceeded supported limits";
+
+/// The detail clause the surfaces that refuse the quota about an ITEM state after that
+/// lead-in: fixed text naming the attributes of the item the request carried as the input
+/// that nested too deeply, which is what tells a caller which nested input to shrink.
+const NESTED_ITEM_ATTRIBUTES_CLAUSE: &str =
+    "Attributes in the item have nested levels beyond supported limit";
+
+/// The sentence those surfaces refuse the quota with, whole: the lead-in, the `: `
+/// separator and the detail clause, both halves fixed text.
+pub fn nesting_levels_exceeded_message() -> String {
+    format!("{NESTING_LEVELS_EXCEEDED_LEAD_IN}: {NESTED_ITEM_ATTRIBUTES_CLAUSE}")
+}
 
 /// How a write that GROWS a stored item past [`MAX_ITEM_SIZE_BYTES`] is refused.
 ///
@@ -1052,17 +1061,41 @@ pub fn invalid_table_class_message() -> String {
 /// `TransactItems` entry is a member of that entry ([`unenveloped`] is where each of
 /// those readers states it).
 pub fn nesting_levels_exceeded() -> RequestError {
-    refused(NESTING_LEVELS_EXCEEDED_MESSAGE.to_string())
+    refused(nesting_levels_exceeded_message())
 }
 
-/// The same refusal as the STATEMENT surface states it: the one quota sentence
-/// ([`NESTING_LEVELS_EXCEEDED_MESSAGE`]) — the quota and the clause that says what about
-/// the item was too deeply nested — stated BARE, the way every refusal about a statement
-/// is. What the statement surface drops is the validation envelope around the clause
-/// ([`check_statement_value`] is where that is applied), never a part of the sentence
-/// itself.
+/// The same refusal as a STATEMENT surface states it: the one quota sentence
+/// ([`nesting_levels_exceeded_message`]) stated BARE, the way every refusal about a
+/// statement is. What a statement surface drops is the validation envelope around the
+/// clause ([`check_statement_value`] is where that is applied), never a part of the
+/// sentence itself — the surface that runs ONE statement states the lead-in alone, which it
+/// is left to say for itself ([`stated_for_a_single_statement`]).
 pub fn statement_nesting_levels_exceeded() -> RequestError {
-    RequestError::Validation(NESTING_LEVELS_EXCEEDED_MESSAGE.to_string())
+    RequestError::Validation(nesting_levels_exceeded_message())
+}
+
+/// How the surface that runs ONE statement states a refusal about the nesting quota: the
+/// quota lead-in alone ([`NESTING_LEVELS_EXCEEDED_LEAD_IN`]), with the detail clause the
+/// surfaces that refuse it about an item name the over-nested input with dropped.
+///
+/// A single statement is refused as a whole: the call carries one statement, so there is no
+/// slot, action or entry for the refusal to attribute the depth to, and that surface states
+/// which quota was crossed and nothing further. The quota itself, and every other rule a
+/// value a statement carries is held to, are the same wherever the value arrives
+/// ([`check_statement_value`]); only this one sentence follows the surface, so it is
+/// restated here rather than threaded through every reader a statement reaches.
+pub fn stated_for_a_single_statement(error: RequestError) -> RequestError {
+    match error {
+        RequestError::Validation(message) => {
+            let detail = format!(": {NESTED_ITEM_ATTRIBUTES_CLAUSE}");
+            RequestError::Validation(
+                message
+                    .strip_suffix(&detail)
+                    .map_or(message.clone(), str::to_string),
+            )
+        }
+        other => other,
+    }
 }
 
 /// How a write path states a refusal about a value a change would leave in the STORED

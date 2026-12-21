@@ -27,12 +27,19 @@
 //!
 //! `PackageVersionError` carries two members — the code and an `errorMessage` — and the
 //! message is a per-CODE sentence whose only variable parts are the version the entry is
-//! keyed by and, for a revision mismatch, the two revision tokens. It is built HERE, once
-//! per code, for every operation of the family: the maps carry no other per-version detail,
-//! so a caller branching on an entry reads the code and that sentence, and two handlers
-//! wording one outcome differently would make the same failure unrecognisable from one
-//! operation to the next. Nothing internal to the store — a repository's internal id, the
-//! shape of a stored record — belongs in it: an entry reports the version the REQUEST named.
+//! keyed by and, for a precondition that did not hold, the two tokens it compared. It is
+//! built HERE, once per sentence, for every operation of the family: the maps carry no other
+//! per-version detail, so a caller branching on an entry reads the code and that sentence,
+//! and two handlers wording one outcome differently would make the same failure
+//! unrecognisable from one operation to the next. Nothing internal to the store — a
+//! repository's internal id, the shape of a stored record — belongs in it: an entry reports
+//! the version the REQUEST named.
+//!
+//! One outcome is nevertheless worded differently depending on WHICH operation reports it,
+//! because CodeArtifact itself words it so: the copy, which reads one repository and writes
+//! another, states [`skipped_copy`], while the three operations that write the versions of
+//! ONE repository state [`skipped_version_write`]. That is why there are two functions for
+//! the one code, and it is the only place this family's wording splits.
 
 use crate::ops::types::PackageVersionError;
 
@@ -51,6 +58,10 @@ pub const PACKAGE_VERSION_ERROR_ALREADY_EXISTS: &str = "ALREADY_EXISTS";
 /// `PackageVersionErrorCode$MISMATCHED_REVISION`: the version is not at the revision the
 /// caller's `versionRevisions` entry pinned.
 pub const PACKAGE_VERSION_ERROR_MISMATCHED_REVISION: &str = "MISMATCHED_REVISION";
+
+/// `PackageVersionErrorCode$MISMATCHED_STATUS`: the version is not in the status the
+/// caller's `expectedStatus` pinned.
+pub const PACKAGE_VERSION_ERROR_MISMATCHED_STATUS: &str = "MISMATCHED_STATUS";
 
 /// One entry of a `failedVersions` map: the modelled error code and why.
 #[must_use]
@@ -80,15 +91,26 @@ pub fn already_exists(version: &str) -> PackageVersionError {
     )
 }
 
-/// The entry a version the stopped call did not write carries.
+/// The entry a version the stopped COPY did not act on carries.
 ///
 /// The sentence states only that this version was not acted on: the reason is ANOTHER
 /// version's failure, which the entry for that version already carries.
 #[must_use]
-pub fn skipped(version: &str) -> PackageVersionError {
+pub fn skipped_copy(version: &str) -> PackageVersionError {
     version_error(
         PACKAGE_VERSION_ERROR_SKIPPED,
         format!("Version {version} was skipped"),
+    )
+}
+
+/// The entry a version the stopped delete, disposal or status move did not act on carries —
+/// the same outcome as [`skipped_copy`], worded as the operations that write the versions of
+/// ONE repository word it.
+#[must_use]
+pub fn skipped_version_write(version: &str) -> PackageVersionError {
+    version_error(
+        PACKAGE_VERSION_ERROR_SKIPPED,
+        format!("version {version} is skipped"),
     )
 }
 
@@ -102,6 +124,21 @@ pub fn mismatched_revision(current: &str, expected: &str) -> PackageVersionError
     version_error(
         PACKAGE_VERSION_ERROR_MISMATCHED_REVISION,
         format!("current revision: {current}, expected revision: {expected}"),
+    )
+}
+
+/// The entry a version whose stored status is not the one the request pinned carries.
+///
+/// The same labelled pair as [`mismatched_revision`], for the other precondition of this
+/// family: `current` is the status the version is actually in, read off the stored record,
+/// and `expected` is the one the request's `expectedStatus` named. It is the only place these
+/// operations report the status a version is in, which is what a caller re-issuing the call
+/// with the right precondition needs.
+#[must_use]
+pub fn mismatched_status(current: &str, expected: &str) -> PackageVersionError {
+    version_error(
+        PACKAGE_VERSION_ERROR_MISMATCHED_STATUS,
+        format!("current status: {current}, expected status: {expected}"),
     )
 }
 
@@ -127,9 +164,14 @@ mod tests {
                     format!("Version {version} already exists"),
                 ),
                 (
-                    skipped(version),
+                    skipped_copy(version),
                     PACKAGE_VERSION_ERROR_SKIPPED,
                     format!("Version {version} was skipped"),
+                ),
+                (
+                    skipped_version_write(version),
+                    PACKAGE_VERSION_ERROR_SKIPPED,
+                    format!("version {version} is skipped"),
                 ),
             ] {
                 assert_eq!(
@@ -165,6 +207,33 @@ mod tests {
                 entry.error_code
             );
             let want = format!("current revision: {current}, expected revision: {expected}");
+            assert_eq!(
+                entry.error_message.as_deref(),
+                Some(want.as_str()),
+                "case {current:?}: expected {want:?}, got {:?}",
+                entry.error_message
+            );
+        }
+    }
+
+    /// RULE: a status mismatch reports the same labelled pair — the status the version IS in
+    /// and the one the request pinned. The rows span the `PackageVersionStatus` values a
+    /// precondition compares.
+    #[test]
+    fn a_status_mismatch_reports_both_statuses() {
+        for (current, expected) in [
+            ("Published", "Archived"),
+            ("Unlisted", "Published"),
+            ("Archived", "Unfinished"),
+        ] {
+            let entry = mismatched_status(current, expected);
+            assert_eq!(
+                entry.error_code.as_deref(),
+                Some(PACKAGE_VERSION_ERROR_MISMATCHED_STATUS),
+                "case {current:?}: expected the modelled code, got {:?}",
+                entry.error_code
+            );
+            let want = format!("current status: {current}, expected status: {expected}");
             assert_eq!(
                 entry.error_message.as_deref(),
                 Some(want.as_str()),

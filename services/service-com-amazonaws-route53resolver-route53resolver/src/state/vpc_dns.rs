@@ -766,6 +766,12 @@ pub struct StoredVpcDns {
     pub(crate) ec2: Option<::engine::ServiceState<ec2::ComAmazonawsEc2Amazonec2State>>,
     /// Route 53's store, or `None` for an engine that vends none — then no hosted zone answers.
     route53: Option<::engine::ServiceState<route53::ComAmazonawsRoute53Awsdnsv20130401State>>,
+    /// What the resources an ALIAS record set of one of those zones points at are read through:
+    /// the registers the services owning those resources recorded their published names and
+    /// addresses in, which is where the health an alias evaluating its target inherits comes
+    /// from ([`route53::ServedPlanes`]). Empty on an engine that vends no register, and then no
+    /// alias inherits anything, exactly as before one existed.
+    served: route53::ServedPlanes,
     /// Route 53 Profiles' store, or `None` for an engine that vends none — then no Profile
     /// shares a zone with any VPC. A Profile's own records say which of its resources are in
     /// force for a VPC, so that service is asked rather than copied
@@ -804,6 +810,7 @@ impl StoredVpcDns {
             resolver: super::service_state(engine)?,
             ec2: ec2::service_state(engine),
             route53: route53::service_state(engine),
+            served: route53::ServedPlanes::of(engine),
             profiles: profiles::service_state(engine),
             firewall: super::dns_firewall::StoredFirewall::of(engine),
             logs: logs::service_state(engine),
@@ -1150,8 +1157,11 @@ impl StoredVpcDns {
                         // multivalue group, the one member a weighted, failover, geolocation,
                         // latency or CIDR policy selects, and the single record set standing
                         // there where the name carries no group at all.
-                        let answering =
-                            route53::group_answer::answering_record_sets(&store, &group);
+                        let answering = route53::group_answer::answering_record_sets(
+                            &store,
+                            &group,
+                            &self.served,
+                        );
                         (key, view_record_set_of(&answering))
                     })
                     .collect();

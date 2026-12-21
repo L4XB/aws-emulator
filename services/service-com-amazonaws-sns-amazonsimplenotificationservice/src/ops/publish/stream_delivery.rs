@@ -90,6 +90,9 @@ pub(super) struct StreamDelivery {
     message_group_id: Option<String>,
     message_deduplication_id: Option<String>,
     fifo_topic: bool,
+    /// The tracing context the published message travels with, carried only so a dead-letter
+    /// copy reaches a queue with it ([`super::QueueDelivery::trace_header`]).
+    trace_header: Option<String>,
     /// What the TOPIC asks to have logged about this delivery, and `None` when it asks for
     /// nothing ([`crate::state::delivery_status`]).
     logged: Option<state::delivery_status::Logged>,
@@ -101,13 +104,15 @@ impl StreamDelivery {
     ///
     /// `logged` is what the topic asks to have logged about a delivery over this protocol,
     /// carried with the record so the write that follows the attempt needs nothing from the
-    /// store.
+    /// store; `trace_header` is the tracing context the publish travels with
+    /// ([`super::delivered_trace_header`]), which a dead-letter copy carries onto its queue.
     pub(super) fn of(
         subscription: &state::SubscriptionRecord,
         published: &PublishedMessage,
         protocol_body: &str,
         logged: Option<state::delivery_status::Logged>,
         signer: &state::notification_signature::Signer,
+        trace_header: Option<&str>,
     ) -> Option<Self> {
         let endpoint = subscription.endpoint.as_deref()?;
         let target = StreamLocation::of_stream_arn(endpoint)?;
@@ -162,6 +167,7 @@ impl StreamDelivery {
             message_group_id: published.message_group_id.clone(),
             message_deduplication_id: published.message_deduplication_id.clone(),
             fifo_topic: published.is_fifo_topic(),
+            trace_header: trace_header.map(str::to_string),
             logged,
         })
     }
@@ -224,6 +230,7 @@ impl StreamDelivery {
             message_group_id: self.message_group_id.clone(),
             message_deduplication_id: self.message_deduplication_id.clone(),
             fifo_topic: self.fifo_topic,
+            trace_header: self.trace_header.clone(),
             dead_letter: None,
             // The delivery this copy stands in for has already been reported, so the copy
             // asks for no record of its own.

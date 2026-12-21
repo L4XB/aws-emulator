@@ -13,13 +13,14 @@
 //!
 //! THE RULES UNDER TEST:
 //!
-//! * A `NotFoundException` names the identifier of the request that RESOLVED TO NOTHING.
-//!   The address is a CHAIN — API, resource, method, integration, response — each link
-//!   resolved against the one above it, so the refusal names the FIRST link that resolved
-//!   to nothing: a verb the resource holds no method under reports the METHOD, whatever
-//!   hangs below it in the URI, and a method standing with an empty slot reports the
-//!   INTEGRATION. The records UNDER the integration are keyed by a `statusCode` the CALLER
-//!   names, so a code that resolves to no response reports that status code instead.
+//! * A `NotFoundException` names the RECORD THE CALL HAS TO FIND already standing. A call
+//!   that reaches for an integration — the integration's own read and patch, and every call
+//!   on one of its integration responses — reports the INTEGRATION whichever way none stands
+//!   at the addressed verb, so a verb the resource holds no method under and a method
+//!   standing with an empty slot earn the same sentence from it. The records UNDER a
+//!   standing integration are keyed by a `statusCode` the CALLER names, so a code that
+//!   resolves to no response reports that status code instead, and the resource half above
+//!   all of them is reported as the resource.
 //! * `PutIntegration` CREATES the integration, so the record it has to find is the METHOD
 //!   it attaches it to, and `DeleteIntegration` CLEARS that slot, so the record it has to
 //!   find is the method too: both report the unresolvable METHOD identifier.
@@ -70,7 +71,7 @@ fn no_patches() -> Option<Value> {
 }
 
 #[tokio::test]
-async fn an_unresolvable_integration_address_reports_the_link_that_failed() {
+async fn an_unresolvable_integration_address_reports_the_record_the_call_needed() {
     let gateway = Gateway::new();
     let (api, root) = create_api(&gateway, "integration-address").await;
     // One method carrying an integration with a response under `STORED_CODE`, and one
@@ -93,8 +94,8 @@ async fn an_unresolvable_integration_address_reports_the_link_that_failed() {
     let bare = resource_with_a_method(&gateway, &api, &root, "bare", "POST", json!({})).await;
 
     // `wired` holds a GET and no PUT; `bare` holds a POST and no integration. So
-    // `{wired}/PUT` is an address whose METHOD half fails and `{bare}/POST` one whose
-    // INTEGRATION half fails, and every row below is one call over one of them.
+    // `{wired}/PUT` is an address no method stands at and `{bare}/POST` one whose method
+    // stands with an empty slot, and every row below is one call over one of them.
     let integration = |resource: &str, verb: &str| {
         format!("/restapis/{api}/resources/{resource}/methods/{verb}/integration")
     };
@@ -122,7 +123,7 @@ async fn an_unresolvable_integration_address_reports_the_link_that_failed() {
             "GET",
             integration(&wired, "PUT"),
             None,
-            NO_SUCH_METHOD,
+            NO_SUCH_INTEGRATION,
         ),
         (
             "UpdateIntegration on a method carrying none",
@@ -136,7 +137,7 @@ async fn an_unresolvable_integration_address_reports_the_link_that_failed() {
             "PATCH",
             integration(&wired, "PUT"),
             no_patches(),
-            NO_SUCH_METHOD,
+            NO_SUCH_INTEGRATION,
         ),
         (
             "DeleteIntegration on a verb naming no method",
@@ -145,8 +146,9 @@ async fn an_unresolvable_integration_address_reports_the_link_that_failed() {
             None,
             NO_SUCH_METHOD,
         ),
-        // A record hanging off the integration: the chain fails at the same link it would
-        // have failed at for the integration itself, whatever is addressed below it.
+        // A record hanging off the integration: a call for it has to find the integration
+        // first, so it reports that record for both conditions too, whatever is addressed
+        // below it.
         (
             "GetIntegrationResponse on a method carrying no integration",
             "GET",
@@ -159,7 +161,7 @@ async fn an_unresolvable_integration_address_reports_the_link_that_failed() {
             "GET",
             integration_response(&wired, "PUT", STORED_CODE),
             None,
-            NO_SUCH_METHOD,
+            NO_SUCH_INTEGRATION,
         ),
         (
             "PutIntegrationResponse on a method carrying no integration",
@@ -173,7 +175,7 @@ async fn an_unresolvable_integration_address_reports_the_link_that_failed() {
             "PUT",
             integration_response(&wired, "PUT", STORED_CODE),
             Some(json!({})),
-            NO_SUCH_METHOD,
+            NO_SUCH_INTEGRATION,
         ),
         (
             "UpdateIntegrationResponse on a method carrying no integration",
@@ -187,7 +189,7 @@ async fn an_unresolvable_integration_address_reports_the_link_that_failed() {
             "PATCH",
             integration_response(&wired, "PUT", STORED_CODE),
             no_patches(),
-            NO_SUCH_METHOD,
+            NO_SUCH_INTEGRATION,
         ),
         (
             "DeleteIntegrationResponse on a method carrying no integration",
@@ -201,7 +203,7 @@ async fn an_unresolvable_integration_address_reports_the_link_that_failed() {
             "DELETE",
             integration_response(&wired, "PUT", STORED_CODE),
             None,
-            NO_SUCH_METHOD,
+            NO_SUCH_INTEGRATION,
         ),
         // The calls that WRITE the method's integration slot report the method they must
         // attach an integration to, or clear it on.

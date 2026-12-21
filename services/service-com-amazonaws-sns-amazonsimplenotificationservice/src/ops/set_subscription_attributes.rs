@@ -273,20 +273,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> SetSubscriptionAt
         };
         let mut store = store.lock();
 
-        // An attribute the TOPIC gives nothing to govern is refused — a replay of a topic
-        // that archives nothing, a dead-letter queue of the other kind — under the rule
-        // every write of a subscription attribute shares. A subscription that is not
-        // here at all falls through to the `NotFound` below.
+        // An attribute the TOPIC or the SUBSCRIPTION gives nothing to govern is refused — a
+        // replay of a topic that archives nothing, a dead-letter queue of a kind this
+        // subscription's endpoint does not take — under the rule every write of a
+        // subscription attribute shares. A subscription that is not here at all falls
+        // through to the `NotFound` below.
         if let Some(value) = requested.as_deref() {
-            let topic_arn = store
+            let held = store
                 .subscriptions
                 .get(&input.subscription_arn)
-                .map(|held| held.topic_arn.clone());
-            if let Some(topic_arn) = topic_arn {
+                .map(|held| (held.topic_arn.clone(), held.endpoint.clone()));
+            if let Some((topic_arn, endpoint)) = held {
                 if let Some(message) = state::subscription_attribute_topic_refusal(
                     &input.attribute_name,
                     value,
                     store.topics.get(&topic_arn),
+                    endpoint.as_deref(),
                     state::AttributeMember::Named,
                 ) {
                     return Err(invalid_parameter(message));

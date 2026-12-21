@@ -17,13 +17,27 @@
 //!    the SAME shared engine this service's own store lives in, so the trust document read
 //!    is the one `iam:CreateRole`/`iam:UpdateAssumeRolePolicy` wrote;
 //! 2. **the reading of its trust document** —
-//!    [`::service_common::iam_trust_policy::admits_service_principal_actions`], the tree's
+//!    [`::service_common::iam_trust_policy::admits_service_principal_actions_for_session`],
+//!    the tree's
 //!    ONE reading of a trust policy, so this service and every other one handed the same
 //!    document answer alike: an explicit `Deny` wins, a document that names neither this
 //!    principal nor one of the actions grants nothing, and the wildcards IAM admits in an
-//!    action's place cover it;
+//!    action's place cover it — narrowed by each statement's `Condition`, decided against
+//!    the session this service would make ([`SESSION_CONDITION_KEYS`]);
 //! 3. **the refusal** — [`unable_to_assume_message`], the one sentence this service states
 //!    that failure in, whose only variable part is the role ARN the request carried.
+//!
+//! ## The session the trust is read for
+//!
+//! The assume this service makes is its own: it is performed as [`SERVICE_PRINCIPAL`], and
+//! it passes no source identity and no session tags of its own, so the condition keys that
+//! name them ([`SESSION_CONDITION_KEYS`]) are keys the session states NO value for. A
+//! statement is a grant for that session only where its clauses hold for it, which is IAM's
+//! own reading: a trust narrowed by `StringEquals` over `sts:SourceIdentity` admits a
+//! session that sets one and not this one, while the same clause written with IAM's
+//! `IfExists` suffix — the spelling for "hold when the key has no value" — admits it. A
+//! clause over any other key cannot be decided here, which never grants and never weakens a
+//! deny.
 //!
 //! Nothing is refused on evidence this emulator does not have — the same position every
 //! other service in this tree that resolves a caller-supplied execution role takes
@@ -50,6 +64,14 @@ pub const SESSION_ACTIONS: &[&str] = &[
     "sts:TagSession",
 ];
 
+/// The condition keys the session this service assumes a bound role with DECLARES it models:
+/// the source identity that assume sets and the session tags it attaches, written up to and
+/// including the separator a tag key is named after it by. The session states no value for
+/// any of them (see the module docs), which is what lets a clause written over one — or over
+/// one with IAM's `IfExists` suffix — be decided rather than left unanswered.
+pub const SESSION_CONDITION_KEYS: &[&str] =
+    &["sts:SourceIdentity", "aws:RequestTag/", "aws:TagKeys"];
+
 /// Why this service cannot assume the role `role_arn`, or `None` when nothing of the kind
 /// can be shown (see the module docs for the cases that show nothing).
 ///
@@ -63,10 +85,15 @@ pub fn assume_refusal<Eng: Send + Sync + 'static>(engine: &Eng, role_arn: &str) 
     // The stored ARN carries the role's PATH, so comparing ARNs resolves a role under one.
     let role = store.roles.values().find(|role| role.arn == role_arn)?;
     let trust = role.assume_role_policy_document.as_deref()?;
-    let admitted = iam_trust_policy::admits_service_principal_actions(
+    let admitted = iam_trust_policy::admits_service_principal_actions_for_session(
         trust,
         SERVICE_PRINCIPAL,
+        role_arn,
         SESSION_ACTIONS,
+        // The session carries no value for the keys it models: it is made as this service's
+        // own principal, with nothing of a caller's in it.
+        &[],
+        SESSION_CONDITION_KEYS,
     );
     match admitted {
         Some(false) => Some(unable_to_assume_message(role_arn)),

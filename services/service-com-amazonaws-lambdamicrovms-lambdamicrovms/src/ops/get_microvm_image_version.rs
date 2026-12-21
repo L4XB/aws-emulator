@@ -340,11 +340,12 @@ fn payload_of(
         created_at: version.created_at,
         updated_at: version.updated_at,
         state_reason: version.reported_state_reason(),
-        // "Key-value pairs associated with the version": the tag set of the image resource
-        // holding it, through that record's one projection of it
-        // (`crate::state::MicrovmImage::reported_version_tags`), so this read, a listing row
-        // for the version and the image's own tag read paths cannot disagree.
-        tags: image.reported_version_tags(),
+        // "Key-value pairs associated with the version": the pairs recorded for the
+        // version itself, through that record's one projection of them
+        // (`crate::state::MicrovmImageVersion::reported_tags`), so this read, a listing row
+        // for the version and the answer to a status publication cannot disagree — and a
+        // version that carries none writes no member at all.
+        tags: version.reported_tags(),
     }
 }
 

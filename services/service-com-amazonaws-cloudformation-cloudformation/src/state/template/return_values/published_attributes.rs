@@ -104,6 +104,15 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
             &["UserProfileArn"]
         }
         crate::state::provisioning::sagemaker_studio::SAGEMAKER_SPACE => &["SpaceArn", "Url"],
+        // Each of the fourteen entities of that control plane publishes the one attribute that
+        // carries the resource's own name, beside the ARN its `Ref` returns
+        // ([`crate::state::provisioning::sagemaker_ai_entities`]).
+        other
+            if !crate::state::provisioning::sagemaker_ai_entities::published_attributes_of(other)
+                .is_empty() =>
+        {
+            crate::state::provisioning::sagemaker_ai_entities::published_attributes_of(other)
+        }
         "AWS::S3::Bucket" => &[
             "Arn",
             "DomainName",

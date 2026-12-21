@@ -38,7 +38,7 @@ use service_com_amazonaws_s3_amazons3::state::{INVALID_REQUEST_CODE, MAX_COPY_SO
 use smithy_server_runtime::MultiServiceRouter;
 
 use super::bucket_lifecycle::{router, send, send_bytes, Answer};
-use super::object_and_tagging_roundtrip::{bucket, put_object, text};
+use super::object_and_tagging_roundtrip::{bucket, expected_etag, put_object, text};
 
 /// The sentence S3 refuses a copy past the ceiling with, whole — fixed text with the published
 /// limit in it. Written out here rather than read off the service's own constant, so what is
@@ -413,11 +413,18 @@ async fn a_copy_carries_the_entity_tag_and_the_checksum_of_the_bytes_it_copied()
         );
 
         // What the copy ANSWERS about the object it created, and what a read of that object
-        // reports afterwards, are the tag and the checksum of the copied bytes.
+        // reports afterwards, are the tag and the checksum of the copied bytes. The
+        // destination is ONE object however the source was assembled, so its entity tag is the
+        // digest of the bytes it holds — equal to the source's tag for a source one write
+        // stored, and the digest of the whole object (no `-<parts>` suffix) for a source a
+        // multipart upload assembled, whose composite tag describes parts the destination does
+        // not have.
+        let copied_bytes = stored.span(0, stored.len());
+        let expected_tag = expected_etag(&copied_bytes);
         assert_eq!(
             copied.element("ETag").as_deref(),
-            source.etag.as_deref(),
-            "case {case:?}: the copy must report the entity tag of the bytes it copied, got {:?} \
+            Some(expected_tag.as_str()),
+            "case {case:?}: the copy must report the digest of the bytes it copied, got {:?} \
              against the source's {:?}",
             copied.element("ETag"),
             source.etag
@@ -442,7 +449,7 @@ async fn a_copy_carries_the_entity_tag_and_the_checksum_of_the_bytes_it_copied()
             Reported {
                 status: 200,
                 content_length: Some(stored.len().to_string()),
-                etag: source.etag.clone(),
+                etag: Some(expected_tag.clone()),
                 checksum: source.checksum.clone(),
                 checksum_type: source.checksum_type.clone(),
             },
@@ -604,16 +611,35 @@ async fn a_source_at_the_copy_ceiling_is_copied_in_one_request_and_one_byte_more
     );
     let read_back = Reported::of(&head_object(&router, name, destination).await);
     assert_eq!(
-        read_back,
-        Reported {
-            status: 200,
-            content_length: Some(LIMIT.to_string()),
-            etag: source.etag.clone(),
-            checksum: source.checksum.clone(),
-            checksum_type: source.checksum_type.clone(),
-        },
-        "the destination must report the size, the tag and the checksum of the copied bytes, got \
+        (
+            read_back.status,
+            read_back.content_length.as_deref(),
+            read_back.checksum.as_deref(),
+            read_back.checksum_type.as_deref()
+        ),
+        (
+            200,
+            Some(LIMIT.to_string()).as_deref(),
+            source.checksum.as_deref(),
+            source.checksum_type.as_deref()
+        ),
+        "the destination must report the size and the checksum of the copied bytes, got \
          {read_back:?} against the source's {source:?}"
+    );
+    // The destination is ONE object however the source was assembled, so its entity tag is a
+    // digest of its bytes and carries no `-<parts>` suffix — the source here was assembled from
+    // parts, and that composite tag describes parts the destination does not have.
+    let copied_tag = read_back
+        .etag
+        .clone()
+        .expect("the destination must report an entity tag");
+    assert!(
+        copied_tag.trim_matches('"').len() == 32
+            && copied_tag.trim_matches('"').chars().all(|c| c.is_ascii_hexdigit())
+            && !copied_tag.contains('-'),
+        "the destination of a copy carries the digest of its own bytes, got {copied_tag:?} \
+         against the source's {:?}",
+        source.etag
     );
 
     // And it reads back byte for byte at the head, at the midpoint and at the tail. The midpoint

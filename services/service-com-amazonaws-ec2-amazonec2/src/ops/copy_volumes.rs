@@ -205,6 +205,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let region = request_region(ctx.parts());
 
+        // WHICH KEY the request names, asked of the service that owns it and asked BEFORE this
+        // store's guard is taken, because the ask is a call into another service: "you can
+        // specify a KMS key using the key ID, key ARN, alias name, or alias ARN"
+        // (`CopyVolumesRequest$KmsKeyId`), so the string a request carries is a REFERENCE to a
+        // key rather than the key's own name, and the copy is encrypted under the KEY — named
+        // by the ARN that service answers for whichever of those forms arrived
+        // ([`crate::state::volume_key_arn`]), which is what every read of the copy reports for
+        // it ([`crate::state::VolumeRecord::kms_key_arn`], where that reading lives). A
+        // reference that resolves to no key of the account, and an emulator with no KMS to
+        // ask, leave the reference as given.
+        //
+        // Nothing is asked for a `DryRun` probe, which is answered below without copying
+        // anything, nor for a reference longer than a key identifier may be
+        // ([`crate::state::MAX_KMS_KEY_ID_CHARS`], refused below): neither call creates a
+        // volume, so neither has a key to resolve.
+        let resolved_key_arn = match input.kms_key_id.as_deref() {
+            Some(reference)
+                if !reference.is_empty()
+                    && reference.chars().count() <= MAX_KMS_KEY_ID_CHARS
+                    && input.dry_run != Some(true) =>
+            {
+                crate::state::volume_key_arn(ctx, &region, reference).await
+            }
+            _ => None,
+        };
+
         let state = require_service_state(&*self.engine)?;
         let mut store = state.lock();
         let now = ::std::time::Instant::now();
@@ -349,11 +375,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // default KMS key for EBS encryption in your account" — this emulator models no KMS
         // keys, so an unnamed default key is reported as no key, the way `CreateVolume`
         // reports it. An encrypted source whose key the request does not override keeps
-        // being encrypted under that key.
+        // being encrypted under that key — the KEY it is encrypted under, read through the
+        // one reading of that ([`crate::state::VolumeRecord::kms_key`]), rather than the
+        // reference the source was created with.
         let kms_key_id = input
             .kms_key_id
             .clone()
-            .or_else(|| source.view.kms_key_id.clone().filter(|_| encrypted));
+            .or_else(|| source.kms_key().filter(|_| encrypted));
 
         // "The tags to apply to the volume copy during creation"
         // (`CopyVolumesRequest$TagSpecifications`): the copy is the only resource this call
@@ -464,7 +492,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let volume_id = store.next_id("vol");
-        let record = VolumeRecord::created(
+        let mut record = VolumeRecord::created(
             VolumeView {
                 volume_id: Some(volume_id.clone()),
                 volume_arn: Some(::engine::emulator_arn(
@@ -535,6 +563,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // created volume takes.
             now + TRANSITION_DELAY,
         );
+        // The KEY the copy is encrypted under, kept beside the reference the request named it
+        // by, so every read of the copy names the key
+        // ([`crate::state::VolumeRecord::kms_key_arn`]). A copy that takes its SOURCE's key
+        // takes the key that source reports, which is already the key itself.
+        record.kms_key_arn = resolved_key_arn;
         if let Some(token) = input.client_token.clone() {
             store.volume_client_tokens.insert(token, volume_id.clone());
         }

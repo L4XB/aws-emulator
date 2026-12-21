@@ -16,8 +16,9 @@
 //! (`smithy_query(query="shape",shape="DeliveryStreamType")` -> ["DirectPut",
 //! "KinesisStreamAsSource", "MSKAsSource", "DatabaseAsSource"]), the type left absent (it
 //! defaults to `DirectPut`), the `DirectPutSourceConfiguration` a direct-put stream may
-//! carry, and two destination types; a second test pins that it does not depend on the
-//! payload.
+//! carry, and the destination types those streams can be created with — among them the
+//! Apache Iceberg one a database-sourced stream delivers to; a second test pins that the gate
+//! does not depend on the payload.
 //!
 //! The harness is [`crate::delivery_stream_lifecycle`]', reused rather than copied.
 
@@ -76,6 +77,30 @@ fn database_source() -> Value {
             "VpcEndpointServiceName":
                 "com.amazonaws.vpce.us-west-2.vpce-svc-01234567890abcdef",
         },
+    })
+}
+
+/// An `IcebergDestinationConfiguration` with every @required member of it
+/// (`smithy_query(query="shape",shape="IcebergDestinationConfiguration")`) and the single
+/// default destination table a configuration that routes no record per processor needs.
+///
+/// The destination of the database-sourced row: a stream fed by a database delivers to Apache
+/// Iceberg Tables and to nothing else, so that is the only destination such a stream can be
+/// created with. It creates its tables itself ("the configuration to enable automatic table
+/// creation"), so the create resolves no table against a Data Catalog this suite does not mount.
+fn iceberg_destination() -> Value {
+    json!({
+        "RoleARN": ROLE_ARN,
+        "CatalogConfiguration": {
+            "CatalogARN": format!("arn:aws:glue:{REGION}:000000000000:catalog"),
+            "WarehouseLocation": "s3://demo-bucket/warehouse/",
+        },
+        "TableCreationConfiguration": { "Enabled": true },
+        "S3Configuration": s3_configuration(),
+        "DestinationTableConfigurationList": [{
+            "DestinationDatabaseName": "sales",
+            "DestinationTableName": "orders",
+        }],
     })
 }
 
@@ -142,8 +167,8 @@ fn cases() -> Vec<Case> {
         Case {
             stream: "database-backed",
             stream_type: Some("DatabaseAsSource"),
-            destination_member: "S3DestinationConfiguration",
-            destination: s3_configuration(),
+            destination_member: "IcebergDestinationConfiguration",
+            destination: iceberg_destination(),
             stored_type: "DatabaseAsSource",
         },
     ]

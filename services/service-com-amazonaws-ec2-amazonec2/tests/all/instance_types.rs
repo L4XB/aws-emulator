@@ -264,7 +264,7 @@ async fn the_reported_facts_follow_the_instance_type_name() {
 
     // (case, instance type, vCPUs, cores, threads per core, memory MiB, bare metal,
     //  hypervisor, burstable, hibernation, instance storage)
-    let cases: [FactsRow; 20] = [
+    let cases: [FactsRow; 21] = [
         (
             "burstable nano",
             "t3.nano",
@@ -513,12 +513,25 @@ async fn the_reported_facts_follow_the_instance_type_name() {
             false,
         ),
         (
-            "an Apple silicon Mac host",
+            "an Apple silicon Mac host, whose published cores each run two threads",
             "mac2.metal",
+            8,
+            4,
+            2,
+            16_384,
+            true,
+            None,
+            false,
+            false,
+            false,
+        ),
+        (
+            "an Apple silicon Mac host whose cores each run one",
+            "mac2-m2.metal",
             8,
             8,
             1,
-            16_384,
+            24_576,
             true,
             None,
             false,

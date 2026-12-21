@@ -19,16 +19,17 @@
 //! down, and is refused again the same way because nothing moved; and the operation the
 //! documentation names instead ("You cannot remove the primary Region with this operation.
 //! Instead, use the DeleteDirectory API") is what takes the directory away: the directory
-//! leaves service inside the call, while the teardown is what the clock finishes, so the
-//! record is read through the modelled `Deleting` stage to the chain's terminal `Deleted` and
-//! then out of the account's records — the rule the owning crate states and its own suites
+//! leaves the account inside the call, record and all, so the first read after the delete
+//! already finds nothing under the id — the rule the owning crate states and its own suites
 //! pin (`services/service-com-amazonaws-directoryservice-directoryservice-20150416`:
 //! `src/ops/delete_directory.rs`, `src/state/directory_deletion.rs`).
 //!
 //! RULE 2 (the trust walk): a trust id names ONE relationship for as long as this service
-//! holds it, and every state of the modelled `TrustState` chain is reached by the clock alone
-//! and reported to the client that polls for it — `Creating` then `Created`, `Verifying` then
-//! `Verified`, `Deleting` then gone. Once it IS gone, every operation whose subject that id is
+//! holds it. The one state of the modelled `TrustState` chain the clock owes is reached by the
+//! clock alone and reported to the client that polls for it — `Creating` then `Created` —
+//! while the calls that settle their own outcome are reported settled by the first read after
+//! them: a verification reports `Verified`, and a delete reports the relationship gone. Once
+//! it IS gone, every operation whose subject that id is
 //! reports the same absence in the same words: `EntityDoesNotExistException`, HTTP 400, the
 //! entity kind and the id the REQUEST named, closed by the call's own request id — whether the
 //! id arrives as a `DescribeTrusts` filter (alone, or narrowed by the directory it hung off),
@@ -79,16 +80,12 @@ const POLL_INTERVAL: Duration = Duration::from_millis(25);
 /// The stages of the modelled `DirectoryStage` enum these walks read
 /// (`smithy_query(query="shape", shape="DirectoryStage")`).
 const STAGE_ACTIVE: &str = "Active";
-const STAGE_DELETING: &str = "Deleting";
-const STAGE_DELETED: &str = "Deleted";
 
 /// The states of the modelled `TrustState` enum the walk below reads
 /// (`smithy_query(query="shape", shape="TrustState")`).
 const TRUST_STATE_CREATING: &str = "Creating";
 const TRUST_STATE_CREATED: &str = "Created";
-const TRUST_STATE_VERIFYING: &str = "Verifying";
 const TRUST_STATE_VERIFIED: &str = "Verified";
-const TRUST_STATE_DELETING: &str = "Deleting";
 
 /// The modelled error shape an id this service no longer holds is reported with
 /// (`smithy_query(query="shape", shape="EntityDoesNotExistException")`): a client error at
@@ -479,15 +476,6 @@ async fn a_refused_region_removal_is_inert_and_delete_directory_takes_the_direct
             "case {case:?}: expected the directory to still be in service after the refusal, \
              got stage {reported:?}"
         );
-        for not_now in [STAGE_DELETING, STAGE_DELETED] {
-            assert_ne!(
-                reported.as_deref(),
-                Some(not_now),
-                "case {case:?}: expected the refusal to start no teardown, got stage \
-                 {reported:?}"
-            );
-        }
-
         // And because nothing moved, the identical call is refused the same way — its own
         // request id, the same class, the same sentence, the same record afterwards.
         let second = refused_removal(&router, row, directory_id).await;
@@ -504,12 +492,10 @@ async fn a_refused_region_removal_is_inert_and_delete_directory_takes_the_direct
         );
 
         // The operation the documentation names instead is what takes the directory away. The
-        // directory leaves SERVICE inside the call — everything it was given is released in
-        // the services that own it before the answer — while the teardown itself is what the
-        // clock finishes: the record stays READABLE in the modelled `Deleting` stage, reaches
-        // the chain's terminal `Deleted` a transition span later and leaves the account's
-        // records after that, which is the walk a client polls its own delete through (the
-        // rule and its spans are the owning crate's: `src/ops/delete_directory.rs`,
+        // directory leaves the account inside the call — everything it was given is released in
+        // the services that own it before the answer, and its record goes with them — so the
+        // FIRST read after the delete already reports the account holding nothing under the id
+        // (the rule is the owning crate's: `src/ops/delete_directory.rs`,
         // `src/state/directory_deletion.rs`).
         let deleted = ds_ok(
             &router,
@@ -524,33 +510,14 @@ async fn a_refused_region_removal_is_inert_and_delete_directory_takes_the_direct
             "case {case:?}: expected the delete to report the id it was asked about, got \
              {deleted}"
         );
-        // The FIRST read after the delete, with nothing waited for: the teardown's own stage,
-        // which is what a client that reads the directory straight after the call observes.
+        // The FIRST read after the delete, with nothing waited for: no record at all, which is
+        // what a client that reads the directory straight after the call observes.
+        let gone = stage(&router, directory_id, case).await;
         assert_eq!(
-            stage(&router, directory_id, case).await.as_deref(),
-            Some(STAGE_DELETING),
-            "case {case:?}: expected the teardown's first stage straight after the delete"
+            gone, None,
+            "case {case:?}: expected the account to hold no record for the deleted directory, \
+             got stage {gone:?}"
         );
-        let settled = poll_until(
-            case,
-            &format!("{directory_id} to leave {STAGE_DELETING}"),
-            || stage(&router, directory_id, case),
-            |observed: &Option<String>| observed.as_deref() != Some(STAGE_DELETING),
-        )
-        .await;
-        assert_eq!(
-            settled.as_deref(),
-            Some(STAGE_DELETED),
-            "case {case:?}: expected the teardown to settle on the chain's terminal stage, got \
-             {settled:?}"
-        );
-        poll_until(
-            case,
-            &format!("{directory_id} to leave the store"),
-            || stage(&router, directory_id, case),
-            |observed: &Option<String>| observed.is_none(),
-        )
-        .await;
     }
 }
 
@@ -720,7 +687,8 @@ async fn the_trust_walk_runs_to_its_end_and_a_gone_trust_is_one_absence_for_ever
         );
         settles_on(&router, &trust_id, TRUST_STATE_CREATED, &case).await;
 
-        // The verification is the same: answered in the transient state, settled by the clock.
+        // The verification is the same kind of call as the delete below: both settle what they
+        // did inside the call.
         let verified = ds_ok(
             &router,
             "VerifyTrust",
@@ -734,15 +702,16 @@ async fn the_trust_walk_runs_to_its_end_and_a_gone_trust_is_one_absence_for_ever
             "case {case:?}: expected the verification to name the relationship it ran on, got \
              {verified}"
         );
+        // The verification settles its own outcome: it is already done when it answers, so
+        // the first read after it reports the state it confirmed.
         assert_eq!(
             trust_state(&router, &trust_id, &case).await.as_deref(),
-            Some(TRUST_STATE_VERIFYING),
-            "case {case:?}: expected the verification to answer while it is running"
+            Some(TRUST_STATE_VERIFIED),
+            "case {case:?}: expected the verification to report the state it confirmed"
         );
-        settles_on(&router, &trust_id, TRUST_STATE_VERIFIED, &case).await;
 
-        // And so is the teardown: the delete is answered with the relationship still being
-        // taken out of service, and the end of that chain is the relationship being gone.
+        // And so is the teardown: the delete takes the relationship away with the call that
+        // ordered it, so the first read after it already finds it gone.
         let deleted = ds_ok(
             &router,
             "DeleteTrust",
@@ -756,18 +725,11 @@ async fn the_trust_walk_runs_to_its_end_and_a_gone_trust_is_one_absence_for_ever
             "case {case:?}: expected the delete to name the relationship it tore down, got \
              {deleted}"
         );
+        let gone = trust_state(&router, &trust_id, &case).await;
         assert_eq!(
-            trust_state(&router, &trust_id, &case).await.as_deref(),
-            Some(TRUST_STATE_DELETING),
-            "case {case:?}: expected the delete to answer while the teardown is under way"
+            gone, None,
+            "case {case:?}: expected the delete to take the relationship away, got {gone:?}"
         );
-        poll_until(
-            &case,
-            &format!("{trust_id} to leave the service"),
-            || trust_state(&router, &trust_id, &case),
-            |observed: &Option<String>| observed.is_none(),
-        )
-        .await;
 
         // One absence, reported the same way by every operation whose subject the id is.
         for (operation, body) in trust_probes(holder_id, &trust_id) {

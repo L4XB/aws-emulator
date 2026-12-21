@@ -97,11 +97,21 @@ use super::types::*;
 
 /// How many repository names one `BatchGetRepositories` call may carry.
 ///
-/// `MaximumRepositoryNamesExceededException` documents the limit itself: "The
-/// maximum number of allowed repository names was exceeded. Currently, this number
-/// is 100."
-/// (`smithy_query(query="shape",shape="MaximumRepositoryNamesExceededException")`).
-const MAX_REPOSITORY_NAMES: usize = 100;
+/// This operation's own published maximum, which is SMALLER than the figure the error
+/// shape's prose states for the class it shares with the other batch operations
+/// (`smithy_query(query="shape",shape="MaximumRepositoryNamesExceededException")`: "The
+/// maximum number of allowed repository names was exceeded. Currently, this number is
+/// 100."): a request of this many names is served and the first one past it is refused.
+/// The limit is not modelled — `RepositoryNameList` declares no `@length` — so it is the
+/// operation's rule rather than a constraint the request boundary can check.
+const MAX_REPOSITORY_NAMES: usize = 25;
+
+/// The `errorCode` an entry of `errors` carries for a name the account holds no
+/// repository for: the value `BatchGetRepositoriesErrorCodeEnum` declares for that
+/// cause, which is the exception shape's own name
+/// (`smithy_query(query="shape",shape="BatchGetRepositoriesErrorCodeEnum")` reports it
+/// beside the encryption-key exceptions).
+const ERROR_CODE_REPOSITORY_DOES_NOT_EXIST: &str = "RepositoryDoesNotExistException";
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -191,10 +201,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(
                 BatchGetRepositoriesErrorModeled::MaximumRepositoryNamesExceededException(
                     MaximumRepositoryNamesExceededException {
-                        message: Some(format!(
-                            "the maximum number of allowed repository names was exceeded: {} names were specified and the maximum is {MAX_REPOSITORY_NAMES}",
-                            input.repository_names.len()
-                        )),
+                        message: Some(
+                            crate::state::maximum_repository_names_exceeded_message(
+                                MAX_REPOSITORY_NAMES,
+                            ),
+                        ),
                     },
                 )
                 .into(),
@@ -239,6 +250,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // `errors` carries the per-name REASON a name contributed no repository:
+        // `BatchGetRepositoriesError`'s `errorCode` is a
+        // `BatchGetRepositoriesErrorCodeEnum`, whose values are
+        // `RepositoryDoesNotExistException` and the encryption-key failures
+        // (`smithy_query(query="shape",shape="BatchGetRepositoriesErrorCodeEnum")`), so
+        // a name no repository is held for is reported here as well as in
+        // `repositoriesNotFound` — the same name in both members, one saying WHICH
+        // names are absent and the other WHY each is. No repository of this emulator is
+        // held in a state that makes a stored repository unreadable, so no other code
+        // is reachable; `repositoryId` is the id of the repository that could not be
+        // read, which a name no repository is held for has none of.
+        let errors: Vec<BatchGetRepositoriesError2> = repositories_not_found
+            .iter()
+            .map(|name| BatchGetRepositoriesError2 {
+                repository_id: None,
+                repository_name: Some(name.clone()),
+                error_code: Some(ERROR_CODE_REPOSITORY_DOES_NOT_EXIST.to_string()),
+                // A per-entry failure is reported only through this message, so it
+                // carries the sentence CodeCommit words this cause with for a batch
+                // call, worded for every batch operation in one place
+                // (`crate::state::batch_repository_not_found_message`).
+                error_message: Some(crate::state::batch_repository_not_found_message(name)),
+            })
+            .collect();
+
         // `repositories` is NOT answered in the request's order: the service orders the
         // repositories it found on the repositories themselves, most recently created
         // first, so the same set of names answers the same sequence however the request
@@ -267,13 +303,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         Ok(BatchGetRepositoriesOutput {
             repositories: Some(repositories),
             repositories_not_found: Some(repositories_not_found),
-            // `errors` reports a repository that was found but could not be read: every
-            // code `BatchGetRepositoriesErrorCodeEnum` declares beyond
-            // `RepositoryDoesNotExistException` is an encryption-key failure, and this
-            // emulator holds no key state in which a stored repository is unreadable,
-            // so the list is always empty. A name the store does not hold is reported in
-            // `repositoriesNotFound`, the member the model documents for it.
-            errors: Some(Vec::new()),
+            errors: Some(errors),
         })
     }
 }

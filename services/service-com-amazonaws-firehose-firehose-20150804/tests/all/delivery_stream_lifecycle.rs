@@ -852,13 +852,17 @@ async fn every_destination_kind_is_described_from_the_configuration_it_was_creat
             .unwrap_or_default();
         reported.sort();
         // Exactly the description matching the supplied configuration — plus, for a
-        // destination whose own destination IS Amazon S3, the deprecated
-        // `S3DestinationDescription` mirror Firehose reports beside the extended spelling
-        // (`tests/all/legacy_s3_destination_mirror.rs` asserts the two agree). No other
-        // kind's description is ever reported.
+        // destination whose own destination IS Amazon S3, the OTHER spelling the model
+        // gives that destination: Firehose reports such a destination under the extended
+        // description and the deprecated `S3DestinationDescription` mirror alike, whichever
+        // of the two members configured it (`tests/all/legacy_s3_destination_mirror.rs`
+        // asserts the two agree). No other kind's description is ever reported.
         let mut expected = vec![case.description_member.to_string()];
         if case.description_member == "ExtendedS3DestinationDescription" {
             expected.push("S3DestinationDescription".to_string());
+        }
+        if case.description_member == "S3DestinationDescription" {
+            expected.push("ExtendedS3DestinationDescription".to_string());
         }
         expected.sort();
         assert_eq!(

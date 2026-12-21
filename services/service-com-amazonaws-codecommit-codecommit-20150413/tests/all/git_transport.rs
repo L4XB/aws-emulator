@@ -3171,16 +3171,6 @@ async fn a_pushed_tag_is_no_branch_name_for_any_operation_that_needs_one() {
             }),
         ),
         (
-            "a file deleted from a tag name",
-            "DeleteFile",
-            json!({
-                "repositoryName": TAGGED_REPOSITORY,
-                "branchName": ANNOTATED_TAG,
-                "filePath": "base.txt",
-                "parentCommitId": repository.base.clone(),
-            }),
-        ),
-        (
             "a commit made on a tag name",
             "CreateCommit",
             tagged_commit_body(LIGHTWEIGHT_TAG, None, "made.txt", b"made\n"),
@@ -3202,6 +3192,8 @@ async fn a_pushed_tag_is_no_branch_name_for_any_operation_that_needs_one() {
     // The contrasts: a name the repository holds in NEITHER namespace is simply no
     // branch of it, and a destination specifier naming a commit without naming a
     // reference leaves the merge no target to be applied to. Neither is a tag name.
+    // `DeleteFile` resolves its `branchName` in the BRANCH namespace alone, so a name
+    // held only as a tag is no branch of the repository there either.
     let contrasts: Vec<(&str, Value, &str)> = vec![
         (
             "a target branch the repository does not hold",
@@ -3225,6 +3217,31 @@ async fn a_pushed_tag_is_no_branch_name_for_any_operation_that_needs_one() {
         assert_eq!(
             code, expected,
             "case {label:?}: expected {expected}, got {code}"
+        );
+    }
+
+    // `DeleteFile` names the branch it commits on in `branchName`, which is resolved
+    // in the branch namespace alone: a pushed tag's name is no branch of the
+    // repository, exactly as a name held in neither namespace is.
+    for (label, branch_name) in [
+        ("a file deleted from a tag name", ANNOTATED_TAG),
+        ("a file deleted from a name held in neither namespace", "never-created"),
+    ] {
+        let code = error_code(
+            &repository.router,
+            "DeleteFile",
+            &json!({
+                "repositoryName": TAGGED_REPOSITORY,
+                "branchName": branch_name,
+                "filePath": "base.txt",
+                "parentCommitId": repository.base.clone(),
+            }),
+            400,
+        )
+        .await;
+        assert_eq!(
+            code, "BranchDoesNotExistException",
+            "case {label:?}: expected BranchDoesNotExistException, got {code}"
         );
     }
 }

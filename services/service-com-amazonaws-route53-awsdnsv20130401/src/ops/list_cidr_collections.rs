@@ -67,9 +67,15 @@
 use super::types::*;
 
 use crate::state::{
-    cidr_collection_arn, minted_uuid_is_well_formed, page_marker::invalid_pagination_token,
+    cidr_collection_arn,
+    opaque_page_token::{opaque_page_cursor, opaque_page_token},
+    page_marker::invalid_pagination_token,
     served_page_size, DEFAULT_PAGE_SIZE,
 };
+
+/// The SEQUENCE this listing's tokens name a position in: the CIDR collections of the
+/// account, so a token of another of this service's listings names no page of it.
+const PAGED_SEQUENCE: &str = "ListCidrCollections";
 
 /// The largest page this listing serves: the default page size every Route 53 listing is
 /// served in ([`DEFAULT_PAGE_SIZE`]), which is also past the account's own collection
@@ -155,18 +161,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         // "An opaque pagination token to indicate where the service is to begin
-        // enumerating results": the token this operation mints is the id of the first
-        // collection the previous page left out, so resuming is a lower bound on the
-        // order the store holds them in. A token of any other shape identifies no page.
-        let resume_at = match input.next_token.as_deref().map(str::trim) {
-            None | Some("") => None,
-            Some(token) if minted_uuid_is_well_formed(token) => Some(token.to_string()),
-            Some(_) => {
-                return Err(
+        // enumerating results": the token this operation mints carries the id of the first
+        // collection the previous page left out SEALED under this store's own secret
+        // (`crate::state::opaque_page_token`), so the position is the service's to read and
+        // no id of the account's travels on the token. A value this store did not seal for
+        // this listing identifies no page at all.
+        let token_key = state.lock().cidr_page_tokens;
+        // The token is read AS IT ARRIVED, for the reason the sibling listings read theirs
+        // that way (`crate::state::opaque_page_token`).
+        let resume_at = match input.next_token.as_deref().filter(|token| !token.is_empty()) {
+            None => None,
+            Some(token) => Some(
+                opaque_page_cursor(&token_key, PAGED_SEQUENCE, token).ok_or_else(|| {
                     ListCidrCollectionsErrorModeled::InvalidInput(invalid_pagination_token())
-                        .into(),
-                );
-            }
+                })?,
+            ),
         };
         // "The maximum number of CIDR collections to return in the response": a page size
         // below one asks for no page at all, so it is refused rather than served.
@@ -175,9 +184,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A pure read: nothing below writes to the store.
         let store = state.lock();
-        // A token of the right SHAPE that names no collection of this listing is still a
-        // token this listing never minted: it identifies no page of it, so it earns the
-        // same refusal rather than an empty page that would tell a caller its walk is over.
+        // A token this store sealed whose position names no collection of this listing any
+        // more — the collection it resumed at has been deleted since — identifies no page of
+        // it either, so it earns the same refusal rather than an empty page that would tell a
+        // caller its walk is over.
         if resume_at
             .as_deref()
             .is_some_and(|token| !store.cidr_collections.contains_key(token))
@@ -201,7 +211,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut next_token = None;
         for collection in matching {
             if cidr_collections.len() >= page_size {
-                next_token = Some(collection.id.clone());
+                next_token = Some(opaque_page_token(&token_key, PAGED_SEQUENCE, &collection.id));
                 break;
             }
             cidr_collections.push(CollectionSummary {

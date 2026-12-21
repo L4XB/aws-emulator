@@ -60,3 +60,15 @@ pub fn enabled_outside_tier(zone: &StoredZone, tier: &str) -> Vec<String> {
     }
     blocking
 }
+
+/// How the service words the refusal of a request asking to move a zone to the tier it is
+/// ALREADY on: the zone, as this service spells a hosted zone's id, and the tier it holds.
+///
+/// A tier change moves a zone from one tier to another, so a request naming the tier the
+/// zone already holds asks for no move at all and is refused rather than served as a
+/// no-op — which is what lets a caller tell "moved" from "already there". Built wholly
+/// from the request and the zone's own stored tier.
+#[must_use]
+pub fn already_on_tier_message(zone_id: &str, tier: &str) -> String {
+    format!("Hosted zone {zone_id} is already on tier {tier}")
+}

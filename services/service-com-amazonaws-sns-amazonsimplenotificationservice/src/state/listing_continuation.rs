@@ -84,6 +84,13 @@ pub enum Continuation {
 ///
 /// `None` for a token this listing never minted, which each caller reports as its own
 /// modelled error.
+///
+/// A token of NO CHARACTERS is not such a value: a pagination token is the cursor of the page
+/// to serve, and an empty one carries no cursor at all, so it says the same as a request that
+/// named none — the listing starts at the beginning. That is what a caller threading a
+/// possibly-empty cursor through its own paging loop sends on its first call, and every
+/// listing of this service reads it the same way ([`Spelling`] included: there is nothing to
+/// decode).
 pub fn page<T>(
     items: Vec<T>,
     token: Option<&str>,
@@ -92,7 +99,7 @@ pub fn page<T>(
     continuation: Continuation,
 ) -> Option<(Vec<T>, Option<String>)> {
     let held = items.len();
-    let start = match token {
+    let start = match token.filter(|token| !token.is_empty()) {
         Some(token) => spelling.position(token)?,
         None => 0,
     };

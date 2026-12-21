@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetUserPoolSessionConfiguration
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetUserPoolSessionConfiguration`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetUserPoolSessionConfiguration::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -162,18 +153,84 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetUserPoolSessionConfiguration` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetUserPoolSessionConfigurationErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetUserPoolSessionConfiguration"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(internal_error());
+        };
+
+        let now = ::std::time::SystemTime::now();
+        let region = crate::state::request_region(ctx.parts());
+
+        // A pure read: the pool's stored session configuration is rendered, and
+        // nothing about the pool moves. A pool no write has reached holds no
+        // configuration at all and the documented defaults are COMPUTED for it
+        // ([`crate::state::UserPool::session_configuration`]) rather than
+        // stored, so reporting them does not make this read the call that
+        // configured the pool.
+        let guard = state.lock();
+        let pool = guard
+            .pool(&input.user_pool_id)
+            .ok_or_else(|| user_pool_not_found(&input.user_pool_id))?;
+
+        // WHICH Region the request reached decides whether this pool answers it
+        // there at all. The session configuration is the POOL's rather than one
+        // of its replicas', so only the Region holding the primary replica — the
+        // one that "supports all end user and administrator operations"
+        // (`UserPoolReplicaType.Role`) — serves it; a Region holding a secondary
+        // replica serves "a limited set" that this operation is outside of, and
+        // a Region the pool was never replicated to holds no pool of this id to
+        // read a configuration from.
+        match pool.region_role(&region, now) {
+            crate::state::PoolRegionRole::Primary => {}
+            crate::state::PoolRegionRole::SecondaryReplica => {
+                return Err(operation_not_enabled_in_region())
+            }
+            crate::state::PoolRegionRole::NoReplica => {
+                return Err(user_pool_not_found(&input.user_pool_id))
+            }
+        }
+
+        let stored = pool.session_configuration();
+        Ok(GetUserPoolSessionConfigurationOutput {
+            // "The ID of the user pool that the session configuration applies
+            // to": the pool the lookup resolved, so the id reported is the
+            // stored pool's own.
+            user_pool_id: Some(pool.id.clone()),
+            token_session: Some(stored.to_token_session()),
+            user_session_tracking: Some(stored.user_session_tracking),
+        })
     }
+}
+
+/// This operation's `ResourceNotFoundException` for a user pool the Region the
+/// request reached does not hold: one no pool carries the id of, and one the
+/// named pool was never replicated to that Region.
+fn user_pool_not_found(user_pool_id: &str) -> GetUserPoolSessionConfigurationError {
+    GetUserPoolSessionConfigurationErrorModeled::ResourceNotFoundException(
+        ResourceNotFoundException {
+            message: Some(crate::state::user_pool_not_found_message(user_pool_id)),
+        },
+    )
+    .into()
+}
+
+/// This operation's `OperationNotEnabledException` for a request addressed to a
+/// Region that holds only a SECONDARY replica of the pool, where the operation
+/// is not served. Its message is the fixed text of this error class
+/// ([`crate::state::OPERATION_NOT_ENABLED_IN_REGION_MESSAGE`]): it interpolates
+/// neither the Region nor the pool.
+fn operation_not_enabled_in_region() -> GetUserPoolSessionConfigurationError {
+    GetUserPoolSessionConfigurationErrorModeled::OperationNotEnabledException(
+        OperationNotEnabledException {
+            message: Some(crate::state::OPERATION_NOT_ENABLED_IN_REGION_MESSAGE.to_string()),
+        },
+    )
+    .into()
+}
+
+/// The modelled server error for an engine this service cannot reach.
+fn internal_error() -> GetUserPoolSessionConfigurationError {
+    GetUserPoolSessionConfigurationErrorModeled::InternalErrorException(InternalErrorException {
+        message: Some("the cognito-idp emulator could not reach its state store".to_string()),
+    })
+    .into()
 }

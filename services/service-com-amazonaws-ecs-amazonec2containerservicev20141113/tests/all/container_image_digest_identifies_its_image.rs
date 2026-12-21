@@ -20,13 +20,17 @@
 //!
 //! The rows differ along what the rule generalises over: WHICH release the reference names (four
 //! repositories, two releases of one of them), whether the reference spells that release the way
-//! another container of the same task spells it, whether this emulator holds the repository's own
-//! entry or only the mirrored catalogue's listing of it, and whether a registry it holds answers
-//! for the reference at all.
+//! another container of the same task spells it — the mirrored registry's bare name, that
+//! registry's own namespace, a name carrying no tag at all, and the gallery's alias for the same
+//! mirror — whether this emulator holds the repository's own entry or only the mirrored
+//! catalogue's listing of it, and whether a registry it holds answers for the reference at all.
 //!
-//! What is asserted is the digest's FORM and its IDENTITY — `sha256:` and that algorithm's 64
-//! hexadecimal digits, equal for every container of one release and distinct between releases —
-//! never one run's value: the digest is the registry's own, taken over the manifest it resolved.
+//! What is asserted is the digest's FORM, its IDENTITY and WHOSE it is — `sha256:` and that
+//! algorithm's 64 hexadecimal digits, equal for every container of one release, distinct between
+//! releases, and equal to the digest the REGISTRY that serves that release publishes for it
+//! ([`registry_digest`], that registry's own answer) — never one run's value: the digest is the
+//! registry's, taken over the manifest it resolved, and Amazon ECS reports it rather than
+//! composing one of its own.
 
 use std::collections::BTreeMap;
 
@@ -101,6 +105,21 @@ fn rows() -> Vec<Row> {
             release: Some("maven:3"),
         },
         Row {
+            // The same release again, named with NO tag: a reference that names none asks for the
+            // moving tag a container runtime completes it with, so this container of the same
+            // task reports that release's digest too.
+            name: "implicittag",
+            image: "busybox",
+            release: Some("busybox:latest"),
+        },
+        Row {
+            // And the same release through the GALLERY's own alias for the mirror it is carried
+            // in: one release is one manifest whichever registry's spelling addresses it.
+            name: "galleryalias",
+            image: "public.ecr.aws/docker/library/busybox:latest",
+            release: Some("busybox:latest"),
+        },
+        Row {
             // Another registry altogether, which no store here lists: nothing resolved a manifest
             // for it, so the container has no digest to report.
             name: "otherregistry",
@@ -113,6 +132,37 @@ fn rows() -> Vec<Row> {
 /// How much memory each container of the revision reserves, small enough that every row fits
 /// inside the task size below.
 const CONTAINER_MEMORY: u32 = 64;
+
+/// What the REGISTRY that serves the release `image` names answers for it: the manifest digest
+/// it publishes for that release, taken from that registry's OWN reading of the reference
+/// ([`::service_com_amazonaws_ecrpublic_spencerfrontendservice::state::published_images`] for the
+/// mirror of the Docker Official Images and for the gallery's alias of it), and `None` for a
+/// reference no registry this emulator holds answers for.
+///
+/// The oracle every row is checked against. `Container$imageDigest` is "The container image
+/// manifest digest", which is the digest the registry resolved the container's reference to — so
+/// the value a container reports belongs to the registry that holds the image rather than being
+/// one Amazon ECS composed, which is what a client comparing a running task's digest against the
+/// one the registry handed it depends on.
+///
+/// A reference naming no tag names the moving one both registries read such a reference as naming
+/// ([`::service_com_amazonaws_ecrpublic_spencerfrontendservice::state::gallery_pull::DEFAULT_IMAGE_TAG`]).
+fn registry_digest(image: &str) -> Option<String> {
+    use ::service_com_amazonaws_ecrpublic_spencerfrontendservice::state::{
+        gallery_pull, published_images,
+    };
+
+    // A reference into the gallery is read by the gallery's own reader; every other spelling here
+    // names the registry those images are mirrored from, whose catalogue answers for the
+    // repository path as that registry spells it.
+    if let Some(reference) = gallery_pull::parse_gallery_reference(image) {
+        return published_images::published_image_digest(&reference);
+    }
+    let (repository_path, image_tag) = image
+        .rsplit_once(':')
+        .unwrap_or((image, gallery_pull::DEFAULT_IMAGE_TAG));
+    published_images::official_image_digest(repository_path, image_tag)
+}
 
 /// Register the one revision, every row a container of it.
 async fn register(router: &MultiServiceRouter, rows: &[Row], case: &str) {
@@ -209,6 +259,14 @@ fn reported_digests(task: &Value, rows: &[Row], case: &str) -> BTreeMap<&'static
             is_sha256_digest(&digest),
             "case {case:?}: expected the sha256 manifest digest of the release {release:?}, got \
              {digest:?}"
+        );
+        // And it is the REGISTRY's digest for that release, not one Amazon ECS composed.
+        let registrys = registry_digest(row.image);
+        assert_eq!(
+            registrys.as_deref(),
+            Some(digest.as_str()),
+            "case {case:?}: expected the digest the registry serving the release {release:?} \
+             publishes for it ({registrys:?}), got {digest:?}"
         );
         reported.insert(row.name, digest);
     }

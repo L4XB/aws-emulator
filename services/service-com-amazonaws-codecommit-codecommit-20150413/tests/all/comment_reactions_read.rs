@@ -286,7 +286,7 @@ async fn a_read_pages_the_reactions_it_holds() {
     // One principal per reaction, so the comment holds as many entries as the
     // rows paged over below. The catalog's order is the order they are reported
     // in, whatever order they were left in.
-    let left: Vec<&str> = vec![":rocket:", ":eyes:", ":smile:", ":thumbsdown:"];
+    let left: Vec<&str> = vec![":heart:", ":eyes:", ":smile:", ":thumbsdown:"];
     for (index, reaction) in left.iter().enumerate() {
         let page_user = format!("AKIDPAGEUSER{index}");
         fixture.hold(&page_user);

@@ -340,6 +340,28 @@ impl InferenceExperiment {
             end_time: Some(timestamp(self.ends_at)),
         }
     }
+
+    /// The `InferenceExperimentSummary` a listing reports, which is "a summary of
+    /// properties of an inference experiment"
+    /// (`smithy_query(query="shape",shape="InferenceExperimentSummary")`): every member of
+    /// it read off this same record, so one listing and one `DescribeInferenceExperiment`
+    /// at one instant cannot report different properties for one experiment. Like the
+    /// describe, the completion instant is reported only for an experiment that HAS
+    /// concluded.
+    pub fn summary(&self) -> crate::ops::types::InferenceExperimentSummary {
+        crate::ops::types::InferenceExperimentSummary {
+            name: self.name.clone(),
+            r#type: self.experiment_type.clone(),
+            schedule: Some(self.schedule()),
+            status: self.status.clone(),
+            status_reason: self.status_reason.clone(),
+            description: self.description.clone(),
+            creation_time: timestamp(self.creation_time),
+            completion_time: self.completion_time.map(timestamp),
+            last_modified_time: timestamp(self.last_modified_time),
+            role_arn: Some(self.role_arn.clone()),
+        }
+    }
 }
 
 impl ComAmazonawsSagemakerSagemakerState {

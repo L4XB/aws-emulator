@@ -853,8 +853,9 @@ const ANOTHER_ACCOUNT: &str = "123456789012";
 /// resource policy (`PutPolicy`) are. The state is judged BEFORE anything about the
 /// request's own content, so a write that on a live CA would be a success, an idempotent
 /// success, the already-exists conflict or an absence is answered about the state instead;
-/// reading the set back is not a write and keeps working; and a restore makes both writes
-/// go through again.
+/// the grant set is not reached through a deleted CA at all, so reading it back is answered
+/// the same way; and a restore hands the CA back with the set it was deleted with and makes
+/// both writes go through again.
 #[tokio::test]
 async fn a_write_to_a_soft_deleted_cas_grant_set_is_refused_with_the_restore_sentence() {
     let emulator = Emulator::new();
@@ -966,16 +967,27 @@ async fn a_write_to_a_soft_deleted_cas_grant_set_is_refused_with_the_restore_sen
             );
         }
 
-        // None of the refusals wrote: the deleted CA still holds exactly the grant it was
-        // given, which reading the set back reports while the CA is deleted.
-        let after = all_permissions(&emulator, case, arn).await;
+        // Reading the grant set back is answered about the CA's state too: the grants are
+        // part of what the restoration window holds, so they are neither written nor read
+        // through a deleted CA.
+        let listing = format!("the grant set read back on {case}");
+        let answer = emulator
+            .refused(
+                &listing,
+                "ListPermissions",
+                &json!({"CertificateAuthorityArn": arn}),
+                "InvalidStateException",
+            )
+            .await;
+        let message = error_message(&answer, &listing);
         assert_eq!(
-            after, held,
-            "case {case:?}: a refused write must leave the grant set as it was, got {after:?}"
+            message, DELETED_STATE_MESSAGE,
+            "case {listing:?}: expected {DELETED_STATE_MESSAGE:?}, got {message:?}"
         );
 
-        // A restore puts the CA back into the status it was deleted from, and the same two
-        // writes go through: what the refusals answered was the state, not the request.
+        // A restore puts the CA back into the status it was deleted from, and none of the
+        // refusals wrote: the CA still holds exactly the grant it was given, which the
+        // listing reports again now.
         emulator
             .ok(
                 case,
@@ -983,6 +995,14 @@ async fn a_write_to_a_soft_deleted_cas_grant_set_is_refused_with_the_restore_sen
                 &json!({"CertificateAuthorityArn": arn}),
             )
             .await;
+        let after = all_permissions(&emulator, case, arn).await;
+        assert_eq!(
+            after, held,
+            "case {case:?}: a refused write must leave the grant set as it was, got {after:?}"
+        );
+
+        // And the same two writes go through: what the refusals answered was the state, not
+        // the request.
         emulator
             .ok(
                 case,

@@ -536,6 +536,24 @@ pub fn states_an_object_size(value: &str) -> bool {
     value.parse::<i64>().is_ok()
 }
 
+/// Whether `value` states a PAGE BOUND larger than the member it is bound to can hold.
+///
+/// A page bound is a MAXIMUM — "sets the maximum number of parts to return"
+/// (`GetObjectAttributesRequest$MaxParts`) — and a listing answers at most what it pages at
+/// whatever larger figure the caller asked for, so a number past the member's own `integer`
+/// type asks for no more than the ceiling the operation already applies and the request is
+/// served under it. The reading that decides whether the codec is handed such a value, which
+/// it could only report as a failure to fit a number into a Rust type; a value that is no
+/// number at all, and one below the bound a count is taken within, are the operation's own
+/// refusals ([`NON_NEGATIVE_INTEGER_ARGUMENT_BOUNDS`] states where that bound starts).
+pub fn states_a_page_bound_past_the_type(value: &str) -> bool {
+    let value = value.trim();
+    value.parse::<i32>().is_err()
+        && value
+            .parse::<i128>()
+            .is_ok_and(|bound| bound > i128::from(*NON_NEGATIVE_INTEGER_ARGUMENT_BOUNDS.end()))
+}
+
 /// The `<Message>` S3 sends with [`INVALID_ARGUMENT_CODE`] for a write whose
 /// `x-amz-server-side-encryption` names an encryption method it does not implement:
 /// "unrecognized or unsupported values won't write a destination object and will receive a
@@ -1139,6 +1157,21 @@ pub const IF_MATCH_INITIATED_TIME_CONDITION: &str = "x-amz-if-match-initiated-ti
 pub const COPY_SOURCE_IF_MATCH_CONDITION: &str = "x-amz-copy-source-If-Match";
 /// See [`IF_MATCH_CONDITION`].
 pub const COPY_SOURCE_IF_NONE_MATCH_CONDITION: &str = "x-amz-copy-source-If-None-Match";
+
+/// The `<Message>` S3 refuses a CONDITION whose value is EMPTY with, naming the field it
+/// arrived on.
+///
+/// A condition is a value to compare against — "deletes the object if the ETag (entity tag)
+/// value provided during the delete operation matches the ETag of the object in S3"
+/// (`DeleteObjectRequest$IfMatch`) — so a field sent with nothing in it states no condition
+/// at all, which is a field the request could not state rather than a comparison that failed
+/// ([`PRECONDITION_FAILED_MESSAGE`] is the answer to one that was judged and did not hold).
+/// The sentence names the field (S3 words it as a query parameter whichever part of the
+/// request carries it) and interpolates nothing else; the field travels again in the
+/// `<ArgumentName>` of the same document.
+pub fn empty_condition_message(condition: &str) -> String {
+    format!("The value provided for the {condition} query parameter cannot be empty for this API.")
+}
 /// See [`IF_MATCH_CONDITION`].
 pub const COPY_SOURCE_IF_MODIFIED_SINCE_CONDITION: &str = "x-amz-copy-source-If-Modified-Since";
 /// See [`IF_MATCH_CONDITION`].
@@ -2329,6 +2362,21 @@ pub const NOT_IMPLEMENTED_STATUS: u16 = 501;
 /// header class rather than the member, so nothing of the request is interpolated into it.
 pub const NOT_IMPLEMENTED_HEADER_MESSAGE: &str =
     "A header you provided implies functionality that is not implemented";
+
+/// See [`NOT_IMPLEMENTED_CODE`] — the same sentence for a field of the request's own
+/// DOCUMENT rather than a header, which is what S3 calls a form field.
+///
+/// What a member of a request document that S3 implements for DIRECTORY buckets alone is
+/// answered with when the request addresses a general purpose bucket: the conditional members
+/// one identifier of a multi-object delete may carry (`ObjectIdentifier$ETag`,
+/// `$LastModifiedTime` and `$Size`, the last two "only supported for directory buckets", and
+/// the first noted for S3 Express One Zone). A batch is answered per key — "for each key,
+/// Amazon S3 performs a delete operation and returns the result of that delete, success or
+/// failure, in the response" — so this travels in that key's own `<Error>` and nothing of
+/// that key is removed, where a header asking for the same thing refuses the whole request
+/// ([`NOT_IMPLEMENTED_HEADER_MESSAGE`]).
+pub const NOT_IMPLEMENTED_FORM_FIELD_MESSAGE: &str =
+    "A form field you provided implies functionality that is not implemented";
 
 /// The code S3 answers a request that asks a bucket for a PARAMETER its bucket type does not
 /// serve at all: `NotSupported`, HTTP 501.

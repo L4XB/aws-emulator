@@ -622,6 +622,26 @@ impl ComAmazonawsPcaconnectoradPcaconnectoradState {
         ))
     }
 
+    /// Remove the group access control entry of `template_arn` naming the group
+    /// `group_security_identifier`, answering whether one was actually present.
+    ///
+    /// The pair is the map's own key, so this removal is the exact mirror of the
+    /// insert the create made under it. An entry holds nothing of its own — no child
+    /// record and no minted ARN an idempotency token could point at — so there is
+    /// nothing to cascade and nothing to forget beside it.
+    pub fn remove_access_control_entry(
+        &mut self,
+        template_arn: &str,
+        group_security_identifier: &str,
+    ) -> bool {
+        self.access_control_entries
+            .remove(&(
+                template_arn.to_string(),
+                group_security_identifier.to_string(),
+            ))
+            .is_some()
+    }
+
     /// How many group access control entries `template_arn` already carries, against
     /// [`MAX_ACCESS_CONTROL_ENTRIES_PER_TEMPLATE`].
     pub fn access_control_entry_count(&self, template_arn: &str) -> usize {

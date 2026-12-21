@@ -292,7 +292,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let revisions = page
                 .iter()
                 .filter_map(|key| application.revisions.get(key))
-                .map(|revision| revision.revision.clone())
+                // A listing NAMES each revision: an inline one by the digest of
+                // its content rather than by a second copy of the AppSpec
+                // document ([`crate::state::revision_digest::named_by_digest`]).
+                .map(|revision| {
+                    crate::state::revision_digest::named_by_digest(revision.revision.clone())
+                })
                 .collect::<Vec<_>>();
             Ok((revisions, next_token))
         })

@@ -123,6 +123,10 @@ pub const SNAPSHOT_SCHEDULE_IDENTIFIER_MAX_LEN: usize = 255;
 /// schedule identifiers carry hyphens, so refusing one would refuse a call the
 /// service serves. Mixed case is admitted and never folded — the doc states no
 /// folding, so a caller naming a schedule in another case names no schedule.
+///
+/// The LENGTH is answered with the sentence every identifier member of this
+/// service past its maximum is refused with ([`identifier_too_long_message`]),
+/// which names the member and the maximum and echoes nothing of the value.
 pub fn check_snapshot_schedule_identifier(value: &str) -> Result<(), String> {
     let refuse = |why: &str| {
         Err(format!(
@@ -133,7 +137,10 @@ pub fn check_snapshot_schedule_identifier(value: &str) -> Result<(), String> {
         return refuse("The identifier cannot be null, empty, or blank.");
     }
     if value.chars().count() > SNAPSHOT_SCHEDULE_IDENTIFIER_MAX_LEN {
-        return refuse("The identifier is longer than allowed.");
+        return Err(identifier_too_long_message(
+            SNAPSHOT_SCHEDULE_IDENTIFIER_MEMBER,
+            SNAPSHOT_SCHEDULE_IDENTIFIER_MAX_LEN,
+        ));
     }
     if !value.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
         return refuse(

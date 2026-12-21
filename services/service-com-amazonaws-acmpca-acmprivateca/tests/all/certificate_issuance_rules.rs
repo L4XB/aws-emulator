@@ -765,13 +765,22 @@ async fn the_certificate_path_refuses_with_the_services_own_sentences() {
         );
     }
 
-    // An ACTIVE CA already holds its certificate, so it takes no other.
-    let case = "importing onto an ACTIVE CA";
+    // A CA whose creation failed holds no key pair, so it takes no certificate at all.
+    let case = "importing onto a CA whose creation failed";
+    let failed = emulator
+        .ok(
+            case,
+            "CreateCertificateAuthority",
+            &root_ca_request("refusal-failed"),
+        )
+        .await;
+    let failed = string(&failed, "CertificateAuthorityArn", case);
+    crate::delete_certificate_authority::force_status(&emulator, &failed, "FAILED", case);
     let refused = emulator
         .refused(
             case,
             "ImportCertificateAuthorityCertificate",
-            &json!({"CertificateAuthorityArn": arn, "Certificate": blob(&certificate)}),
+            &json!({"CertificateAuthorityArn": failed, "Certificate": blob(&certificate)}),
             "InvalidStateException",
         )
         .await;

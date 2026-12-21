@@ -279,7 +279,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         .reactions
                         .iter()
                         .filter(|(arn, held)| {
-                            held.as_str() == reaction.name
+                            // A principal's entry holds the FORM it left the
+                            // reaction in, so the entry is grouped by the reaction
+                            // that form names
+                            // (`crate::state::canonical_reaction`).
+                            crate::state::canonical_reaction(held)
+                                .is_some_and(|held| held.name == reaction.name)
                                 && reaction_user_arn.is_none_or(|wanted| arn.as_str() == wanted)
                         })
                         .map(|(arn, _)| arn.clone())

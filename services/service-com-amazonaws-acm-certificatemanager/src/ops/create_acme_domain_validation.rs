@@ -188,6 +188,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &input.acme_endpoint_arn,
         )
         .map_err(CreateAcmeDomainValidationErrorModeled::AccessDeniedException)?;
+        // Tags applied AT CREATION are the tagging action on the resource being created,
+        // which for every ACM resource type but the certificate is `acm:TagResource` ("use
+        // this action for all ACM resource types except the certificate resource type",
+        // `TagResource` doc): a caller that may create the validation but may not tag it is
+        // refused and nothing is created.
+        crate::service::authorization::authorize_tag_on_create(
+            &*self.engine,
+            ctx,
+            crate::service::authorization::GENERIC_TAGGING_OPERATION,
+            &format!(
+                "{}*",
+                crate::state::acme_domain_validation_arn_prefix(&input.acme_endpoint_arn)
+            ),
+            input.tags.as_deref().unwrap_or_default(),
+        )
+        .map_err(CreateAcmeDomainValidationErrorModeled::AccessDeniedException)?;
         let Some(state) = crate::state::service_state(&*self.engine) else {
             // Unreachable in the assembled emulator (the engine IS the shared store);
             // this operation models a server fault, so that is the honest answer.

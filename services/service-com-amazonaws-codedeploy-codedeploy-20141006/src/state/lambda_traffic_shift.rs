@@ -269,11 +269,13 @@ pub fn apply_due_shifts<Eng: Send + Sync + 'static>(engine: &Eng, now: i64) {
     for (claim, outcome) in &attempted {
         match outcome {
             Ok(()) => record_applied(&mut store, claim),
-            // WHICH of the function, the version and the alias could not be
-            // resolved does not change the outcome CodeDeploy reports (see
-            // [`Denial::of`]), so that the move was refused is all that is read
-            // here.
-            Err(_) => fail_deployment(&mut store, claim, &Denial::of(claim), now),
+            // WHY the move was refused decides which failure the deployment reports: a
+            // Lambda resource the AppSpec named and Lambda does not hold, or an alias that is
+            // no longer on the version the AppSpec describes the move FROM (see
+            // [`Denial::of`]).
+            Err(unresolved) => {
+                fail_deployment(&mut store, claim, &Denial::of(claim, unresolved), now);
+            }
         }
     }
 }
@@ -332,6 +334,11 @@ fn claim_due_restorations(
                 function_name: declared.function_name.clone(),
                 alias_name: declared.alias_name.clone(),
                 alias_move: AliasMove {
+                    // A rollback puts the alias BACK wherever it has got to: it
+                    // is undoing what this deployment did, not performing the
+                    // move the AppSpec declared, so it is conditional on
+                    // nothing.
+                    from_version: None,
                     function_version: declared.current_version.clone(),
                     additional_version_weights: ::std::collections::BTreeMap::new(),
                 },
@@ -389,11 +396,20 @@ fn due_claim(deployment_id: &str, deployment: &Deployment, now_ms: i64) -> Optio
     }
     let declared = deployment.lambda_traffic_shift.as_ref()?;
     let (index, increment) = traffic_shift::due_increment(deployment, now_ms)?;
+    let mut alias_move = increment.alias_move(declared);
+    // A ROLLBACK redeploys the revision the group was last on, onto an alias the deployment
+    // it rolls back has already moved — so its AppSpec's `CurrentVersion` is not where that
+    // alias is, and putting the alias back is the whole of what the rollback does. The move
+    // is therefore conditional on nothing ([`super::lambda_alias::AliasMove::from_version`]),
+    // exactly as the restoration a stopped shift owes is.
+    if deployment.creator == super::DEPLOYMENT_CREATOR_ROLLBACK {
+        alias_move.from_version = None;
+    }
     Some(Claim {
         deployment_id: deployment_id.to_string(),
         function_name: declared.function_name.clone(),
         alias_name: declared.alias_name.clone(),
-        alias_move: increment.alias_move(declared),
+        alias_move,
         index,
         completes_the_move: index + 1 == deployment.traffic_increments.len(),
     })
@@ -410,18 +426,62 @@ struct Denial {
 }
 
 impl Denial {
-    /// The denial for a Lambda resource an attempted move could not resolve.
+    /// The denial for a move that was refused.
     ///
-    /// ONE denial for all three: WHICH of the function, the version and the alias
-    /// was missing is deliberately not disclosed (see
-    /// [`invalid_lambda_function_message`]), so the claim's own function name is
+    /// ONE denial for the three RESOURCES a move can fail to resolve: WHICH of the
+    /// function, the version and the alias was missing is deliberately not disclosed
+    /// (see [`invalid_lambda_function_message`]), so the claim's own function name is
     /// all that goes into it.
-    fn of(claim: &Claim) -> Self {
-        Self {
-            code: ERROR_CODE_INVALID_LAMBDA_FUNCTION,
-            message: invalid_lambda_function_message(&claim.function_name),
+    ///
+    /// An alias that is no longer on the version the AppSpec names as its
+    /// `CurrentVersion` is a different fact: every resource the document names IS
+    /// there, and what cannot be applied is the CONFIGURATION that document describes —
+    /// the move of that alias off that version. So it carries the error code this
+    /// service reports for an AppSpec whose Lambda deployment configuration cannot be
+    /// used ([`ERROR_CODE_INVALID_LAMBDA_CONFIGURATION`]) and the sentence that states
+    /// the disagreement ([`stale_current_version_message`]).
+    fn of(claim: &Claim, unresolved: &Unresolved) -> Self {
+        match unresolved {
+            Unresolved::CurrentVersionOvertaken(on_version) => Self {
+                code: ERROR_CODE_INVALID_LAMBDA_CONFIGURATION,
+                message: stale_current_version_message(
+                    &claim.function_name,
+                    &claim.alias_name,
+                    claim.alias_move.from_version.as_deref().unwrap_or_default(),
+                    on_version,
+                ),
+            },
+            _ => Self {
+                code: ERROR_CODE_INVALID_LAMBDA_FUNCTION,
+                message: invalid_lambda_function_message(&claim.function_name),
+            },
         }
     }
+}
+
+/// The message a deployment whose AppSpec names a `CurrentVersion` the alias is no longer
+/// on fails with.
+///
+/// The shared statement that the AppSpec's Lambda deployment configuration is not one this
+/// deployment can use ([`INVALID_LAMBDA_CONFIGURATION_PREFIX`]), followed by the clause that
+/// says which part of it no longer describes the alias — the same two-part composition every
+/// other failure of that error class is worded in
+/// ([`invalid_lambda_configuration_message`]). Its variable parts are the function and the
+/// alias the request's own AppSpec names, the `CurrentVersion` it states, and the version AWS
+/// Lambda reports the alias on at the instant the move was attempted; nothing of it is a
+/// value written down here.
+#[must_use]
+pub fn stale_current_version_message(
+    function_name: &str,
+    alias_name: &str,
+    declared_version: &str,
+    on_version: &str,
+) -> String {
+    format!(
+        "{INVALID_LAMBDA_CONFIGURATION_PREFIX} The alias {alias_name} of the Lambda function \
+         {function_name} is on version {on_version}, not the CurrentVersion \
+         {declared_version} the AppSpec file specifies."
+    )
 }
 
 /// The message a deployment whose declared traffic shift names a Lambda resource

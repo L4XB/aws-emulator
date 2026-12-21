@@ -34,7 +34,7 @@ use service_com_amazonaws_lightsail_lightsail_20161128::state as lightsail_state
 // The harness, the address shape checks and the settle-state poll are the ones
 // `instance_lifecycle.rs` publishes to this test target, so this suite carries no
 // second copy of any of them.
-use crate::instance_lifecycle::{is_modelled_ipv4, is_modelled_ipv6, wait_for_state, Emulator};
+use crate::instance_lifecycle::{is_canonical_ipv6, is_modelled_ipv4, wait_for_state, Emulator};
 
 /// One instance to cycle. The rows differ in the IP address type, which decides
 /// which addresses the instance has at all, and in blueprint, bundle and zone so
@@ -177,8 +177,8 @@ fn assert_fresh_addresses(case: &str, instance: &Value, row: &Row, seen: &mut Se
     );
     for address in ipv6 {
         assert!(
-            is_modelled_ipv6(&address),
-            "case {case}: expected a modelled IPv6 address, got {address:?}"
+            is_canonical_ipv6(&address),
+            "case {case}: expected a canonical IPv6 address, got {address:?}"
         );
         assert!(
             seen.ipv6.insert(address.clone()),
@@ -529,8 +529,8 @@ async fn an_instance_with_a_static_ip_attached_keeps_its_public_ipv4_address() {
             .unwrap_or_default()
             .to_string();
         assert!(
-            is_modelled_ipv6(&ipv6),
-            "case {case}: expected a modelled IPv6 address, got {ipv6:?}"
+            is_canonical_ipv6(&ipv6),
+            "case {case}: expected a canonical IPv6 address, got {ipv6:?}"
         );
         assert!(
             seen_ipv6.insert(ipv6.clone()),

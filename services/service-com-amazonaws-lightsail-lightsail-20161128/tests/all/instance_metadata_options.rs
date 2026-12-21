@@ -60,8 +60,10 @@ const MAX_HOP_LIMIT: i64 = 64;
 /// The selection every row's instance is seeded with before the row's own
 /// request, so a setting the row leaves out is observably MAINTAINED rather than
 /// merely equal to what a new instance is created with. Every value differs from
-/// the creation default (`optional`, `enabled`, 2, and — on a dual-stack
-/// instance — `enabled`).
+/// the creation default (`required`, `enabled`, 2, and — on a dual-stack
+/// instance — `enabled`), except `httpTokens`, which an update that names no
+/// value resets to `optional` whatever the instance had: its absence is a value
+/// rather than "keep what is there", so no seed of it could be maintained.
 const SEED_TOKENS: &str = "required";
 const SEED_ENDPOINT: &str = "disabled";
 const SEED_HOP_LIMIT: i64 = 9;
@@ -348,10 +350,11 @@ fn assert_logged(case: &str, answered: &Value, resource_name: &str) -> String {
 }
 
 /// RULE: an instance is created with the metadata configuration Lightsail gives
-/// it, already `applied` — the endpoint serving, no signed token required and the
-/// as-created hop limit, which is NOT the smallest the service accepts — so a
-/// client that reads the as-created configuration sees that starting point and an
-/// update to another hop count is an observable change rather than a no-op.
+/// it, already `applied` — the endpoint serving, a signed token required of a
+/// metadata request and the as-created hop limit, which is NOT the smallest the
+/// service accepts — so a client that reads the as-created configuration sees
+/// that starting point and an update to another hop count is an observable
+/// change rather than a no-op.
 #[tokio::test]
 async fn a_new_instance_reports_the_as_created_metadata_configuration() {
     let emulator = Emulator::new();
@@ -641,20 +644,28 @@ async fn an_instance_the_account_does_not_hold_is_refused() {
 // ---------------------------------------------------------------------------
 
 /// The metadata options a new dual-stack instance of the IPv6 Region is created
-/// with — no signed token required, the endpoint serving, the as-created hop
+/// with — a signed token required, the endpoint serving, the as-created hop
 /// limit, and the IPv6 endpoint its dual-stack addressing reaches — which is what
 /// a setting a request below leaves out keeps.
 ///
-/// SOURCE for the hop limit: recorded behaviour. A freshly created Lightsail
-/// instance settles with its metadata options `applied` and this hop limit, which
-/// is one more than the single hop that reaches the instance itself.
-const NEW_TOKENS: &str = "optional";
+/// SOURCE for the token requirement and the hop limit: recorded behaviour. A
+/// freshly created Lightsail instance settles with its metadata options
+/// `applied`, a signed token required of a metadata request, and this hop limit,
+/// which is one more than the single hop that reaches the instance itself.
+const NEW_TOKENS: &str = "required";
 /// See [`NEW_TOKENS`].
 const NEW_ENDPOINT: &str = "enabled";
 /// See [`NEW_TOKENS`].
 const NEW_HOP_LIMIT: i64 = 2;
 /// See [`NEW_TOKENS`].
 const NEW_PROTOCOL_IPV6: &str = "enabled";
+
+/// The `httpTokens` an UPDATE that names no value leaves the instance with,
+/// whatever it had before: "If the parameter is not specified in the request,
+/// the default state is `optional`" (the modelled
+/// `UpdateInstanceMetadataOptionsRequest$httpTokens`). It is NOT
+/// [`NEW_TOKENS`], the value an instance is CREATED with.
+const UNNAMED_TOKENS: &str = "optional";
 
 /// One state the clock is still moving an instance through, with the request
 /// made while the instance is there.
@@ -703,7 +714,7 @@ const TRANSIENT: &[Transient] = &[
             http_endpoint: None,
             http_put_response_hop_limit: Some(MIN_HOP_LIMIT),
             http_protocol_ipv6: None,
-            expect_http_tokens: NEW_TOKENS,
+            expect_http_tokens: UNNAMED_TOKENS,
             expect_http_endpoint: NEW_ENDPOINT,
             expect_http_put_response_hop_limit: MIN_HOP_LIMIT,
             expect_http_protocol_ipv6: NEW_PROTOCOL_IPV6,
@@ -735,7 +746,7 @@ const TRANSIENT: &[Transient] = &[
             http_endpoint: Some("disabled"),
             http_put_response_hop_limit: Some(32),
             http_protocol_ipv6: Some("disabled"),
-            expect_http_tokens: NEW_TOKENS,
+            expect_http_tokens: UNNAMED_TOKENS,
             expect_http_endpoint: "disabled",
             expect_http_put_response_hop_limit: 32,
             expect_http_protocol_ipv6: "disabled",

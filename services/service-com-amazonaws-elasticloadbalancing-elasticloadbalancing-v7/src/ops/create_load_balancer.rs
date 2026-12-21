@@ -386,6 +386,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // when there is no EC2 to ask, rather than invented for a VPC nothing created.
             vpc_id: placement.vpc_id,
             instances: crate::state::InstanceSet::default(),
+            // The interfaces this load balancer is reached at inside its VPC, placed below
+            // once the record they are described by exists.
+            network_interface_ids: Vec::new(),
             health_check,
             // A policy of a caller's own is created by its own operation, so a load balancer
             // holds none until a caller creates one — or until one of its listeners is given
@@ -400,12 +403,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // security policy, and a policy a listener names is a policy OF this load balancer,
         // which `DescribeLoadBalancerPolicies` describes.
         crate::state::hold_predefined_listener_policies(&mut record);
+        // The NODES this load balancer is reached at: one service-managed elastic network
+        // interface in each subnet it is attached to, holding a private address of that
+        // subnet — the records `DescribeNetworkInterfaces` reports and the addresses its
+        // published name resolves to ([`crate::state::service_interfaces`]). A load balancer
+        // placed by Availability Zone alone has no subnet to put one in and holds none. Placed
+        // with this store's guard held and EC2's taken inside it, which is this crate's one
+        // lock order for the pair.
+        record.network_interface_ids =
+            crate::state::place_load_balancer_interfaces(&*self.engine, &region, &record);
         // The region's map is created only now, on the success path, and only while the
         // store holds fewer regions than it will keep records for.
         let Some(records) = guard.region_entry(&region) else {
             // Nothing is left behind by a create this refuses, the published address
-            // included: dropping the record closes any port it kept open.
+            // included: dropping the record closes any port it kept open, and the interfaces
+            // placed for it go back to the subnets their addresses came out of.
+            let placed = record.network_interface_ids.clone();
             guard.forget_endpoint(&region, &input.load_balancer_name);
+            crate::state::release_load_balancer_interfaces(&*self.engine, &placed);
             return Err(crate::scaffolded::Scaffolded::validation(format!(
                 "this emulator holds load balancers for at most {} regions",
                 crate::state::MAX_REGIONS

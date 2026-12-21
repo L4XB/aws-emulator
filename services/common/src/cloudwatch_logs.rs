@@ -39,6 +39,12 @@
 //! for the same reason the write does — one template, scoped to one account and one Region,
 //! rather than one per delivering service.
 //!
+//! A service that CONSUMES what is in a group — a job pointed at the log groups an agent's
+//! traces are written to — reads them through the same seam, the other way round:
+//! [`held_events_over`] answers the events a group holds and [`log_group_names_under_over`] the
+//! groups a name prefix matches, both over CloudWatch Logs' own read path, so a consumer works
+//! from the records that service holds rather than from a copy kept beside them.
+//!
 //! A group of the first kind is PUBLISHED rather than merely written to, so it exists from the
 //! moment the configuration that turns its log on is accepted, before any record is written
 //! into it: [`provisioned`] is that creation on its own, and a client reads such a group — or
@@ -491,6 +497,144 @@ pub async fn retention_set_over(
             false
         }
     }
+}
+
+/// One log event a group HOLDS, as a reader of that group gets it back: the instant it
+/// reports, the stream it is held in and the record itself.
+///
+/// The read half of this module. A service that consumes what another wrote into CloudWatch
+/// Logs — a job that reads an agent's traces out of the log groups it was pointed at — reads
+/// them through [`held_events_over`], so the events it works from are the ones CloudWatch
+/// Logs holds rather than a copy kept beside them.
+#[derive(Debug, Clone)]
+pub struct HeldLogEvent {
+    /// The instant the event reports, in milliseconds since the Unix epoch — the stamp
+    /// `PutLogEvents` ingested it with.
+    pub timestamp: i64,
+    /// The stream of the group the event is held in.
+    pub log_stream_name: String,
+    /// The record itself.
+    pub message: String,
+}
+
+/// Every log event `region`'s `log_group` holds, oldest first, up to `most` of them.
+///
+/// The question is put with `FilterLogEvents` and no pattern — the operation that reads a
+/// group's events across every stream in it — and its pages are followed until the group is
+/// read out or `most` events have been collected, so a caller gets one group's records in one
+/// call. `most` is the caller's own ceiling on the work: reading a group is bounded, because a
+/// group a client has been writing to for a while holds more records than any consumer of it
+/// needs to walk.
+///
+/// An empty answer for a group CloudWatch Logs does not hold, or an answer that could not be
+/// read: a consumer of a group establishes what it reads from what the owning service said, so
+/// a failed read yields no event rather than a guess. The hop is the in-process callback into
+/// this same emulator ([`logs_client`]), so nothing here opens a socket. Call it with NO state
+/// guard held — it awaits.
+pub async fn held_events_over(
+    callback: &::smithy_server_runtime::EmbeddedEmulator,
+    region: &str,
+    log_group: &str,
+    most: usize,
+) -> Vec<HeldLogEvent> {
+    let client = logs_client(callback, region);
+    let mut held: Vec<HeldLogEvent> = Vec::new();
+    let mut next_token: Option<String> = None;
+    while held.len() < most {
+        // One page carries at most what is left of the ceiling, inside the bound
+        // `FilterLogEvents` publishes for its own `limit` (`range 1..10000`).
+        let page = i32::try_from((most - held.len()).min(MAX_READ_PAGE_EVENTS)).unwrap_or(1);
+        let answer = match client
+            .filter_log_events()
+            .log_group_name(log_group)
+            .limit(page)
+            .set_next_token(next_token.clone())
+            .send()
+            .await
+        {
+            Ok(answer) => answer,
+            Err(error) => {
+                ::tracing::warn!(
+                    log_group = ?log_group,
+                    detail = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
+                    "the log group this service reads records from could not be read in this \
+                     emulator's CloudWatch Logs"
+                );
+                return held;
+            }
+        };
+        for event in answer.events() {
+            held.push(HeldLogEvent {
+                timestamp: event.timestamp().unwrap_or_default(),
+                log_stream_name: event.log_stream_name().unwrap_or_default().to_string(),
+                message: event.message().unwrap_or_default().to_string(),
+            });
+        }
+        next_token = answer.next_token().map(ToString::to_string);
+        if next_token.is_none() {
+            break;
+        }
+    }
+    held.sort_by_key(|event| event.timestamp);
+    held
+}
+
+/// The most log events ONE page of a read asks for: `FilterLogEvents` publishes `limit` as
+/// `@range(1..10000)`, so a page never asks for more than that however high a reader's own
+/// ceiling is.
+const MAX_READ_PAGE_EVENTS: usize = 10_000;
+
+/// The names of the log groups `region` holds whose name begins with `prefix`, up to `most` of
+/// them.
+///
+/// The question is put with `DescribeLogGroups`' `logGroupNamePrefix`, which is CloudWatch
+/// Logs' own matching of a group name prefix, so a service POINTED at a set of groups by
+/// prefix resolves exactly the groups that service holds under it. An empty answer where
+/// nothing matched, or where the answer could not be read, for the same reason
+/// [`held_events_over`] yields no event: the set is what the owning service said it is. Call it
+/// with NO state guard held — it awaits.
+pub async fn log_group_names_under_over(
+    callback: &::smithy_server_runtime::EmbeddedEmulator,
+    region: &str,
+    prefix: &str,
+    most: usize,
+) -> Vec<String> {
+    let client = logs_client(callback, region);
+    let mut named: Vec<String> = Vec::new();
+    let mut next_token: Option<String> = None;
+    while named.len() < most {
+        let answer = match client
+            .describe_log_groups()
+            .log_group_name_prefix(prefix)
+            .set_next_token(next_token.clone())
+            .send()
+            .await
+        {
+            Ok(answer) => answer,
+            Err(error) => {
+                ::tracing::warn!(
+                    log_group_prefix = ?prefix,
+                    detail = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
+                    "the log groups this service reads records from could not be resolved in \
+                     this emulator's CloudWatch Logs"
+                );
+                return named;
+            }
+        };
+        for group in answer.log_groups() {
+            if let Some(name) = group.log_group_name() {
+                if name.starts_with(prefix) && answered_in(group, region) {
+                    named.push(name.to_string());
+                }
+            }
+        }
+        next_token = answer.next_token().map(ToString::to_string);
+        if next_token.is_none() {
+            break;
+        }
+    }
+    named.truncate(most);
+    named
 }
 
 /// The service principal a VENDED-LOGS delivery into CloudWatch Logs is made by.

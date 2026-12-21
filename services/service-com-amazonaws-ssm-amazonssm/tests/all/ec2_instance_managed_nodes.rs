@@ -26,6 +26,7 @@ use service_com_amazonaws_iam_awsidentitymanagementv20100508 as iam;
 use service_com_amazonaws_route53_awsdnsv20130401 as route53;
 use service_com_amazonaws_route53resolver_route53resolver as route53resolver;
 use service_com_amazonaws_s3_amazons3 as s3;
+use service_com_amazonaws_sns_amazonsimplenotificationservice as sns;
 use service_com_amazonaws_sqs_amazonsqs as sqs;
 use service_com_amazonaws_ssm_amazonssm as ssm;
 use service_com_amazonaws_sts_awssecuritytokenservicev20110615 as sts;
@@ -42,6 +43,10 @@ const IAM_API_VERSION: &str = "2010-05-08";
 /// The AWS STS API version an `awsQuery` body carries, for the suite that signs a call as a
 /// principal of its own rather than as the account's published credential.
 const STS_API_VERSION: &str = "2011-06-15";
+
+/// The Amazon SNS API version an `awsQuery` body carries, for the suite about the
+/// notifications Run Command publishes to the topic a send's `NotificationConfig` names.
+const SNS_API_VERSION: &str = "2010-03-31";
 
 /// The Amazon SQS `X-Amz-Target` prefix, from that crate's `OPERATIONS.md` wire-protocol
 /// section (`awsJson1_0`, `POST /` with `X-Amz-Target: AmazonSQS.<OperationName>`).
@@ -143,6 +148,12 @@ impl Emulator {
         // really did.
         router.register_service(s3::EmulatedService::new(Arc::clone(&engine)));
         router.register_service(sqs::EmulatedService::new(Arc::clone(&engine)));
+        // Amazon SNS, for the suite about the notifications Run Command publishes to the topic
+        // a send's `NotificationConfig` names: the topic and its subscriptions are that
+        // service's own, and what it fans a notification out to is a queue of the service
+        // mounted above — which is how a client drives its automation off a command finishing
+        // instead of polling for it.
+        router.register_service(sns::EmulatedService::new(Arc::clone(&engine)));
         // Amazon EventBridge, for the suite about the status-change events Run Command
         // publishes: a rule of the account's default bus is what routes one to a target, and
         // the targets are queues of the service mounted above — which is how a client
@@ -435,6 +446,24 @@ impl Emulator {
             "case {case:?}: Amazon SQS {operation} must be served, got {status}: {text}"
         );
         serde_json::from_str(&text).unwrap_or(Value::Null)
+    }
+
+    /// One Amazon SNS `awsQuery` call, which must be served, answered as its XML body.
+    pub(crate) async fn sns(&self, case: &str, action: &str, params: &[(&str, &str)]) -> String {
+        let (status, body) = self
+            .form(
+                &format!("https://sns.{REGION}.amazonaws.com/"),
+                "sns",
+                SNS_API_VERSION,
+                action,
+                params,
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: Amazon SNS {action} must be served, got {status}: {body}"
+        );
+        body
     }
 
     /// One Amazon EventBridge call over that service's `awsJson1_1` wire.

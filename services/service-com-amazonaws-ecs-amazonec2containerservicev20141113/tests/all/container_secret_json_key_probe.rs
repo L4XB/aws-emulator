@@ -23,8 +23,8 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::ecs_wire::{
-    create_cluster, ec2, ec2_element, iam, list, logs, ok, poll_until, present_count, string,
-    ACCOUNT, SIGNED_REGION,
+    create_cluster, ec2, ec2_element, iam, list, logs, ok, poll_until, present_count,
+    secrets_manager, string, ACCOUNT, SIGNED_REGION,
 };
 
 /// The cluster every task below runs in.
@@ -196,47 +196,6 @@ async fn network(router: &MultiServiceRouter, case: &str) -> Network {
         subnet_id,
         group_id,
     }
-}
-
-/// One Secrets Manager call that must succeed.
-async fn secrets_manager(
-    router: &MultiServiceRouter,
-    operation: &str,
-    body: Value,
-    case: &str,
-) -> Value {
-    let request = http::Request::builder()
-        .method("POST")
-        .uri("/")
-        .header("host", format!("secretsmanager.{SIGNED_REGION}.amazonaws.com"))
-        .header("content-type", "application/x-amz-json-1.1")
-        .header("x-amz-target", format!("secretsmanager.{operation}"))
-        .header(
-            "authorization",
-            format!(
-                "AWS4-HMAC-SHA256 Credential=AKIDECSTEST/20260101/{SIGNED_REGION}\
-                 /secretsmanager/aws4_request, SignedHeaders=host;x-amz-target, Signature=00"
-            ),
-        )
-        .body(bytes::Bytes::from(
-            serde_json::to_vec(&body).expect("the request body serializes"),
-        ))
-        .expect("a well-formed request");
-    let response = router.dispatch(request).await;
-    let status = response.status().as_u16();
-    let payload = response.into_body();
-    let parsed: Value = if payload.is_empty() {
-        json!({})
-    } else {
-        serde_json::from_slice(&payload)
-            .unwrap_or_else(|_| json!({ "__unparsed": String::from_utf8_lossy(&payload) }))
-    };
-    assert_eq!(
-        status, 200,
-        "case {case:?}: expected Secrets Manager {operation} to answer 200, got {status} with \
-         {parsed}"
-    );
-    parsed
 }
 
 /// Create the one secret of this suite and answer the ARN it was allocated.

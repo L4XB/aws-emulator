@@ -300,6 +300,15 @@ pub(in crate::state) mod ecs_scalars;
 /// the arms that provision them (the return-value rules name all three, the model validation the
 /// properties each one requires).
 pub(in crate::state) mod sagemaker_studio;
+/// The Amazon SageMaker AI entities a stack declares beside that Studio estate — an experiment
+/// and a trial component, the three lineage entities, an algorithm, a model package, a hub, a
+/// model card, an app image configuration, a Studio lifecycle configuration, a code repository,
+/// a feature group and an AI workload configuration: created in that control plane itself
+/// ([`sagemaker_ai_entities`]). Visible to the rest of this service's state because the types'
+/// own NAMES live here, beside the arms that provision them (the registry of recognised types
+/// carries each one, the naming rules bound a generated name, and the return-value rules name
+/// the two whose identity that service assigns).
+pub(in crate::state) mod sagemaker_ai_entities;
 /// The custom SageMaker AI IMAGE a stack declares, created in that same control plane
 /// ([`sagemaker_image`]). Visible to the rest of this service's state for the reason the Studio
 /// types above are: the type's own name and the ARN its identity is built from live here, beside

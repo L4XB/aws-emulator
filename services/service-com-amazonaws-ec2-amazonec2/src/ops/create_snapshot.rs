@@ -284,7 +284,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // (`Snapshot$KmsKeyId`).
         let volume_size = volume.view.size;
         let encrypted = volume.view.encrypted.unwrap_or(false);
-        let kms_key_id = volume.view.kms_key_id.clone();
+        let kms_key_id = volume.kms_key();
         // The ARN a snapshot event names that volume by, which is what the published outcome
         // names this snapshot's SOURCE: built by the one builder those events name a resource
         // with, off the id the volume was resolved by.

@@ -517,10 +517,11 @@ async fn a_next_token_the_service_never_issued_is_refused() {
     }
 
     // One row per way a value can fail to be a token this service minted: not a
-    // number, a respelling of one, a signed one, and one past the end of the list.
+    // number, a respelling of one, a signed one, and one past the end of the list. A
+    // token of NO characters is not one of them: it carries no cursor, so it names the
+    // FIRST page (`empty_next_token_is_the_first_page.rs`).
     let tokens = [
         ("not a number", "nope"),
-        ("empty", ""),
         ("zero padded", "007"),
         ("signed", "-1"),
         ("fractional", "1.0"),

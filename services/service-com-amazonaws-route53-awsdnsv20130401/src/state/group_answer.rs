@@ -20,7 +20,7 @@
 use crate::ops::test_dns_answer::{answering_members, origin_of};
 use crate::ops::types::shared_types::ResourceRecordSet;
 
-use super::ComAmazonawsRoute53Awsdnsv20130401State;
+use super::{ComAmazonawsRoute53Awsdnsv20130401State, ServedPlanes};
 
 /// The members of `group` — the record sets of ONE name and type, as
 /// [`super::StoredZone::records_at`] answers them — that answer a query right now: all of them
@@ -34,10 +34,17 @@ use super::ComAmazonawsRoute53Awsdnsv20130401State;
 /// The query is placed the way one that arrived over the wire is: the client is the resolver that
 /// asked and it names no EDNS(0) client subnet of its own, which is the same reading the name
 /// servers of a public zone take ([`super::authoritative_dns`]).
+///
+/// `served` is what the resources an alias member points AT are read through
+/// ([`ServedPlanes`]): an alias that evaluates its target's health inherits the condition the
+/// service owning that target reports, so the caller hands over the registers of the engine the
+/// zones live on. A caller that holds none hands over an empty reading, and then no alias
+/// inherits anything.
 #[must_use]
 pub fn answering_record_sets<'a>(
     store: &ComAmazonawsRoute53Awsdnsv20130401State,
     group: &[&'a ResourceRecordSet],
+    served: &ServedPlanes,
 ) -> Vec<&'a ResourceRecordSet> {
-    answering_members(store, group, origin_of(None, None, None))
+    answering_members(store, group, origin_of(None, None, None), served)
 }

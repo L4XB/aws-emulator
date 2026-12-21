@@ -150,6 +150,10 @@ pub mod announced_resource_location;
 /// where the next page resumes, and the refusal a marker the listing never issued earns.
 pub mod page_marker;
 
+/// The OPAQUE `NextToken` the CIDR collection listings hand back: what a token carries, and
+/// the position this service reads back out of one it minted.
+pub mod opaque_page_token;
+
 /// What a CIDR block a collection is asked to hold must be, and the sentence an entry that
 /// spells no block at all is refused with.
 pub mod cidr_prefix;
@@ -2073,6 +2077,11 @@ pub struct ComAmazonawsRoute53Awsdnsv20130401State {
     /// can hold one — at most one per hosted zone, so [`MAX_HOSTED_ZONES`] bounds
     /// these too.
     pub query_logging_configs: BTreeMap<String, QueryLoggingConfig>,
+    /// The secret THIS store's CIDR collection listings seal their opaque `NextToken`s
+    /// under ([`opaque_page_token`]). Drawn from the system's randomness when the store is
+    /// created and never reported, so a position travels inside a token the service alone
+    /// can read and a value a caller assembled names no page at all.
+    pub cidr_page_tokens: ::service_common::page_tokens::PageTokenKey,
     /// The id generator, kept here so ids stay unique across calls.
     ids: IdMinter,
     /// The health-checker CIDR blocks `GetCheckerIpRanges` reports, in the order
@@ -2120,6 +2129,7 @@ impl Default for ComAmazonawsRoute53Awsdnsv20130401State {
             delegation_set_by_caller_reference: HashMap::new(),
             cidr_collections: BTreeMap::new(),
             query_logging_configs: BTreeMap::new(),
+            cidr_page_tokens: ::service_common::page_tokens::PageTokenKey::new(),
             ids: IdMinter::default(),
             checker_ip_ranges: checker_ip_ranges(),
             geo_locations: geo_location::catalog(),

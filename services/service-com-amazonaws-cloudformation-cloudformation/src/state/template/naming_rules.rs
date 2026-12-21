@@ -165,6 +165,45 @@ pub(super) fn naming_rules(resource_type: &str) -> Option<NameRules> {
         | crate::state::provisioning::sagemaker_studio::SAGEMAKER_SPACE => {
             rules(63, Characters::AsGenerated)
         }
+        // The same service's entities beside them, whose creates each take the resource's own
+        // name: `CreateAlgorithm.AlgorithmName`, `CreateHub.HubName`,
+        // `CreateModelCard.ModelCardName`, `CreateAppImageConfig.AppImageConfigName`,
+        // `CreateStudioLifecycleConfig.StudioLifecycleConfigName`,
+        // `CreateCodeRepository.CodeRepositoryName`, `CreateModelPackage.ModelPackageName` and
+        // `CreateAIWorkloadConfig.AIWorkloadConfigName` are each at most 63 characters with the
+        // pattern that admits letters, digits and inner hyphens
+        // (`^[a-zA-Z0-9](-*[a-zA-Z0-9]){0,62}$`, in SageMaker's own Smithy model), which a
+        // generated name is already inside and may only be longer than.
+        crate::state::provisioning::sagemaker_ai_entities::SAGEMAKER_ALGORITHM
+        | crate::state::provisioning::sagemaker_ai_entities::SAGEMAKER_HUB
+        | crate::state::provisioning::sagemaker_ai_entities::SAGEMAKER_MODEL_CARD
+        | crate::state::provisioning::sagemaker_ai_entities::SAGEMAKER_APP_IMAGE_CONFIG
+        | crate::state::provisioning::sagemaker_ai_entities::SAGEMAKER_STUDIO_LIFECYCLE_CONFIG
+        | crate::state::provisioning::sagemaker_ai_entities::SAGEMAKER_CODE_REPOSITORY
+        | crate::state::provisioning::sagemaker_ai_entities::SAGEMAKER_MODEL_PACKAGE
+        | crate::state::provisioning::sagemaker_ai_entities::SAGEMAKER_AI_WORKLOAD_CONFIG => {
+            rules(63, Characters::AsGenerated)
+        }
+        // The experiment-entity family of that same service, whose names run to 120 characters
+        // under that same pattern (`CreateExperiment.ExperimentName`,
+        // `CreateTrialComponent.TrialComponentName`, `CreateAction.ActionName`,
+        // `CreateArtifact.ArtifactName` and `CreateContext.ContextName`, whose
+        // `ExperimentEntityName` and `ContextName` are `@length(min: 1, max: 120)` in that
+        // model).
+        crate::state::provisioning::sagemaker_ai_entities::SAGEMAKER_EXPERIMENT
+        | crate::state::provisioning::sagemaker_ai_entities::SAGEMAKER_TRIAL_COMPONENT
+        | crate::state::provisioning::sagemaker_ai_entities::SAGEMAKER_ACTION
+        | crate::state::provisioning::sagemaker_ai_entities::SAGEMAKER_ARTIFACT
+        | crate::state::provisioning::sagemaker_ai_entities::SAGEMAKER_CONTEXT => {
+            rules(120, Characters::AsGenerated)
+        }
+        // And the FEATURE GROUP, whose `CreateFeatureGroup.FeatureGroupName` is
+        // `@length(min: 1, max: 64)` with a pattern admitting letters, digits and inner
+        // underscores and hyphens (`^[a-zA-Z0-9]([_-]*[a-zA-Z0-9]){0,63}$`, in that same model),
+        // which a generated name is already inside and may only be longer than.
+        crate::state::provisioning::sagemaker_ai_entities::SAGEMAKER_FEATURE_GROUP => {
+            rules(64, Characters::AsGenerated)
+        }
         // AWS IoT `CreateAuthorizer.authorizerName`: `AuthorizerName`,
         // `@length(min: 1, max: 128)` with pattern `^[\w=,@-]+$` (AWS IoT's own Smithy
         // model), which a generated name is already inside — letters, digits and the hyphen

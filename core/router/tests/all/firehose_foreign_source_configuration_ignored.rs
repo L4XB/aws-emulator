@@ -312,6 +312,9 @@ fn cases() -> Vec<Case> {
             },
         },
         Case {
+            // A database-sourced stream delivers to Apache Iceberg Tables and to nothing else,
+            // so this create is refused for the SINK it names instead — not for the foreign
+            // Kinesis configuration beside it, which configures nothing of it either way.
             case: "DatabaseAsSource beside a foreign Kinesis source configuration",
             stream: "database-source-with-foreign-config",
             request: json!({
@@ -320,19 +323,7 @@ fn cases() -> Vec<Case> {
                 "KinesisStreamSourceConfiguration": kinesis_source(&trusted),
                 "S3DestinationConfiguration": s3_destination(),
             }),
-            expected: Expected::Created {
-                stored_type: DATABASE_AS_SOURCE,
-                // The description is large, so the members the configuration decided
-                // stand for it; every OTHER member of `SourceDescription` is asserted
-                // absent by [`assert_source`].
-                source: json!({
-                    "DatabaseSourceDescription": {
-                        "Type": "MySQL",
-                        "Endpoint": "db.example.internal",
-                        "Port": 3306,
-                    },
-                }),
-            },
+            expected: Expected::Refused(ICEBERG_SINK_REQUIRED.to_string()),
         },
         // --- what stays an argument fault: the declared type's OWN configuration is
         // absent, a foreign one being no substitute for it.
@@ -432,6 +423,11 @@ fn assert_source(case: &str, expected: &Value, reported: &Value, described: &Val
 fn mandatory(configuration: &str, stream_type: &str) -> String {
     format!("{configuration} is mandatory for {stream_type} stream type.")
 }
+
+/// The sentence Firehose states for a database-sourced create naming no Apache Iceberg
+/// destination, which is the only destination such a stream delivers to.
+const ICEBERG_SINK_REQUIRED: &str =
+    "IcebergDestinationConfiguration must be specified for Database as Source.";
 
 /// The sentence Firehose states for a role it cannot assume.
 fn unassumable(role_arn: &str) -> String {

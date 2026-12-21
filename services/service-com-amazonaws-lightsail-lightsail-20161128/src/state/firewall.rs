@@ -60,9 +60,14 @@ pub const ACCESS_DIRECTION_INBOUND: &str = "inbound";
 
 /// The `accessType` every rule these operations manage reports: they are the
 /// instance's PUBLIC ports (`OpenInstancePublicPorts` /
-/// `PutInstancePublicPorts`), and `Public` is the modelled `PortAccessType`
-/// value for that.
-pub const PORT_ACCESS_TYPE_PUBLIC: &str = "Public";
+/// `PutInstancePublicPorts`), and this is the value that says so.
+///
+/// SOURCE: the recorded responses of this service, which spell the value in
+/// LOWER case on the wire. The modelled `PortAccessType` enum names its two
+/// members `Public` and `Private`, which is the spelling of the enum rather than
+/// of the member value a read carries, and what a client matches on is the value
+/// the service answers with.
+pub const PORT_ACCESS_TYPE_PUBLIC: &str = "public";
 
 /// The protocol a rule carries when the request named none.
 ///
@@ -76,12 +81,17 @@ pub const ANY_IPV4_CIDR: &str = "0.0.0.0/0";
 /// Every IPv6 address, in the CIDR notation `PortInfo$ipv6Cidrs` takes.
 pub const ANY_IPV6_CIDR: &str = "::/0";
 
-/// The `accessFrom` a rule open to every address reports, from the modelled
-/// `InstancePortInfo$accessFrom` documentation, whose example is exactly this
-/// text (`Anywhere (0.0.0.0/0)`).
+/// The `accessFrom` a rule open to every IPv4 address — and to no whole IPv6
+/// range — reports, from the modelled `InstancePortInfo$accessFrom`
+/// documentation, whose example is exactly this text (`Anywhere (0.0.0.0/0)`).
 pub const ACCESS_FROM_ANYWHERE_IPV4: &str = "Anywhere (0.0.0.0/0)";
 /// The same for a rule open to every IPv6 address only.
 pub const ACCESS_FROM_ANYWHERE_IPV6: &str = "Anywhere (::/0)";
+/// The `accessFrom` a rule open to every address of BOTH families reports: the
+/// same phrase naming both whole ranges, because that is what such a rule admits
+/// — leaving either half out would describe a narrower rule than the one the
+/// firewall holds.
+pub const ACCESS_FROM_ANYWHERE_DUAL_STACK: &str = "Anywhere (0.0.0.0/0 and ::/0)";
 /// The `accessFrom` a rule open to named addresses reports: the same member's
 /// documentation — "or `Custom` if a specific IP address or range of IP
 /// addresses is allowed".
@@ -151,15 +161,20 @@ impl StoredPortRule {
     }
 
     /// The rule as the modelled `InstancePortState` a firewall read reports.
+    ///
+    /// Every address list is reported, EMPTY when the rule names no address of
+    /// that kind: an empty list says the rule admits nothing of that kind, which
+    /// is what the rule holds, where an absent member hands a client iterating
+    /// the list a null instead.
     pub fn port_state_view(&self) -> InstancePortState {
         InstancePortState {
             from_port: self.from_port,
             to_port: self.to_port,
             protocol: Some(self.protocol.clone()),
             state: Some(PORT_STATE_OPEN.to_string()),
-            cidrs: list_or_absent(&self.cidrs),
-            ipv6_cidrs: list_or_absent(&self.ipv6_cidrs),
-            cidr_list_aliases: list_or_absent(&self.cidr_list_aliases),
+            cidrs: Some(self.cidrs.clone()),
+            ipv6_cidrs: Some(self.ipv6_cidrs.clone()),
+            cidr_list_aliases: Some(self.cidr_list_aliases.clone()),
         }
     }
 
@@ -167,7 +182,9 @@ impl StoredPortRule {
     /// reports.
     ///
     /// `accessFrom` and `accessType` are DERIVED from the rule's own addresses,
-    /// so one rule reads the same way through both views.
+    /// so one rule reads the same way through both views, and every address list
+    /// is reported EMPTY rather than left out for the reason
+    /// [`StoredPortRule::port_state_view`] gives.
     pub fn port_info_view(&self) -> InstancePortInfo {
         InstancePortInfo {
             from_port: self.from_port,
@@ -175,13 +192,15 @@ impl StoredPortRule {
             protocol: Some(self.protocol.clone()),
             access_from: Some(self.access_from().to_string()),
             access_type: Some(PORT_ACCESS_TYPE_PUBLIC.to_string()),
-            // `commonName` is "The common name of the port information", which
-            // this service has no source for — absent rather than invented.
-            common_name: None,
+            // "The common name of the port information": this service holds no
+            // common name for a rule, which it reports as the EMPTY name rather
+            // than by leaving the member out — the recorded responses carry the
+            // member with an empty value.
+            common_name: Some(String::new()),
             access_direction: Some(ACCESS_DIRECTION_INBOUND.to_string()),
-            cidrs: list_or_absent(&self.cidrs),
-            ipv6_cidrs: list_or_absent(&self.ipv6_cidrs),
-            cidr_list_aliases: list_or_absent(&self.cidr_list_aliases),
+            cidrs: Some(self.cidrs.clone()),
+            ipv6_cidrs: Some(self.ipv6_cidrs.clone()),
+            cidr_list_aliases: Some(self.cidr_list_aliases.clone()),
         }
     }
 
@@ -190,17 +209,18 @@ impl StoredPortRule {
     ///
     /// A rule that admits a whole family ALONGSIDE narrower blocks still reads as
     /// `Anywhere`: the narrower entries add nothing the wide one does not already
-    /// admit, so they do not make the access custom. A rule open to BOTH families
-    /// reports the IPv4 form, the one this member's own documentation gives
-    /// (`Anywhere (0.0.0.0/0)`); its IPv6 half is reported where it belongs, in
-    /// `ipv6Cidrs`, so nothing about the rule is lost.
+    /// admit, so they do not make the access custom. A rule open to BOTH whole
+    /// families names both of them
+    /// ([`ACCESS_FROM_ANYWHERE_DUAL_STACK`]), because the phrase states where
+    /// access is allowed from and such a rule allows it from either family.
     pub(super) fn access_from(&self) -> &'static str {
-        if self.cidrs.iter().any(|cidr| cidr == ANY_IPV4_CIDR) {
-            ACCESS_FROM_ANYWHERE_IPV4
-        } else if self.ipv6_cidrs.iter().any(|cidr| cidr == ANY_IPV6_CIDR) {
-            ACCESS_FROM_ANYWHERE_IPV6
-        } else {
-            ACCESS_FROM_CUSTOM
+        let anywhere_ipv4 = self.cidrs.iter().any(|cidr| cidr == ANY_IPV4_CIDR);
+        let anywhere_ipv6 = self.ipv6_cidrs.iter().any(|cidr| cidr == ANY_IPV6_CIDR);
+        match (anywhere_ipv4, anywhere_ipv6) {
+            (true, true) => ACCESS_FROM_ANYWHERE_DUAL_STACK,
+            (true, false) => ACCESS_FROM_ANYWHERE_IPV4,
+            (false, true) => ACCESS_FROM_ANYWHERE_IPV6,
+            (false, false) => ACCESS_FROM_CUSTOM,
         }
     }
 }
@@ -223,13 +243,6 @@ pub fn port_rules_operation_details(rules: &[StoredPortRule]) -> String {
         .join(",")
 }
 
-/// `values` as a modelled list member, absent when it carries nothing: an empty
-/// address list says the rule names no address of that family, which is not the
-/// same claim as an empty list of them.
-pub(super) fn list_or_absent(values: &[String]) -> Option<Vec<String>> {
-    (!values.is_empty()).then(|| values.to_vec())
-}
-
 /// The inbound rules Lightsail opens on a newly created instance's firewall:
 /// the platform's management port (SSH for Linux/Unix, RDP for Windows) and HTTP,
 /// both reachable from anywhere. Taken from the Lightsail user guide's
@@ -237,6 +250,10 @@ pub(super) fn list_or_absent(values: &[String]) -> Option<Vec<String>> {
 ///
 /// The IPv6 side of each rule is present only when the instance has an IPv6
 /// address at all, so the reported rules match the addresses the instance has.
+///
+/// They are handed back in the one order a firewall keeps its rules in (see
+/// [`StoredInstance::sort_ports`]), so an instance's firewall is in that order
+/// from the moment it is created rather than only from its first change.
 pub fn default_port_rules(blueprint_id: &str, ip_address_type: &str) -> Vec<StoredPortRule> {
     let management = if blueprint_is_windows(blueprint_id) {
         RDP_PORT
@@ -244,7 +261,7 @@ pub fn default_port_rules(blueprint_id: &str, ip_address_type: &str) -> Vec<Stor
         SSH_PORT
     };
     let (cidrs, ipv6_cidrs) = anywhere_cidrs(ip_address_type);
-    [management, HTTP_PORT]
+    let mut rules: Vec<StoredPortRule> = [management, HTTP_PORT]
         .into_iter()
         .map(|port| StoredPortRule {
             from_port: port,
@@ -254,7 +271,26 @@ pub fn default_port_rules(blueprint_id: &str, ip_address_type: &str) -> Vec<Stor
             ipv6_cidrs: ipv6_cidrs.clone(),
             cidr_list_aliases: Vec::new(),
         })
-        .collect()
+        .collect();
+    sort_port_rules(&mut rules);
+    rules
+}
+
+/// Put `rules` in the one total order a firewall keeps them in — by port range,
+/// then protocol — so every read reports one firewall's rules in the same
+/// sequence however they were opened.
+///
+/// The ONE owner of that order, asked both by the rules a new instance's
+/// firewall is created with ([`default_port_rules`]) and by every change made to
+/// one afterwards ([`StoredInstance::sort_ports`]).
+pub(super) fn sort_port_rules(rules: &mut [StoredPortRule]) {
+    rules.sort_by(|left, right| {
+        (left.from_port, left.to_port, left.protocol.as_str()).cmp(&(
+            right.from_port,
+            right.to_port,
+            right.protocol.as_str(),
+        ))
+    });
 }
 
 /// The IPv4 and IPv6 "every address" blocks an instance with `ip_address_type`

@@ -422,7 +422,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     iops: record.view.iops,
                     throughput: record.view.throughput,
                     encrypted: record.view.encrypted,
-                    kms_key_id: record.view.kms_key_id.clone(),
+                    kms_key_id: record.kms_key(),
                 });
             }
         }

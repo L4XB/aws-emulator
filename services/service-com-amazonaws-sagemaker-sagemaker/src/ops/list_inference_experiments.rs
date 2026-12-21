@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListInferenceExperiments
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListInferenceExperiments`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListInferenceExperiments::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: filters, sorts and pages the inference experiments stored in
+//! `crate::state`, after materialising the statuses the clock already owes each one's
+//! schedule. This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -136,6 +130,13 @@ impl<Eng> ListInferenceExperiments<Eng> {
     }
 }
 
+/// `SortInferenceExperimentsBy`'s non-default members, matched by name so the sort key is
+/// never chosen by comparing a bare literal. The accepted value SET is the generated
+/// [`SORT_INFERENCE_EXPERIMENTS_BY_VALUES`], so a refusal stays in step with the model.
+const SORT_BY_NAME: &str = "Name";
+/// See [`SORT_BY_NAME`].
+const SORT_BY_STATUS: &str = "Status";
+
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_runtime::Operation
     for ListInferenceExperiments<Eng>
 {
@@ -153,18 +154,181 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListInferenceExperiments` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListInferenceExperimentsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListInferenceExperiments"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
+
+        // `SortBy` and `SortOrder` document no default of their own here, so this listing
+        // takes the ones this service's listings share and document
+        // ([`crate::state::DEFAULT_SORT_BY`] / [`crate::state::DEFAULT_SORT_ORDER`]). A
+        // value outside the modelled enum is refused rather than quietly sorting by
+        // something else.
+        let sort_by = input
+            .sort_by
+            .as_deref()
+            .unwrap_or(crate::state::DEFAULT_SORT_BY);
+        if !SORT_INFERENCE_EXPERIMENTS_BY_VALUES.contains(&sort_by) {
+            return Err(crate::scaffolded::Scaffolded::validation(format!(
+                "SortBy must be one of {}; got \"{sort_by}\".",
+                SORT_INFERENCE_EXPERIMENTS_BY_VALUES.join(", ")
+            )));
+        }
+        let sort_order = input
+            .sort_order
+            .as_deref()
+            .unwrap_or(crate::state::DEFAULT_SORT_ORDER);
+        if !SORT_ORDER_VALUES.contains(&sort_order) {
+            return Err(crate::scaffolded::Scaffolded::validation(format!(
+                "SortOrder must be one of {}; got \"{sort_order}\".",
+                SORT_ORDER_VALUES.join(", ")
+            )));
+        }
+        let descending = sort_order == crate::state::ORDER_DESCENDING;
+        // `StatusEquals` and `Type` each select on exactly one member of their modelled
+        // enum; anything else is refused rather than quietly matching nothing.
+        if let Some(status) = input.status_equals.as_deref() {
+            if !INFERENCE_EXPERIMENT_STATUS_VALUES.contains(&status) {
+                return Err(crate::scaffolded::Scaffolded::validation(format!(
+                    "StatusEquals must be one of {}; got \"{status}\".",
+                    INFERENCE_EXPERIMENT_STATUS_VALUES.join(", ")
+                )));
+            }
+        }
+        if let Some(experiment_type) = input.r#type.as_deref() {
+            if !INFERENCE_EXPERIMENT_TYPE_VALUES.contains(&experiment_type) {
+                return Err(crate::scaffolded::Scaffolded::validation(format!(
+                    "Type must be one of {}; got \"{experiment_type}\".",
+                    INFERENCE_EXPERIMENT_TYPE_VALUES.join(", ")
+                )));
+            }
+        }
+
+        let created_after = input.creation_time_after.map(crate::state::timestamp_key);
+        let created_before = input.creation_time_before.map(crate::state::timestamp_key);
+        let modified_after = input
+            .last_modified_time_after
+            .map(crate::state::timestamp_key);
+        let modified_before = input
+            .last_modified_time_before
+            .map(crate::state::timestamp_key);
+
+        let mut store = state.lock();
+
+        // The one write a reporting call makes: every status the clock already owed each
+        // experiment's schedule. Each was due at its stored instant whether or not anybody
+        // listed the experiments, so this listing reports the status a
+        // `DescribeInferenceExperiment` at this same instant reports — which is what makes
+        // `StatusEquals` and a `Status` sort agree with the reader instead of selecting on
+        // a status the experiment has already left.
+        let now = ::std::time::SystemTime::now();
+        let mut settled: Vec<String> = Vec::new();
+        for experiment in store.inference_experiments.values_mut() {
+            if experiment.settle_status(now) {
+                settled.push(experiment.arn.clone());
+            }
+        }
+
+        let mut matching: Vec<&crate::state::InferenceExperiment> = store
+            .inference_experiments
+            .values()
+            .filter(|experiment| {
+                input
+                    .name_contains
+                    .as_deref()
+                    .is_none_or(|needle| experiment.name.contains(needle))
+            })
+            .filter(|experiment| {
+                input
+                    .status_equals
+                    .as_deref()
+                    .is_none_or(|status| experiment.status == status)
+            })
+            .filter(|experiment| {
+                input
+                    .r#type
+                    .as_deref()
+                    .is_none_or(|declared| experiment.experiment_type == declared)
+            })
+            .filter(|experiment| {
+                // Every bound of both ranges is inclusive, as this service's other
+                // listings apply them (`ListEndpoints$CreationTimeAfter`: "greater than or
+                // equal to the specified time"), so a bound landing exactly on a stored
+                // instant still selects the experiment carrying it.
+                let created =
+                    crate::state::timestamp_key(crate::state::timestamp(experiment.creation_time));
+                let modified = crate::state::timestamp_key(crate::state::timestamp(
+                    experiment.last_modified_time,
+                ));
+                created_after.is_none_or(|bound| created >= bound)
+                    && created_before.is_none_or(|bound| created <= bound)
+                    && modified_after.is_none_or(|bound| modified >= bound)
+                    && modified_before.is_none_or(|bound| modified <= bound)
+            })
+            .collect();
+        // `SortOrder` reverses the SORT KEY only. The tie-break stays
+        // `InferenceExperimentName` ascending in both directions, so two experiments
+        // sharing a sort key keep one order whichever way the page is sorted — and a
+        // `NextToken` resolved against a freshly computed result set lands on the same
+        // boundary.
+        matching.sort_by(|left, right| {
+            let by_key = match sort_by {
+                SORT_BY_NAME => left.name.cmp(&right.name),
+                SORT_BY_STATUS => left.status.cmp(&right.status),
+                _ => crate::state::timestamp_key(crate::state::timestamp(left.creation_time)).cmp(
+                    &crate::state::timestamp_key(crate::state::timestamp(right.creation_time)),
+                ),
+            };
+            let by_key = if descending { by_key.reverse() } else { by_key };
+            by_key.then_with(|| left.name.cmp(&right.name))
+        });
+
+        let start = match input.next_token.as_deref() {
+            None => 0,
+            Some(token) => {
+                let resumed_after = crate::state::decode_page_token(token)
+                    .and_then(|name| matching.iter().position(|held| held.name == name))
+                    .ok_or_else(|| {
+                        crate::scaffolded::Scaffolded::validation(crate::state::STALE_PAGE_TOKEN)
+                    })?;
+                resumed_after + 1
+            }
+        };
+
+        // `MaxResults` caps the page, and so does the service's own ceiling: this member
+        // documents no default of its own ("The maximum number of results to select."), so
+        // an absent or larger `MaxResults` still cannot make one call serialise the whole
+        // store. The token below is emitted whenever anything is left, so a paginating
+        // client walks the full result set exactly once either way.
+        let start = start.min(matching.len());
+        let page_size = input
+            .max_results
+            .map_or(crate::state::MAX_PAGE_SIZE, |max| {
+                max.clamp(1, crate::state::MAX_PAGE_SIZE)
+            })
+            .unsigned_abs() as usize;
+        let end = start.saturating_add(page_size).min(matching.len());
+        let page = &matching[start..end];
+
+        let next_token = match page.last() {
+            // A token only where a further page exists, so a paginating client stops.
+            Some(last) if end < matching.len() => {
+                Some(crate::state::encode_page_token(&last.name))
+            }
+            _ => None,
+        };
+
+        let output = ListInferenceExperimentsOutput {
+            inference_experiments: Some(
+                page.iter().map(|experiment| experiment.summary()).collect(),
+            ),
+            next_token,
+        };
+        drop(store);
+
+        for arn in &settled {
+            // A transition is a state change, so it leaves the same record a create does
+            // rather than happening unobservably on a read path.
+            crate::state::record_state_change(Self::NAME, arn, ctx);
+        }
+        Ok(output)
     }
 }

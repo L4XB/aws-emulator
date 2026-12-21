@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op VerifyTrust
-//! Starts the verification of a stored trust relationship, moving it into the modelled
-//! transient `Verifying` state. Implemented here — this is the ONLY file to touch for
+//! Verifies a stored trust relationship, recording the `Verified` state the verification
+//! confirmed. Implemented here — this is the ONLY file to touch for
 //! this operation.
 //!
 //! ## Shape of an operation
@@ -169,16 +169,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // This operation "verifies a trust relationship": it STARTS the verification — the
-        // modelled `TrustState` enum carries the transient `Verifying` beside the settled
-        // `Verified` — so it records the transient state here and leaves the move to the
-        // settled one to the clock, which is why a caller reading straight afterwards still
-        // sees the verification under way.
-        trust.trust_state = crate::state::TRUST_STATE_VERIFYING.to_string();
+        // This operation "verifies a trust relationship": what it confirms is decided from
+        // the stored relationship alone — nothing is resolved off this process and nothing is
+        // left outstanding once the call is answered — so the state the verification settles
+        // on is recorded here rather than owed to the clock, and the first `DescribeTrusts`
+        // after it already reports it.
+        trust.trust_state = crate::state::TRUST_STATE_VERIFIED.to_string();
         // The state the verification moves the trust into is one it asked for, so
         // whatever explained the state before no longer describes it.
         trust.trust_state_reason = None;
-        trust.trust_state_due_at = Some(now + crate::state::TRANSITION_SPAN);
+        trust.trust_state_due_at = None;
         trust.state_last_updated = now;
         trust.last_updated = now;
 

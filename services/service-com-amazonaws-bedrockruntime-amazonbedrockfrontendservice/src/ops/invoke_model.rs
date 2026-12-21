@@ -282,6 +282,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
+        // A TEXT-EMBEDDING model, which AWS publishes the embedding surface on this very
+        // action: the vector is SERVED here ([`crate::state::embedding`]), in the
+        // provider's own embedding envelope, rather than refused as a payload nothing
+        // renders. Stated before the family check below, which is about the modalities this
+        // emulator computes nothing for.
+        if let Some(spec) = model.embedding {
+            return self.embedding_answer(&spec, &model, &input, ctx, started).await;
+        }
+
         // A model whose modality this emulator computes nothing for. Nothing
         // ran, so the answer is the modelled model-processing error rather than
         // a fabricated embedding, image or video payload.
@@ -439,11 +448,138 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(action) = guardrail_action {
             crate::state::enforced_guardrail::report_action(&mut response, action);
         }
+        self.answered(
+            ctx,
+            &input,
+            Served {
+                model: &model,
+                response: &response,
+                input_tokens,
+                output_tokens,
+                started,
+            },
+        )
+        .await
+    }
+}
+
+/// One SERVED invocation of this operation, as the stage that answers it reads it: the model
+/// that served it, what it answered, the token accounting counted for it and when serving it
+/// began.
+struct Served<'s> {
+    /// The model the request's `modelId` resolved to.
+    model: &'s crate::state::ModelEntry,
+    /// The provider's own response object, which is what the body carries.
+    response: &'s serde_json::Value,
+    /// The input tokens counted for the request's own body.
+    input_tokens: u32,
+    /// The output tokens counted for what the model answered — zero for an invocation that
+    /// generates no text.
+    output_tokens: u32,
+    /// When serving this request began, which is the span the invocation's latency is.
+    started: ::std::time::Instant,
+}
+
+impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> InvokeModel<Eng> {
+    /// Serve one TEXT-EMBEDDING invocation: the vector the invoked model answers, in that
+    /// provider's own embedding envelope.
+    ///
+    /// The stage is `crate::state::embedding`'s — the one every surface of this service
+    /// that answers a vector answers from, so a synchronous embedding and a record of a
+    /// batch inference job over the same model are served by one computation. Everything
+    /// AROUND the vector is this operation's own and is reached the same way a served turn
+    /// reaches it: the media the request declares, the body the provider's schema requires,
+    /// the input tokens the text is counted as and the model's own context window, then the
+    /// log, the delivered record and the published metrics ([`Self::answered`]).
+    ///
+    /// No guardrail stage runs over an embedding request: a guardrail evaluates the text of
+    /// a conversation and intervenes in what the model GENERATES, and an embedding model
+    /// generates none — which is why this emulator's guardrail stages read a text family's
+    /// own request object (`crate::state::invoke_guardrail`).
+    async fn embedding_answer(
+        &self,
+        spec: &crate::state::embedding::EmbeddingSpec,
+        model: &crate::state::ModelEntry,
+        input: &InvokeModelInput,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
+        started: ::std::time::Instant,
+    ) -> Result<InvokeModelOutput, InvokeModelError> {
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(InvokeModelErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some("the Bedrock Runtime emulator has no state store".to_string()),
+                },
+            )
+            .into());
+        };
+        if let Some(message) = crate::state::media_envelope_violation(
+            input.content_type.as_deref(),
+            input.accept.as_deref(),
+        ) {
+            return Err(validation(message));
+        }
+        let body = input.body.as_deref().unwrap_or_default();
+        if body.is_empty() {
+            return Err(validation(crate::state::EMPTY_BODY_MESSAGE.to_string()));
+        }
+        // The identifier the provider's response envelope reports where it reports one:
+        // minted by this service, never read out of the request.
+        let request_id = state
+            .lock()
+            .mint_embedding_id(&model.model_id, crate::state::now_millis());
+        let served = crate::state::embedding::serve_embedding(spec, model, body, &request_id)
+            .map_err(validation)?;
+        self.answered(
+            ctx,
+            input,
+            Served {
+                model,
+                response: &served.response,
+                input_tokens: served.input_tokens,
+                // An embedding is no generated text, so the call produces no output tokens
+                // to report, to log or to meter.
+                output_tokens: 0,
+                started,
+            },
+        )
+        .await
+    }
+
+    /// What a SERVED invocation of this operation answers with, whatever the invoked model
+    /// answered: the response body, the log entry this account's destination is delivered,
+    /// and the metrics the call contributes.
+    ///
+    /// One tail for every served invocation — a generated turn and a computed vector alike
+    /// — so a client's logging destination and the `AWS/Bedrock` series see every served
+    /// call of this operation in the same shape.
+    async fn answered(
+        &self,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
+        input: &InvokeModelInput,
+        served: Served<'_>,
+    ) -> Result<InvokeModelOutput, InvokeModelError> {
+        let Served {
+            model,
+            response,
+            input_tokens,
+            output_tokens,
+            started,
+        } = served;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(InvokeModelErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some("the Bedrock Runtime emulator has no state store".to_string()),
+                },
+            )
+            .into());
+        };
         // The native body this call carried, as the record a logging destination
-        // is delivered reports it — read apart before the response body shadows
-        // it.
-        let request_body: Option<serde_json::Value> = serde_json::from_slice(body).ok();
-        let body = serde_json::to_vec(&response).map_err(|error| {
+        // is delivered reports it.
+        let request_body: Option<serde_json::Value> = input
+            .body
+            .as_deref()
+            .and_then(|body| serde_json::from_slice(body).ok());
+        let body = serde_json::to_vec(response).map_err(|error| {
             InvokeModelError::from(InvokeModelErrorModeled::InternalServerException(
                 InternalServerException {
                     message: Some(format!("could not render the inference response: {error}")),

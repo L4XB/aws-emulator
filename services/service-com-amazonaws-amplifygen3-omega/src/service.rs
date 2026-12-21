@@ -50,8 +50,46 @@
 //! table resolves no operation for although this model binds its method and path to one,
 //! because a `@required` query-bound member of that route is absent
 //! ([`required_query_route`]).
+//!
+//! ## The source-upload plane
+//!
+//! `CreateSourceUpload` "creates a source upload and returns a presigned URL for
+//! uploading application source artifacts from .zip files", and a URL is a promise that it
+//! can be FOLLOWED. The destinations it publishes
+//! (`crate::state::source_upload_zip_url`) are therefore PRESIGNED against the base this
+//! emulator announces, under the reservation's own path
+//! (`/source-uploads/<SourceUploadId>/zip/<receipt>`) — a path the model binds no
+//! operation to, so it reaches this file twice:
+//!
+//! - [`Service::can_handle`] claims a request to a destination naming a source upload THIS
+//!   store holds, so following the URL routes back here even when nothing else in the
+//!   request names a service (a presigned URL is followed with no `Authorization` header,
+//!   and a loopback endpoint host names no service at all).
+//! - [`Service::override_operation`] SERVES it, through
+//!   [`source_upload_zip::SourceUploadZipRoute`], and only for a request that presents the
+//!   presigned authorization of a URL this service signed — which that route VERIFIES,
+//!   field by field, against the destination it published, before anything is written.
+//!
+//! [`Service::override_routing_error`] only REFUSES there: that seam runs before
+//! authentication, so a request to a destination presenting no presigned authorization is
+//! told so and nothing else happens.
+//!
+//! The plane writes ONLY the artifact of the one source upload the URL names, and only
+//! when the bytes PUT to it are the artifact that upload RESERVED — the one its
+//! `ZipUpload$Digest` names (`crate::state::digest_names_bytes`). Bytes that hash to
+//! anything else change nothing. A write is refused once the destination's own window has
+//! closed, and bounded by `crate::state::MAX_ZIP_BYTES` per upload and
+//! `crate::state::MAX_STORED_ZIP_BYTES` across the whole store. `GetSourceUpload` is where
+//! the size of what landed is read back; nothing else about the service is reachable there.
+//!
+//! A destination is an OBJECT ADDRESS rather than a modelled operation, so what it answers
+//! is framed the way an object store frames one: a write that lands answers `200` with no
+//! body and the entity tag of the bytes it stored, and a refusal answers an `<Error>`
+//! document with the code and the status that error class carries — not this service's own
+//! restJson1 envelope, which belongs to its modelled operations.
 
 pub mod required_query_route;
+pub(crate) mod source_upload_zip;
 
 use smithy_server_runtime::{
     http, ErasedOperation, Refusal, Refused, Service, Violation, ViolationKind,
@@ -112,6 +150,12 @@ fn stated_refusal(refusal: &Refusal) -> Option<Refused> {
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
+    /// The route serving the presigned destination `CreateSourceUpload` publishes, built
+    /// once from the SAME shared engine the generated entry threads into every operation,
+    /// because [`Service::override_operation`] hands back a borrow of it. It must read the
+    /// one store `CreateSourceUpload` wrote to and `GetSourceUpload` reads, not a second
+    /// copy (see [`source_upload_zip`]).
+    source_upload_zip: source_upload_zip::SourceUploadZipRoute<Eng>,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -120,7 +164,8 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<Eng>) -> Self {
         Self {
-            entry: crate::ServiceDefinition::new(engine),
+            entry: crate::ServiceDefinition::new(Arc::clone(&engine)),
+            source_upload_zip: source_upload_zip::SourceUploadZipRoute::new(engine),
         }
     }
 }
@@ -142,6 +187,16 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
     }
 
     fn can_handle(&self, parts: &http::request::Parts) -> bool {
+        // A request that FOLLOWS a destination this service published is claimed by the
+        // store that minted it, whatever else the request carries: a presigned URL is
+        // followed with no `Authorization` header and its endpoint host may name no
+        // service, so the route key cannot route it. The destination's path binds no
+        // modelled operation, so nothing modelled is diverted here; the request is SERVED
+        // by the route [`Service::override_operation`] hands it to, after the framework has
+        // verified the presigned signature it carries (see [`source_upload_zip`]).
+        if self.source_upload_zip.claims_path(parts) {
+            return true;
+        }
         // Claim a request whose resolved route key is this service's signing
         // name. Edit this for anything the model does not express — a signing
         // name shared by several services, or access-key-id-based routing.
@@ -168,6 +223,16 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // `ValidationException` (400) naming the absent member — instead of the protocol's
         // routing default claiming, with 501, that nobody has implemented the operation
         // (see [`required_query_route`]).
+        //
+        // The presigned destination `CreateSourceUpload` publishes is served here too, and
+        // for the same reason it is a route rather than a refusal: the model binds no
+        // operation to its path, and only a route may answer a request by WRITING, which the
+        // seam that words a routing failure may not do (see [`source_upload_zip`], which
+        // verifies the authorization the destination's URL presents before it writes).
+        // Claimed first, because such a request names no modelled route at all.
+        if self.source_upload_zip.claims(req).is_some() {
+            return Some(&self.source_upload_zip as &dyn ErasedOperation);
+        }
         required_query_route::addressed_route(&self.entry, req)
     }
 
@@ -194,8 +259,22 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // default for this service's envelope (query -> 400 InvalidAction text/xml,
         // awsJson -> 404, rpcv2Cbor -> 404, rest -> 501). Return `Some(resp)` to
         // word that routing failure in your own envelope instead.
-        let _ = req;
-        None
+        //
+        // A request to a destination this service published, which carries no presigned
+        // authorization at all or whose window has closed, is exactly that case by
+        // construction: [`Service::override_operation`] hands the route only a request that
+        // presents one, so such a request named no operation. It is told so in the document
+        // a store of objects words that refusal in — and nothing else here, because this
+        // seam runs BEFORE authentication and so may only REFUSE: the write itself is the
+        // route's, after the framework has verified the signature.
+        let _target = crate::state::parse_source_upload_zip_path(::service_common::request_path(
+            req.uri(),
+        ))?;
+        Some(source_upload_zip::plane_error(
+            403,
+            "AccessDenied",
+            source_upload_zip::ZIP_UNAUTHORIZED_MESSAGE,
+        ))
     }
 
     fn override_framework_error(

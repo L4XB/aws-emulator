@@ -1123,11 +1123,23 @@ async fn response_stream_refuses_a_bad_request_with_the_modelled_error() {
         // A recognised model whose modality this emulator renders no response
         // envelope for: nothing ran, so the streaming surface owes the same
         // modelled model-processing error `InvokeModel` owes, never a chunk
-        // frame carrying an invented payload. One row per non-text modality the
+        // frame carrying an invented payload. One row per such modality the
         // inventory carries.
+        //
+        // A TEXT-embedding model is a different class: this plane DOES serve it, on the
+        // invoke action, and refuses it HERE as a model this action does not serve — a
+        // vector is one value rather than a turn arriving in increments.
         (
             "an embedding model, which produces no stream",
             "amazon.titan-embed-text-v2%3A0",
+            vec![("content-type", "application/json")],
+            r#"{"inputText":"a cat"}"#,
+            400,
+            "ValidationException",
+        ),
+        (
+            "a reranking model, which produces no stream",
+            "amazon.rerank-v1%3A0",
             vec![("content-type", "application/json")],
             r#"{"inputText":"a cat"}"#,
             424,

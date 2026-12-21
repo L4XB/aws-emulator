@@ -221,6 +221,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let removed = store
             .remove_batch_evaluation(&input.batch_evaluation_id)
             .map_err(not_found)?;
+        // The run of a job that is no longer held has nothing left to record, so the task
+        // carrying it is stopped rather than left reading the log groups of a job no caller can
+        // read.
+        store.stop_batch_evaluation_run(&input.batch_evaluation_id);
 
         Ok(DeleteBatchEvaluationOutput {
             batch_evaluation_id: removed.batch_evaluation_id,

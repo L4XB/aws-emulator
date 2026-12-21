@@ -297,20 +297,23 @@ pub(crate) fn is_uuid_shaped(value: &str) -> bool {
         && value.chars().all(|c| c == '-' || c.is_ascii_hexdigit())
 }
 
-/// Whether `value` satisfies the modelled `Ipv6Address` pattern
-/// `^([A-F0-9]{1,4}:){7}[A-F0-9]{1,4}$`.
+/// Whether `value` is an IPv6 address written in the canonical text form of RFC
+/// 5952: lower case, with its longest run of zero groups compressed to `::`.
+///
+/// Checked by rendering the parsed address and comparing: the standard library's
+/// `Ipv6Addr` renders exactly that form, so an address that round-trips to
+/// itself is in it. Nothing else is accepted — an uppercase or uncompressed
+/// spelling names the same address but is not the text a client reads back off
+/// this service, and the modelled `Ipv6Address` pattern
+/// (`^([A-F0-9]{1,4}:){7}[A-F0-9]{1,4}$`) admits neither case nor compression,
+/// so it describes no address the service answers with.
 ///
 /// `pub(crate)` so a sibling suite in this test target checks a reported address
 /// the same way.
-pub(crate) fn is_modelled_ipv6(value: &str) -> bool {
-    let groups: Vec<&str> = value.split(':').collect();
-    groups.len() == 8
-        && groups.iter().all(|group| {
-            (1..=4).contains(&group.len())
-                && group
-                    .chars()
-                    .all(|c| c.is_ascii_digit() || ('A'..='F').contains(&c))
-        })
+pub(crate) fn is_canonical_ipv6(value: &str) -> bool {
+    value
+        .parse::<std::net::Ipv6Addr>()
+        .is_ok_and(|address| address.to_string() == value)
 }
 
 /// Whether `value` satisfies the modelled `IpAddress` pattern
@@ -755,8 +758,8 @@ async fn an_instance_reads_back_as_it_was_created() {
         for address in ipv6 {
             let address = address.as_str().unwrap_or_default();
             assert!(
-                is_modelled_ipv6(address),
-                "case {case}: expected a modelled IPv6 address, got {address:?}"
+                is_canonical_ipv6(address),
+                "case {case}: expected a canonical IPv6 address, got {address:?}"
             );
             assert!(
                 addresses.insert(address.to_string()),

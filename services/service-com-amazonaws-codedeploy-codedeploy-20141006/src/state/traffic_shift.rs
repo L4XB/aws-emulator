@@ -106,11 +106,15 @@ impl Increment {
     pub fn alias_move(&self, declared: &LambdaTrafficShift) -> AliasMove {
         if self.is_whole_move() {
             return AliasMove {
+                // Every increment of one shift moves the alias off the version
+                // the AppSpec declared it was on; see [`AliasMove::from_version`].
+                from_version: declared.current_version.clone(),
                 function_version: Some(declared.target_version.clone()),
                 additional_version_weights: BTreeMap::new(),
             };
         }
         AliasMove {
+            from_version: declared.current_version.clone(),
             function_version: None,
             additional_version_weights: BTreeMap::from([(
                 declared.target_version.clone(),
@@ -375,10 +379,14 @@ mod tests {
             .collect();
         let expected = vec![
             AliasMove {
+                // Each increment of this shift is conditional on the alias still
+                // invoking the version the AppSpec declared it was on.
+                from_version: Some("1".to_string()),
                 function_version: None,
                 additional_version_weights: BTreeMap::from([("2".to_string(), 0.1)]),
             },
             AliasMove {
+                from_version: Some("1".to_string()),
                 function_version: Some("2".to_string()),
                 additional_version_weights: BTreeMap::new(),
             },

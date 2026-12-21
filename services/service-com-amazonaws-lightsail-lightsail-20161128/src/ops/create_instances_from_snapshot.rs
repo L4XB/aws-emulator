@@ -431,6 +431,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     ipv6_addresses,
                     ip_address_type: ip_address_type.clone(),
                     bundle,
+                    // A restore does not provision a system volume new: it
+                    // creates one from the volume the snapshot captured, which
+                    // is of the previous general purpose SSD generation. A
+                    // restored instance is recorded reporting the IOPS its
+                    // system volume's size earns under that generation's per-GB
+                    // baseline, where a directly created instance reports the
+                    // current generation's flat baseline.
+                    root_volume_type: crate::state::VolumeType::Gp2,
                     ssh_key_name: input
                         .key_pair_name
                         .clone()

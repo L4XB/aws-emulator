@@ -108,9 +108,17 @@ impl ::aws_smithy_schema::serde::SerializableStruct for RemoveTagsFromCertificat
 // here — hence the `RemoveTagsFromCertificateError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.acm#RemoveTagsFromCertificate")]
+// `extra_errors` widens the accepted set with a shape the SERVICE models but this
+// operation does not list: `AccessDeniedException` (HTTP 403) is what AWS answers a request
+// IAM does not allow, and every operation of this service is judged by IAM before it reads
+// or writes anything (`crate::service::authorization`).
+#[smithy_macros::operation_error(
+    "com.amazonaws.acm#RemoveTagsFromCertificate",
+    extra_errors = ["AccessDeniedException"]
+)]
 #[derive(Debug)]
 pub enum RemoveTagsFromCertificateErrorModeled {
+    AccessDeniedException(AccessDeniedException),
     InvalidArnException(InvalidArnException),
     InvalidParameterException(InvalidParameterException),
     InvalidTagException(InvalidTagException),
@@ -171,7 +179,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
+        // Authorization comes FIRST: AWS decides it at the IAM layer, ahead of the service
+        // looking at the certificate, so a caller whose identity-based policies do not
+        // allow the action is refused and no tag is removed. The keys the request names are
+        // values of `aws:TagKeys` — "the tag keys that are in the request" — however the
+        // request names them, so an untagging call is judged on them beside the tags the
+        // certificate holds ([`crate::service::authorization`]).
+        let removed: Vec<String> = input.tags.iter().map(|tag| tag.key.clone()).collect();
+        crate::service::authorization::authorize_request(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &input.certificate_arn,
+            crate::service::authorization::RequestContext {
+                removed_tag_keys: &removed,
+                ..Default::default()
+            },
+        )
+        .map_err(RemoveTagsFromCertificateErrorModeled::AccessDeniedException)?;
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(RemoveTagsFromCertificateErrorModeled::ValidationException(
                 ValidationException {

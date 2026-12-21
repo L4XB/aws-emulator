@@ -198,33 +198,21 @@ fn content_digest(bytes: &[u8]) -> u64 {
     hasher.finish()
 }
 
-/// The coordinate of `term` in a vector of `dimension` values.
-///
-/// The hashing trick: the term's hash picks the coordinate it contributes to.
-/// The hash is the standard library's (`DefaultHasher`, fixed-seeded), so one
-/// term has one coordinate in every process.
-fn term_coordinate(term: &str, dimension: usize) -> usize {
-    let mut hasher = DefaultHasher::new();
-    term.to_lowercase().hash(&mut hasher);
-    let dimension = u64::try_from(dimension).unwrap_or(1).max(1);
-    usize::try_from(hasher.finish() % dimension).unwrap_or(0)
-}
-
 /// The vector of one document's text, in `dimension` values.
 ///
 /// A TERM-FREQUENCY vector in the vector-space model, projected into the index's
-/// dimension by the hashing trick ([`term_coordinate`]) and L2-normalised. So it
-/// is a function of the document's TEXT and of the index's dimension, and the
-/// geometry means what a vector store's geometry is for: two documents that
-/// share terms are close under the cosine metric, two that share none are
-/// orthogonal, and one text always has one vector.
+/// dimension by the hashing trick and L2-normalised — the workspace's ONE text
+/// vectorization ([`::service_common::text_vector::term_frequency_vector`]), which the
+/// Bedrock Runtime's own embedding surface answers from too, so the vector this index
+/// holds for a text is the vector a client computes for it. So it is a function of the
+/// document's TEXT and of the index's dimension, and the geometry means what a vector
+/// store's geometry is for: two documents that share terms are close under the cosine
+/// metric, two that share none are orthogonal, and one text always has one vector.
 ///
-/// It is NOT what an embedding model would produce — no embedding model runs in
-/// this process (Amazon Bedrock's own `InvokeModel` serves none of the published
-/// embedding models here), and lexical overlap is a weaker signal than a learned
-/// embedding's. It IS computed from the document rather than invented, which is
-/// what makes the vector the bound index holds something a later read, query or
-/// delete can be ABOUT.
+/// It is NOT what a trained embedding model would produce — no embedding model runs in
+/// this process, and lexical overlap is a weaker signal than a learned embedding's. It IS
+/// computed from the document rather than invented, which is what makes the vector the
+/// bound index holds something a later read, query or delete can be ABOUT.
 ///
 /// Every value is finite, and the vector is never the zero vector — the two
 /// things the vector store requires of a vector beside its dimension
@@ -237,41 +225,7 @@ fn term_coordinate(term: &str, dimension: usize) -> usize {
 /// carries.
 pub fn document_vector(text: &str, dimension: i32) -> Vec<f32> {
     let dimension = usize::try_from(dimension.max(0)).unwrap_or(0);
-    if dimension == 0 {
-        return Vec::new();
-    }
-    let mut weights = vec![0.0f32; dimension];
-    let mut terms = 0usize;
-    for term in text.split(|character: char| !character.is_alphanumeric()) {
-        if term.is_empty() {
-            continue;
-        }
-        if let Some(weight) = weights.get_mut(term_coordinate(term, dimension)) {
-            *weight += 1.0;
-        }
-        terms += 1;
-    }
-    if terms == 0 {
-        // A document with no terms is still a document: it occupies the
-        // coordinate of the empty term, so its vector has the norm the store
-        // requires rather than being the zero vector.
-        if let Some(weight) = weights.get_mut(term_coordinate("", dimension)) {
-            *weight = 1.0;
-        }
-    }
-    // L2-normalised, which is what makes the cosine metric the index is read
-    // under compare term distributions rather than document lengths.
-    let norm = weights
-        .iter()
-        .map(|weight| weight * weight)
-        .sum::<f32>()
-        .sqrt();
-    if norm > 0.0 {
-        for weight in &mut weights {
-            *weight /= norm;
-        }
-    }
-    weights
+    ::service_common::text_vector::term_frequency_vector(text, dimension, true)
 }
 
 /// The bucket name an `S3DataSourceConfiguration$bucketArn` names.

@@ -1848,12 +1848,24 @@ async fn every_active_text_model_in_the_inventory_is_served_in_its_family_envelo
 /// `ModelErrorException` (424) rather than answered with a fabricated payload;
 /// an operation that needs no model output (counting the input's tokens) still
 /// succeeds for it.
+///
+/// The rows span the modalities the inventory carries that way, which no longer include the
+/// TEXT-embedding models: AWS publishes an embedding on this very action, and this emulator
+/// serves one from the text submitted (`state::embedding`,
+/// `tests/all/embedding_inference.rs`). What stays refused is every modality nothing is
+/// computed for — a reranking score over a list of documents, an embedding of an IMAGE
+/// beside its text, a generated image and a generated video.
 #[tokio::test]
 async fn a_model_this_emulator_runs_no_inference_for_is_refused_not_invented() {
     let router = emulator();
     for (case, model_id) in [
-        ("embedding model", "amazon.titan-embed-text-v2:0"),
-        ("embedding model, other provider", "cohere.embed-english-v3"),
+        ("reranking model", "amazon.rerank-v1:0"),
+        ("reranking model, other provider", "cohere.rerank-v3-5:0"),
+        ("multimodal embedding model", "amazon.titan-embed-image-v1"),
+        (
+            "multimodal embedding model, other provider",
+            "cohere.embed-v4:0",
+        ),
         ("image model", "amazon.nova-canvas-v1:0"),
         ("video model", "amazon.nova-reel-v1:0"),
     ] {

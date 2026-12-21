@@ -54,6 +54,37 @@ pub fn with_content_digest(mut revision: RevisionLocation) -> RevisionLocation {
     revision
 }
 
+/// `revision` as a LISTING of revisions names it: an inline revision by its
+/// digest alone.
+///
+/// A listing answers every revision of an application, and an inline revision
+/// carries the whole AppSpec document — so what identifies it there is "the SHA256
+/// hash value of the revision content"
+/// (`smithy_query(query="shape",shape="AppSpecContent")`) and not a second copy of
+/// the document: the digest is what tells two revisions apart, and the location a
+/// listing hands back is the one a client feeds to the readers
+/// ([`super::revision_key`] identifies an inline revision by the digest it states,
+/// so the location resolves to the very revision it was listed for).
+///
+/// Every other form names an artifact elsewhere and has no document to leave out,
+/// so it is answered unchanged; an inline form that states NO digest — which no
+/// recorded revision is, since [`with_content_digest`] fills it in on every write
+/// — keeps what it carries rather than being named by nothing.
+#[must_use]
+pub fn named_by_digest(mut revision: RevisionLocation) -> RevisionLocation {
+    if let Some(app_spec) = revision.app_spec_content.as_mut() {
+        if stated(app_spec.sha256.as_deref()).is_some() {
+            app_spec.content = None;
+        }
+    }
+    if let Some(raw) = revision.string.as_mut() {
+        if stated(raw.sha256.as_deref()).is_some() {
+            raw.content = None;
+        }
+    }
+    revision
+}
+
 /// `digest` when the request STATED one: a member that is absent, or carries only
 /// whitespace, states nothing a reader could report.
 fn stated(digest: Option<&str>) -> Option<&str> {

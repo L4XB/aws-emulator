@@ -398,23 +398,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .version(None)
             .map(|version| version.template_parameters.clone())
             .unwrap_or_default();
-        // "This must match a parameter name declared in the permission template"
-        // (`PermissionTemplateParameterInput$name`): the value set this replacement would
-        // bind is judged against the parameters the version it associates declares, so no
-        // share is moved onto a value set the target permission cannot take.
-        if !supplied_template_parameters.is_empty() {
-            if let Some(why) = crate::state::template_parameter_values_rejection(
-                &input.to_permission_arn,
-                &to_template_parameters,
-                &supplied_template_parameters,
-            ) {
-                return Err(
-                    ReplacePermissionAssociationsErrorModeled::InvalidParameterException(
-                        InvalidParameterException { message: why },
-                    )
-                    .into(),
-                );
-            }
+        // "You must provide values for all parameters declared in the target permission
+        // template. This parameter is required only if the target permission
+        // (toPermissionArn) has template parameters"
+        // (`permissionTemplateParameters`' own documentation): the value set this
+        // replacement would bind is judged against the parameters the version it
+        // associates declares whether or not the request supplied one, so no share is
+        // moved onto a value set the target permission cannot take, and none onto a
+        // target whose declared placeholders nothing bound.
+        if let Some(why) = crate::state::template_parameter_values_rejection(
+            &input.to_permission_arn,
+            &to_template_parameters,
+            &supplied_template_parameters,
+        ) {
+            return Err(
+                ReplacePermissionAssociationsErrorModeled::InvalidParameterException(
+                    InvalidParameterException { message: why },
+                )
+                .into(),
+            );
         }
 
         let work = store

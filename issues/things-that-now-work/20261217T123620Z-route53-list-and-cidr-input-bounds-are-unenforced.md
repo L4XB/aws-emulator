@@ -92,3 +92,32 @@ Model evidence (services/service-com-amazonaws-route53-awsdnsv20130401/smithy-mo
 5. Cause 4: fixture record-protection-list-zone-id-and-start-name-length-bounds, step task#5 — the same malformed name on .../rrsetprotection?name=...; expect 400 InvalidInput 'Invalid DNS name: <name>'.
 6. Cause 5: fixture route53-cidr-locations-next-token-length-bound, step task#3 — page ListCidrLocations with maxresults=1 and inspect NextToken; it must not be a location name.
 7. Cause 6: fixture route53-hosted-zone-tier-change-refusals-and-dry-run, step task#4 — UpdateHostedZoneTier to the zone's current tier; expect 400 InvalidInput 'Hosted zone <id> is already on tier <tier>'.
+
+## Resolution — what the recorded steps actually answer (added by the fixer)
+
+Replaying this issue's own units step by step (replay_issue_units) shows that the report's
+account of cause 1 above CONFLATES TWO steps of
+`cidr-collection-change-batch-size-bound`, which carry two different batches and are answered
+in two different ways. Both answers are recorded, and the fix implements both:
+
+* `#task#2` carries **1001** change items in ONE `Changes` element. It is answered
+  `400 InvalidInput` with the request-schema parse failure
+  `Invalid XML ; javax.xml.stream.XMLStreamException: org.xml.sax.SAXParseException;
+  lineNumber: 1; columnNumber: <position>; cvc-complex-type.2.4.d: Invalid content was found
+  starting with element '<item element>'. No child element is expected at this point.` — the
+  modelled `@length max 1000` enforced as the content model of that element, by the parse,
+  before any parameter of the request is read.
+* `#task#3` carries **101** change items. It is answered `400 InvalidInput` with the
+  parameter-validation clause quoting the submitted list and the count the API ACCEPTS:
+  `1 validation error detected: Value '[Change(locationName=…, action=PUT, cIDRList=[…]), …]'
+  at 'changes' failed to satisfy constraint: Member must have length less than or equal to
+  100`. The Evidence section above quotes this message against task#3 while the Description
+  attributes a 1001-element batch to it; the 1001-element batch is task#2's, with the parse
+  failure above.
+* The teardown of `route53-cidr-locations-next-token-length-bound` carries **100** change
+  items and is answered `200` — so 100 is served and 101 is refused.
+
+So this API accepts 100 changes per request, inside the model's wider `@length max 1000` for
+the field, exactly as the CIDR collection listings accept a 256-character pagination token
+inside their modelled `@length 0..1024`. Both numbers are enforced, each where its own
+refusal is recorded; every one of this issue's ten keys replays as fixed only with both.

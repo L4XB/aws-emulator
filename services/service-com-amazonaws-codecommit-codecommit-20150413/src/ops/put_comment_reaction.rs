@@ -195,14 +195,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
 
-        // A blank value, or the documented `none`, removes this caller's reaction;
+        // A blank value, and the documented `none`, remove this caller's reaction;
         // anything else has to name a reaction the service's table holds, or "the
-        // value of the reaction is not valid".
+        // value of the reaction is not valid". What is STORED is the form the
+        // caller's own read reports back (`crate::state::held_reaction_value`).
         let reaction = if crate::state::is_reaction_removal(&input.reaction_value) {
             None
         } else {
             Some(
-                crate::state::canonical_reaction(&input.reaction_value).ok_or_else(|| {
+                crate::state::held_reaction_value(&input.reaction_value).ok_or_else(|| {
                     PutCommentReactionErrorModeled::InvalidReactionValueException(
                         InvalidReactionValueException {
                             // The template for this class: the literal prefix and
@@ -268,7 +269,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
                 comment
                     .reactions
-                    .insert(caller_arn, reaction.name.to_string());
+                    .insert(caller_arn, reaction.to_string());
             }
             None => {
                 comment.reactions.remove(&caller_arn);

@@ -547,18 +547,21 @@ async fn a_certificate_presented_with_the_path_that_holds_is_taken() {
 
 /// What Amazon Web Services Private CA answers a certificate presented to a ROOT CA that some
 /// other authority issued, and what it answers a self-signed certificate presented to a
-/// SUBORDINATE CA: the two requirements as the operation publishes them. Written out here
-/// rather than read off the service's own constants, so a change to either has to be made in
-/// both.
+/// SUBORDINATE CA: one sentence stating what the certificate is and the type it therefore
+/// cannot be imported for, whose only variable part is the CA's own type word. Written out
+/// here rather than read off the service's own constants, so a change to either has to be made
+/// in both.
 const ROOT_NOT_SELF_SIGNED_MESSAGE: &str =
-    "Only a self-signed certificate can be imported as a root CA.";
+    "The CA certificate is not self-signed and hence can not be imported for a CA with type \
+     Root.";
 const SUBORDINATE_SELF_SIGNED_MESSAGE: &str =
-    "A self-signed certificate cannot be imported as a subordinate CA.";
+    "The CA certificate is self-signed and hence can not be imported for a CA with type \
+     Subordinate.";
 
 /// What it answers a chain that carries the certificate being imported.
 const CHAIN_CARRIES_THE_CERTIFICATE_MESSAGE: &str =
-    "Your certificate chain must not include the private CA certificate that you are \
-     importing.";
+    "The certificate chain must not include the certificate that you are importing. Check \
+     the format of your certificate chain and try again.";
 
 /// What it answers a certificate, or a chain, whose fields it rejects — here an extension
 /// marked critical that may not be.
@@ -699,7 +702,9 @@ async fn accepted_import(
 
 /// Which authority signed a CA certificate is what decides whether the CA may take it: a ROOT
 /// CA takes only the certificate it signed itself, a SUBORDINATE CA only one another authority
-/// issued to it.
+/// issued to it — and a certificate of the other kind is INELIGIBLE for this kind of CA, so it
+/// is refused as the modelled invalid request rather than as a mismatch against the CA's own
+/// certification request.
 #[tokio::test]
 async fn the_authority_that_signed_a_ca_certificate_must_be_the_one_the_ca_kind_names() {
     let emulator = Emulator::new();
@@ -802,7 +807,7 @@ async fn the_authority_that_signed_a_ca_certificate_must_be_the_one_the_ca_kind_
                     arn,
                     &certificate,
                     chain.as_deref(),
-                    "CertificateMismatchException",
+                    "InvalidRequestException",
                     message,
                 )
                 .await;

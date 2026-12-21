@@ -215,10 +215,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             record.detach_subnet(subnet_id);
         }
 
+        // The NODES this load balancer is reached at follow its placement: the interface in a
+        // subnet it has left goes back to the account's inventory, and every interface in a
+        // subnet it is still attached to keeps the address it holds
+        // ([`crate::state::service_interfaces`]).
+        let (held, placement_record) = (record.network_interface_ids.clone(), record.clone());
+        let reconciled = crate::state::reconcile_load_balancer_interfaces(
+            &*self.engine,
+            &region,
+            &placement_record,
+            &held,
+        );
+        let subnets = match guard
+            .load_balancers_in_mut(&region)
+            .and_then(|records| records.get_mut(&input.load_balancer_name))
+        {
+            Some(record) => {
+                record.network_interface_ids = reconciled;
+                record.subnets.clone()
+            }
+            None => placement_record.subnets.clone(),
+        };
+
         // "The IDs of the remaining subnets for the load balancer" — read back from the
         // stored record.
         Ok(DetachLoadBalancerFromSubnetsOutput {
-            subnets: Some(record.subnets.clone()),
+            subnets: Some(subnets),
         })
     }
 }

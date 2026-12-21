@@ -223,16 +223,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // A retry of the same start: answer with the event the first call
             // minted instead of starting a second automation for one action.
             crate::state::TokenOutcome::Replay(record) => {
-                let replayed = record
-                    .subject
-                    .as_ref()
-                    .and_then(crate::state::TokenSubject::event_id)
-                    .map(str::to_string);
                 let now = ::std::time::SystemTime::now();
-                return match replayed.and_then(|id| guard.events.retrievable_mut(&id, now)) {
-                    // The retrievable lookup has already materialised the status
-                    // the clock made due, so a replay never claims an automation
-                    // is still running after it has settled.
+                // Which event this replayed token acted on is decided by
+                // `crate::state::EventStore::replayed_event`, the one home of
+                // that resolution, so this operation and the other one that acts
+                // on an event under a token answer one replayed token the same
+                // way — with the same event, carrying the status the clock has
+                // already made due, so a replay never claims an automation is
+                // still running after it has settled.
+                return match guard.events.replayed_event(&record, now) {
                     Some(event) => Ok(output_for(event)),
                     // The event the token started is out of every query's reach
                     // — the store no longer holds the id, or the event was

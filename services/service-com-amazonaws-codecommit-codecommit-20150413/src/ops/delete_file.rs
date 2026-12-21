@@ -320,22 +320,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(DeleteFileErrorModeled::EncryptionKeyDisabledException(disabled).into());
         }
 
-        // The branch this deletion commits to. A name the repository holds only in
-        // its TAG namespace (`refs/tags/<name>`, which a git push writes) is a tag
-        // name rather than a branch name, which the model has its own error for;
-        // every other name the repository does not hold as a branch is simply no
-        // branch of it. Nothing is created here: unlike `PutFile`, which creates the
-        // branch of an empty repository, a deletion has nothing to delete from.
+        // The branch this deletion commits to. `branchName` names a BRANCH, so it is
+        // resolved in the repository's branch namespace (`refs/heads/<name>`) alone:
+        // a name that namespace does not hold is no branch of the repository,
+        // whatever its tag namespace (`refs/tags/<name>`, which a git push writes)
+        // holds under the same name. Nothing is created here: unlike `PutFile`, which
+        // creates the branch of an empty repository, a deletion has nothing to delete
+        // from.
         let tip = match repository.branches.get(&input.branch_name) {
             Some(branch) => branch.commit_id.clone(),
-            None if repository.git_tags.contains_key(&input.branch_name) => {
-                return Err(DeleteFileErrorModeled::BranchNameIsTagNameException(
-                    BranchNameIsTagNameException {
-                        message: Some(crate::state::BRANCH_NAME_IS_TAG_NAME_MESSAGE.to_string()),
-                    },
-                )
-                .into());
-            }
             None => {
                 return Err(DeleteFileErrorModeled::BranchDoesNotExistException(
                     BranchDoesNotExistException {

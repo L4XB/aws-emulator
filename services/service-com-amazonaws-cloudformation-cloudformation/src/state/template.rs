@@ -3846,6 +3846,23 @@ pub const IMPLEMENTED_RESOURCE_TYPES: &[&str] = &[
     crate::state::provisioner::sagemaker_resources::SAGEMAKER_MODEL,
     crate::state::provisioner::sagemaker_resources::SAGEMAKER_NOTEBOOK_INSTANCE,
     crate::state::provisioner::sagemaker_resources::SAGEMAKER_NOTEBOOK_INSTANCE_LIFECYCLE_CONFIG,
+    // ...and the fourteen ENTITIES of that same control plane
+    // (`provisioning::sagemaker_ai_entities`), each publishing that same pair: the ARN its `Ref`
+    // returns and the one attribute carrying the resource's own name.
+    crate::state::provisioning::sagemaker_ai_entities::SAGEMAKER_ACTION,
+    crate::state::provisioning::sagemaker_ai_entities::SAGEMAKER_AI_WORKLOAD_CONFIG,
+    crate::state::provisioning::sagemaker_ai_entities::SAGEMAKER_ALGORITHM,
+    crate::state::provisioning::sagemaker_ai_entities::SAGEMAKER_APP_IMAGE_CONFIG,
+    crate::state::provisioning::sagemaker_ai_entities::SAGEMAKER_ARTIFACT,
+    crate::state::provisioning::sagemaker_ai_entities::SAGEMAKER_CODE_REPOSITORY,
+    crate::state::provisioning::sagemaker_ai_entities::SAGEMAKER_CONTEXT,
+    crate::state::provisioning::sagemaker_ai_entities::SAGEMAKER_EXPERIMENT,
+    crate::state::provisioning::sagemaker_ai_entities::SAGEMAKER_FEATURE_GROUP,
+    crate::state::provisioning::sagemaker_ai_entities::SAGEMAKER_HUB,
+    crate::state::provisioning::sagemaker_ai_entities::SAGEMAKER_MODEL_CARD,
+    crate::state::provisioning::sagemaker_ai_entities::SAGEMAKER_MODEL_PACKAGE,
+    crate::state::provisioning::sagemaker_ai_entities::SAGEMAKER_STUDIO_LIFECYCLE_CONFIG,
+    crate::state::provisioning::sagemaker_ai_entities::SAGEMAKER_TRIAL_COMPONENT,
     // The custom image that same control plane builds, publishing the ARN its own create
     // answered with — which is also what its `Ref` returns.
     crate::state::provisioning::sagemaker_image::SAGEMAKER_IMAGE,

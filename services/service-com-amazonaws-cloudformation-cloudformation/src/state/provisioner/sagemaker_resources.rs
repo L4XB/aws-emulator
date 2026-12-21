@@ -155,7 +155,12 @@ pub(crate) fn sagemaker_resource_arn(region: &str, segment: &str, name: &str) ->
 /// An identifier that is NOT such an ARN names itself: a record whose identity the stack holds
 /// in another form is still asked about under the name it carries, so what the stack reports is
 /// SageMaker's own answer about that name rather than an empty request built here.
-fn addressed_name(physical_resource_id: &str, segment: &str) -> String {
+///
+/// Reached from the rest of this service's state because the arms for the ENTITIES of that same
+/// control plane read a resource's identity the same way
+/// ([`crate::state::provisioning::sagemaker_ai_entities`]): one reading of that form, so no two
+/// arms can read one differently.
+pub(in crate::state) fn addressed_name(physical_resource_id: &str, segment: &str) -> String {
     arn_resource(physical_resource_id)
         .and_then(|resource| resource.strip_prefix(segment))
         .filter(|name| !name.is_empty() && !name.contains('/'))

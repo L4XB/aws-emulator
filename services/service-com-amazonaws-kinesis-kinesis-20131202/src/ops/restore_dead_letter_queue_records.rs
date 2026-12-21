@@ -242,12 +242,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         receipt_handle: handle,
                     });
                 } else {
+                    // The sentence follows the PATH this operation addresses — the dead-letter
+                    // records it restores — and how the value the entry carried is written
+                    // ([`crate::state::receipt_handle_entry_message`]), so it is built while the
+                    // handle is still borrowed and the entry then owns it.
+                    let error_message = crate::state::receipt_handle_entry_message(
+                        crate::state::QueueRecordPath::DeadLetter,
+                        &handle,
+                    );
                     failed.push(RestoreDeadLetterQueueRecordsErrorEntry {
                         receipt_handle: handle,
                         error_code: crate::state::ENTRY_ERROR_CODE_INVALID_ARGUMENT.to_string(),
-                        error_message: Some(
-                            crate::state::RECEIPT_HANDLE_NOT_VALID_MESSAGE.to_string(),
-                        ),
+                        error_message: Some(error_message),
                     });
                 }
             }

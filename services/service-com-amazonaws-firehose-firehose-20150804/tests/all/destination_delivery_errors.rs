@@ -457,14 +457,10 @@ fn rows() -> Vec<Row> {
             delivers: false,
             reported: None,
         },
-        Row {
-            case: "a refused write reports nothing where the options name no log stream",
-            policy: None,
-            bucket: BUCKET,
-            logging: json!({ "Enabled": true, "LogGroupName": LOG_GROUP }),
-            delivers: false,
-            reported: None,
-        },
+        // A block that is ENABLED while naming no log stream is no row here: the create that
+        // would carry one is refused — "This value is required if CloudWatch logging is
+        // enabled" (`smithy_query(query="shape",shape="CloudWatchLoggingOptions")`) — so no
+        // stream of this emulator, and none of the real service, ever holds such a channel.
     ]
 }
 

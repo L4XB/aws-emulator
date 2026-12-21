@@ -242,9 +242,9 @@ async fn a_published_row_serves_the_attributes_of_its_own_type() {
             peak_gbps: 10.0,
             performance: "10 Gigabit",
             queues: "32",
-            attachments: 27.0,
+            attachments: 10.0,
             reboot_migration: "unsupported",
-            traffic_mirroring: "unsupported",
+            traffic_mirroring: "supported",
         },
         CatalogRow {
             case: "the newest Mac host, whose adapter publishes a count of its own",

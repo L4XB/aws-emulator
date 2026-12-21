@@ -205,6 +205,12 @@ pub use resource_payment_tokens::*;
 mod batch_evaluations;
 pub use batch_evaluations::*;
 
+/// What a started batch evaluation job DOES: [`run_batch_evaluation`], the run that reads the
+/// agent sessions out of the log groups the job was pointed at and writes one result per
+/// session where its output configuration says the results go.
+mod batch_evaluation_run;
+pub use batch_evaluation_run::*;
+
 /// The recommendation plane: [`RecommendationRecord`], the job records
 /// `StartRecommendation` writes and `GetRecommendation` reports back.
 mod recommendations;
@@ -764,6 +770,12 @@ pub struct ComAmazonawsBedrockagentcoreAmazonbedrockagentcoreState {
     /// started, so a replayed token answers with that job instead of starting a second
     /// one. Bounded by [`MAX_BATCH_EVALUATION_IDEMPOTENCY_RECORDS`].
     pub batch_evaluation_idempotency: BTreeMap<String, String>,
+    /// The RUN each started batch evaluation job is being carried out by
+    /// ([`run_batch_evaluation`]), keyed by its `batchEvaluationId`, so a run can be STOPPED:
+    /// a delete of the job aborts it, and a run that has finished gives its slot up. Bounded
+    /// by [`MAX_BATCH_EVALUATIONS`], the same ceiling as the jobs themselves
+    /// ([`register_batch_evaluation_run`]).
+    pub batch_evaluation_runs: HashMap<String, ::tokio::task::JoinHandle<()>>,
     /// The recommendation jobs `StartRecommendation` started, keyed by the
     /// `recommendationId` this emulator minted for each one. Bounded by
     /// [`MAX_RECOMMENDATIONS`]; see [`recommendations`].

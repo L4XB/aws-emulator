@@ -103,6 +103,10 @@ const INVALID_INPUT: &str = "InvalidInputException";
 /// deployment configuration deploys one Availability Zone at a time by.
 const INVALID_ZONAL_DEPLOYMENT_CONFIGURATION: &str =
     "InvalidZonalDeploymentConfigurationException";
+/// `InvalidLifecycleEventHookExecutionStatusException`: the result a validation
+/// function reports for a deployment's lifecycle event hook.
+const INVALID_LIFECYCLE_EVENT_HOOK_EXECUTION_STATUS: &str =
+    "InvalidLifecycleEventHookExecutionStatusException";
 
 /// The compute platforms the `InvalidComputePlatformException` sentence names, in
 /// the order the service names them.
@@ -333,6 +337,18 @@ pub fn enum_member_refusal(path: &str, value: Option<&str>) -> Option<EnumRefusa
         ["deploymentMode"] => {
             EnumRefusal::worded(INVALID_INPUT, value.map(deployment_mode_message))
         }
+        // The result a validation function reports for a lifecycle event hook. A
+        // value the enum does not hold is a status the hook execution cannot be
+        // completed with, exactly as a member of the enum that is no validation
+        // RESULT is, so both are refused with the one sentence the handler already
+        // words that refusal with
+        // ([`crate::state::lifecycle_hook::unsupported_hook_status_message`]) — the
+        // value the caller has to change, and nothing of the member path or the
+        // model's value set.
+        ["status"] => EnumRefusal::worded(
+            INVALID_LIFECYCLE_EVENT_HOOK_EXECUTION_STATUS,
+            value.map(crate::state::lifecycle_hook::unsupported_hook_status_message),
+        ),
         // The archive a revision stored in Amazon S3 is bundled as, wherever the
         // revision travels: a deployment's, a registration's, a batch of them.
         [.., "s3Location", "bundleType"] => EnumRefusal::worded(
@@ -781,6 +797,41 @@ mod tests {
             assert_eq!(
                 answered, *expected,
                 "case {case:?}: expected {expected:?}, got {answered:?}"
+            );
+        }
+    }
+
+    /// RULE: a reported lifecycle event hook status that is no validation result is
+    /// refused with the hook status error and the ONE sentence this service words
+    /// that refusal with, whether the value is a member of the modelled enum (the
+    /// handler's path) or outside it (this one).
+    #[test]
+    fn a_hook_status_outside_its_set_states_the_handlers_own_sentence() {
+        // Rows differ along the FORM of the value a validation function reported: a
+        // result name the service does not have, one of the two it does have in
+        // another case, a member of the modelled set that is no result, and a value
+        // carrying separators.
+        let cases: &[(&str, &str)] = &[
+            ("a result name the service does not have", "Passed"),
+            ("a reportable result in the wrong case", "succeeded"),
+            ("a member of the set that is no result", "InProgress"),
+            ("a value carrying separators", "Hook-Passed_OK"),
+        ];
+
+        for (case, value) in cases {
+            let answered = enum_member_refusal("status", Some(value));
+            let code = answered.as_ref().map(|refusal| refusal.code);
+            assert_eq!(
+                code,
+                Some(INVALID_LIFECYCLE_EVENT_HOOK_EXECUTION_STATUS),
+                "case {case:?}: expected the hook status error, got {code:?}"
+            );
+            let sentence = answered.and_then(|refusal| refusal.sentence);
+            let expected = crate::state::lifecycle_hook::unsupported_hook_status_message(value);
+            assert_eq!(
+                sentence.as_deref(),
+                Some(expected.as_str()),
+                "case {case:?}: expected {expected:?}, got {sentence:?}"
             );
         }
     }

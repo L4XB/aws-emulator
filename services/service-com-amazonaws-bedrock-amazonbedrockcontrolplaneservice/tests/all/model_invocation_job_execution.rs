@@ -402,6 +402,12 @@ fn converse_input(prompt: &str) -> Value {
     })
 }
 
+/// A body the Amazon Titan Text Embeddings models take: that provider's own embedding
+/// request, whose documented schema requires `inputText`.
+pub(crate) fn titan_embedding_input(text: &str) -> Value {
+    json!({"inputText": text})
+}
+
 /// One row of the run table.
 struct Row {
     case: &'static str,
@@ -502,6 +508,45 @@ fn run_rows() -> Vec<Row> {
             success: 0,
             error: 1,
             terminal_status: "Failed",
+        },
+        Row {
+            case: "three records embedded on an Amazon text-embedding model, one of which is \
+                   outside that provider's request schema",
+            name: "batch-titan-embed",
+            model_id: "amazon.titan-embed-text-v2:0",
+            invocation_type: "InvokeModel",
+            input_key: "input/titan-embed.jsonl",
+            output_suffix: "/output",
+            lines: vec![
+                record(Some("RECORD00001"), titan_embedding_input("a cat sat on the mat")),
+                record(None, json!({"inputText": "another document", "dimensions": 256})),
+                record(Some("RECORD00003"), json!({"dimensions": 256})),
+            ],
+            success: 2,
+            error: 1,
+            terminal_status: "PartiallyCompleted",
+        },
+        Row {
+            case: "two records embedded on another provider's text-embedding model, in that \
+                   provider's own envelope",
+            name: "batch-cohere-embed",
+            model_id: "cohere.embed-english-v3",
+            invocation_type: "InvokeModel",
+            input_key: "input/cohere-embed.jsonl",
+            output_suffix: "/output/embeddings",
+            lines: vec![
+                record(
+                    Some("RECORD00001"),
+                    json!({"texts": ["a cat sat on the mat"], "input_type": "search_document"}),
+                ),
+                record(
+                    None,
+                    json!({"texts": ["one", "two"], "input_type": "search_document"}),
+                ),
+            ],
+            success: 2,
+            error: 0,
+            terminal_status: "Completed",
         },
     ]
 }

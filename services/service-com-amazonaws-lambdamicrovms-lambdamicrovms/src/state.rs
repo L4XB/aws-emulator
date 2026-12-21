@@ -1710,6 +1710,13 @@ pub struct MicrovmImageVersion {
     /// Amazon Web Services owned key" — AWS's own key is not a customer resource, so a
     /// version resting on it reports no identifier at all.
     pub kms_key_identifier: Option<String>,
+    /// The key-value pairs recorded for THIS version when it was minted: the pairs the
+    /// call that minted it carried for it, and nothing at all for a version minted by a
+    /// call that carries no pairs of its own. A version is not an addressable resource of
+    /// this API — the tagging operations take an image ARN only — so nothing written after
+    /// the mint reaches these pairs, and they are what every projection of this version
+    /// reports ([`Self::reported_tags`]).
+    pub tags: BTreeMap<String, String>,
     pub created_at: DateTime,
     pub updated_at: Option<DateTime>,
     /// When the asynchronous build completes; `None` once it has.
@@ -1762,6 +1769,20 @@ impl MicrovmImageVersion {
         let mut builds: Vec<&MicrovmImageBuild> = self.builds.values().collect();
         builds.sort_by_key(|build| build.created_seq);
         builds
+    }
+
+    /// The `tags` member every projection of THIS version answers with: the key-value
+    /// pairs recorded for the version itself ([`Self::tags`]), and no member at all for a
+    /// version that carries none.
+    ///
+    /// "Key-value pairs associated with the version": the pairs belong to the version, so
+    /// a version is reported with the pairs recorded for it at mint time and with nothing
+    /// else — a version minted by an update of an image carries none even while the image
+    /// holding it is tagged, and the pairs a sibling version carries are that sibling's.
+    /// The ONE projection of the stored pairs, so the read of a version, a listing row for
+    /// it and the answer to a status publication cannot disagree.
+    pub fn reported_tags(&self) -> Option<HashMap<String, String>> {
+        wire_map(&self.tags)
     }
 
     /// The `versionStateTimeBucket` a response reporting this version answers with: the
@@ -1847,22 +1868,6 @@ impl MicrovmImage {
         member: &'static ::aws_smithy_schema::Schema,
     ) -> Vec<RecordedMember> {
         vec![RecordedMember::Text(member, self.id.clone())]
-    }
-
-    /// The `tags` member every projection of a VERSION this image holds answers with: the
-    /// tag set associated with the IMAGE resource that holds the version, read at the
-    /// moment of the answer.
-    ///
-    /// "Key-value pairs associated with the version": a version has no ARN of its own and
-    /// this API's tagging operations address an image ARN only, so the only resource a
-    /// version's pairs can live on is the image holding it — its tag set IS the version's.
-    /// Resolving it here, rather than copying it onto each version record, is what keeps a
-    /// version's projections and the image-addressed ones ([`Self::tags`], reported by
-    /// `GetMicrovmImage` and `ListTags`) in agreement through every later tag edit, and
-    /// gives a version minted by an update — which carries no pairs of its own — the tag
-    /// set of the image it was minted on.
-    pub fn reported_version_tags(&self) -> Option<HashMap<String, String>> {
-        wire_map(&self.tags)
     }
 
     /// Publish `status` for this image's version `image_version`, at `at`.

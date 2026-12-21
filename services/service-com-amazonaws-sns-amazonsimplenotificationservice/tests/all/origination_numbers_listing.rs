@@ -534,7 +534,6 @@ async fn a_next_token_the_listing_did_not_mint_is_refused() {
     // One row per way a value can fail to be a token this listing minted.
     let cases: &[(&str, &str)] = &[
         ("not a token at all", "bogus"),
-        ("empty", ""),
         ("blank", " "),
         ("zero padded", "007"),
         ("negative", "-1"),

@@ -14,6 +14,10 @@
 //! * a batch past the `Entries` member's `@length` maximum names the maximum and the number of
 //!   entries the request sent, and a batch naming none says what it should have carried at least
 //!   one of — never a clause quoting the entries;
+//! * a batch entry's `ReceiptHandle` names the member as the API reaches it through the batch
+//!   (`Entries.ReceiptHandle`): the parameter the request has to carry where the entry supplies no
+//!   value for it, and the length requirement, with the value withheld, where it carries one
+//!   outside the member's own `@length`;
 //! * a receive parameter outside its `@range` names the value as submitted, the member as the API
 //!   spells it and the interval the member admits;
 //! * a `QueueARN` that is no well-formed queue ARN names the parameter and the part of the ARN
@@ -49,6 +53,20 @@ const VALIDATION_EXCEPTION: &str = "ValidationException";
 /// (`smithy_query(query="operation",operation="AcknowledgeQueueRecords,AcknowledgeDeadLetterQueueRecords,UpdateQueueRecordsVisibility,UpdateDeadLetterQueueRecordsVisibility,RestoreDeadLetterQueueRecords")`
 /// -> `Entries` len 1..10).
 const MAX_ENTRIES: usize = 10;
+
+/// The `@length` maximum every request entry's `ReceiptHandle` declares
+/// (`smithy_query(query="shape",shape="AcknowledgeQueueRecordsRequestEntry")` -> `ReceiptHandle`
+/// required, len 1..1024).
+const MAX_RECEIPT_HANDLE_LENGTH: usize = 1024;
+
+/// AWS's sentence for a batch entry supplying no value for the handle it has to carry.
+const ABSENT_HANDLE_MESSAGE: &str = "The request must contain the parameter Entries.ReceiptHandle.";
+
+/// AWS's sentence for a handle outside the member's own `@length`: the parameter as the API reaches
+/// it through the batch, and the requirement, with no value.
+fn handle_length_message(requirement: &str) -> String {
+    format!("Value for parameter Entries.ReceiptHandle is invalid. Reason: {requirement}")
+}
 
 /// AWS's sentence for a batch naming no entry at all, which the whole surface shares.
 pub(crate) const EMPTY_BATCH_MESSAGE: &str = "There should be at least one entry in the request.";
@@ -360,6 +378,113 @@ async fn a_queue_arn_outside_the_members_own_bounds_is_refused_for_that_bound() 
                 "case {case}: expected {expected_code}, got {code:?} in {response}"
             );
         }
+    }
+}
+
+/// A batch entry's `ReceiptHandle` the request supplies no usable value for is refused with the
+/// sentence that names it: the LENGTH requirement for a value past the member's own `@length`, with
+/// nothing of the value echoed, and the parameter the request has to carry for an entry that
+/// supplies no value at all — over every batch operation of the surface and whichever position in
+/// the batch the entry sits at.
+///
+/// The bound is the model's
+/// (`smithy_query(query="shape",shape="AcknowledgeQueueRecordsRequestEntry")` -> `ReceiptHandle`
+/// required, len 1..1024): the published maximum is served while the value one character past it is
+/// refused.
+#[tokio::test]
+async fn an_entry_receipt_handle_outside_its_length_is_refused_with_that_length() {
+    let emulator = Emulator::new();
+
+    // Each row: the case, the handle the entry carried — `None` for an entry carrying the member at
+    // all — the position it sits at in the batch, and the sentence the refusal states.
+    let cases: Vec<(&str, Option<String>, usize, String)> = vec![
+        (
+            "one character past the maximum",
+            Some("r".repeat(MAX_RECEIPT_HANDLE_LENGTH + 1)),
+            0,
+            handle_length_message("must have length less than or equal to 1024."),
+        ),
+        (
+            "far past the maximum, in a later entry",
+            Some("r".repeat(MAX_RECEIPT_HANDLE_LENGTH * 2)),
+            4,
+            handle_length_message("must have length less than or equal to 1024."),
+        ),
+        (
+            "the empty handle, which supplies no value at all",
+            Some(String::new()),
+            0,
+            ABSENT_HANDLE_MESSAGE.to_string(),
+        ),
+        (
+            "no handle member at all, which supplies none either",
+            None,
+            0,
+            ABSENT_HANDLE_MESSAGE.to_string(),
+        ),
+    ];
+    for (operation, entry) in batch_operations() {
+        for (case, handle, position, expected) in &cases {
+            let case = format!("{operation}/{case}");
+            let mut entries: Vec<Value> = (0..=*position).map(|_| entry.clone()).collect();
+            match handle {
+                Some(handle) => entries[*position]["ReceiptHandle"] = json!(handle),
+                None => {
+                    entries[*position]
+                        .as_object_mut()
+                        .expect("an entry is a structure")
+                        .remove("ReceiptHandle");
+                }
+            }
+            let (status, response) = emulator
+                .call(
+                    operation,
+                    &json!({ "QueueARN": queue_arn("handle-bounds"), "Entries": entries }),
+                )
+                .await;
+            assert_eq!(
+                status, 400,
+                "case {case}: expected the parameter refusal, got {status} with body {response}"
+            );
+            let code = error_code(&response);
+            assert_eq!(
+                code, INVALID_ARGUMENT_EXCEPTION,
+                "case {case}: expected {INVALID_ARGUMENT_EXCEPTION}, got {code:?} in {response}"
+            );
+            let message = error_message(&response);
+            assert_eq!(
+                message, *expected,
+                "case {case}: expected {expected:?}, got {message:?}"
+            );
+            assert!(
+                handle.as_deref().is_none_or(|handle| handle.is_empty()
+                    || !message.contains(handle)),
+                "case {case}: expected the refused value to be withheld, got {message:?}"
+            );
+        }
+    }
+}
+
+/// A handle AT the member's published maximum breaks no bound, so no parameter refusal reaches the
+/// caller: the contrast with the row above, on the same requests.
+#[tokio::test]
+async fn an_entry_receipt_handle_at_the_maximum_earns_no_parameter_refusal() {
+    let emulator = Emulator::new();
+
+    for (operation, entry) in batch_operations() {
+        let mut entries = vec![entry];
+        entries[0]["ReceiptHandle"] = json!("r".repeat(MAX_RECEIPT_HANDLE_LENGTH));
+        let (_, response) = emulator
+            .call(
+                operation,
+                &json!({ "QueueARN": queue_arn("handle-at-maximum"), "Entries": entries }),
+            )
+            .await;
+        let message = error_message(&response);
+        assert!(
+            !message.contains("Entries.ReceiptHandle"),
+            "case {operation}: expected no handle-length refusal at the maximum, got {message:?}"
+        );
     }
 }
 

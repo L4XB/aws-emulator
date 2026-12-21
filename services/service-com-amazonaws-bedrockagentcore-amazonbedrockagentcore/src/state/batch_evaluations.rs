@@ -21,15 +21,21 @@
 //! A job's `status` is read off the CLOCK rather than stored:
 //! `StartBatchEvaluation` answers 202 Accepted, so a job that was just started is still
 //! `PENDING`, is `IN_PROGRESS` once [`BATCH_EVALUATION_TRANSITION_SPAN`] has passed and
-//! has run to its end one span after that, with no call needed to make it so
-//! ([`BatchEvaluationRecord::status_as_of`]). Nothing is slept for and nothing is
+//! has run to its end one [`BATCH_EVALUATION_RUN_SPAN`] after the start, with no call needed
+//! to make it so ([`BatchEvaluationRecord::status_as_of`]). Nothing is slept for and nothing is
 //! written by a read: the instants a transition falls due follow from the instant the
 //! job was started.
+//!
+//! WHAT THE JOB ACTUALLY DOES is carried out by its own run ([`super::run_batch_evaluation`]),
+//! which the start sets going: the agent sessions the data source holds are read out of the log
+//! groups the job was pointed at, one result is written per session into the destination the
+//! output configuration resolved to, and the sessions it got through are recorded on the job
+//! ([`BatchEvaluationRecord::evaluated_sessions`]).
 //!
 //! HOW FAR THROUGH ITS SESSIONS a job is follows the same clock: `evaluationResults` carries
 //! the job's PROGRESS counters ([`BatchEvaluationRecord::evaluation_results_as_of`]) — how many
 //! of the sessions it has to evaluate the lifecycle has carried it through — and says nothing
-//! about any session having been SCORED, because no judge model runs here, which is why no
+//! about any session having been RATED, because no judge model runs here, which is why no
 //! per-evaluator summary is reported with them.
 //!
 //! `StopBatchEvaluation` and `DeleteBatchEvaluation` are the two calls that end a job, and
@@ -70,15 +76,25 @@ pub const MAX_BATCH_EVALUATIONS: usize = 256;
 /// The most `StartBatchEvaluation` `clientToken` records this emulator retains.
 pub const MAX_BATCH_EVALUATION_IDEMPOTENCY_RECORDS: usize = 1_000;
 
-/// How long each step of a batch evaluation job's lifecycle takes: `PENDING` until one
-/// span has passed, `IN_PROGRESS` for the span after that.
+/// How long a batch evaluation job's lifecycle takes to reach each of its steps: `PENDING`
+/// until one span has passed, `IN_PROGRESS` for the span after that.
 ///
 /// `StartBatchEvaluation` answers 202 Accepted — the job is accepted for execution
 /// rather than finished — and AWS publishes no duration for how long a batch evaluation
 /// takes (it depends on how many sessions the data source yields), so this span is the
-/// EMULATOR's own: long enough that a caller which starts a job and reads it back at once
-/// still observes the transient status, short enough not to hold a test suite up.
-pub const BATCH_EVALUATION_TRANSITION_SPAN: Duration = Duration::from_secs(3);
+/// EMULATOR's own. What is chosen is the RUN: a job settles one [`BATCH_EVALUATION_RUN_SPAN`]
+/// after the call that started it, the span this tree gives a clock-owed settling. The run
+/// passes through two statuses on its way there and both have to be observable, so one step is
+/// HALF of that run rather than a span of its own — long enough that a caller which starts a job
+/// and reads it back at once still sees the transient status and its state errors, and short
+/// enough that a client polling for the job's own results is not held up by the emulator.
+pub const BATCH_EVALUATION_TRANSITION_SPAN: Duration = Duration::from_millis(1_500);
+
+/// How long a batch evaluation job takes to reach a terminal status, counted from the start
+/// that accepted it: the span a clock-owed settling of this emulator is due after the call that
+/// starts it. The run passes through `PENDING` and `IN_PROGRESS` inside it
+/// ([`BATCH_EVALUATION_TRANSITION_SPAN`] each).
+pub const BATCH_EVALUATION_RUN_SPAN: Duration = Duration::from_secs(3);
 
 /// `BatchEvaluationStatus` for a job that has been accepted and has not started running
 /// yet (source: smithy_query query="shape" shape="BatchEvaluationStatus", values PENDING
@@ -213,6 +229,67 @@ pub const RESULT_DESTINATION_DEDICATED_LOG_GROUP: &str = "DEDICATED_LOG_GROUP";
 pub const DEFAULT_RESULTS_LOG_GROUP: &str =
     "/aws/bedrock-agentcore/evaluations/batch-evaluations/results/default";
 
+/// The log group name namespace this SERVICE keeps for itself: "The name can't be under the
+/// service-reserved `/aws/bedrock-agentcore/evaluations/` namespace, apart from the
+/// service-managed default group" (source: smithy_query query="shape"
+/// shape="CloudWatchOutputConfig", member `logGroupName`).
+pub const RESERVED_RESULTS_LOG_GROUP_NAMESPACE: &str = "/aws/bedrock-agentcore/evaluations/";
+
+/// Whether `named` is a log group a caller may not direct results to: one under the namespace
+/// this service reserves ([`RESERVED_RESULTS_LOG_GROUP_NAMESPACE`]) other than the one group
+/// the service manages there itself ([`DEFAULT_RESULTS_LOG_GROUP`]), which is the documented
+/// exception.
+#[must_use]
+pub fn is_reserved_results_log_group(named: &str) -> bool {
+    named.starts_with(RESERVED_RESULTS_LOG_GROUP_NAMESPACE) && named != DEFAULT_RESULTS_LOG_GROUP
+}
+
+/// What a start naming a group in that namespace is refused with: the member it was refused
+/// over, the namespace it may not be under and the one group there that is the exception.
+#[must_use]
+pub fn reserved_results_log_group_message() -> String {
+    format!(
+        "logGroupName must not be under the service-reserved namespace \
+         '{RESERVED_RESULTS_LOG_GROUP_NAMESPACE}' (except the default group \
+         '{DEFAULT_RESULTS_LOG_GROUP}')."
+    )
+}
+
+/// The metrics namespace prefix AWS keeps for the namespaces its own services publish under:
+/// a caller-named one "can't begin with `AWS/`" (source: smithy_query query="shape"
+/// shape="CloudWatchOutputConfig", member `metricsNamespace`).
+pub const RESERVED_METRICS_NAMESPACE_PREFIX: &str = "AWS/";
+
+/// Whether `named` is a metrics namespace a caller may not publish results under.
+#[must_use]
+pub fn is_reserved_metrics_namespace(named: &str) -> bool {
+    named.starts_with(RESERVED_METRICS_NAMESPACE_PREFIX)
+}
+
+/// What a start naming such a namespace is refused with: the member and the prefix it may not
+/// begin with.
+#[must_use]
+pub fn reserved_metrics_namespace_message() -> String {
+    format!("metricsNamespace must not use the reserved '{RESERVED_METRICS_NAMESPACE_PREFIX}' prefix.")
+}
+
+/// The `ResultDestination` a job's results are written back to the log group its traces were
+/// read from under: "`SOURCE_LOG_GROUP` – Writes results back to the log group that the agent
+/// traces were read from. If you use this value, don't specify `logGroupName`" (same member as
+/// [`RESULT_DESTINATION_DEDICATED_LOG_GROUP`]).
+pub const RESULT_DESTINATION_SOURCE_LOG_GROUP: &str = "SOURCE_LOG_GROUP";
+
+/// What a start that names a log group BESIDE that destination is refused with: the member
+/// that does not apply and the destination it does not apply under.
+#[must_use]
+pub fn log_group_name_with_source_destination_message() -> String {
+    format!(
+        "logGroupName must not be specified when resultDestination is \
+         {RESULT_DESTINATION_SOURCE_LOG_GROUP}; results are written to each session's source \
+         log group."
+    )
+}
+
 /// The log stream ONE job's results are written to: the run of the job the start minted the
 /// id for.
 ///
@@ -301,6 +378,13 @@ pub struct BatchEvaluationRecord {
     /// How many agent sessions this job has to evaluate, as the start settled it
     /// ([`Self::evaluation_results_as_of`] reports how far through them the job is).
     pub sessions_to_evaluate: i32,
+    /// The agent sessions this job's RUN found in the data source it was pointed at and
+    /// wrote a result for, in the order it found them
+    /// ([`super::run_batch_evaluation`]): empty for a job whose run has not got to them yet,
+    /// and for one whose data source holds none. They count towards this job's sessions
+    /// beside [`Self::sessions_to_evaluate`], which is what a dataset run settled before the
+    /// job had read anything.
+    pub evaluated_sessions: Vec<String>,
     /// The dataset run this job carries out before it evaluates anything, as the start
     /// RESOLVED it ([`super::resolve_dataset_execution`]): the dataset version its
     /// scenarios come from and the agent runtime version they are sent to, settled at the
@@ -352,6 +436,7 @@ impl BatchEvaluationRecord {
             evaluation_metadata,
             output_config,
             sessions_to_evaluate,
+            evaluated_sessions: Vec::new(),
             dataset_execution_details,
             tags,
             kms_key_arn,
@@ -368,10 +453,10 @@ impl BatchEvaluationRecord {
     }
 
     /// The instant this job has run to its end, read the same way as
-    /// [`Self::running_at`]: one more span after it started running.
+    /// [`Self::running_at`]: one whole run span after it was started, which is one more
+    /// transition span after it started running.
     pub fn finished_at(&self) -> Option<SystemTime> {
-        self.running_at()
-            .and_then(|running_at| running_at.checked_add(BATCH_EVALUATION_TRANSITION_SPAN))
+        self.created_at.checked_add(BATCH_EVALUATION_RUN_SPAN)
     }
 
     /// The instant this job has stopped, read the same way as [`Self::running_at`]: one
@@ -410,20 +495,37 @@ impl BatchEvaluationRecord {
         self.stop_requested_at = Some(now);
     }
 
+    /// How many agent sessions this job has to evaluate: the ones its RUN found in the data
+    /// source and wrote a result for ([`Self::evaluated_sessions`]) once it has, and until then
+    /// the count the start settled from the dataset run it asked for
+    /// ([`Self::sessions_to_evaluate`]).
+    ///
+    /// The run's own sessions SUPERSEDE the settled count rather than adding to it: a start that
+    /// asks for a dataset run must also name a `cloudWatchLogs` data source, and the sessions
+    /// that run's scenarios produce are the very sessions the run then reads out of those log
+    /// groups — counting both would report more sessions than the job has.
+    #[must_use]
+    pub fn sessions_of_this_job(&self) -> i32 {
+        if self.evaluated_sessions.is_empty() {
+            return self.sessions_to_evaluate;
+        }
+        i32::try_from(self.evaluated_sessions.len()).unwrap_or(i32::MAX)
+    }
+
     /// The aggregated results of this job at `now`: how many of the sessions it has to
-    /// evaluate ([`Self::sessions_to_evaluate`]) the job's own LIFECYCLE has carried it
-    /// through, read off the same clock its status is ([`Self::status_as_of`]) — nothing is
-    /// written by reporting them.
+    /// evaluate ([`Self::sessions_of_this_job`]) the job's own LIFECYCLE has carried it through,
+    /// read off the same clock its status is ([`Self::status_as_of`]) — nothing is written by
+    /// reporting them.
     ///
     /// These are PROGRESS counters and nothing more: they say how far the run the clock drives
-    /// has got, not that any session was scored. A job that has not started running has taken
-    /// up none of them; one that is running has them all in progress; one that has run to its
-    /// end has them all completed; and one a stop ended evaluated none of what was left, so
-    /// those sessions were ignored. No session FAILS: a failure is an evaluation that ran and
-    /// could not be scored, and no judge model runs in this emulator — which is also why
-    /// `evaluatorSummaries` is left out, since nothing has scored the job.
+    /// has got, not that any session was RATED, because no judge model runs in this emulator —
+    /// which is why no per-evaluator summary is reported with them. A job that has not started
+    /// running has taken up none of them; one that is running has them all in progress; one that
+    /// has run to its end has them all completed; and one a stop ended evaluated none of what
+    /// was left, so those sessions were ignored. No session FAILS: a failure is an evaluation
+    /// that ran and could not be rated, and none ran.
     pub fn evaluation_results_as_of(&self, now: SystemTime) -> EvaluationJobResults {
-        let total = self.sessions_to_evaluate;
+        let total = self.sessions_of_this_job();
         let (completed, in_progress, ignored) = match self.status_as_of(now) {
             BATCH_EVALUATION_STATUS_IN_PROGRESS => (0, total, 0),
             BATCH_EVALUATION_STATUS_COMPLETED | BATCH_EVALUATION_STATUS_COMPLETED_WITH_ERRORS => {

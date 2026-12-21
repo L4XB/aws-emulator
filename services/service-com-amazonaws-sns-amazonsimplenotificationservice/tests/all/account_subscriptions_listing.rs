@@ -588,9 +588,10 @@ async fn list_subscriptions_pages_at_the_documented_size_and_refuses_a_token_it_
     );
 
     // Tokens the service never minted: not a position at all, a negative one, a
-    // fractional one, and one past the end of the list.
+    // fractional one, and one past the end of the list. A token of NO characters is not
+    // among them: it carries no cursor, so it names the FIRST page
+    // (`empty_next_token_is_the_first_page.rs`).
     let refused = [
-        "",
         " ",
         "not-a-token",
         "-1",

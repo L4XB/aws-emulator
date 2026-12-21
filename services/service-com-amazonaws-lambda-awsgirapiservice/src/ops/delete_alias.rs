@@ -204,12 +204,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // An alias belongs to the FUNCTION rather than to one of its versions, so the alias
         // this call removes is the one the `Name` label names, off the function the
-        // `FunctionName` identifies in any of its documented forms. The optional
-        // `:<qualifier>` those forms may carry therefore selects nothing to remove, and the
-        // delete is served against that function — the same reading `GetAlias` makes of the
-        // same member. A value in NONE of the documented forms names no function at all,
-        // which is a fact about the REQUEST and is settled here, before anything is looked
-        // up.
+        // `FunctionName` identifies in any of its documented forms. A value in NONE of the
+        // documented forms names no function at all, which is a fact about the REQUEST and is
+        // settled here, before anything is looked up; the optional `:<qualifier>` those forms
+        // may carry is judged against `Name` just below.
         let reference =
             crate::state::parse_function_reference(&input.function_name).ok_or_else(|| {
                 invalid_parameter(format!(
@@ -219,6 +217,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     input.function_name
                 ))
             })?;
+
+        // `Name` is the alias this call removes, and the function reference this operation
+        // takes names the FUNCTION that holds it, so a `FunctionName` carrying a qualifier of
+        // its own derives a SECOND qualifier for the same request — one the call never asked
+        // to act on. That is the condition AWS words as the derived qualifier not matching the
+        // specified one (`crate::state::DERIVED_QUALIFIER_MISMATCH_MESSAGE`), in fixed text
+        // that carries nothing of the request: both halves came from the caller. The
+        // unpublished version is not such a qualifier — it addresses exactly what the bare
+        // name does — which is the same reading `CreateAlias` and `UpdateAlias` make of the
+        // same member. The check is about the REQUEST, so it is settled before anything is
+        // looked up.
+        if reference
+            .qualifier
+            .as_deref()
+            .is_some_and(|qualifier| qualifier != crate::state::VERSION_LATEST)
+        {
+            return Err(invalid_parameter(
+                crate::state::DERIVED_QUALIFIER_MISMATCH_MESSAGE.to_string(),
+            ));
+        }
 
         // A Lambda function is a REGIONAL resource, so a `FunctionName` given as an ARN of
         // another Region names no function at this endpoint and is refused exactly as a name

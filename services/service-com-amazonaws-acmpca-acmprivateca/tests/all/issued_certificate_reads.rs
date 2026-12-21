@@ -68,6 +68,12 @@ const ROOT_CA_TEMPLATE: &str = "arn:aws:acm-pca:::template/RootCACertificate/V1"
 /// fixed text, with no part of it taken from the request or from the store.
 const ABSENT_CERTIFICATE_SENTENCE: &str = "Could not find specified certificate.";
 
+/// The whole sentence it refuses a request about a soft-deleted authority with: the restore
+/// it has to be restored for, fixed text as well.
+const DELETED_STATE_MESSAGE: &str =
+    "The certificate authority is in the DELETED state and must be restored to complete \
+     this action.";
+
 /// The whole sentence Amazon Web Services Private CA refuses a certificate read on an
 /// authority that serves none of its certificates with: fixed text around the
 /// `CertificateAuthorityArn` the request carried, which is the only value in it.
@@ -1465,9 +1471,11 @@ async fn a_deletion_withdraws_the_certificate_the_authority_holds_of_its_own() {
             "InvalidStateException",
         )
         .await;
-    assert!(
-        error_message(&refused, case).contains(&arn),
-        "case {case:?}: the CSR reader refuses a withdrawn authority too, naming it"
+    let message = error_message(&refused, case);
+    assert_eq!(
+        message, DELETED_STATE_MESSAGE,
+        "case {case:?}: the CSR reader refuses a withdrawn authority with the restore \
+         sentence, got {message:?}"
     );
 
     // Restored, the authority is back where the deletion found it and serves what it held,

@@ -407,6 +407,17 @@ impl Owner {
             Self::SageMakerStudio(kind) => {
                 sagemaker_studio::create(ctx, region, kind, resource, propagated).await
             }
+            // Every one of those SageMaker AI entities is taggable: each publishes a `Tags`
+            // property and its create takes that list, so the resource a stack creates carries
+            // the tags CloudFormation gives it beside the declared ones — bar a model package
+            // registered IN a group, which takes the group's tags and whose create refuses a tag
+            // argument at all ([`sagemaker_ai_entities::create`]).
+            Self::SageMakerAiEntity(kind) => {
+                Box::pin(sagemaker_ai_entities::create(
+                    ctx, region, kind, resource, propagated,
+                ))
+                .await
+            }
             // A custom image is taggable too: `CreateImage` takes the `Tags` list its type
             // publishes, so the image a stack creates carries the tags CloudFormation gives it
             // beside the declared ones ([`sagemaker_image::create`]).
@@ -715,6 +726,14 @@ impl Owner {
             Self::SageMakerStudio(kind) => {
                 sagemaker_studio::readiness(ctx, region, kind, physical_resource_id).await
             }
+            // A feature group is answered `Creating`, a hub `Creating`, and an algorithm and a
+            // model package `Pending` while the validation their declaration asked for runs, so
+            // that arm asks until SageMaker reports each of those in the status it serves it in;
+            // the other ten of those entities exist the moment their create answers
+            // ([`sagemaker_ai_entities::readiness`]).
+            Self::SageMakerAiEntity(kind) => {
+                sagemaker_ai_entities::readiness(ctx, region, kind, physical_resource_id).await
+            }
             // A new image is answered `CREATING` while SageMaker builds it under the declared
             // role, so that arm asks until it reports the image `CREATED` — and an image it
             // settles into `CREATE_FAILED` fails the resource with the reason it gave
@@ -877,6 +896,13 @@ impl Owner {
             // holds ([`sagemaker_studio::ready_attributes`]).
             Self::SageMakerStudio(kind) => {
                 sagemaker_studio::ready_attributes(ctx, region, kind, physical_resource_id).await
+            }
+            // Each of those SageMaker AI entities publishes what that service reports about it,
+            // which that arm reads back once that service reports the resource up
+            // ([`sagemaker_ai_entities::ready_attributes`]).
+            Self::SageMakerAiEntity(kind) => {
+                sagemaker_ai_entities::ready_attributes(ctx, region, kind, physical_resource_id)
+                    .await
             }
             // An image publishes the one ARN its own create answered with, so there is nothing
             // left to read once that service reports it up.
@@ -1270,6 +1296,12 @@ impl Owner {
             Self::SageMakerStudio(kind) => {
                 sagemaker_studio::removal(ctx, region, kind, physical_resource_id).await
             }
+            // A feature group is reported `Deleting` until that service has let it go, while the
+            // other thirteen are gone as their deletes answer: that arm decides which by READING
+            // the resource back ([`sagemaker_ai_entities::removal`]).
+            Self::SageMakerAiEntity(kind) => {
+                sagemaker_ai_entities::removal(ctx, region, kind, physical_resource_id).await
+            }
             // `DeleteImage` releases the image and every version of it, so that arm asks until
             // SageMaker no longer holds it ([`sagemaker_image::removal`]).
             Self::SageMakerImage => {
@@ -1646,6 +1678,11 @@ impl Owner {
             // exists — and the deployment reports the change as NOT APPLIED rather than as a
             // success that left the caller's change nowhere.
             Self::SageMakerStudio(_) => Ok(None),
+            // Nor is any of those SageMaker AI entities changed in place by an arm here yet: each
+            // type's own update is its own piece of work, so until one exists the deployment
+            // reports the change as NOT APPLIED rather than as a success that left the caller's
+            // change nowhere.
+            Self::SageMakerAiEntity(_) => Ok(None),
             // An IMAGE of that same control plane is the one type here that IS changed in
             // place: `UpdateImage` takes the three members an image that exists can take anew,
             // and takes a property a revision no longer states away
@@ -1998,6 +2035,10 @@ impl Owner {
             // created, and that service's `AddTags`/`DeleteTags` are not asked here — so nothing
             // is asked about them.
             Self::SageMakerStudio(_) => Ok(()),
+            // The tags of one of those SageMaker AI entities are in the same position: each
+            // create's tag list applies to the resource that call created, and that service's
+            // `AddTags`/`DeleteTags` are not asked here, so nothing is asked about them.
+            Self::SageMakerAiEntity(_) => Ok(()),
             // And so are a custom image's: `CreateImage`'s tag list applies to the image that
             // call creates, and that service's `AddTags`/`DeleteTags` are not asked here.
             Self::SageMakerImage => Ok(()),
@@ -2310,6 +2351,12 @@ impl Owner {
             Self::SageMakerStudio(kind) => {
                 sagemaker_studio::delete(ctx, region, kind, resource).await
             }
+            // SageMaker takes no snapshot of one of those entities on the way out either, so a
+            // `Snapshot` deletion policy on one deletes the resource with no snapshot invented
+            // for it ([`sagemaker_ai_entities::delete`]).
+            Self::SageMakerAiEntity(kind) => {
+                sagemaker_ai_entities::delete(ctx, region, kind, resource).await
+            }
             // Nor of a custom image: there is no such call, so a `Snapshot` deletion policy on
             // one deletes the image with no snapshot invented for it
             // ([`sagemaker_image::delete`]).
@@ -2561,6 +2608,12 @@ impl Owner {
             Self::SageMakerStudio(kind) => {
                 sagemaker_studio::actual_configuration(ctx, region, kind, resource).await?
             }
+            // Each of those entities' descriptions answers its create's own members under those
+            // same names, so the read IS the configuration
+            // ([`sagemaker_ai_entities::actual_configuration`]).
+            Self::SageMakerAiEntity(kind) => {
+                sagemaker_ai_entities::actual_configuration(ctx, region, kind, resource).await?
+            }
             // `DescribeImage` answers the create's own members, which the arm reads back into
             // the property vocabulary the declaration states them in
             // ([`sagemaker_image::actual_configuration`]).
@@ -2715,6 +2768,8 @@ impl Owner {
             Self::S3FilesResource(_) => message.to_string(),
             // And so do Amazon SageMaker AI's three Studio providers.
             Self::SageMakerStudio(_) => message.to_string(),
+            // And so do its providers for the entities beside them.
+            Self::SageMakerAiEntity(_) => message.to_string(),
             // And so does that service's custom-image provider.
             Self::SageMakerImage => message.to_string(),
         }
@@ -3147,6 +3202,13 @@ pub(in crate::state) enum Owner {
     /// in one. Which of them it is travels with the owner, so the algorithm resolves the type
     /// once.
     SageMakerStudio(sagemaker_studio::Kind),
+    /// One of the fourteen `AWS::SageMaker::*` entities [`sagemaker_ai_entities`] creates in that
+    /// same control plane: an experiment and a trial component of one, the three lineage entities,
+    /// an algorithm, a model package, a hub, a model card, an app image configuration, a Studio
+    /// lifecycle configuration, a code repository, a feature group and an AI workload
+    /// configuration. Which of them it is travels with the owner, so the algorithm resolves the
+    /// type once.
+    SageMakerAiEntity(sagemaker_ai_entities::Kind),
     /// `AWS::SageMaker::Image`, whose arms are [`sagemaker_image`]'s: the custom image that same
     /// control plane builds under the role the declaration names, which every later call about
     /// the image resolves by the name inside the ARN the stack publishes.
@@ -3335,6 +3397,9 @@ pub(in crate::state) fn owner_for(resource_type: &str) -> Option<Owner> {
     }
     if let Some(kind) = sagemaker_studio::kind_of(resource_type) {
         return Some(Owner::SageMakerStudio(kind));
+    }
+    if let Some(kind) = sagemaker_ai_entities::kind_of(resource_type) {
+        return Some(Owner::SageMakerAiEntity(kind));
     }
     if resource_type == sagemaker_image::SAGEMAKER_IMAGE {
         return Some(Owner::SageMakerImage);

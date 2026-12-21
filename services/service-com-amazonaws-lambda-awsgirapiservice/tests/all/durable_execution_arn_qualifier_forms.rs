@@ -301,9 +301,10 @@ async fn every_modelled_qualifier_form_resolves_to_the_absent_function() {
             body_of(&answer)
         );
         let reported = message(&answer);
+        let expected = format!("Invalid durable execution arn: '{unmintable}'");
         assert_eq!(
-            reported, "Invalid Durable Execution ARN",
-            "case {case:?}: expected the identifier's own refusal, got {reported:?}"
+            reported, expected,
+            "case {case:?}: expected the unreadable identifier's own refusal, got {reported:?}"
         );
     }
 }

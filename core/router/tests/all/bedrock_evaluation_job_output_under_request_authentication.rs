@@ -31,6 +31,7 @@ use bytes::Bytes;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
+use crate::bedrock_evaluation_job_saves_its_results_in_s3::scored_records_key;
 use crate::cloudfront_key_value_store_handshake::segment as form_encode;
 
 /// The Region every call here is signed for and addressed in.
@@ -358,10 +359,10 @@ fn rows() -> Vec<Row> {
 }
 
 impl Row {
-    /// The result object this row's run saves.
-    fn expected_key(&self, job_id: &str) -> String {
+    /// The folder this row's run saves its result object in.
+    fn expected_folder(&self, job_id: &str) -> String {
         let path = format!(
-            "{}/{job_id}/models/{EVALUATED_MODEL}/taskTypes/{}/datasets/{}/output.jsonl",
+            "{}/{job_id}/models/{EVALUATED_MODEL}/taskTypes/{}/datasets/{}/",
             self.name, self.task_type, self.dataset
         );
         match self
@@ -427,14 +428,15 @@ async fn an_evaluation_jobs_results_reach_s3_through_the_signed_in_process_hop()
             "case {case:?}: the run must be performed through the signed hop, got {settled:?}"
         );
 
-        let key = row.expected_key(&job_id);
+        let folder = row.expected_folder(&job_id);
         let keys = listed_keys(&router, case, row.prefix).await;
-        assert!(
-            keys.contains(&key),
-            "case {case:?}: a listing of {:?} must report the result object {key:?}, got \
-             {keys:?}",
-            row.prefix
-        );
+        let key = scored_records_key(&keys, &folder).unwrap_or_else(|| {
+            panic!(
+                "case {case:?}: a listing of {:?} must report the scored records in {folder:?}, \
+                 got {keys:?}",
+                row.prefix
+            )
+        });
         let (status, body) = s3(&router, "GET", &format!("/{BUCKET}/{key}"), &[]).await;
         assert_eq!(
             status, 200,

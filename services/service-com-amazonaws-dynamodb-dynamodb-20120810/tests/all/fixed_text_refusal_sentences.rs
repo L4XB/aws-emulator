@@ -66,6 +66,10 @@ const START_KEY_MISMATCH_DETAILED: &str =
 const NESTING_EXCEEDED: &str = "Nesting Levels have exceeded supported limits: Attributes in \
                                the item have nested levels beyond supported limit";
 
+/// The lead-in of that sentence alone, which is the whole message on the surface that runs
+/// ONE statement.
+const NESTING_LEAD_IN: &str = "Nesting Levels have exceeded supported limits";
+
 /// That documented depth, which is the last one every surface accepts.
 const MAX_ATTRIBUTE_DEPTH: usize = 32;
 
@@ -289,7 +293,8 @@ async fn the_nesting_quota_states_its_fixed_sentence_on_every_surface() {
 
     // Each row: the surface holding the value to the quota, the request carrying a value one
     // level PAST the quota, and the WHOLE sentence that surface refuses it with — the quota's
-    // sentence counted in the envelope, or stated bare.
+    // sentence counted in the envelope, stated bare, or (where one statement is run) its
+    // lead-in alone.
     let rows: Vec<(&str, &str, Value, String)> = vec![
         (
             "an item write",
@@ -321,7 +326,7 @@ async fn the_nesting_quota_states_its_fixed_sentence_on_every_surface() {
             json!({"Statement": format!(
                 "INSERT INTO \"{TABLE}\" VALUE {{'pk': 'p', 'sk': 9, 'deep': ?}}"
             ), "Parameters": [deep.clone()]}),
-            NESTING_EXCEEDED.to_string(),
+            NESTING_LEAD_IN.to_string(),
         ),
     ];
 

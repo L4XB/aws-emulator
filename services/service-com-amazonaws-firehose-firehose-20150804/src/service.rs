@@ -1207,6 +1207,54 @@ pub const S3_BACKUP_BUFFERING_MESSAGE: &str =
     "S3 Backup destination configuration only supports BufferingHints.IntervalInSeconds \
      ranging from 60-900 seconds and BufferingHints.SizeInMBs ranging from 1-128 MB";
 
+/// A destination whose CloudWatch logging is turned ON while the log GROUP it would write to
+/// is not named ("This value is required if CloudWatch logging is enabled" —
+/// `CloudWatchLoggingOptions$LogGroupName`).
+///
+/// Wholly fixed text: the sentence states the requirement the configuration broke and names
+/// neither the destination that carried the block nor the value of any other member of it, so
+/// one sentence words the rule for every destination kind
+/// (`crate::state::destination_requirements`).
+pub const CLOUDWATCH_LOG_GROUP_NAME_REQUIRED_MESSAGE: &str =
+    "CloudWatch Log Group Name is required if CloudWatch Logging is enabled";
+
+/// The same requirement for the log STREAM the destination would write its events to ("This
+/// value is required if CloudWatch logging is enabled" —
+/// `CloudWatchLoggingOptions$LogStreamName`), in the same fixed form.
+pub const CLOUDWATCH_LOG_STREAM_NAME_REQUIRED_MESSAGE: &str =
+    "CloudWatch Log Stream Name is required if CloudWatch Logging is enabled";
+
+/// A member a configuration left out that the feature it turned on cannot be built without:
+/// the member, spelled as the model declares it.
+///
+/// The variable part is the ABSENT member and nothing else — the sentence says that the
+/// member carries no value, so it is stated for whichever of them a request omitted rather
+/// than asserting one of them (`crate::state::destination_requirements`).
+pub fn absent_required_member_message(member: &str) -> String {
+    format!("{member} must not be null")
+}
+
+/// A `Lambda` processor whose retry count lies outside the range Firehose bounds it by: the
+/// bounds themselves.
+///
+/// The fixed text names the processor Firehose runs by invoking a function, because the retry
+/// count is of that invocation; the variable parts are the two bounds, read from the rule
+/// (`crate::state::LAMBDA_RETRY_FLOOR` / `crate::state::LAMBDA_RETRY_CEILING`) rather than
+/// from the request, so a caller is told the range and never its own value back.
+pub fn lambda_retries_range_message(floor: i64, ceiling: i64) -> String {
+    format!("Number of retries for lambda must be between {floor} and {ceiling}.")
+}
+
+/// A create of a stream whose records come from a DATABASE, naming no Apache Iceberg
+/// destination for them.
+///
+/// Wholly fixed text: a database-sourced stream delivers to Apache Iceberg Tables and to
+/// nothing else, so the sentence names the destination configuration such a stream requires
+/// and nothing the request carried — not the engine it named, nor the destination it named
+/// instead.
+pub const DATABASE_SOURCE_REQUIRES_ICEBERG_MESSAGE: &str =
+    "IcebergDestinationConfiguration must be specified for Database as Source.";
+
 /// A put that resolved no stream. Same rule as [`not_found_message`] — the account, not
 /// the probed name — in the wording the data plane uses.
 pub fn put_not_found_message() -> String {

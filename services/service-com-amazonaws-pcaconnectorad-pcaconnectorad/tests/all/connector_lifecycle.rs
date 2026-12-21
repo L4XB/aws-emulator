@@ -3010,6 +3010,353 @@ async fn updating_a_group_entry_a_template_does_not_carry_is_resource_not_found(
     );
 }
 
+/// `DeleteTemplateGroupAccessControlEntry`: the modelled `DELETE` at the path the
+/// read is served from, since the pair in the path is what addresses the entry.
+async fn delete_entry(
+    router: &MultiServiceRouter,
+    template_arn: &str,
+    group_security_identifier: &str,
+) -> (u16, Value) {
+    call(
+        router,
+        "DELETE",
+        &entry_path(template_arn, group_security_identifier),
+        None,
+    )
+    .await
+}
+
+/// One row of the delete table: what the path the delete addresses resolves to — the
+/// one thing the rule generalises over, since a delete asks for an absence whatever
+/// is there now.
+struct EntryDeleteCase {
+    case: String,
+    /// The `TemplateArn` in the path.
+    template_arn: String,
+    /// The `GroupSecurityIdentifier` in the path.
+    group_security_identifier: String,
+    /// The entry to create before the delete, so a row covers a removal that has
+    /// something to remove as well as the rows that do not.
+    create: Option<Value>,
+    /// Whether this service holds the template the path names, which is what decides
+    /// WHICH resource a read of the same path afterwards reports as absent.
+    template_exists: bool,
+}
+
+impl EntryDeleteCase {
+    /// The refusal a read of the same path answers once the delete has run: the
+    /// template when that is what resolves to nothing, else the entry.
+    fn expected_absence(&self) -> (&'static str, String) {
+        if self.template_exists {
+            (
+                "AccessControlEntry",
+                self.group_security_identifier.clone(),
+            )
+        } else {
+            ("Template", self.template_arn.clone())
+        }
+    }
+}
+
+/// The rows of [`EntryDeleteCase`]: an entry this service holds (in two of the forms
+/// the SID pattern takes), a group the template carries no entry for, and three ways
+/// the template in the path resolves to nothing — never minted under a connector this
+/// store holds, minted under no connector at all, and carried away by the delete of
+/// its connector.
+async fn entry_delete_cases(router: &MultiServiceRouter) -> Vec<EntryDeleteCase> {
+    let connector_arn = create_connector(router, &CONNECTOR_CASES[0].body()).await;
+    let (status, parsed) = create_template(
+        router,
+        &connector_arn,
+        "EntryDelete",
+        &(TEMPLATE_CASES[0].definition)(),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "setup EntryDelete: CreateTemplate must answer the modelled 200, got {status} / {parsed}"
+    );
+    let template_arn = parsed["TemplateArn"]
+        .as_str()
+        .unwrap_or_else(|| panic!("setup EntryDelete: no TemplateArn: {parsed}"))
+        .to_string();
+
+    // A connector of its own with a template and an entry under it, then deleted: the
+    // template went with the connector, so this row's path resolves to nothing by the
+    // cascade rather than by never having been created.
+    let cascaded_connector = create_connector(router, &CONNECTOR_CASES[1].body()).await;
+    let (status, parsed) = create_template(
+        router,
+        &cascaded_connector,
+        "EntryDeleteCascade",
+        &(TEMPLATE_CASES[0].definition)(),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "setup EntryDeleteCascade: CreateTemplate must answer the modelled 200, \
+         got {status} / {parsed}"
+    );
+    let cascaded_template = parsed["TemplateArn"]
+        .as_str()
+        .unwrap_or_else(|| panic!("setup EntryDeleteCascade: no TemplateArn: {parsed}"))
+        .to_string();
+    let cascaded_entry = &entry_cases()[0];
+    let (status, parsed) = create_entry(router, &cascaded_template, &cascaded_entry.body()).await;
+    assert_eq!(
+        status, 200,
+        "setup EntryDeleteCascade: the create must succeed, got {status} / {parsed}"
+    );
+    let (status, parsed) = call(
+        router,
+        "DELETE",
+        &format!("/connectors/{}", encode_label(&cascaded_connector)),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status, 202,
+        "setup EntryDeleteCascade: DeleteConnector must answer the modelled 202, \
+         got {status} / {parsed}"
+    );
+
+    let held = entry_cases();
+    vec![
+        EntryDeleteCase {
+            case: format!("an entry this template carries ({})", held[0].name),
+            template_arn: template_arn.clone(),
+            group_security_identifier: held[0].group_security_identifier.clone(),
+            create: Some(held[0].body()),
+            template_exists: true,
+        },
+        EntryDeleteCase {
+            case: format!("an entry this template carries ({})", held[1].name),
+            template_arn: template_arn.clone(),
+            group_security_identifier: held[1].group_security_identifier.clone(),
+            create: Some(held[1].body()),
+            template_exists: true,
+        },
+        EntryDeleteCase {
+            case: "a group this template carries no entry for".to_string(),
+            template_arn: template_arn.clone(),
+            group_security_identifier: "S-1-5-32-544".to_string(),
+            create: None,
+            template_exists: true,
+        },
+        EntryDeleteCase {
+            case: "a template never created under a connector this store holds".to_string(),
+            template_arn: unminted_template_arn(&connector_arn),
+            group_security_identifier: held[0].group_security_identifier.clone(),
+            create: None,
+            template_exists: false,
+        },
+        EntryDeleteCase {
+            case: "a template under a connector that was never created".to_string(),
+            template_arn: unminted_template_arn(&format!(
+                "{}55555555-4444-4333-a222-111111111111",
+                connector_arn_prefix()
+            )),
+            group_security_identifier: held[2].group_security_identifier.clone(),
+            create: None,
+            template_exists: false,
+        },
+        EntryDeleteCase {
+            case: "a template whose connector was deleted".to_string(),
+            template_arn: cascaded_template,
+            group_security_identifier: cascaded_entry.group_security_identifier.clone(),
+            create: None,
+            template_exists: false,
+        },
+    ]
+}
+
+#[tokio::test]
+async fn deleting_a_group_entry_is_idempotent_whatever_the_path_resolves_to() {
+    let router = router();
+
+    for row in entry_delete_cases(&router).await {
+        if let Some(body) = &row.create {
+            let (status, parsed) = create_entry(&router, &row.template_arn, body).await;
+            assert_eq!(
+                status, 200,
+                "case {:?}: setup create must answer the modelled 200, got {status} / {parsed}",
+                row.case
+            );
+            let (status, parsed) =
+                get_entry(&router, &row.template_arn, &row.group_security_identifier).await;
+            assert_eq!(
+                status, 200,
+                "case {:?}: the entry must be there before the delete, got {status} / {parsed}",
+                row.case
+            );
+        }
+
+        // Twice: the operation is `@idempotent`, so a repeat of the same request —
+        // which is what a retried delete is — answers the same success and is no more a
+        // refusal the second time than the first.
+        for attempt in 1..=2 {
+            let (status, parsed) =
+                delete_entry(&router, &row.template_arn, &row.group_security_identifier).await;
+            assert_eq!(
+                status, 200,
+                "case {:?}: attempt {attempt} of DeleteTemplateGroupAccessControlEntry must \
+                 answer the modelled 200, got {status} / {parsed}",
+                row.case
+            );
+            // The modelled output is `Unit`, so the success carries no members.
+            assert!(
+                parsed.is_null() || parsed.as_object().is_some_and(serde_json::Map::is_empty),
+                "case {:?}: attempt {attempt}: the modelled output is empty, got {parsed}",
+                row.case
+            );
+        }
+
+        // What the delete asked for: the pair the path names reports no entry
+        // afterwards, in this service's one not-found wording for whichever resource
+        // now resolves to nothing.
+        let (resource_type, identifier) = row.expected_absence();
+        let (status, parsed) =
+            get_entry(&router, &row.template_arn, &row.group_security_identifier).await;
+        assert_eq!(
+            status, 404,
+            "case {:?}: the entry must be gone after the delete, got {status} / {parsed}",
+            row.case
+        );
+        assert_eq!(
+            parsed["__code"].as_str(),
+            Some("ResourceNotFoundException"),
+            "case {:?}: expected ResourceNotFoundException, got {parsed}",
+            row.case
+        );
+        let expected = format!("{resource_type} was not found: {identifier}.");
+        assert_eq!(
+            parsed["Message"].as_str(),
+            Some(expected.as_str()),
+            "case {:?}: expected message {expected:?}, got {parsed}",
+            row.case
+        );
+        assert_eq!(
+            parsed["ResourceType"].as_str(),
+            Some(resource_type),
+            "case {:?}: the refusal must name the resource type, got {parsed}",
+            row.case
+        );
+
+        // A delete of an absent entry minted nothing either: the template it named is
+        // exactly as absent as it was.
+        if !row.template_exists {
+            let (status, parsed) = get_template(&router, &row.template_arn).await;
+            assert_eq!(
+                status, 404,
+                "case {:?}: the delete must not have created the template it named, \
+                 got {status} / {parsed}",
+                row.case
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn deleting_one_group_entry_leaves_every_other_entry_where_it_was() {
+    let router = router();
+    let connector_arn = create_connector(&router, &CONNECTOR_CASES[0].body()).await;
+    let mut template_arns = Vec::new();
+    for name in ["EntryDeleteScopeFirst", "EntryDeleteScopeSecond"] {
+        let (_, parsed) =
+            create_template(&router, &connector_arn, name, &(TEMPLATE_CASES[0].definition)()).await;
+        template_arns.push(
+            parsed["TemplateArn"]
+                .as_str()
+                .unwrap_or_else(|| panic!("setup {name}: no TemplateArn: {parsed}"))
+                .to_string(),
+        );
+    }
+    let entries = entry_cases();
+
+    // Every group of the table on BOTH templates, so the removal below has neighbours
+    // on its own template and a namesake on the other one.
+    for template_arn in &template_arns {
+        for case in &entries {
+            let (status, parsed) = create_entry(&router, template_arn, &case.body()).await;
+            assert_eq!(
+                status, 200,
+                "setup {template_arn} / {}: the create must succeed, got {status} / {parsed}",
+                case.name
+            );
+        }
+    }
+
+    let removed = &entries[1];
+    let (status, parsed) = delete_entry(
+        &router,
+        &template_arns[0],
+        &removed.group_security_identifier,
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "the delete must answer the modelled 200, got {status} / {parsed}"
+    );
+
+    for template_arn in &template_arns {
+        for case in &entries {
+            let (status, parsed) =
+                get_entry(&router, template_arn, &case.group_security_identifier).await;
+            // The pair addresses the entry, so exactly one entry of one template went.
+            let survives = !(template_arn == &template_arns[0]
+                && case.group_security_identifier == removed.group_security_identifier);
+            if !survives {
+                assert_eq!(
+                    status, 404,
+                    "case {template_arn} / {}: the deleted entry must be gone, \
+                     got {status} / {parsed}",
+                    case.name
+                );
+                continue;
+            }
+            assert_eq!(
+                status, 200,
+                "case {template_arn} / {}: an entry no delete named must still read back, \
+                 got {status} / {parsed}",
+                case.name
+            );
+            assert_eq!(
+                parsed["AccessControlEntry"]["AccessRights"], case.body()["AccessRights"],
+                "case {template_arn} / {}: a surviving entry keeps its rights, got {parsed}",
+                case.name
+            );
+            assert_eq!(
+                parsed["AccessControlEntry"]["GroupDisplayName"].as_str(),
+                Some(case.group_display_name.as_str()),
+                "case {template_arn} / {}: a surviving entry keeps its display name, got {parsed}",
+                case.name
+            );
+        }
+    }
+
+    // The group whose entry went may be entered again: the delete took the record away
+    // and left no tombstone behind it.
+    let (status, parsed) = create_entry(&router, &template_arns[0], &removed.body()).await;
+    assert_eq!(
+        status, 200,
+        "re-creating a deleted entry must succeed, got {status} / {parsed}"
+    );
+    let (status, parsed) = get_entry(
+        &router,
+        &template_arns[0],
+        &removed.group_security_identifier,
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "the re-created entry must read back, got {status} / {parsed}"
+    );
+    assert_eq!(
+        parsed["AccessControlEntry"]["AccessRights"], removed.body()["AccessRights"],
+        "the re-created entry must carry the rights the create supplied, got {parsed}"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // The address a connector ANNOUNCES its enrollment policy server at
 // ---------------------------------------------------------------------------

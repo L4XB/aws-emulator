@@ -386,7 +386,7 @@ fn cases() -> Vec<Case> {
         Case {
             name: "a put replaces the configuration CreateFunction stated",
             function: "signing-create-then-put",
-            reference: Some("signing-create-then-put:$LATEST".to_string()),
+            reference: Some("function:signing-create-then-put".to_string()),
             created_with: Some(0),
             puts: &[2],
             expected: Some(2),

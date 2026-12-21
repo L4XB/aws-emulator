@@ -38,6 +38,7 @@
 //! the one `Fn::GetAtt` its type publishes.
 
 use super::*;
+use crate::state::provisioning::sagemaker_ai_entities::Identity;
 
 // The custom IMAGE's own type name, published attribute and ARN builder, which live beside the
 // arms that provision it, for the reason the module docs give: the identity this catalogue
@@ -131,5 +132,59 @@ pub(super) fn sagemaker_return_values(
             attributes.insert("Url".to_string(), service_assigned_document(name, "Url"));
             (name.to_string(), attributes)
         }
+    }
+}
+
+/// Whether `resource_type` is one of the ENTITIES of that control plane
+/// ([`crate::state::provisioning::sagemaker_ai_entities`]), whose rows are the one below.
+pub(super) fn names_an_entity(resource_type: &str) -> bool {
+    crate::state::provisioning::sagemaker_ai_entities::published_identity(resource_type).is_some()
+}
+
+/// What `Ref` returns for one of those fourteen entities and what `Fn::GetAtt` reads off it.
+///
+/// Each publishes the same pair the five resources above do: "Ref returns the Amazon Resource
+/// Name (ARN)" of the resource, and ONE attribute carrying the resource's own NAME — which is the
+/// identifier every call of that service on it takes (`DescribeExperiment` an `ExperimentName`,
+/// `DescribeFeatureGroup` a `FeatureGroupName`, `DeleteCodeRepository` a `CodeRepositoryName`), so
+/// a template feeds those properties from the attribute while the ARN is what a policy resource,
+/// a tagging call or any cross-service reference takes.
+///
+/// The ARN computed here is the one SageMaker mints — both are built from the one account id this
+/// emulator mints and the resource's name, which is how that service keys each of them
+/// (`resource_arn` in its own state module) — and each create re-points it at the ARN that service
+/// really answered. The two whose ARN that service MINTS something into are the exception: an
+/// artifact's carries the opaque id it assigned and a model package's the version it allocated, so
+/// neither is a value a template can state and both stand in
+/// ([`service_assigned_document`]) until the create has answered.
+pub(super) fn sagemaker_entity_return_values(
+    resource_type: &str,
+    region: &str,
+    name: &str,
+    mut attributes: BTreeMap<String, String>,
+) -> (String, BTreeMap<String, String>) {
+    let Some(published) =
+        crate::state::provisioning::sagemaker_ai_entities::published_identity(resource_type)
+    else {
+        return (name.to_string(), attributes);
+    };
+    attributes.insert(published.name_attribute.to_string(), name.to_string());
+    if published.identity == Identity::MintedArn {
+        attributes.insert(
+            published.arn_attribute.to_string(),
+            service_assigned_document(name, published.arn_attribute),
+        );
+        return (name.to_string(), attributes);
+    }
+    let arn = sagemaker::sagemaker_resource_arn(region, published.arn_segment, name);
+    // The ARN travels in the attribute the create answers it in as well as being the identity:
+    // that attribute is one of the two each of these types publishes, so an output over it
+    // resolves rather than being reported with a key and no value.
+    attributes.insert(published.arn_attribute.to_string(), arn.clone());
+    match published.identity {
+        // "Ref returns the name" for the one whose registry schema states the resource's own name
+        // as its primary identifier: the ARN travels beside it in the attribute above.
+        Identity::Name => (name.to_string(), attributes),
+        Identity::Arn | Identity::MintedArn => (arn, attributes),
     }
 }

@@ -36,13 +36,29 @@
 //! ([`::service_common::eventbridge_client`]), so this crate names no other service's crate.
 //! It is best effort — an emulator with no EventBridge mounted has nowhere to publish — so a
 //! failure is logged and the operation's own answer stands.
+//!
+//! # Who carries a change to the bus — and to the topic
+//!
+//! The moves are the CLOCK's, so nobody need call for one to happen; a publication, though, is
+//! a call, and a client watching a command through the events or the notifications it publishes
+//! calls EventBridge or Amazon SNS and nothing of this service. So the drain below is reached
+//! from both sides: every operation that REPORTS a command takes it
+//! ([`publish_due_command_events`]), and a send ARMS it for the instants its own records were
+//! already owed their moves at ([`arm_due_command_events`]) — as does the end of a run recorded
+//! outside a send ([`super::command_deliveries`]). Each drain publishes what the store owes at
+//! that instant and nothing else, so no two of those paths publish one transition twice.
+//!
+//! The same drain feeds the NOTIFICATION the configuration a send carried asked for, which goes
+//! to the topic that configuration names rather than onto the bus
+//! ([`super::command_notifications`]).
 
 use ::std::collections::BTreeMap;
 use ::std::sync::Arc;
-use ::std::time::SystemTime;
+use ::std::time::{Duration, SystemTime};
 
 use super::parameter_events::{DEFAULT_EVENT_BUS, EVENT_SOURCE};
 use super::ComAmazonawsSsmAmazonssmState;
+use crate::ops::types::NotificationConfig;
 
 /// The `detail-type` of the event published when a COMMAND reaches a new status.
 pub const COMMAND_STATUS_CHANGE: &str = "EC2 Command Status-change Notification";
@@ -87,6 +103,21 @@ pub struct CommandEvent {
     pub parameters: BTreeMap<String, Vec<String>>,
     /// The status the record reached, which is what a rule's `EventPattern` filters on.
     pub status: String,
+    /// The DETAILED status it reached, in the spelling `Command$StatusDetails` /
+    /// `CommandInvocation$StatusDetails` documents — what the notification published to the
+    /// command's own topic states beside the status
+    /// ([`super::command_notifications::summary`]).
+    pub status_details: String,
+    /// The notification configuration the SEND carried, which is the topic this change is
+    /// published to, the level it is published about and the events it is published for
+    /// ([`super::command_notifications`]); `None` for a command that configured none.
+    pub notification_config: Option<NotificationConfig>,
+    /// The bucket the send named, where a notification states this command's output is stored
+    /// (`Command$OutputS3BucketName`), and the directory beneath it
+    /// (`$OutputS3KeyPrefix`) — both `None` for a send that named neither.
+    pub output_s3_bucket_name: Option<String>,
+    /// See [`Self::output_s3_bucket_name`].
+    pub output_s3_key_prefix: Option<String>,
     /// WHEN the record reached it — the instant the change was made, not the instant the
     /// event happened to be published.
     pub at: SystemTime,
@@ -234,6 +265,118 @@ pub async fn publish_due_command_events<Eng: Send + Sync + 'static>(
         store.take_command_status_changes(region)
     };
     publish(callback, region, &changes).await;
+    // ... and the same changes are what the NOTIFICATION CONFIGURATION a send carried asked to
+    // be told about, published to the topic it names rather than onto the bus
+    // ([`super::command_notifications`]): the two sinks are fed from the one drain, so a status
+    // a record reached is published once to each and a status nothing reached to neither.
+    super::command_notifications::publish(callback, region, &changes).await;
+}
+
+/// How far ahead a command ARMS the task that publishes the moves its records are owed at their
+/// own instants.
+///
+/// CHOSEN by this emulator, not an AWS figure, and the reading
+/// [`super::parameter_policies::ARM_HORIZON`] makes of the same problem: the task exists so a
+/// status nothing reads still reaches the bus and the topic, and a process gains nothing by
+/// holding one waiting out a command's whole delivery timeout — "if this time is reached and
+/// the command hasn't already started running, it won't run"
+/// (`SendCommandRequest$TimeoutSeconds`, up to 30 days). A move further out than this is
+/// published by the next read of that command, or by the end of the run it is waiting for
+/// ([`publish_due_command_events`] is what both of those reach).
+pub const ARM_HORIZON: Duration = Duration::from_secs(15 * 60);
+
+/// How many instants ONE armed task waits for before it ends.
+///
+/// CHOSEN: a command's two levels move a few times at most — off `Pending`, into the run, to
+/// what the run came to — and the moves of its many nodes fall in the same second, which is the
+/// granularity the instants are taken at ([`wake_at`]), so this is comfortably the whole of
+/// what one send can have armed. Past it the remaining moves are published by the next read.
+const ARMED_WAKES: usize = 8;
+
+/// A little past the due instant, so the task that wakes for a move finds the clock already at
+/// or past it rather than a moment short of it.
+const DUE_SLACK: Duration = Duration::from_millis(250);
+
+/// The instant a task WAKES for a move owed at `at`: the end of the second that move falls in.
+///
+/// The moves of one command's invocations fall microseconds apart — one per node, each measured
+/// from the instant its own run was taken at — so taking the instant to the second is what
+/// makes a command of many nodes ONE wake rather than one wake per node, without ever waking
+/// before the move it is for.
+fn wake_at(at: SystemTime) -> SystemTime {
+    let since_epoch = at
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default();
+    let whole = Duration::from_secs(since_epoch.as_secs());
+    let ceiling = if since_epoch == whole {
+        whole
+    } else {
+        whole.saturating_add(Duration::from_secs(1))
+    };
+    SystemTime::UNIX_EPOCH + ceiling
+}
+
+/// Arm the publication of the status changes `owed_at` are the instants of, so a command's moves
+/// reach the account's bus and the topic its notification configuration names whether or not
+/// anybody calls this service again.
+///
+/// Returns at once: a send has to answer the `Pending` it answers with while its invocations
+/// have not moved yet, so the publications are made from a task of its own. The task does not
+/// stand in for the clock — [`ComAmazonawsSsmAmazonssmState::materialize_due`] is what carries
+/// every record, however it was reached — it only asks, at each instant a move was already owed
+/// at, for whatever the store owes then: a command that was cancelled, or whose status another
+/// caller's read already published, publishes nothing here.
+///
+/// An instant further ahead than [`ARM_HORIZON`] is left to the next read of that command, and
+/// with no async runtime to spawn onto there is no task at all.
+pub fn arm_due_command_events<Eng: Send + Sync + 'static>(
+    engine: &Arc<Eng>,
+    callback: &::smithy_server_runtime::EmbeddedEmulator,
+    region: &str,
+    owed_at: &[SystemTime],
+) {
+    if ::tokio::runtime::Handle::try_current().is_err() {
+        return;
+    }
+    let now = SystemTime::now();
+    let mut wakes: Vec<SystemTime> = owed_at
+        .iter()
+        .filter(|at| at.duration_since(now).unwrap_or_default() <= ARM_HORIZON)
+        .map(|at| wake_at(*at))
+        .collect();
+    wakes.sort_unstable();
+    wakes.dedup();
+    wakes.truncate(ARMED_WAKES);
+    if wakes.is_empty() {
+        return;
+    }
+    // The place this task holds among the armed ones, taken before it starts and given back
+    // however it ends: past the ceiling nothing is armed, and the moves are published by the
+    // next read of their command.
+    let Some(place) = super::command_deliveries::Armed::take(&**engine) else {
+        ::tracing::warn!(
+            region = %region,
+            "this process already holds every armed Run Command task it may; these status \
+             changes are published on the next read of their command"
+        );
+        return;
+    };
+    let engine = Arc::clone(engine);
+    let callback = callback.clone();
+    let region = region.to_string();
+    ::tokio::spawn(async move {
+        let _place = place;
+        for wake in wakes {
+            // What is LEFT until that instant, read off the clock at this wake: a wait that
+            // overran leaves the next one shorter rather than pushing it out.
+            let left = wake
+                .duration_since(SystemTime::now())
+                .unwrap_or_default()
+                .min(ARM_HORIZON);
+            ::tokio::time::sleep(left.saturating_add(DUE_SLACK)).await;
+            publish_due_command_events(&engine, &callback, &region).await;
+        }
+    });
 }
 
 impl ComAmazonawsSsmAmazonssmState {
@@ -269,6 +412,10 @@ impl ComAmazonawsSsmAmazonssmState {
                     expires_after: None,
                     parameters: BTreeMap::new(),
                     status: invocation.status.clone(),
+                    status_details: invocation.status_details.clone(),
+                    notification_config: command.notification_config.clone(),
+                    output_s3_bucket_name: command.output_s3_bucket_name.clone(),
+                    output_s3_key_prefix: command.output_s3_key_prefix.clone(),
                     at,
                 });
             }
@@ -287,6 +434,10 @@ impl ComAmazonawsSsmAmazonssmState {
                 expires_after: Some(command.expires_after()),
                 parameters: command.parameters.clone(),
                 status: command.status.clone(),
+                status_details: command.status_details.clone(),
+                notification_config: command.notification_config.clone(),
+                output_s3_bucket_name: command.output_s3_bucket_name.clone(),
+                output_s3_key_prefix: command.output_s3_key_prefix.clone(),
                 at,
             });
         }

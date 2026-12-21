@@ -50,7 +50,8 @@ mod enum_value_refusals;
 /// The one place this service publishes an event onto the account's default event bus.
 pub mod event_bus;
 /// What a refusal of one FILE a write carries says: an entry that states its content
-/// twice, and a file name the repository already holds a directory under.
+/// twice, a path more than one change was requested for, a restricted source file, and a
+/// file name the repository already holds a directory under.
 mod file_refusals;
 pub mod git_endpoint;
 pub mod git_object;
@@ -82,6 +83,12 @@ pub mod trigger_notifications;
 /// What a trigger's Amazon SNS TOPIC destination is, and what that says about the record
 /// before anything is published to it.
 pub mod trigger_topic_destination;
+/// The emoji reactions a comment may hold: what this service accepts as one, and the
+/// form each reaction member of a comment reports.
+mod reactions;
+/// The refusal classes this service answers with the error type alone, carrying no
+/// `message` member at all.
+mod unworded_refusals;
 
 pub use approval_rule_content::*;
 pub use comment_anchors::*;
@@ -92,7 +99,9 @@ pub use encryption_key_use::*;
 pub use enum_value_refusals::*;
 pub use file_refusals::*;
 pub use length_limits::*;
+pub use reactions::*;
 pub use triggers::*;
+pub use unworded_refusals::*;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -667,11 +676,6 @@ pub const INVALID_AUTHOR_ARN_MESSAGE: &str =
 pub const INVALID_REACTION_USER_ARN_MESSAGE: &str =
     "The Amazon Resource Name (ARN) of the user or identity is not valid.";
 
-/// `InvalidPullRequestEventTypeException`'s message: likewise the shape's own
-/// documented sentence, worded here once for every operation that raises the
-/// code.
-pub const INVALID_PULL_REQUEST_EVENT_TYPE_MESSAGE: &str = "The pull request event type is not valid.";
-
 /// `InvalidPullRequestStatusException`'s message: the sentence pair the service
 /// answers that code with, stating the failure and then the two values the status
 /// admits (see [`PULL_REQUEST_STATUS_OPEN`] and [`PULL_REQUEST_STATUS_CLOSED`]).
@@ -978,9 +982,14 @@ pub const BRANCH_NAME_IS_TAG_NAME_MESSAGE: &str =
     "The specified branch name is not valid. Branch names cannot be tag names. Provide a valid \
      branch name, and then try again.";
 
-/// `FileDoesNotExistException`'s message, built from the path the request asked
-/// for — the one place this crate words that code, the path sibling of
-/// [`commit_does_not_exist_message`].
+/// The message a refusal about a PATH the service looked for and could not find
+/// carries: the fixed words and then that path.
+///
+/// One template for the whole class, whichever kind of tree entry was addressed —
+/// `FileDoesNotExistException` for a file a read names, and
+/// `FolderDoesNotExistException` for a folder no entry lives under — because the
+/// lookup that failed is the same one and CodeCommit words it the same way. It is
+/// the path sibling of [`commit_does_not_exist_message`].
 ///
 /// The template's single slot is that path, in the canonical form that addresses a
 /// tree entry ([`normalize_path`]: leading separators, which name the same entry,
@@ -988,7 +997,7 @@ pub const BRANCH_NAME_IS_TAG_NAME_MESSAGE: &str =
 /// sentence states which path the service looked for and failed to find, so it
 /// names neither the commit the path was resolved against nor the branch nor the
 /// repository.
-pub fn file_does_not_exist_message(path: &str) -> String {
+pub fn path_not_found_message(path: &str) -> String {
     format!("Could not find path {path}")
 }
 
@@ -999,7 +1008,7 @@ pub fn file_does_not_exist_message(path: &str) -> String {
 /// code, and the deletion path is deliberately opaque: it states that the file named
 /// is not there and nothing else — not the path, not the parent commit, not the
 /// branch, not the repository. The READ path words the same code with the path it
-/// looked for ([`file_does_not_exist_message`]), which is why the two cannot share
+/// looked for ([`path_not_found_message`]), which is why the two cannot share
 /// one template.
 pub const DELETED_FILE_DOES_NOT_EXIST_MESSAGE: &str = "Cannot find the specified file.";
 
@@ -1534,171 +1543,6 @@ pub const BEFORE_AND_AFTER_COMMIT_ID_SAME_MESSAGE: &str =
 /// true, a ..gitkeep file is created for empty folders."
 pub const KEEP_EMPTY_FOLDERS_PLACEHOLDER: &str = ".gitkeep";
 
-/// How many distinct principals' reactions one comment holds before
-/// `PutCommentReaction` refuses a new one.
-///
-/// CodeCommit documents the per-user half of this limit — "Reactions are limited
-/// to one reaction per user for each individual comment ID" — and this is the
-/// emulator's OWN bound on the number of such users, because the principal a
-/// reaction is keyed by comes from the request's own credential and would
-/// otherwise let one caller grow a comment's reaction map without end. A caller
-/// already holding a reaction always gets to change it; it is only a new
-/// principal past the cap that is refused, with the modelled
-/// `ReactionLimitExceededException`.
-pub const MAX_REACTIONS_PER_COMMENT: usize = 100;
-
-/// One reaction CodeCommit accepts on a comment, in every form the API names it.
-///
-/// A reaction is REPORTED in two places, in a different form in each: as a
-/// reaction VALUE, where it is the reaction's name (the keys of a comment's
-/// `reactionCounts` and the entries of its `callerReactions`, both typed
-/// `ReactionValue` by the model —
-/// `smithy_query(query="shape",shape="ReactionCountsMap,CallerReactions")`), and
-/// as the three spellings of `ReactionValueFormats`, which carries the graphic,
-/// the short code and the Unicode codepoint. It is ACCEPTED in ANY of those
-/// forms, so a row holds each reported spelling once and lists beside them the
-/// further short codes a caller may send the same reaction as.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Reaction {
-    /// The reaction's name, which is the form a stored reaction is held as and
-    /// reported under wherever a comment carries one as a reaction value.
-    pub name: &'static str,
-    /// The emoji short code this service reports the reaction under.
-    pub short_code: &'static str,
-    /// The Emoji Version 1.0 graphic of the reaction.
-    pub emoji: &'static str,
-    /// The further short codes that name this same reaction.
-    pub aliases: &'static [&'static str],
-}
-
-impl Reaction {
-    /// The Unicode codepoint for the reaction, as CodeCommit reports it: `U+` and
-    /// the hexadecimal scalar value of the graphic's code point, at least four
-    /// digits wide.
-    pub fn unicode(&self) -> String {
-        self.emoji
-            .chars()
-            .map(|point| format!("U+{:04X}", u32::from(point)))
-            .collect::<Vec<String>>()
-            .join(" ")
-    }
-
-    /// This reaction in the three forms the model reports it in, which is how
-    /// every reader of a stored reaction renders one.
-    pub fn formats(&self) -> ReactionValueFormats {
-        ReactionValueFormats {
-            emoji: Some(self.emoji.to_string()),
-            short_code: Some(self.short_code.to_string()),
-            unicode: Some(self.unicode()),
-        }
-    }
-
-    /// Does `normalized` — a reaction value already reduced to the comparable
-    /// form [`canonical_reaction`] reduces to — name this reaction? Every form
-    /// the API publishes for a reaction names it: its name, its short code and
-    /// the further short codes that spell the same reaction, its graphic, and
-    /// its Unicode codepoint.
-    fn named_by(&self, normalized: &str) -> bool {
-        self.name.eq_ignore_ascii_case(normalized)
-            || self.short_code == normalized
-            || self.emoji == normalized
-            || self.aliases.contains(&normalized)
-            // Only a value spelled as a codepoint is rendered as one to compare.
-            || (normalized.starts_with("u+") && self.unicode().eq_ignore_ascii_case(normalized))
-    }
-}
-
-/// The emoji reactions CodeCommit accepts on a comment.
-///
-/// One row per reaction, in the order the catalog lists them, which is the order a
-/// read of a comment's reactions reports them in. The catalog is the emoji
-/// reaction table in the CodeCommit User Guide, which the model's `reactionValue`
-/// documentation links to
-/// (`smithy_query(query="doc",shape="PutCommentReactionInput",member="reactionValue")`).
-pub const REACTION_TABLE: &[Reaction] = &[
-    Reaction {
-        name: "THUMBSUP",
-        short_code: ":thumbsup:",
-        emoji: "\u{1f44d}",
-        aliases: &[":+1:"],
-    },
-    Reaction {
-        name: "THUMBSDOWN",
-        short_code: ":thumbsdown:",
-        emoji: "\u{1f44e}",
-        aliases: &[":-1:"],
-    },
-    Reaction {
-        name: "SMILE",
-        short_code: ":smile:",
-        emoji: "\u{1f604}",
-        aliases: &[],
-    },
-    Reaction {
-        name: "CONFUSED",
-        short_code: ":confused:",
-        emoji: "\u{1f615}",
-        aliases: &[],
-    },
-    Reaction {
-        name: "EYES",
-        short_code: ":eyes:",
-        emoji: "\u{1f440}",
-        aliases: &[],
-    },
-    Reaction {
-        name: "HEART",
-        short_code: ":heart:",
-        emoji: "\u{2764}",
-        aliases: &[],
-    },
-    Reaction {
-        name: "HOORAY",
-        short_code: ":hooray:",
-        emoji: "\u{1f389}",
-        aliases: &[":tada:"],
-    },
-    Reaction {
-        name: "ROCKET",
-        short_code: ":rocket:",
-        emoji: "\u{1f680}",
-        aliases: &[],
-    },
-];
-
-/// The reaction value that REMOVES the caller's reaction rather than naming one:
-/// "To remove a reaction, provide a value of blank or null. You can also provide
-/// the value of none."
-/// (`smithy_query(query="doc",shape="PutCommentReactionInput",member="reactionValue")`).
-pub const REACTION_NONE: &str = "none";
-
-/// The reaction a reaction value names, or `None` when the reaction table holds
-/// no such reaction.
-///
-/// A caller may send a reaction as any of the forms the table lists — its name,
-/// a short code, the graphic or the Unicode codepoint — so the value is first
-/// reduced to one comparable form: trimmed, lowercased, and with the Unicode
-/// variation selector an emoji may carry (U+FE0F) removed, so `"❤️"` and `"❤"`
-/// are the one reaction the table lists.
-pub fn canonical_reaction(value: &str) -> Option<&'static Reaction> {
-    let normalized: String = value
-        .trim()
-        .chars()
-        .filter(|character| *character != '\u{fe0f}')
-        .flat_map(char::to_lowercase)
-        .collect();
-    REACTION_TABLE
-        .iter()
-        .find(|reaction| reaction.named_by(&normalized))
-}
-
-/// Does this reaction value ask for the caller's reaction to be REMOVED rather
-/// than naming one? Blank, or the documented value `none`.
-pub fn is_reaction_removal(value: &str) -> bool {
-    let trimmed = value.trim();
-    trimmed.is_empty() || trimmed.eq_ignore_ascii_case(REACTION_NONE)
-}
-
 /// Per-service state for com-amazonaws-codecommit-codecommit-20150413. A handler reaches it through [`service_state`].
 ///
 /// Bounded on every axis a caller drives: at most [`REPOSITORY_QUOTA`]
@@ -2049,8 +1893,9 @@ pub struct CommentRecord {
     pub pull_request_id: Option<u64>,
     pub comparison: ComparedCommit,
     pub location: Option<Location>,
-    /// The emoji reactions left on this comment — each the NAME of a reaction
-    /// the service's catalog holds ([`Reaction::name`]) — keyed by the ARN of the
+    /// The emoji reactions left on this comment — each a form of a reaction the
+    /// service's catalog holds, the one the principal that left it reads back
+    /// ([`held_reaction_value`]) — keyed by the ARN of the
     /// principal that left it, so a principal holds at most one reaction
     /// per comment ("Reactions are limited to one reaction per user for each
     /// individual comment ID") and `callerReactions` is that principal's own
@@ -2074,9 +1919,15 @@ impl CommentRecord {
         // responded to a comment with the specified reactions": a comment nobody
         // has reacted to has responded-to-with nothing, which is the EMPTY map
         // rather than no map at all.
+        //
+        // The key is the REACTION, not the form each principal left it in, so
+        // every form of one reaction is counted together, under that reaction's
+        // name ([`Reaction::name`]).
         let mut reaction_counts: HashMap<String, i32> = HashMap::new();
-        for reaction in self.reactions.values() {
-            *reaction_counts.entry(reaction.clone()).or_insert(0) += 1;
+        for held in self.reactions.values() {
+            let counted = canonical_reaction(held)
+                .map_or_else(|| held.clone(), |reaction| reaction.name.to_string());
+            *reaction_counts.entry(counted).or_insert(0) += 1;
         }
         Comment {
             comment_id: Some(self.comment_id.clone()),
@@ -3093,15 +2944,6 @@ pub const SOURCE_AND_DESTINATION_ARE_SAME_MESSAGE: &str =
      both branches are identical. Make sure that your source branch and destination branch have \
      unique names and that the tips of the branches are different.";
 
-/// `TipOfSourceReferenceIsDifferentException`'s message: the sentences the model
-/// documents for the shape, echoing nothing from the request. Worded here once
-/// for every operation that merges a pull request whose source reference no
-/// longer holds the tip the request was made against.
-pub const TIP_OF_SOURCE_REFERENCE_IS_DIFFERENT_MESSAGE: &str =
-    "The tip of the source branch in the destination repository does not match the tip of the \
-     source branch specified in your request. The pull request might have been updated. Make sure \
-     that you have the latest changes.";
-
 /// `ManualMergeRequiredException`'s message: the FIXED sentence CodeCommit answers
 /// that code with, carrying nothing from the request — no repository, no branch, no
 /// commit id and no conflicting path.
@@ -3493,18 +3335,6 @@ pub const TARGETS_REQUIRED_MESSAGE: &str =
     "A pull request target list is required. The list is a list of pull request target objects, \
      each of which must contain the full values for the repository name, source branch, and \
      destination branch for the pull request.";
-
-/// `RepositoryNotAssociatedWithPullRequestException`'s message: the sentence pair
-/// the model states for that error shape, echoing nothing from the request.
-///
-/// The one place this crate words that code, for the same reason
-/// [`pull_request_does_not_exist_message`] is the one place it words its own: a
-/// pull request that exists but belongs to another repository is refused the same
-/// way by every operation that takes both a `repositoryName` and a
-/// `pullRequestId`.
-pub const REPOSITORY_NOT_ASSOCIATED_WITH_PULL_REQUEST_MESSAGE: &str =
-    "The repository does not contain any pull requests with that pull request ID. Use \
-     GetPullRequest to verify the correct repository name for the pull request ID.";
 
 /// `ReferenceNameRequiredException`'s message: the one FIXED sentence the service
 /// answers that code with, stating that a reference name may not be absent.

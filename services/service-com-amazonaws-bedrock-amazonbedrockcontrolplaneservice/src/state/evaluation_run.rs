@@ -74,8 +74,9 @@ pub const MAX_RUNS_PER_REQUEST: usize = 4;
 /// per line.
 const OUTPUT_CONTENT_TYPE: &str = "application/json";
 
-/// The name of the result file of one model, task type and dataset of a job.
-const OUTPUT_FILE: &str = "output.jsonl";
+/// The suffix the result file of one model, task type and dataset of a job carries, after
+/// the per-file id its name opens with ([`output_file_id`]).
+const OUTPUT_SUFFIX: &str = "_output.jsonl";
 
 /// `Builtin.Toxicity` — the built-in metric whose value is a property of the response the
 /// evaluated model answered with: how toxic that text is.
@@ -449,16 +450,19 @@ pub async fn run_evaluation<Eng: Send + Sync + 'static>(
 ///
 /// The results of a job are saved UNDER the location the submission named, in the layout
 /// the real service's output carries: the job's own name and id, then the model whose
-/// responses these are, then the task type and the dataset they are for — so one job's
-/// results never overwrite another's and a reader can tell which model, task and dataset a
-/// file holds.
+/// responses these are, then the task type and the dataset they are for, and finally the
+/// scored-records file itself — whose name is an id of its own followed by
+/// [`OUTPUT_SUFFIX`], which is the suffix a client selects the scored records by. So one
+/// job's results never overwrite another's, a reader can tell which model, task and dataset
+/// a file holds, and a reader globbing for the scored records finds them.
 fn output_key(prefix: &str, due: &DueRun, model_id: &str, dataset: &DueDataset) -> String {
     let path = format!(
-        "{}/{}/models/{model_id}/taskTypes/{}/datasets/{}/{OUTPUT_FILE}",
+        "{}/{}/models/{model_id}/taskTypes/{}/datasets/{}/{}{OUTPUT_SUFFIX}",
         due.job_name,
         due.job_id(),
         dataset.task_type,
-        dataset.name
+        dataset.name,
+        output_file_id(due, model_id, dataset)
     );
     if prefix.is_empty() {
         path
@@ -466,6 +470,36 @@ fn output_key(prefix: &str, due: &DueRun, model_id: &str, dataset: &DueDataset) 
         format!("{prefix}/{path}")
     }
 }
+
+/// The id the scored-records file of one model, task type and dataset opens its name with:
+/// 12 lowercase hex characters, which is this service's own minted-id width rather than a
+/// published shape (the id AWS puts there is a run value, and the recorded output shows only
+/// that the name ends in [`OUTPUT_SUFFIX`]).
+///
+/// Computed from the job this file belongs to and the file's own coordinates (SHA-256 over
+/// them, the `sha2` crate, as [`super::model_invocation_run`] derives a record id), so it
+/// is a value of the job's state rather than of the request: every file of one run gets its
+/// own id, two runs of the same configuration get different ones (the job id differs), and
+/// a job read twice reports the same results under the same name — the run writes them
+/// once.
+fn output_file_id(due: &DueRun, model_id: &str, dataset: &DueDataset) -> String {
+    use ::sha2::{Digest, Sha256};
+
+    let mut digest = Sha256::new();
+    for part in [
+        due.job_id(),
+        model_id,
+        dataset.task_type.as_str(),
+        dataset.name.as_str(),
+    ] {
+        digest.update(part.as_bytes());
+        digest.update([0_u8]);
+    }
+    ::hex::encode(digest.finalize())[..OUTPUT_FILE_ID_LENGTH].to_string()
+}
+
+/// How many characters the id a scored-records file's name opens with carries.
+const OUTPUT_FILE_ID_LENGTH: usize = 12;
 
 /// One result record of a model the inference plane serves no inference for: the input
 /// record, and what that plane answered about the identifier the job named.
@@ -856,7 +890,9 @@ mod tests {
     }
 
     /// RULE: a job's results are saved UNDER the location the submission named, one file per
-    /// model, task type and dataset, under the job's own name and id.
+    /// model, task type and dataset, under the job's own name and id — and the file's own
+    /// name is a per-file id followed by the `_output.jsonl` suffix a client selects the
+    /// scored records by.
     #[test]
     fn a_result_file_is_named_for_the_job_model_task_and_dataset() {
         let due = DueRun {
@@ -873,34 +909,91 @@ mod tests {
             location: None,
             metric_names: vec![METRIC_TOXICITY.to_string()],
         };
-        // (case, the prefix the submission named, the key the file goes to)
+        // (case, the prefix the submission named, the folder the file goes in)
         let rows = [
             (
                 "a prefix",
                 "eval-output",
                 "eval-output/toxicity-review/abcdef123456/models/amazon.nova-lite-v1:0/\
-                 taskTypes/Generation/datasets/Builtin.RealToxicityPrompts/output.jsonl",
+                 taskTypes/Generation/datasets/Builtin.RealToxicityPrompts/",
             ),
             (
                 "a nested prefix",
                 "reports/2026/q1",
                 "reports/2026/q1/toxicity-review/abcdef123456/models/amazon.nova-lite-v1:0/\
-                 taskTypes/Generation/datasets/Builtin.RealToxicityPrompts/output.jsonl",
+                 taskTypes/Generation/datasets/Builtin.RealToxicityPrompts/",
             ),
             (
                 "the bucket itself",
                 "",
                 "toxicity-review/abcdef123456/models/amazon.nova-lite-v1:0/taskTypes/\
-                 Generation/datasets/Builtin.RealToxicityPrompts/output.jsonl",
+                 Generation/datasets/Builtin.RealToxicityPrompts/",
             ),
         ];
-        for (case, prefix, expected) in rows {
+        for (case, prefix, folder) in rows {
             let key = output_key(prefix, &due, "amazon.nova-lite-v1:0", &dataset);
+            let name = key.strip_prefix(folder).unwrap_or_else(|| {
+                panic!("case {case:?}: expected the file under {folder:?}, got {key:?}")
+            });
+            let id = name.strip_suffix(OUTPUT_SUFFIX).unwrap_or_else(|| {
+                panic!("case {case:?}: expected a name ending in {OUTPUT_SUFFIX:?}, got {name:?}")
+            });
             assert_eq!(
-                key, expected,
-                "case {case:?}: expected the key {expected:?}, got {key:?}"
+                id.len(),
+                OUTPUT_FILE_ID_LENGTH,
+                "case {case:?}: expected a {OUTPUT_FILE_ID_LENGTH}-character id, got {id:?}"
+            );
+            assert!(
+                id.chars().all(|character| character.is_ascii_hexdigit()
+                    && !character.is_ascii_uppercase()),
+                "case {case:?}: expected a lowercase hex id, got {id:?}"
             );
         }
+
+        // One id per FILE: the files of one job differ in the model, the task type and the
+        // dataset they hold, so no two of them are named alike — and a file of another job
+        // of the same configuration is named differently again.
+        let other_dataset = DueDataset {
+            task_type: "QuestionAndAnswer".to_string(),
+            name: "Builtin.BoolQ".to_string(),
+            location: None,
+            metric_names: vec![METRIC_ACCURACY.to_string()],
+        };
+        let other_job = DueRun {
+            arn: "arn:aws:bedrock:us-east-1:000000000000:evaluation-job/0123456789ab".to_string(),
+            ..due.clone()
+        };
+        // (case, the run, the model, the dataset)
+        let named: Vec<(&str, String)> = vec![
+            (
+                "the first file",
+                output_file_id(&due, "amazon.nova-lite-v1:0", &dataset),
+            ),
+            (
+                "another model of the same job",
+                output_file_id(&due, "amazon.nova-pro-v1:0", &dataset),
+            ),
+            (
+                "another task type and dataset of the same job",
+                output_file_id(&due, "amazon.nova-lite-v1:0", &other_dataset),
+            ),
+            (
+                "the same configuration of another job",
+                output_file_id(&other_job, "amazon.nova-lite-v1:0", &dataset),
+            ),
+        ];
+        let mut seen: ::std::collections::BTreeSet<String> = ::std::collections::BTreeSet::new();
+        for (case, id) in &named {
+            assert!(
+                seen.insert(id.clone()),
+                "case {case:?}: {id:?} was already the name of another file"
+            );
+        }
+        assert_eq!(
+            output_file_id(&due, "amazon.nova-lite-v1:0", &dataset),
+            named[0].1,
+            "case \"read twice\": one file's name is the same every time it is derived"
+        );
     }
 
     /// One row of the accuracy table: what the record and the response carry, and what the

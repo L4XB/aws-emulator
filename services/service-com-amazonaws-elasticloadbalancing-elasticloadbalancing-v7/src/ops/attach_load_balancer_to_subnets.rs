@@ -317,10 +317,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             record.vpc_id = placement.vpc_id;
         }
 
+        // The NODES this load balancer is reached at follow its placement: a subnet it has
+        // just been attached to gets a service-managed interface of its own, and every
+        // interface already placed keeps the address it holds
+        // ([`crate::state::service_interfaces`]). Read off the record as it stands now, then
+        // written back, so the reference set and the inventory agree.
+        let (held, placement_record) = (record.network_interface_ids.clone(), record.clone());
+        let reconciled = crate::state::reconcile_load_balancer_interfaces(
+            &*self.engine,
+            &region,
+            &placement_record,
+            &held,
+        );
+        let subnets = match guard
+            .load_balancers_in_mut(&region)
+            .and_then(|records| records.get_mut(&input.load_balancer_name))
+        {
+            Some(record) => {
+                record.network_interface_ids = reconciled;
+                record.subnets.clone()
+            }
+            None => placement_record.subnets.clone(),
+        };
+
         // "The IDs of the subnets attached to the load balancer" — the FULL set read back
         // from the stored record, not just what this call added.
         Ok(AttachLoadBalancerToSubnetsOutput {
-            subnets: Some(record.subnets.clone()),
+            subnets: Some(subnets),
         })
     }
 }

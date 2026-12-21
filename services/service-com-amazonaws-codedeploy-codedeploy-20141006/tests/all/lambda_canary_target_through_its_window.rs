@@ -154,7 +154,12 @@ async fn a_lambda_target_reads_back_while_its_canary_holds_and_after_a_stop() {
             case: "a quarter of the traffic, on another alias of a differently named function",
             function: "canary-window-payments",
             alias: "blue",
-            current_version: "2",
+            // The fixture points the alias at version 1, and an AppSpec describes a
+            // move OFF the version the alias is on — a `CurrentVersion` the alias
+            // has already moved past is a shift CodeDeploy does not carry out — so
+            // this row moves it from there to the last version the function
+            // publishes, as `tests/all/lambda_deployment_target_identity.rs` does.
+            current_version: "1",
             target_version: "3",
             versions: 3,
             canary_percentage: 25,

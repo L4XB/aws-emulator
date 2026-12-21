@@ -653,8 +653,8 @@ async fn subscribed(
         .filter(PresentedAuth::is_present)
         .unwrap_or_else(|| connection_auth.clone());
     // WHO is subscribing, by the whole of this plane's decision: the providers the API set up
-    // for a subscribe on this namespace, and then — where it set up a Lambda authorizer for one
-    // — that authorizer's own decision about this very call ([`super::decided_call`]).
+    // for a subscribe on this namespace, then — where it set one up — the token provider that
+    // issued the material, and then its own Lambda authorizer ([`super::decided_call`]).
     let identity = match super::decided_call(
         context,
         super::PlaneCall::Subscribe,
@@ -902,8 +902,10 @@ async fn published(
 
 /// The `ctx` a namespace's `onSubscribe` handler is called with: the channel the subscribe
 /// addressed, its segments, the namespace it belongs to and the operation being handled —
-/// and, where the API's Lambda authorizer decided the call, what that authorizer published
-/// about this caller, which the handler reads as `ctx.identity` ([`super::authorizer`]).
+/// and WHO is subscribing, which the handler reads as `ctx.identity`: what the token the
+/// subscribe presented claims where a provider that reads one admitted it
+/// ([`super::token_providers`]), and what the API's Lambda authorizer published where one
+/// decided the call ([`super::authorizer`]). A call neither decided carries no identity at all.
 fn subscribe_context(path: &str, namespace: &str, identity: Option<&Json>) -> Json {
     let mut document = json!({
         "info": {

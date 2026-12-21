@@ -12,6 +12,10 @@
 //! already holds rather than rotating it, and nothing about that token falls due on the
 //! clock.
 //!
+//! An appliance whose deletion has been asked for has nothing left to activate, so the read
+//! is REFUSED with the modelled `ConflictException` naming this operation, the appliance and
+//! the status it stands in, rather than answered with a token that activates nothing.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -84,17 +88,18 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-backupexternal-backupex
 // here — hence the `GetActivationCredentialsError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-// `ResourceNotFoundException` and `InternalServerException` are widened in through
-// `extra_errors`: this MODEL declares the service's common errors on the SERVICE shape
-// rather than on each operation, so an operation reaches the ones it answers that way (the
-// shapes live in `types/shared_types.rs`).
+// `ResourceNotFoundException`, `ConflictException` and `InternalServerException` are widened
+// in through `extra_errors`: this MODEL declares the service's common errors on the SERVICE
+// shape rather than on each operation, so an operation reaches the ones it answers that way
+// (the shapes live in `types/shared_types.rs`).
 #[smithy_macros::operation_error(
     "com.amazonaws.backupexternal#GetActivationCredentials",
-    extra_errors = ["ResourceNotFoundException", "InternalServerException"]
+    extra_errors = ["ResourceNotFoundException", "ConflictException", "InternalServerException"]
 )]
 #[derive(Debug)]
 pub enum GetActivationCredentialsErrorModeled {
     ResourceNotFoundException(ResourceNotFoundException),
+    ConflictException(ConflictException),
     InternalServerException(InternalServerException),
 }
 
@@ -155,19 +160,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         })?;
         let region = crate::state::request_region(ctx.parts());
+        let now = ::service_common::clock::now(&*self.engine);
 
-        let store = state.lock();
+        let mut store = state.lock();
         // An appliance belongs to the Region its ARN names, so an ARN minted in another
         // Region names no appliance this emulator holds here.
-        let Some(appliance) = store.appliance(&region, &input.appliance_arn) else {
+        let Some(appliance) = store.appliance_mut(&region, &input.appliance_arn) else {
             return Err(GetActivationCredentialsErrorModeled::ResourceNotFoundException(
                 appliance_not_found(&input.appliance_arn),
             )
             .into());
         };
+        // The management-status transition the clock already owes this appliance was due at
+        // its own instant whether or not anybody called, so it is materialised before the
+        // request is judged against the status. That is the only write this read makes.
+        appliance.settle(now);
+
+        // An appliance whose deletion has been asked for has nothing left for a credential
+        // to activate: the read conflicts with the state it stands in.
+        if appliance.is_leaving() {
+            return Err(GetActivationCredentialsErrorModeled::ConflictException(
+                appliance_state_conflict(
+                    "get activation credentials for",
+                    &appliance.arn,
+                    &appliance.management_status,
+                    NO_REQUIRED_STATUS,
+                ),
+            )
+            .into());
+        }
+
         // Read-only: the stored record is reported as it stands. Nothing about an activation
         // token falls due on the clock — a token past its expiry keeps the expiry the create
-        // stamped on it — so this read writes nothing a later caller could see.
+        // stamped on it — so this read reports it as the create stamped it.
         Ok(activation_credentials_output(appliance))
     }
 }

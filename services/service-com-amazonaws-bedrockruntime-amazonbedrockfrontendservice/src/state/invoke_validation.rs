@@ -165,6 +165,38 @@ pub fn guarded_spans(text: &str, suffix: &str) -> Vec<String> {
     spans
 }
 
+/// What an invoke surface refuses a request carrying no body at all with: whatever the
+/// invoked model answers, there is no request object to read.
+pub const EMPTY_BODY_MESSAGE: &str =
+    "The request body must contain the prompt and inference parameters.";
+
+/// How the MEDIA a request declares breaks what the invoke surfaces accept, or `None` when
+/// it does not.
+///
+/// "You must provide the body in JSON format", and the response is in the format the
+/// `accept` header asks for, whose only documented value is `application/json` (its
+/// default). It is read for every invoked model alike — the ones answering a turn
+/// ([`validate_invoke_request`]) and the ones answering a vector
+/// ([`super::embedding`]) — so the question is asked in one place.
+#[must_use]
+pub fn media_envelope_violation(
+    content_type: Option<&str>,
+    accept: Option<&str>,
+) -> Option<String> {
+    if let Some(content_type) = content_type {
+        if mime_essence(content_type) != JSON_MIME {
+            return Some(INVALID_CONTENT_TYPE_MESSAGE.to_string());
+        }
+    }
+    if let Some(accept) = accept {
+        let essence = mime_essence(accept);
+        if essence != JSON_MIME && essence != "*/*" {
+            return Some(INVALID_ACCEPT_MESSAGE.to_string());
+        }
+    }
+    None
+}
+
 /// Every refusal both invoke surfaces make, in the order they make them.
 ///
 /// `InvokeModel` and `InvokeModelWithResponseStream` take the SAME request
@@ -191,22 +223,11 @@ pub fn validate_invoke_request(
         guardrail_version,
         region,
     } = request;
-    // "You must provide the body in JSON format", and the response is in the
-    // format the `accept` header asks for, whose only documented value is
-    // `application/json` (its default).
-    if let Some(content_type) = content_type {
-        if mime_essence(content_type) != JSON_MIME {
-            return Err(INVALID_CONTENT_TYPE_MESSAGE.to_string());
-        }
-    }
-    if let Some(accept) = accept {
-        let essence = mime_essence(accept);
-        if essence != JSON_MIME && essence != "*/*" {
-            return Err(INVALID_ACCEPT_MESSAGE.to_string());
-        }
+    if let Some(message) = media_envelope_violation(content_type, accept) {
+        return Err(message);
     }
     if body.is_empty() {
-        return Err("The request body must contain the prompt and inference parameters.".to_string());
+        return Err(EMPTY_BODY_MESSAGE.to_string());
     }
     // The body, decoded ONCE: the guardrail rule below and the inference-parameter
     // ranges further down both read it, so no request is parsed twice.

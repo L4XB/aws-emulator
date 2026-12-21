@@ -28,6 +28,10 @@
 //!   however many of its other entries resolve: it reaches `STOPPED` with `Task$stopCode`
 //!   `TaskFailedToStart`, carries no `startedAt`, its container reports no `exitCode` — nothing
 //!   ran to produce one — and the log group its configuration names holds no stream for it;
+//! * a selector over a value that is no document of KEYS at all — text that is no JSON, or JSON
+//!   that is not an object — takes that same stop, worded for the value no key could be read
+//!   out of rather than for a key the document failed to state: there is no key in such a value
+//!   for any selector to name;
 //! * and the ordering both halves rest on: the task's own start WAITS for that retrieval to
 //!   answer, so a refusal that answers after the instant the start was owed at still stops the
 //!   task as one that never ran, rather than reaching a task already reported `RUNNING`.
@@ -35,11 +39,15 @@
 //! The resolving rows differ along what the rule generalises over: WHICH key of the document is
 //! selected (the first, the last, the only one), the FORM of the selector (both version
 //! positions written empty, none written at all, the staging label of the current version
-//! written out), the TYPE of the value it names (text, a number), and the LENGTH of that value
+//! written out), the TYPE of the value it names (text, a number, the empty string), the FORM of
+//! the key's own name (one word, a name written with a dot), and the LENGTH of that value
 //! against the whole document's — which is the differential itself, read out of the container's
 //! own report of both lengths. The refused rows differ along WHY the document states no such
 //! key: a name differing from a stated one only in letter case, a name stated only inside
-//! another key's nested object, and a name absent from a document stating several others.
+//! another key's nested object, and a name absent from a document stating several others; and,
+//! in the second refused table, along WHAT the retrieved value is when it states no key for any
+//! selector to name — text that is no JSON at all, a JSON array, a bare JSON string, a JSON
+//! number.
 //!
 //! Nothing asserts on how long anything took, and every clock-owed move is POLLED for until it
 //! holds. The one row that reaches into the store does so to put a launch back where it sits
@@ -469,6 +477,18 @@ const RESOLVING: &[Row] = &[
         selector: ":PASSWORD::",
         selected: "a-considerably-longer-password",
     },
+    Row {
+        case: "a key the document states the EMPTY string for, beside a key it states a value for",
+        document: "{\"PASSWORD\":\"\",\"USERNAME\":\"admin\"}",
+        selector: ":PASSWORD::",
+        selected: "",
+    },
+    Row {
+        case: "a key whose name is written with a dot rather than as one word",
+        document: "{\"USERNAME\":\"admin\",\"db.password\":\"dotted\"}",
+        selector: ":db.password::",
+        selected: "dotted",
+    },
 ];
 
 impl Row {
@@ -641,6 +661,110 @@ async fn an_absent_json_key_stops_the_task_before_its_container_runs() {
         );
         // A task that never started carries no startedAt and no container status: nothing ran,
         // so there is nothing for either to report.
+        assert_absent(&task, "startedAt", case);
+        let container = container_of(&task, CONTAINER, case);
+        let exit_code = present_count(&container, "exitCode", case);
+        assert_eq!(
+            exit_code, None,
+            "case {case:?}: a container that never ran reports no exitCode, got {exit_code:?} in \
+             {task}"
+        );
+        let streams = streams_of(&router, task_arn, case).await;
+        assert!(
+            streams.is_empty(),
+            "case {case:?}: nothing is delivered for a container that never started, the group \
+             held {streams:?}"
+        );
+    }
+}
+
+/// One row of the second refused table: a value the secret holds that is no document of KEYS,
+/// so no selector written after the ARN names anything in it.
+struct NoKeys {
+    case: &'static str,
+    /// The value, as `CreateSecret` stored it.
+    held: &'static str,
+}
+
+/// Values a selector can read no key out of, whichever key it names: the first is no JSON at all,
+/// and each of the others is JSON that states no keys because it is not an object.
+const NO_KEYS: &[NoKeys] = &[
+    NoKeys {
+        case: "text that is no JSON at all",
+        held: "plain-text-password",
+    },
+    NoKeys {
+        case: "a JSON array",
+        held: "[\"admin\",\"only-this\"]",
+    },
+    NoKeys {
+        case: "a bare JSON string",
+        held: "\"only-this\"",
+    },
+    NoKeys {
+        case: "a JSON number",
+        held: "5432",
+    },
+];
+
+/// The key every row of [`NO_KEYS`] selects — a name such a value could state only if it stated
+/// keys at all.
+const SELECTED_KEY: &str = "PASSWORD";
+
+/// RULE, the same refusal for the other reason a selector resolves to nothing: a retrieved value
+/// that is no document of keys states none for any selector, so the launch is refused for the
+/// VALUE it could read no key out of rather than for a key a document failed to state — and the
+/// task takes the stop of one that never ran, exactly as an absent key does.
+#[tokio::test]
+async fn a_value_that_states_no_keys_stops_the_task_before_its_container_runs() {
+    let (router, _engine) = emulator();
+    let cluster = "nokeys";
+    create_cluster(&router, cluster, "values stating no keys").await;
+    create_log_group(&router, "values stating no keys").await;
+
+    let mut launched: Vec<(&NoKeys, String, String)> = Vec::new();
+    for (index, row) in NO_KEYS.iter().enumerate() {
+        let case = row.case;
+        let secret_arn = create_secret(&router, &format!("nokeys-{index}"), row.held, case).await;
+        let entries = secret_entries(&secret_arn, &format!(":{SELECTED_KEY}::"));
+        let family = format!("nokeys{index}");
+        let read_back = register_and_read_back(&router, &family, &entries, case).await;
+        assert_eq!(
+            read_back, entries,
+            "case {case:?}: expected DescribeTaskDefinition to report the registered secrets \
+             {entries}, got {read_back}"
+        );
+        let task_arn = run_task(&router, cluster, &family, case).await;
+        launched.push((row, secret_arn, task_arn));
+    }
+
+    for (row, secret_arn, task_arn) in &launched {
+        let case = row.case;
+        let task = settled_task(&router, cluster, task_arn, case).await;
+        assert_eq!(
+            string(&task, "stopCode", case),
+            TASK_FAILED_TO_START,
+            "case {case:?}: expected the stop of a task that never ran, got {task}"
+        );
+        let reason = string(&task, "stoppedReason", case);
+        assert!(
+            reason.starts_with(RESOURCE_INITIALIZATION_ERROR),
+            "case {case:?}: expected a reason opening {RESOURCE_INITIALIZATION_ERROR:?}, got \
+             {reason:?}"
+        );
+        // The account names the VALUE the key was to be read out of, by the secret it was
+        // retrieved from — not a key, because a value stating no keys states no particular one.
+        let clause = format!("Invalid JSON format for secret {secret_arn}");
+        assert!(
+            reason.contains(&clause),
+            "case {case:?}: expected the reason to state {clause:?}, got {reason:?}"
+        );
+        assert!(
+            !reason.contains("json key"),
+            "case {case:?}: expected no account of a missing key for a value stating none, got \
+             {reason:?}"
+        );
+        // Nothing ran: no start, no exit status, and no stream for a container that never was.
         assert_absent(&task, "startedAt", case);
         let container = container_of(&task, CONTAINER, case);
         let exit_code = present_count(&container, "exitCode", case);

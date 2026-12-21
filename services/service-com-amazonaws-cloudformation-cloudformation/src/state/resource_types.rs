@@ -144,6 +144,12 @@ use super::provisioner::service_catalog_service_actions::{
     SERVICECATALOG_SERVICE_ACTION, SERVICECATALOG_SERVICE_ACTION_ASSOCIATION,
 };
 use super::provisioning::sagemaker_studio::SAGEMAKER_SPACE;
+use super::provisioning::sagemaker_ai_entities::{
+    SAGEMAKER_ACTION, SAGEMAKER_AI_WORKLOAD_CONFIG, SAGEMAKER_ALGORITHM,
+    SAGEMAKER_APP_IMAGE_CONFIG, SAGEMAKER_ARTIFACT, SAGEMAKER_CODE_REPOSITORY, SAGEMAKER_CONTEXT,
+    SAGEMAKER_EXPERIMENT, SAGEMAKER_FEATURE_GROUP, SAGEMAKER_HUB, SAGEMAKER_MODEL_CARD,
+    SAGEMAKER_MODEL_PACKAGE, SAGEMAKER_STUDIO_LIFECYCLE_CONFIG, SAGEMAKER_TRIAL_COMPONENT,
+};
 use super::provisioning::ec2_ipam::{EC2_IPAM, EC2_IPAM_POOL, EC2_IPAM_SCOPE};
 use super::provisioning::ec2_vpn_connection::EC2_VPN_CONNECTION;
 use super::provisioning::s3files_resources::{
@@ -1570,14 +1576,31 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     // created in that service (`super::provisioner::ssm_quicksetup_configuration_managers`),
     // which is where its definitions are deployed from.
     SSM_QUICKSETUP_CONFIGURATION_MANAGER,
-    // Amazon SageMaker AI
+    // Amazon SageMaker AI. The fourteen entities of that control plane a stack declares beside
+    // its Studio estate and its hosting resources — the experiment and the trial component of
+    // one, the three lineage entities, the algorithm, the model package, the hub, the model
+    // card, the app image and Studio lifecycle configurations, the Git code repository, the
+    // feature group and the AI workload configuration — are each created in that service
+    // (`super::provisioning::sagemaker_ai_entities`).
+    SAGEMAKER_ACTION,
+    SAGEMAKER_AI_WORKLOAD_CONFIG,
+    SAGEMAKER_ALGORITHM,
+    SAGEMAKER_APP_IMAGE_CONFIG,
+    SAGEMAKER_ARTIFACT,
+    SAGEMAKER_CODE_REPOSITORY,
+    SAGEMAKER_CONTEXT,
     "AWS::SageMaker::Domain",
     "AWS::SageMaker::Endpoint",
     "AWS::SageMaker::EndpointConfig",
+    SAGEMAKER_EXPERIMENT,
+    SAGEMAKER_FEATURE_GROUP,
+    SAGEMAKER_HUB,
     // The custom image a Studio app or an app image configuration runs, created in that
     // control plane (`super::provisioning::sagemaker_image`).
     crate::state::provisioning::sagemaker_image::SAGEMAKER_IMAGE,
     "AWS::SageMaker::Model",
+    SAGEMAKER_MODEL_CARD,
+    SAGEMAKER_MODEL_PACKAGE,
     "AWS::SageMaker::ModelPackageGroup",
     "AWS::SageMaker::NotebookInstance",
     // The `OnCreate`/`OnStart` shell scripts a notebook instance's `LifecycleConfigName`
@@ -1587,6 +1610,8 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     // The Studio estate: the domain, a user profile of one and a shared space in one, each
     // created in that control plane (`super::provisioning::sagemaker_studio`).
     SAGEMAKER_SPACE,
+    SAGEMAKER_STUDIO_LIFECYCLE_CONFIG,
+    SAGEMAKER_TRIAL_COMPONENT,
     "AWS::SageMaker::UserProfile",
     // Amazon EventBridge Scheduler
     "AWS::Scheduler::Schedule",

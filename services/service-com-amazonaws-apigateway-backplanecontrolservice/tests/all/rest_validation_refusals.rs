@@ -66,14 +66,15 @@ fn exceeds_maximum() -> String {
 /// spelled out here rather than imported for the reason given on [`MIN_VALUE_CHARS`].
 const AWS_URI_WITHOUT_PATH_OR_ACTION: &str = "AWS ARN for integration must contain path or action";
 
-/// The message for a `httpMethod` the addressed resource holds no method under, which is
-/// this service's one sentence for an unresolved method identifier.
+/// The message a call that has to find the METHOD earns when the addressed `httpMethod`
+/// names none of the resource's methods: the calls whose own target IS the method, and the
+/// two that write the method's integration slot.
 const NO_SUCH_METHOD: &str = "Invalid Method identifier specified";
 
-/// The message a call addressed at the method's INTEGRATION earns when the method stands
-/// and its integration slot is EMPTY: the integration is the one record the method holds,
-/// so it is the link below the method, and a verb no method stands under never reaches it
-/// — that address reports [`NO_SUCH_METHOD`] instead.
+/// The message a call addressed at the method's INTEGRATION earns when none stands at the
+/// addressed verb: the integration is the record such a call has to find, so it is reported
+/// whether the method stands with an EMPTY slot or the verb names no method at all — see
+/// [`NO_SUCH_METHOD`] for the calls that report the method instead.
 const NO_SUCH_INTEGRATION: &str = "Invalid Integration identifier specified";
 
 /// The sentence a `stageName` outside its alphabet is refused with: fixed text naming the
@@ -204,12 +205,12 @@ async fn a_method_is_addressed_only_by_the_verb_it_was_created_with() {
 
     // The rule is the method IDENTIFIER's, not one operation's: every call that resolves a
     // method addressed by its `httpMethod` label resolves it the same way, and a verb that
-    // names no method of the resource is refused as the unresolvable METHOD identifier —
-    // the method record itself, one of its responses, a simulated invocation of it, the two
-    // calls that write the method's integration slot, and the calls that reach THROUGH the
-    // method for its integration or one of that integration's responses, because the chain
-    // they walk fails at the method. One row per such call, each sent with a spelling the
-    // resource holds no method under.
+    // names no method of the resource leaves nothing standing under it — so each call is
+    // refused with the record IT has to find: the method itself for the calls whose target
+    // IS the method and for the two that write the method's integration slot, and the
+    // integration for the calls that reach THROUGH the method for it or for one of its
+    // responses. One row per such call, each sent with a spelling the resource holds no
+    // method under.
     let unresolved: Vec<(&str, &str, String, &str)> = vec![
         (
             "PutIntegration",
@@ -221,7 +222,7 @@ async fn a_method_is_addressed_only_by_the_verb_it_was_created_with() {
             "GetIntegration",
             "GET",
             format!("/restapis/{api}/resources/{resource}/methods/get/integration"),
-            NO_SUCH_METHOD,
+            NO_SUCH_INTEGRATION,
         ),
         (
             "DeleteIntegration",
@@ -235,7 +236,7 @@ async fn a_method_is_addressed_only_by_the_verb_it_was_created_with() {
             format!(
                 "/restapis/{api}/resources/{resource}/methods/get/integration/responses/200"
             ),
-            NO_SUCH_METHOD,
+            NO_SUCH_INTEGRATION,
         ),
         (
             "PutMethodResponse",
@@ -274,8 +275,8 @@ async fn a_method_is_addressed_only_by_the_verb_it_was_created_with() {
     }
 
     // The contrast: the SAME read on a verb the resource DOES hold a method under, whose
-    // integration slot is empty, gets past the method link and reports the INTEGRATION —
-    // the one record the caller still has to create.
+    // integration slot is empty, reports the INTEGRATION too — the one record the caller
+    // still has to create, which is what that read has to find either way.
     let resolved_method = gateway
         .call(
             "GET",

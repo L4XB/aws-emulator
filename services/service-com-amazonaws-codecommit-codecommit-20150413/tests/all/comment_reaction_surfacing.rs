@@ -10,8 +10,9 @@
 //! its emoji short code (and the further short codes that spell the same
 //! reaction), its graphic and its Unicode codepoint — and the reaction a comment
 //! then holds is reported from stored state on every path that carries one: as a
-//! reaction VALUE, which is the reaction's name, in `callerReactions` and in the
-//! keys of `reactionCounts` — a list and a map a comment ALWAYS carries, each
+//! reaction VALUE in `callerReactions` — the published form of what the caller
+//! sent ([`held_as`]) — and, counted over principals, under the reaction's NAME in
+//! the keys of `reactionCounts` — a list and a map a comment ALWAYS carries, each
 //! empty where the asking principal, respectively nobody, has reacted — and as
 //! the three spellings of `ReactionValueFormats` in the reactions of the comment.
 //!
@@ -39,8 +40,13 @@ use crate::wire::{caller_arn, ok_as, DEFAULT_ACCESS_KEY_ID};
 /// (`smithy_query(query="doc",shape="PutCommentReactionInput",member="reactionValue")`);
 /// the three reported spellings are the members of `ReactionValueFormats`
 /// (`smithy_query(query="shape",shape="ReactionValueFormats")`) and the name is
-/// the reaction VALUE a comment carries its reactions as
+/// the reaction VALUE a comment counts its reactions under
 /// (`smithy_query(query="shape",shape="ReactionCountsMap,CallerReactions")`).
+///
+/// The rows are the service's, not this table's: a value no row names is refused
+/// (the sibling table in [`crate::comment_lifecycle`] drives that half, with the
+/// rocket among its rows), and the last row is here because the service is observed
+/// to accept that graphic and to report the reaction under its short code.
 pub(crate) struct CatalogRow {
     pub(crate) name: &'static str,
     pub(crate) short_code: &'static str,
@@ -102,10 +108,10 @@ pub(crate) const CATALOG: &[CatalogRow] = &[
         aliases: &[":tada:"],
     },
     CatalogRow {
-        name: "ROCKET",
-        short_code: ":rocket:",
-        emoji: "\u{1f680}",
-        unicode: "U+1F680",
+        name: "SHIP",
+        short_code: ":ship:",
+        emoji: "\u{1f6a2}",
+        unicode: "U+1F6A2",
         aliases: &[],
     },
 ];
@@ -128,6 +134,20 @@ pub(crate) fn sent_forms() -> Vec<(String, &'static CatalogRow)> {
             forms.into_iter().map(move |sent| (sent, row))
         })
         .collect()
+}
+
+/// The form a reaction left as `sent` is reported in `callerReactions`: the
+/// reaction's NAME when the caller named it by name, and the reaction's own short
+/// code for every other published form — so what a caller reads back is the
+/// published form of what it sent rather than the bytes it sent
+/// (`src/state.rs`'s `held_reaction_value`). `reactionCounts` tallies every form
+/// under the reaction's name instead.
+pub(crate) fn held_as(row: &'static CatalogRow, sent: &str) -> &'static str {
+    if row.name.eq_ignore_ascii_case(sent.trim()) {
+        row.name
+    } else {
+        row.short_code
+    }
 }
 
 /// A `reactionCounts` map, as the wire carries it: one entry per reaction held,
@@ -230,12 +250,14 @@ async fn every_published_form_of_a_reaction_is_accepted_and_read_back_on_every_p
         .await;
 
         // … and one reaction per caller means the caller now holds exactly that
-        // one, reported as a reaction value by its name on the per-comment read,
+        // one, reported as a reaction value by the published form of what was sent
+        // on the per-comment read, and counted under the reaction's name,
+        let held = held_as(row, &sent);
         let expected_counts = counts(&[(row.name, 1)]);
         let comment = comment_read(&fixture, DEFAULT_ACCESS_KEY_ID, &comment_id).await;
         assert_eq!(
             comment.get("callerReactions"),
-            Some(&json!([row.name])),
+            Some(&json!([held])),
             "case {sent:?}: expected the caller's one reaction, got {comment}"
         );
         assert_eq!(
@@ -248,7 +270,7 @@ async fn every_published_form_of_a_reaction_is_accepted_and_read_back_on_every_p
         let embedded = comment_in_comparison(&fixture, DEFAULT_ACCESS_KEY_ID, &comment_id).await;
         assert_eq!(
             embedded.get("callerReactions"),
-            Some(&json!([row.name])),
+            Some(&json!([held])),
             "case {sent:?}: expected the caller's reaction in the comparison read, got {embedded}"
         );
         assert_eq!(
@@ -360,7 +382,8 @@ async fn reaction_counts_count_principals_while_caller_reactions_name_the_asking
     let comment_id = comment_on(&fixture, "reacted to by a crowd", None).await;
 
     // Three principals: two sharing one reaction, each sending it in a different
-    // published form, and a third leaving another. A fourth holds none.
+    // published form — so the two read back DIFFERENT forms of the one reaction the
+    // counts tally together — and a third leaving another. A fourth holds none.
     let third = "AKIDTHIRDREACTOR";
     let bystander = "AKIDNOREACTION";
     fixture.hold(third);
@@ -368,7 +391,7 @@ async fn reaction_counts_count_principals_while_caller_reactions_name_the_asking
     for (access_key_id, sent) in [
         (DEFAULT_ACCESS_KEY_ID, "HEART"),
         (OTHER_ACCESS_KEY_ID, "\u{2764}\u{fe0f}"),
-        (third, ":rocket:"),
+        (third, ":eyes:"),
     ] {
         ok_as(
             &fixture.router,
@@ -379,11 +402,11 @@ async fn reaction_counts_count_principals_while_caller_reactions_name_the_asking
         .await;
     }
 
-    let shared = counts(&[("HEART", 2), ("ROCKET", 1)]);
+    let shared = counts(&[("EYES", 1), ("HEART", 2)]);
     for (access_key_id, own) in [
         (DEFAULT_ACCESS_KEY_ID, Some("HEART")),
-        (OTHER_ACCESS_KEY_ID, Some("HEART")),
-        (third, Some("ROCKET")),
+        (OTHER_ACCESS_KEY_ID, Some(":heart:")),
+        (third, Some(":eyes:")),
         (bystander, None),
     ] {
         for (path, comment) in [
@@ -413,7 +436,7 @@ async fn reaction_counts_count_principals_while_caller_reactions_name_the_asking
     // Removing one principal's reaction leaves the one it shared standing for the
     // other, and drops the reaction nobody holds any more.
     for (removal, access_key_id, expected) in [
-        ("", DEFAULT_ACCESS_KEY_ID, counts(&[("HEART", 1), ("ROCKET", 1)])),
+        ("", DEFAULT_ACCESS_KEY_ID, counts(&[("EYES", 1), ("HEART", 1)])),
         ("none", third, counts(&[("HEART", 1)])),
     ] {
         ok_as(

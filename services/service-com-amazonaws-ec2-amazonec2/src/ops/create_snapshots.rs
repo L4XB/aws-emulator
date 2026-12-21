@@ -356,7 +356,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 volume_id: volume_id.clone(),
                 size: record.view.size,
                 encrypted: record.view.encrypted,
-                kms_key_id: record.view.kms_key_id.clone(),
+                kms_key_id: record.kms_key(),
                 tags: record.view.tags.clone().unwrap_or_default(),
             });
         }

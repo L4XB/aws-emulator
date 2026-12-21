@@ -1109,8 +1109,10 @@ async fn a_deleted_directory_is_gone_and_its_alias_stays_reserved() {
     let doomed = create_directory(&router, minimal_create("doomed.example.com"), case).await;
     let survivor = create_directory(&router, minimal_create("keeper.example.com"), case).await;
     // A tag write and an alias are both served only by a directory that has reached its
-    // serving stage, so the chain both creates owe is waited out first.
-    tokio::time::sleep(PAST_ONE_SPAN).await;
+    // serving stage, so each create's own chain is POLLED for rather than waited out.
+    for id in [&doomed, &survivor] {
+        await_in_service(&router, id, case).await;
+    }
     ok(
         &router,
         "AddTagsToResource",
@@ -1138,11 +1140,9 @@ async fn a_deleted_directory_is_gone_and_its_alias_stays_reserved() {
         json!(&doomed),
         "case {case:?}: expected DeleteDirectory to report the deleted id, got {deleted}"
     );
-    // The delete answers while the directory is still being torn down — it is described in
-    // `Deleting`, then in `Deleted`, before the record goes (`crate::directory_deletion` is
-    // that rule's own suite) — so the cases below, which are about what the account no
-    // longer holds, wait that teardown out first.
-    tokio::time::sleep(crate::harness::PAST_THE_TEARDOWN).await;
+    // The delete finished the teardown itself: the record left the account with the call
+    // (`crate::directory_deletion` is that rule's own suite), so the cases below, which are
+    // about what the account no longer holds, need wait for nothing.
 
     // Every reader of the deleted id now reports it does not exist, and a second
     // delete does too — with ONE exception, the reporting call whose `DirectoryIds` is a
@@ -1240,9 +1240,8 @@ async fn the_alias_reservation_index_is_bounded() {
     //
     // The passes run in BATCHES of the Region's own Simple AD quota: an alias is assigned
     // only to a directory that has reached its serving stage, so each batch creates its
-    // directories, waits ONCE for the transition their creates owe, and then reserves and
-    // deletes — which is the same sequence per pass with one wait per batch instead of one
-    // per directory.
+    // directories, POLLS each one for the transition its create owes, and then reserves and
+    // deletes — which is the same sequence per pass.
     const ALIAS_RESERVATION_GUARD: usize = 100;
     const BATCH: usize = CLOUD_ONLY_QUOTA;
     for batch in 0..ALIAS_RESERVATION_GUARD / BATCH {
@@ -1259,7 +1258,9 @@ async fn the_alias_reservation_index_is_bounded() {
                 .await,
             ));
         }
-        tokio::time::sleep(PAST_ONE_SPAN).await;
+        for (_, id) in &created {
+            await_in_service(&router, id, case).await;
+        }
         for (index, id) in &created {
             ok(
                 &router,
@@ -1270,14 +1271,12 @@ async fn the_alias_reservation_index_is_bounded() {
             .await;
             ok(&router, "DeleteDirectory", json!({ "DirectoryId": id }), case).await;
         }
-        // A delete answers while the directory is still being torn down, and a directory
-        // the account still holds still counts against its Region quota, so each batch
-        // waits its own deletes out before the next batch creates.
-        tokio::time::sleep(crate::harness::PAST_THE_TEARDOWN).await;
+        // A delete takes its directory's record away with the call, so the batch's deletes
+        // have already freed their Region quota by the time the next batch creates.
     }
 
     let id = create_directory(&router, minimal_create("last.example.com"), case).await;
-    tokio::time::sleep(PAST_ONE_SPAN).await;
+    await_in_service(&router, &id, case).await;
     refused(
         &router,
         "CreateAlias",

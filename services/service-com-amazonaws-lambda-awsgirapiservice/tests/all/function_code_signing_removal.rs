@@ -387,9 +387,9 @@ fn cases() -> Vec<Case> {
             removals: 1,
         },
         Case {
-            name: "two removals of the same association, by the $LATEST-qualified name",
+            name: "two removals of the same association, by the function: prefix form",
             function: "removal-twice",
-            reference: Some("removal-twice:$LATEST".to_string()),
+            reference: Some("function:removal-twice".to_string()),
             created_with: None,
             put: Some(1),
             held: Some(1),

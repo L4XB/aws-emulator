@@ -152,6 +152,24 @@ pub const UNRESTORABLE_DELETION_STATUSES: &[&str] = &[STATUS_CREATING, STATUS_FA
 /// performs.
 pub const UPDATABLE_STATUSES: &[&str] = &[STATUS_ACTIVE, STATUS_DISABLED];
 
+/// The `CertificateAuthorityStatus` members a CA can take a CA certificate in.
+///
+/// A private CA takes the certificate issued for the certification request IT published, so
+/// it can take one in every status in which it holds the key pair that request publishes and
+/// is not waiting on something else first: the status it waits for its first certificate in
+/// (`PENDING_CERTIFICATE`), and the statuses in which it already holds a certificate over
+/// that key pair and is handed another one — which is how a CA certificate is renewed in
+/// place, the certificate being reissued for the request the CA still publishes. A CA whose
+/// creation has not settled has published no request yet (`CREATING`, which is answered
+/// "still in progress"), one that was soft-deleted is waiting to be restored (`DELETED`), and
+/// one whose creation failed holds no key pair to take a certificate over (`FAILED`).
+pub const IMPORTABLE_STATUSES: &[&str] = &[
+    STATUS_PENDING_CERTIFICATE,
+    STATUS_ACTIVE,
+    STATUS_DISABLED,
+    STATUS_EXPIRED,
+];
+
 /// What Amazon Web Services Private CA answers when a CA is asked to be deleted in a
 /// status that does not allow deletion: one sentence about the statuses deletion is
 /// allowed from, naming no request of its own. The statuses are the ones
@@ -268,6 +286,13 @@ pub const VALIDITY_EXCEEDS_USAGE_MODE_MESSAGE: &str =
 /// (`CreateCertificateAuthorityRequest$CertificateAuthorityType`). A `SUBORDINATE` CA's
 /// certificate is signed by another CA, so only this kind self-signs.
 pub const CA_TYPE_ROOT: &str = "ROOT";
+
+/// The `CertificateAuthorityType` member of a CA whose certificate another authority issues
+/// to it: "SUBORDINATE"
+/// (`CreateCertificateAuthorityRequest$CertificateAuthorityType`). Such a CA is the one that
+/// presents a chain with the certificate it takes, because the path above it is the
+/// authority's.
+pub const CA_TYPE_SUBORDINATE: &str = "SUBORDINATE";
 
 /// What Amazon Web Services Private CA answers when a CA is asked to issue a certificate
 /// in a state that does not allow issuance: one sentence about the CA, naming no request
@@ -1404,6 +1429,12 @@ impl CertificateAuthorityRecord {
         UPDATABLE_STATUSES.contains(&self.status.as_str())
     }
 
+    /// Whether this CA's status allows `ImportCertificateAuthorityCertificate`
+    /// ([`IMPORTABLE_STATUSES`]).
+    pub fn is_importable(&self) -> bool {
+        IMPORTABLE_STATUSES.contains(&self.status.as_str())
+    }
+
     /// The restoration window a deletion of this CA opens when the request asked for
     /// `requested_days`: that many days, 30 when the request named none, and none at all
     /// from a status a deletion assigns no restoration period to
@@ -1565,7 +1596,24 @@ impl CertificateAuthorityRecord {
         certification_request: &[u8],
     ) -> bool {
         self.status == STATUS_PENDING_CERTIFICATE
-            && self.ca_type == CA_TYPE_ROOT
+            && self.signs_a_root_certificate_of_its_own(template_arn, certification_request)
+    }
+
+    /// Whether this issuance is a certificate the CA signs for ITSELF: a ROOT CA answering
+    /// the certification request IT published, under the root CA certificate template —
+    /// whatever status it is in.
+    ///
+    /// Such a certificate is self-signed, so it stands at the top of its hierarchy with no
+    /// authority above it: the CA that signs it is the CA it is for. That is what the one
+    /// before it was too, which is why the same issuance both ACTIVATES a CA waiting for its
+    /// first certificate ([`signs_its_own_root_certificate`](Self::signs_its_own_root_certificate))
+    /// and produces the next certificate a CA already holding one takes in its place.
+    pub fn signs_a_root_certificate_of_its_own(
+        &self,
+        template_arn: Option<&str>,
+        certification_request: &[u8],
+    ) -> bool {
+        self.ca_type == CA_TYPE_ROOT
             && names_root_ca_certificate_template(template_arn)
             && self.is_own_certification_request(certification_request)
     }

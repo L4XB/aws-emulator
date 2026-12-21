@@ -12,19 +12,19 @@
 //! harness, reused from `rest_api_lifecycle`, `method_integration`, `integration_response`
 //! and `base_path_mapping`.
 //!
-//! THE RULE UNDER TEST: the URI of an integration-addressed call is a CHAIN — API,
-//! resource, method, integration, response — each link resolved against the one above it,
-//! so the `NotFoundException` names the FIRST link that resolved to nothing. A verb that
-//! never named a method and a method REMOVED with its integration leave the same link
-//! unresolvable — the method — so both earn the method's own sentence, whatever hangs below
-//! it in the URI; the integration's sentence answers the one condition where the method
-//! stands and its slot is empty; and a `statusCode` the caller names that the integration
-//! holds no response under is reported as the status code, the link below the integration.
+//! THE RULE UNDER TEST: a `NotFoundException` names the record the CALL has to find
+//! already standing. A call addressed at a method's integration, or at one of that
+//! integration's responses, has to find the INTEGRATION, so a verb that never named a
+//! method, a method REMOVED with its integration and a method standing with an empty slot
+//! all earn the integration's own sentence from it, whatever hangs below it in the URI; the
+//! calls that write the method's integration slot themselves, and the calls whose own
+//! target IS the method, report the METHOD; and a `statusCode` the caller names that a
+//! STANDING integration holds no response under is reported as the status code.
 //!
-//! The tables span what the rule generalises over: the condition that leaves the address
-//! unresolvable (never created, removed with its method, an empty slot), every operation
-//! that needs the integration record, the verb the method is addressed by, and the status
-//! codes an integration response is keyed by.
+//! The tables span what the rule generalises over: the condition that leaves no integration
+//! standing (never created, removed with its method, an empty slot), every operation that
+//! needs the integration record, the verb the method is addressed by, and the status codes
+//! an integration response is keyed by.
 
 use serde_json::json;
 
@@ -39,16 +39,16 @@ use crate::method_integration::{
 };
 use crate::rest_api_lifecycle::{create_api, Answer, Gateway};
 
-/// The sentence a method that stands with an EMPTY integration slot earns, spelled out
-/// here rather than imported from the crate so a change of wording is caught rather than
-/// followed. Source: API Gateway's recorded refusal of `GetIntegration` on a method whose
-/// integration had been deleted.
+/// The sentence a call that has to find an INTEGRATION earns when none stands at the
+/// addressed verb, spelled out here rather than imported from the crate so a change of
+/// wording is caught rather than followed. Source: API Gateway's recorded refusals of
+/// `GetIntegration` on a method whose integration had been deleted and on a method removed
+/// by `DeleteMethod`, which takes the integration with it.
 const NO_SUCH_INTEGRATION: &str = "Invalid Integration identifier specified";
 
-/// The sentence an unresolvable METHOD identifier earns; see [`NO_SUCH_INTEGRATION`].
-/// Source: API Gateway's recorded refusals of a `PutIntegration` on a resource with no
-/// method under the addressed verb and of a `GetIntegration` for a verb no method of an
-/// imported API's resource stands under.
+/// The sentence a call that has to find the METHOD earns when the addressed verb names
+/// none; see [`NO_SUCH_INTEGRATION`]. Source: API Gateway's recorded refusal of a
+/// `PutIntegration` on a resource with no method under the addressed verb.
 const NO_SUCH_METHOD: &str = "Invalid Method identifier specified";
 
 /// The sentence a `statusCode` naming no response of the addressed integration earns; see
@@ -95,7 +95,7 @@ async fn wired_resource(gateway: &Gateway, api: &str, root: &str, part: &str, ve
 }
 
 #[tokio::test]
-async fn a_method_removed_with_its_integration_leaves_the_method_unresolvable() {
+async fn a_method_removed_with_its_integration_leaves_no_integration_standing() {
     let gateway = Gateway::new();
     let (api, root) = create_api(&gateway, "integration-after-method-removal").await;
 
@@ -128,12 +128,12 @@ async fn a_method_removed_with_its_integration_leaves_the_method_unresolvable() 
                     body,
                 )
                 .await;
-            assert_refusal(&answer, NOT_FOUND, NO_SUCH_METHOD, &case);
+            assert_refusal(&answer, NOT_FOUND, NO_SUCH_INTEGRATION, &case);
         }
 
         // The calls whose own target IS the method, and the two that WRITE the method's
-        // integration slot, stop at the same link and so state the same sentence: the
-        // method that is gone.
+        // integration slot, have to find the method itself, so they report the record that
+        // is gone rather than the integration it carried.
         let case = format!("GetMethod on the removed {verb} method");
         assert_refusal(
             &get_method(&gateway, &api, &resource, verb).await,
@@ -165,14 +165,14 @@ async fn a_method_removed_with_its_integration_leaves_the_method_unresolvable() 
 }
 
 #[tokio::test]
-async fn each_unresolvable_link_of_an_integration_address_has_its_own_sentence() {
+async fn every_call_for_an_integration_reports_it_however_it_came_to_be_absent() {
     let gateway = Gateway::new();
     let (api, root) = create_api(&gateway, "integration-address-conditions").await;
 
-    // The three conditions that leave an integration's address unresolvable, each as the
+    // The three conditions that leave no integration standing at an address, each as the
     // (resource, verb) pair that addresses it: a method that was never created, a method
-    // removed with its integration, and a method standing with an empty slot. The first two
-    // leave the METHOD link unresolvable, the third the INTEGRATION link.
+    // removed with its integration, and a method standing with an empty slot. A call that
+    // reaches for the integration reports it for all three.
     let wired = wired_resource(&gateway, &api, &root, "wired", "GET").await;
     let removed = wired_resource(&gateway, &api, &root, "removed", "POST").await;
     let gone = delete_method(&gateway, &api, &removed, "POST").await;
@@ -188,13 +188,13 @@ async fn each_unresolvable_link_of_an_integration_address_has_its_own_sentence()
             "a verb no method was ever put on",
             wired.as_str(),
             "PUT",
-            NO_SUCH_METHOD,
+            NO_SUCH_INTEGRATION,
         ),
         (
             "a method removed with its integration",
             removed.as_str(),
             "POST",
-            NO_SUCH_METHOD,
+            NO_SUCH_INTEGRATION,
         ),
         (
             "a method standing with an empty slot",
@@ -205,8 +205,9 @@ async fn each_unresolvable_link_of_an_integration_address_has_its_own_sentence()
     ];
 
     for (condition, resource, verb, message) in &conditions {
-        // Every operation below the method states the SAME sentence for one condition: the
-        // link that did not resolve does not depend on what hangs under it in the URI.
+        // Every operation that reaches for the integration states the SAME sentence for one
+        // condition: what it reports is the record it has to find, not what hangs under it
+        // in the URI.
         for (operation, http_method, suffix, body) in calls_needing_the_integration() {
             let case = format!("{operation} on {condition}");
             let answer = gateway
@@ -217,6 +218,20 @@ async fn each_unresolvable_link_of_an_integration_address_has_its_own_sentence()
                 )
                 .await;
             assert_refusal(&answer, NOT_FOUND, message, &case);
+        }
+        // And the contrast on the same address: `PutIntegration` has to find the METHOD, so
+        // it reports the method where no method stands and is SERVED where one does.
+        let case = format!("PutIntegration on {condition}");
+        let answer =
+            put_integration(&gateway, &api, resource, verb, json!({ "type": "MOCK" })).await;
+        if *resource == bare.as_str() {
+            assert_eq!(
+                answer.status, 201,
+                "case {case}: expected 201 on a method that stands, got {} with {:?}",
+                answer.status, answer.body
+            );
+        } else {
+            assert_refusal(&answer, NOT_FOUND, NO_SUCH_METHOD, &case);
         }
     }
 }
@@ -248,7 +263,8 @@ async fn an_integration_that_stands_reports_the_status_code_the_caller_named() {
     }
 
     // Removing the method takes the integration with it, so the SAME codes then report the
-    // METHOD rather than the code: the chain fails at the method, above both of them.
+    // INTEGRATION rather than the code: a call for one of its responses has to find the
+    // integration first, and none stands there any more.
     let removed = delete_method(&gateway, &api, &resource, "GET").await;
     assert_eq!(
         removed.status, 204,
@@ -260,10 +276,19 @@ async fn an_integration_that_stands_reports_the_status_code_the_caller_named() {
         assert_refusal(
             &get_integration_response(&gateway, &api, &resource, "GET", code).await,
             NOT_FOUND,
-            NO_SUCH_METHOD,
+            NO_SUCH_INTEGRATION,
             &case,
         );
     }
+
+    // The call that attaches an integration to the method reports the other record, the one
+    // IT has to find: the method that was removed.
+    assert_refusal(
+        &put_integration(&gateway, &api, &resource, "GET", json!({ "type": "MOCK" })).await,
+        NOT_FOUND,
+        NO_SUCH_METHOD,
+        "PutIntegration after the method was removed",
+    );
 
     // And the method can be stood up again, which makes the integration creatable and the
     // codes resolvable once more: the refusals above reported state, not a latch.

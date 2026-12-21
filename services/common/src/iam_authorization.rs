@@ -2260,6 +2260,23 @@ fn conditions_hold(
     decidable.then_some(held)
 }
 
+/// Whether one statement's `Condition` holds for `request` — the SAME clause reading the
+/// decision itself takes, for a caller in this crate that walks a document's statements
+/// under a rule of its own ([`super::iam_trust_policy`], where the principal and the action
+/// of a trust document are read case-insensitively).
+///
+/// `Some(true)`, `Some(false)` and `None` mean exactly what they do for the decision (see
+/// [`conditions_hold`]): a clause this evaluator cannot decide leaves the statement
+/// undecided, which never grants and never weakens a deny. The keys a clause needed a value
+/// for are not collected — a caller asking this wants the decision alone, so nothing is
+/// allocated for a report it does not read.
+pub(crate) fn statement_conditions_hold(
+    statement: &::serde_json::Value,
+    request: &Request<'_>,
+) -> Option<bool> {
+    conditions_hold(statement, request, &mut RequiredKeys::unreported())
+}
+
 /// The values one condition clause states for a key: the strings it names, and the TEXT of
 /// a scalar it states unquoted.
 ///

@@ -63,6 +63,49 @@ pub fn disk_iops(size_in_gb: i32) -> i32 {
         .clamp(DISK_IOPS_FLOOR, DISK_IOPS_CEILING)
 }
 
+/// The baseline a general purpose SSD volume of the CURRENT generation (`gp3`)
+/// provides: 3,000 IOPS at every size, rather than a figure per GB.
+///
+/// It is the published baseline of that volume type, and what a Lightsail
+/// instance's newly provisioned system volume is recorded reporting whatever
+/// plan the instance runs on.
+pub(super) const GP3_BASELINE_IOPS: i32 = 3_000;
+
+/// The kind of general purpose SSD volume this service provisioned one of its
+/// volumes as, which is what decides the IOPS that volume provides
+/// ([`VolumeType::iops`]).
+///
+/// It is recorded ON the volume when the volume is provisioned, because the two
+/// kinds are what the recorded responses of this service report side by side: a
+/// system volume the service provisions new reports the current generation's
+/// flat baseline ([`GP3_BASELINE_IOPS`]), while a block storage disk and a system
+/// volume restored from a snapshot each report the per-GB figure of the previous
+/// generation ([`DISK_IOPS_PER_GB`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VolumeType {
+    /// The previous general purpose SSD generation (`gp2`): the baseline per GB
+    /// in [`DISK_IOPS_PER_GB`], bracketed by [`DISK_IOPS_FLOOR`] and
+    /// [`DISK_IOPS_CEILING`].
+    Gp2,
+    /// The current general purpose SSD generation (`gp3`): the flat baseline in
+    /// [`GP3_BASELINE_IOPS`].
+    Gp3,
+}
+
+impl VolumeType {
+    /// The IOPS a volume of this kind and of `size_in_gb` provides.
+    ///
+    /// The ONE owner of that derivation, so every volume this service reports —
+    /// an instance's system volume as much as a block storage disk — reports a
+    /// figure that follows from what it IS rather than from which read served it.
+    pub fn iops(self, size_in_gb: i32) -> i32 {
+        match self {
+            Self::Gp2 => disk_iops(size_in_gb),
+            Self::Gp3 => GP3_BASELINE_IOPS,
+        }
+    }
+}
+
 /// One stored block storage disk: every member `GetDisk` reports, plus the
 /// clock-owed transition its state is waiting on.
 #[derive(Debug, Clone)]
@@ -118,7 +161,10 @@ impl StoredDisk {
             // system disk is the one an instance's bundle provides, which is not
             // a `Disk` resource of its own.
             is_system_disk: Some(false),
-            iops: Some(disk_iops(self.size_in_gb)),
+            // A block storage disk is provisioned as the previous general
+            // purpose SSD generation, so the IOPS it provides follow its size
+            // through the crate's one owner of that derivation.
+            iops: Some(VolumeType::Gp2.iops(self.size_in_gb)),
             path: self.path.clone(),
             state: Some(self.state.to_string()),
             attached_to: self.attached_to.clone(),

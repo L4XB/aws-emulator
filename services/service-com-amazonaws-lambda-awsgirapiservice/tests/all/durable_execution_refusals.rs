@@ -9,7 +9,7 @@
 //! sentences:
 //!
 //! * `ListDurableExecutionsByFunction` on a `FunctionName`/`Qualifier` pair that resolves to
-//!   no function — no such function, or no such version or alias of one — is refused `404
+//!   no function — no such function, or no such version of one — is refused `404
 //!   ResourceNotFoundException` with the whole message [`FUNCTION_NOT_FOUND`]. The ARN this
 //!   service resolved the reference to is NOT appended, unlike the sentence the function
 //!   operations of the earlier Lambda API dates carry (`refusal_message_rules.rs` pins
@@ -32,7 +32,7 @@
 //! Every row drives a real HTTP request through the router, so what is asserted is the wire
 //! body. The rows differ along what the rule generalises over: for the listing, the FORM the
 //! function was addressed in (bare name, qualified name, partial ARN, full ARN, full ARN
-//! qualified) and WHICH part of the pair named nothing (the function, a version, an alias);
+//! qualified) and WHICH part of the pair named nothing (the function, or a version of it);
 //! for the callbacks, the OPERATION asked and the way the supplied id cannot be used (a
 //! character outside the token alphabet, padding in the wrong place, a length past the
 //! member's maximum, and — in the second table — an id inside every one of those constraints
@@ -166,8 +166,11 @@ async fn an_unresolvable_function_is_refused_with_one_fixed_sentence() {
 
     // The absent function is addressed in each documented form of a `FunctionName` ("You
     // can specify a function name, a partial ARN, or a full ARN"), and the HELD function is
-    // addressed through a version and an alias it does not have — one resolution failure,
-    // whichever half of the pair names nothing.
+    // addressed through versions it has not published — one resolution failure, whichever
+    // half of the pair names nothing. A qualifier naming an ALIAS is NOT one of these: it is
+    // a filter this listing does not take, refused as the parameter violation it is
+    // (`qualified_function_reference_refusals.rs`), so the function is never looked up at
+    // all.
     let absent = "durable-refusals-absent";
     let cases = [
         Unresolvable {
@@ -206,14 +209,14 @@ async fn an_unresolvable_function_is_refused_with_one_fixed_sentence() {
             query: "",
         },
         Unresolvable {
-            case: "a held function at an alias it does not have",
-            reference: held.to_string(),
-            query: "?Qualifier=prod",
-        },
-        Unresolvable {
             case: "a held function at a version the Qualifier names",
             reference: held.to_string(),
             query: "?Qualifier=9",
+        },
+        Unresolvable {
+            case: "a held function at a far version number the Qualifier names",
+            reference: held.to_string(),
+            query: "?Qualifier=4096",
         },
     ];
 

@@ -99,6 +99,17 @@ fn invalid_registration_status(value: &str) -> String {
     format!("Registration status {value} is not valid.")
 }
 
+/// The sentence an error that states NONE of its own carries: the empty one.
+///
+/// An `Invalid…Exception` usually keeps the clause the framework built from the
+/// request (see [`REFUSAL_CODES`]), but one CodeDeploy answers with the error
+/// SHAPE alone — the code a client branches on and no prose beside it — carries no
+/// sentence at all, and a clause about a member path is not the service's wording
+/// for it. The refused value is handed in and deliberately not quoted back.
+fn no_sentence(_value: &str) -> String {
+    String::new()
+}
+
 /// The `InvalidAutoScalingGroupProcessToSuspendException` sentence: the process
 /// name the request asked CodeDeploy to suspend, stated as the error's own
 /// sentence — which tells a process a deployment may not suspend apart from a name
@@ -336,6 +347,27 @@ const REFUSAL_CODES: &[(&str, AbsentAnswer, InvalidAnswer)] = &[
         Some(("TagRequiredException", crate::state::TAG_MISSING)),
         None,
     ),
+    // The ON-PREMISES tag selectors a deployment group carries, in both forms the
+    // selector takes: the flat filter list and the grouped tag set
+    // (`crate::state::instance_selection`). A filter under either of them is a
+    // `TagFilter` whose `Type` is a modelled value set
+    // (`smithy_query(query="shape",shape="TagFilterType")`: KEY_ONLY | VALUE_ONLY |
+    // KEY_AND_VALUE), and a filter outside it is a tag CodeDeploy cannot read —
+    // which is exactly what `InvalidTagException` states ("The tag was specified in
+    // an invalid format"), the error these operations already answer a filter list
+    // past its maximum with. The error carries no sentence of its own for it
+    // ([`no_sentence`]), so the code is the whole answer. A member the request did
+    // not give names no selector and is no refusal: both are optional.
+    (
+        "onPremisesInstanceTagFilters",
+        None,
+        Some(("InvalidTagException", Some(no_sentence))),
+    ),
+    (
+        "onPremisesTagSet",
+        None,
+        Some(("InvalidTagException", Some(no_sentence))),
+    ),
     (
         "revisions",
         Some((
@@ -380,6 +412,11 @@ const REFUSAL_CODES: &[(&str, AbsentAnswer, InvalidAnswer)] = &[
         Some(("InvalidDeploymentWaitTypeException", None)),
     ),
     (
+        // The result a validation function reports for a lifecycle event hook. A
+        // value outside `LifecycleEventStatus` is answered ahead of this table,
+        // from [`crate::state::enum_member_refusals`], which words it as CodeDeploy
+        // words it; this entry carries the code for every other way the value can
+        // be refused.
         "status",
         None,
         Some(("InvalidLifecycleEventHookExecutionStatusException", None)),

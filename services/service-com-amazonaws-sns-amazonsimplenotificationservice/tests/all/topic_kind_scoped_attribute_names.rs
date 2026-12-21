@@ -13,9 +13,12 @@
 //! exists keeps the attributes it held.
 //!
 //! The rows differ along what the rule generalises over: which attribute SNS scopes to a kind
-//! (each of the three a FIFO topic alone has, and the one only a standard topic has), which
-//! kind of topic the call addressed, and which member the name arrived in (`CreateTopic`'s
-//! `Attributes` map against `SetTopicAttributes`' `AttributeName`).
+//! (each of the three a FIFO topic alone has), which kind of topic the call addressed, and which
+//! member the name arrived in (`CreateTopic`'s `Attributes` map against `SetTopicAttributes`'
+//! `AttributeName`).
+//!
+//! Only the FIFO attributes are scoped this way: a FIFO topic withholds no attribute of a
+//! standard one, tracing included (`topic_tracing_mode_on_either_kind.rs`).
 
 use service_com_amazonaws_sns_amazonsimplenotificationservice::state::{
     unknown_attribute_refusal, ATTRIBUTES_MEMBER, INVALID_ATTRIBUTE_NAME_REFUSAL,
@@ -32,8 +35,7 @@ const INVALID_PARAMETER: &str = "InvalidParameter";
 ///
 /// Source: the attributes `SetTopicAttributesInput$AttributeName` documents for one kind of
 /// topic — "the following attribute applies only to FIFO topics: ArchivePolicy …
-/// ContentBasedDeduplication", the deduplication scope only a FIFO topic orders by, and
-/// tracing, which "is only supported on standard topics".
+/// ContentBasedDeduplication", and the deduplication scope only a FIFO topic orders by.
 type Scoped = (&'static str, &'static str, &'static str, bool);
 
 const SCOPED_ATTRIBUTES: &[Scoped] = &[
@@ -55,7 +57,6 @@ const SCOPED_ATTRIBUTES: &[Scoped] = &[
         "MessageGroup",
         true,
     ),
-    ("a tracing configuration", "TracingConfig", "Active", false),
 ];
 
 /// A topic of the kind the rows need as a CONTROL: the attribute is accepted there, so a

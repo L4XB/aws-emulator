@@ -1475,24 +1475,44 @@ pub fn aws_published(region: &str, type_kind: &str, type_name: &str) -> Option<S
 /// Each name appears ONCE, whichever catalogues carry it: a registry holds one record per
 /// type.
 pub fn aws_published_resource_types() -> impl Iterator<Item = &'static str> {
-    let mut seen: ::std::collections::BTreeSet<&'static str> = ::std::collections::BTreeSet::new();
-    crate::state::resource_types::AWS_RESOURCE_TYPES
-        .iter()
-        .copied()
-        .chain(
-            crate::state::template::IMPLEMENTED_RESOURCE_TYPES
-                .iter()
-                .copied(),
-        )
-        .chain(::service_common::cfn_provisioning::handler_catalogued_resource_types())
-        .chain(
-            ::service_common::cfn_provisioning::NON_PROVISIONABLE_RESOURCE_TYPES
-                .iter()
-                .copied(),
-        )
-        .filter(|type_name| !is_transform_expanded(type_name))
-        .filter(move |type_name| seen.insert(type_name))
+    AWS_PUBLISHED_RESOURCE_TYPES.iter().copied()
 }
+
+/// The catalogue [`aws_published_resource_types`] answers, resolved ONCE per process.
+///
+/// The set is a property of the workspace's own static catalogues rather than of any request
+/// or any account's state, so it is the same set every time it is asked for; resolving it
+/// where it is asked would re-walk every catalogue once per question, and the registry asks
+/// it once per RECORD (a listing resolves a record for each type, and each record asks
+/// whether the registry holds that type).
+static AWS_PUBLISHED_RESOURCE_TYPES: ::std::sync::LazyLock<Vec<&'static str>> =
+    ::std::sync::LazyLock::new(|| {
+        let mut seen: ::std::collections::BTreeSet<&'static str> =
+            ::std::collections::BTreeSet::new();
+        crate::state::resource_types::AWS_RESOURCE_TYPES
+            .iter()
+            .copied()
+            .chain(
+                crate::state::template::IMPLEMENTED_RESOURCE_TYPES
+                    .iter()
+                    .copied(),
+            )
+            .chain(::service_common::cfn_provisioning::handler_catalogued_resource_types())
+            .chain(
+                ::service_common::cfn_provisioning::NON_PROVISIONABLE_RESOURCE_TYPES
+                    .iter()
+                    .copied(),
+            )
+            .filter(|type_name| !is_transform_expanded(type_name))
+            .filter(|type_name| seen.insert(type_name))
+            .collect()
+    });
+
+/// [`AWS_PUBLISHED_RESOURCE_TYPES`], keyed for the membership question
+/// [`holds_aws_published_resource_type`] asks of it.
+static AWS_PUBLISHED_RESOURCE_TYPE_SET: ::std::sync::LazyLock<
+    ::std::collections::BTreeSet<&'static str>,
+> = ::std::sync::LazyLock::new(|| AWS_PUBLISHED_RESOURCE_TYPES.iter().copied().collect());
 
 /// Whether this registry holds an Amazon-Web-Services-published record for the RESOURCE type
 /// `type_name` ([`aws_published_resource_types`]).
@@ -1503,7 +1523,7 @@ pub fn aws_published_resource_types() -> impl Iterator<Item = &'static str> {
 /// record for is a type it holds a defining document for, and neither can claim the other is
 /// absent.
 pub fn holds_aws_published_resource_type(type_name: &str) -> bool {
-    aws_published_resource_types().any(|published| published == type_name)
+    AWS_PUBLISHED_RESOURCE_TYPE_SET.contains(type_name)
 }
 
 /// Whether `type_name` is a resource type a template TRANSFORM expands away rather than one a

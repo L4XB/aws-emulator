@@ -129,9 +129,11 @@
 #[allow(unused_imports)]
 use super::types::*;
 
-/// One entry of the `failedVersions` map: the modelled error code and why — the one entry
-/// builder every batch package-version operation of this service reports through.
-use crate::state::package_version_batch::version_error;
+/// The entries of the `failedVersions` map this operation reports — the per-code sentences
+/// every batch package-version operation of this service states through.
+use crate::state::package_version_batch::{
+    mismatched_status, not_found as version_not_found, skipped_version_write,
+};
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -360,7 +362,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> DeletePackageVers
             if stopped {
                 failed.insert(
                     version.clone(),
-                    crate::state::package_version_batch::skipped(&version),
+                    skipped_version_write(&version),
                 );
                 continue;
             }
@@ -420,10 +422,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> DeletePackageVers
     }
 }
 
-/// `PackageVersionErrorCode$MISMATCHED_STATUS`: the version is not in the status the
-/// caller's `expectedStatus` pinned.
-const PACKAGE_VERSION_ERROR_MISMATCHED_STATUS: &str = "MISMATCHED_STATUS";
-
 /// The outcome this call owes ONE named version, decided against the stored record and
 /// writing nothing: `Ok` for a version that may be removed, `Err` for the modelled
 /// per-version failure it owes instead.
@@ -436,7 +434,7 @@ fn decide(
     version: &str,
 ) -> Result<(), PackageVersionError> {
     let Some(stored) = stored else {
-        return Err(crate::state::package_version_batch::not_found(version));
+        return Err(version_not_found(version));
     };
 
     // `expectedStatus` is the caller's precondition on the version they are deleting: a
@@ -444,13 +442,7 @@ fn decide(
     // deleted.
     if let Some(expected) = &input.expected_status {
         if &stored.status != expected {
-            return Err(version_error(
-                PACKAGE_VERSION_ERROR_MISMATCHED_STATUS,
-                format!(
-                    "Package version {} {} is {}, not the expected status {}.",
-                    input.package, version, stored.status, expected
-                ),
-            ));
+            return Err(mismatched_status(&stored.status, expected));
         }
     }
 

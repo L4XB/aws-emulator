@@ -85,6 +85,13 @@ pub use compute_optimizer_opt_in::*;
 mod preview_fingerprint;
 pub use preview_fingerprint::*;
 
+// How a replayed client token resolves back to the automation event its first
+// use acted on: one concern, so one file — and one home, so the two operations
+// that act on an event under a token cannot drift apart over what a replay of
+// one answers. It adds an inherent method to the event store, so there is
+// nothing to re-export.
+mod replayed_event;
+
 // The organization an operation observes, and the enabling half of the stored
 // organization enrollment configurations that observation applies to it: one
 // concern, so one file — and one home, so no two operations disagree about what

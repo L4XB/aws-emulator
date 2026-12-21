@@ -598,6 +598,7 @@ pub(crate) fn answering_members<'a>(
     store: &ComAmazonawsRoute53Awsdnsv20130401State,
     group: &[&'a ResourceRecordSet],
     origin: QueryOrigin,
+    served: &ServedPlanes,
 ) -> Vec<&'a ResourceRecordSet> {
     let one = |record: Option<&'a ResourceRecordSet>| record.into_iter().collect();
     // An alias that INHERITS the health of what it targets is not a candidate at
@@ -609,7 +610,7 @@ pub(crate) fn answering_members<'a>(
     let candidates: Vec<&'a ResourceRecordSet> = group
         .iter()
         .copied()
-        .filter(|record| inherited.permits(store, record))
+        .filter(|record| inherited.permits(store, served, record))
         .collect();
     let group: &[&'a ResourceRecordSet] = &candidates;
     // Failover reads the health of its two ROLES rather than answering from
@@ -760,6 +761,12 @@ impl InheritedHealth {
     ///   resource that is not there to be healthy, and so does a reference that
     ///   comes back on itself — neither reaches a resource that could answer, so
     ///   the alias inherits nothing to answer with;
+    /// * a target that names a RESOURCE of another service — a load balancer,
+    ///   which is the very example `AliasTarget$EvaluateTargetHealth` names —
+    ///   inherits the condition THAT service reports the resource is in
+    ///   ([`ServedPlanes::published_health`]): "either no Amazon EC2 instances
+    ///   are healthy or the load balancer itself is unhealthy" is what makes such
+    ///   a resource unhealthy, and only the service that owns it can say so;
     /// * a target that names an ADDRESS, and one in a hosted zone this store does
     ///   not hold, is a resource whose health nothing here assesses — there is no
     ///   record set behind it to read a status off — so it leaves the alias with
@@ -774,6 +781,7 @@ impl InheritedHealth {
     fn permits(
         &mut self,
         store: &ComAmazonawsRoute53Awsdnsv20130401State,
+        served: &ServedPlanes,
         record: &ResourceRecordSet,
     ) -> bool {
         let Some(alias) = record
@@ -785,6 +793,13 @@ impl InheritedHealth {
         };
         if dns_name_address(&alias.dns_name).is_some() {
             return true;
+        }
+        // The resource another service published this name for: the health the alias
+        // inherits is the condition THAT service reports it is in, read off its own
+        // live records ([`ServedPlanes::published_health`]). A name no service of
+        // this emulator published is assessed no further here.
+        if let Some(serving) = served.published_health(&alias.dns_name) {
+            return serving;
         }
         let target_zone_id = normalize_zone_id(&alias.hosted_zone_id);
         let Some(target_zone) = store.zones.get(target_zone_id) else {
@@ -815,7 +830,7 @@ impl InheritedHealth {
         let reading = self.assessed.len();
         self.assessed.push((referenced_group, None));
         let healthy = referenced.into_iter().any(|referenced| {
-            answers_while_healthy(store, referenced) && self.permits(store, referenced)
+            answers_while_healthy(store, referenced) && self.permits(store, served, referenced)
         });
         self.assessed[reading].1 = Some(healthy);
         healthy
@@ -984,17 +999,32 @@ fn record_answers<'a>(
         // it to read a value from. So is a NAME this emulator serves a plane at —
         // such a name is the address its own service announced, and the walk ends
         // at the address behind it ([`ServedPlanes::served_address`]).
-        if let Some(address) =
-            dns_name_address(&alias.dns_name).or_else(|| served.served_address(&alias.dns_name))
-        {
-            return address_record_data(
-                address,
-                current.r#type.as_str(),
-                served.serves(&alias.dns_name),
-            )
-            .into_iter()
-            .map(AnsweredValue::aliased)
-            .collect();
+        if let Some(address) = dns_name_address(&alias.dns_name) {
+            return address_record_data(address, current.r#type.as_str(), served.serves(&alias.dns_name))
+                .into_iter()
+                .map(AnsweredValue::aliased)
+                .collect();
+        }
+        // A name another service PUBLISHED for one of its own resources — a load
+        // balancer's `DNSName` — ends the walk at that resource's own addresses:
+        // "an IP address … for the … resource" is what `RecordDataEntry` documents
+        // an alias to an Amazon Web Services resource is answered with, and the
+        // addresses are the ones the owning service reports its nodes hold
+        // ([`ServedPlanes::published_addresses`]). The name RESOLVES there, so the
+        // walk ends whether or not the asked-for type is the family those
+        // addresses are of ([`published_record_data`]).
+        let published = served.published_addresses(&alias.dns_name);
+        if !published.is_empty() {
+            return published_record_data(&published, current.r#type.as_str())
+                .into_iter()
+                .map(AnsweredValue::aliased)
+                .collect();
+        }
+        if let Some(address) = served.served_address(&alias.dns_name) {
+            return address_record_data(address, current.r#type.as_str(), true)
+                .into_iter()
+                .map(AnsweredValue::aliased)
+                .collect();
         }
         let target_name = canonical_dns_name(&alias.dns_name);
         let target_zone_id = normalize_zone_id(&alias.hosted_zone_id);
@@ -1006,7 +1036,7 @@ fn record_answers<'a>(
             return Vec::new();
         }
         let group = target_zone.records_at(&hop.1, hop.2);
-        let Some(next) = answering_members(store, &group, origin)
+        let Some(next) = answering_members(store, &group, origin, served)
             .into_iter()
             .next()
         else {
@@ -1059,6 +1089,33 @@ fn address_record_data(address: IpAddr, rr_type: &str, served_here: bool) -> Vec
             .unwrap_or_default(),
         _ => Vec::new(),
     }
+}
+
+/// The record data a query of type `rr_type` is answered with by an alias whose target is the
+/// resource another service published a name for, reached at `addresses`.
+///
+/// `RRType`'s own documentation pairs each type with the data it carries, and an address is the
+/// record data of exactly one of them — `A` for an IPv4 address, `AAAA` for an IPv6 one — so a
+/// query is answered with the addresses of the family its type carries, in the order the owning
+/// service reports them.
+///
+/// A resource that holds no address of the asked-for family answers with NO record data: the name
+/// exists and the type does not, which is the "no answer" the enclosing response code already
+/// states. Nothing is mapped from one family into the other here — the owning service reports the
+/// addresses the resource really holds, and a resource with no IPv6 address is not reached over
+/// IPv6.
+fn published_record_data(addresses: &[IpAddr], rr_type: &str) -> Vec<String> {
+    let wanted = |address: &IpAddr| match rr_type {
+        RR_TYPE_A => address.is_ipv4(),
+        RR_TYPE_AAAA => address.is_ipv6(),
+        _ => false,
+    };
+    addresses
+        .iter()
+        .filter(|address| wanted(address))
+        .map(::std::string::ToString::to_string)
+        .take(MAX_RECORD_DATA_ENTRIES)
+        .collect()
 }
 
 /// The answer a zone gives for one name and type: the response code, and the
@@ -1148,7 +1205,7 @@ fn record_values(
     origin: QueryOrigin,
     served: &ServedPlanes,
 ) -> Vec<AnsweredValue> {
-    answering_members(store, group, origin)
+    answering_members(store, group, origin, served)
         .into_iter()
         .flat_map(|record| record_answers(store, record, origin, served))
         .take(MAX_RECORD_DATA_ENTRIES)

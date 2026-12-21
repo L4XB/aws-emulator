@@ -104,6 +104,13 @@ enum Addressing {
     /// `smithy_query(query="shape", shape="FunctionUrlQualifier")`), which admits an alias
     /// name but neither a pure version number nor `$LATEST`.
     UrlQualifier,
+    /// `NumericLatestPublishedOrAliasQualifier` on an operation whose subject is ONE VERSION:
+    /// the member's pattern admits an alias name, but the operation takes none ("Specify a
+    /// version of the function. This can be $LATEST or a published version number"), so an
+    /// alias is refused as the parameter violation it is before any resolution
+    /// (`crate::qualified_function_reference_refusals` pins that refusal) and only a version
+    /// reaches the resolution this suite is about.
+    VersionQualifier,
 }
 
 /// One operation under test, with the URI it is bound at and the sentence it words.
@@ -146,6 +153,9 @@ impl Operation {
             (Addressing::AnyQualifier, Some(_)) => true,
             (Addressing::UrlQualifier, Some(named)) => {
                 named != LATEST && !named.bytes().all(|byte| byte.is_ascii_digit())
+            }
+            (Addressing::VersionQualifier, Some(named)) => {
+                named == LATEST || named.bytes().all(|byte| byte.is_ascii_digit())
             }
         }
     }
@@ -220,7 +230,7 @@ const OPERATIONS: &[Operation] = &[
         suffix: "/runtime-management-config",
         body: None,
         sentence: Sentence::AddressedFunction,
-        addressing: Addressing::AnyQualifier,
+        addressing: Addressing::VersionQualifier,
         refuses_when_resolved: false,
     },
 ];

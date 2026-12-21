@@ -406,11 +406,11 @@ fn payload_of(
         // The stored reason, through the record's own one projection of it
         // (`crate::state::MicrovmImageVersion::reported_state_reason`).
         state_reason: version.reported_state_reason(),
-        // "Key-value pairs associated with the version": the tag set of the image resource
-        // holding it, through that record's one projection of it
-        // (`crate::state::MicrovmImage::reported_version_tags`), so a listing row, the
-        // version's own read and the image's tag read paths cannot disagree.
-        tags: image.reported_version_tags(),
+        // "Key-value pairs associated with the version": the pairs recorded for the
+        // version this row describes, through that record's one projection of them
+        // (`crate::state::MicrovmImageVersion::reported_tags`), so rows of one listing
+        // differ from one another exactly as the versions they describe do.
+        tags: version.reported_tags(),
     }
 }
 

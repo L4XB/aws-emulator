@@ -29,8 +29,8 @@ use super::topics_subscriptions_publish::{attribute_map, Sns};
 const FILTER_POLICY: &str = r#"{"kind":["alert"]}"#;
 
 /// A dead-letter queue, as the `RedrivePolicy` attribute names one. Every subscription
-/// in this suite is of a FIFO topic, and a queue takes a message only of its own kind, so
-/// the dead-letter target is a FIFO queue.
+/// whose redrive policy this suite writes is of a FIFO QUEUE, and a queue takes a message only
+/// of its own kind, so the dead-letter target is a FIFO queue.
 const REDRIVE_POLICY: &str =
     r#"{"deadLetterTargetArn":"arn:aws:sqs:us-east-1:000000000000:dlq.fifo"}"#;
 
@@ -203,7 +203,7 @@ async fn an_empty_policy_value_removes_the_policy_unless_its_document_requires_a
         (
             "a redrive policy, whose document requires its dead-letter target",
             "sqs",
-            "arn:aws:sqs:us-east-1:000000000000:empty-redrive",
+            "arn:aws:sqs:us-east-1:000000000000:empty-redrive.fifo",
             "RedrivePolicy",
             REDRIVE_POLICY,
             false,
@@ -287,7 +287,7 @@ async fn an_empty_policy_value_removes_the_policy_unless_its_document_requires_a
 async fn a_policy_document_missing_its_required_member_is_refused_by_every_write_path() {
     let sns = Sns::new();
     let topic = archiving_topic(&sns, "missing-member").await;
-    let endpoint = "arn:aws:sqs:us-east-1:000000000000:missing-member";
+    let endpoint = "arn:aws:sqs:us-east-1:000000000000:missing-member.fifo";
     let arn = subscribe(&sns, &topic, "sqs", endpoint).await;
     let (status, code, message) = set_subscription(&sns, &arn, "RedrivePolicy", REDRIVE_POLICY)
         .await;
@@ -364,7 +364,7 @@ async fn a_policy_document_missing_its_required_member_is_refused_by_every_write
             &[
                 ("TopicArn", &topic),
                 ("Protocol", "sqs"),
-                ("Endpoint", "arn:aws:sqs:us-east-1:000000000000:subscribe-empty"),
+                ("Endpoint", "arn:aws:sqs:us-east-1:000000000000:subscribe-empty.fifo"),
                 ("Attributes.entry.1.key", "RedrivePolicy"),
                 ("Attributes.entry.1.value", ""),
             ],

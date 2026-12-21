@@ -371,6 +371,26 @@ pub(crate) async fn listed_keys(
         .collect()
 }
 
+/// The suffix the scored-records object of one model, task type and dataset carries: its
+/// name is a per-run id of the file followed by this, which is what a client globbing for a
+/// finished job's scored records selects it by.
+pub(crate) const SCORED_RECORDS_SUFFIX: &str = "_output.jsonl";
+
+/// The scored-records object saved in `folder`, out of the keys a listing reported: the one
+/// key under that folder whose name ends in [`SCORED_RECORDS_SUFFIX`], or `None` when the
+/// job saved nothing there.
+pub(crate) fn scored_records_key(keys: &[String], folder: &str) -> Option<String> {
+    let mut found: Vec<&String> = keys
+        .iter()
+        .filter(|key| key.starts_with(folder) && key.ends_with(SCORED_RECORDS_SUFFIX))
+        .collect();
+    assert!(
+        found.len() <= 1,
+        "one scored-records object per model, task type and dataset: {folder:?} holds {found:?}"
+    );
+    found.pop().cloned()
+}
+
 /// One row: the job to submit, and what its run must leave behind.
 struct Row {
     case: &'static str,
@@ -507,9 +527,9 @@ async fn an_evaluation_job_saves_its_results_where_the_submission_named() {
         // What the client does next: list the prefix it named and read the results out of it.
         let job_id = arn.rsplit('/').next().unwrap_or_default();
         let keys = listed_keys(&router, case, row.prefix).await;
-        let expected = {
+        let folder = {
             let path = format!(
-                "{}/{job_id}/models/{EVALUATED_MODEL}/taskTypes/{}/datasets/{}/output.jsonl",
+                "{}/{job_id}/models/{EVALUATED_MODEL}/taskTypes/{}/datasets/{}/",
                 row.name, row.task_type, row.dataset
             );
             match row.output_uri.trim_end_matches('/').strip_prefix(&format!(
@@ -519,10 +539,23 @@ async fn an_evaluation_job_saves_its_results_where_the_submission_named() {
                 None => path,
             }
         };
-        assert!(
-            keys.contains(&expected),
-            "case {case:?}: a listing of {:?} must report the result object {expected:?}, got \
-             {keys:?}",
+        // The scored records a client globs for: the object in that folder whose name ends
+        // in the suffix the service names it with.
+        let expected = scored_records_key(&keys, &folder).unwrap_or_else(|| {
+            panic!(
+                "case {case:?}: a listing of {:?} must report the scored records in {folder:?} \
+                 (a name ending in {SCORED_RECORDS_SUFFIX:?}), got {keys:?}",
+                row.prefix
+            )
+        });
+        // And that folder holds exactly that one object: the job's results for this model,
+        // task type and dataset, and nothing else.
+        let under_folder: Vec<&String> = keys.iter().filter(|key| key.starts_with(&folder)).collect();
+        assert_eq!(
+            under_folder,
+            vec![&expected],
+            "case {case:?}: a listing of {:?} must report the scored records in {folder:?} and \
+             nothing else, got {under_folder:?}",
             row.prefix
         );
 

@@ -579,7 +579,7 @@ async fn every_comment_an_answer_carries_reports_the_askers_reactions_empty_wher
         .await;
     }
     for (access_key_id, expected) in [
-        (DEFAULT_ACCESS_KEY_ID, json!(["THUMBSUP"])),
+        (DEFAULT_ACCESS_KEY_ID, json!([":thumbsup:"])),
         (OTHER_ACCESS_KEY_ID, empty.clone()),
     ] {
         for case in &cases {

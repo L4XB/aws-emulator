@@ -98,6 +98,45 @@ pub fn launch_volume_encryption_keys(
 }
 
 impl ComAmazonawsEc2Amazonec2State {
+    /// Record, on every EBS volume the launch of the instance `instance_id` created, the ARN of
+    /// the key the reference that volume names resolved to.
+    ///
+    /// A `KmsKeyId` is "a key ID, key alias, key ARN, or alias ARN" (`EbsBlockDevice$KmsKeyId`),
+    /// so the string a launch's block device mapping carries is a REFERENCE to a key rather
+    /// than the key's own name: the volume is encrypted under the KEY, which is named by the
+    /// ARN the service that owns it answers for whichever of those forms arrived
+    /// ([`super::volume_key_arn`]). The key is kept beside the reference rather than replacing
+    /// it, for the reasons [`super::VolumeRecord::kms_key_arn`] states.
+    ///
+    /// `resolved` is `(reference, key ARN)` for each key of the launch that resolved, as the
+    /// ask made of that service answered it; a reference that resolved to no key of the
+    /// account, and every reference of a launch made where there was no KMS to ask, are not
+    /// among them, so their volumes keep the reference alone — the same reading the key-state
+    /// judgement above gives such a reference.
+    pub fn record_launched_volume_key_arns(
+        &mut self,
+        instance_id: &str,
+        resolved: &[(String, String)],
+    ) {
+        if resolved.is_empty() {
+            return;
+        }
+        for (volume_id, _) in self.instance_attachments_at(instance_id, Instant::now()) {
+            let Some(record) = self.volumes.get_mut(&volume_id) else {
+                continue;
+            };
+            let key_arn = record.view.kms_key_id.as_deref().and_then(|reference| {
+                resolved
+                    .iter()
+                    .find(|(named, _)| named == reference)
+                    .map(|(_, key_arn)| key_arn.clone())
+            });
+            if let Some(key_arn) = key_arn {
+                record.kms_key_arn = Some(key_arn);
+            }
+        }
+    }
+
     /// Take the launch of the instance `instance_id` names back, because the KMS key its
     /// volumes were to be encrypted under refused their data key (`refusal`).
     ///

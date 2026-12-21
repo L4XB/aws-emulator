@@ -635,6 +635,12 @@ pub mod document_fingerprint;
 /// with the documents its own records hold, so two services asked the same question of the
 /// same text cannot answer differently.
 pub mod document_text_search;
+/// The ONE vector this emulator computes for a TEXT — the term-frequency vector of the
+/// vector-space model, projected into the caller's own number of values by the hashing trick
+/// — for every plane that holds or answers one: a knowledge base's index and the inference
+/// surface AWS publishes an embedding on, which must agree about the vector of a text rather
+/// than carry two that could drift.
+pub mod text_vector;
 /// The ONE reading of a caller-supplied EMAIL ADDRESS, for every service whose model
 /// documents a member as one and targets it at a bare string — so two services asked
 /// whether a value is an address cannot answer differently.

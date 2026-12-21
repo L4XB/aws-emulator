@@ -76,7 +76,7 @@ const UNAUTHORIZED: (u16, &str) = (401, "UNAUTHORIZED");
 /// token IS the base64 of `AWS:<password>` "for private registry authentication using `docker
 /// login`" (`AuthorizationData$authorizationToken`), so `Basic <token>` is the header a container
 /// client sends.
-async fn docker_login(emulator: &Emulator, case: &str, region: &str) -> String {
+pub(crate) async fn docker_login(emulator: &Emulator, case: &str, region: &str) -> String {
     let (status, issued) = emulator
         .ecr(region, "GetAuthorizationToken", &json!({}))
         .await;
@@ -93,18 +93,18 @@ async fn docker_login(emulator: &Emulator, case: &str, region: &str) -> String {
 
 /// What a registry answered one read: the status, the `docker-content-digest` it stated, the
 /// error code its error document carries (empty for an answer that is none) and the body.
-struct Served {
-    status: u16,
-    content_digest: String,
-    code: String,
-    body: String,
+pub(crate) struct Served {
+    pub(crate) status: u16,
+    pub(crate) content_digest: String,
+    pub(crate) code: String,
+    pub(crate) body: String,
 }
 
 /// One read of the registry's `/v2` path space, exactly as a container client makes it: the
 /// `GET`, the path, the AUTHORITY the reference named in the `Host` header, and whatever
 /// credential the case presents — never a SigV4 signature, which is the whole point of that
 /// plane.
-async fn registry_get(
+pub(crate) async fn registry_get(
     emulator: &Emulator,
     authority: &str,
     path: &str,

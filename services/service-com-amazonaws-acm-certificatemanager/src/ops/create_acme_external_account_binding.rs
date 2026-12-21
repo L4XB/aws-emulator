@@ -189,6 +189,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &input.acme_endpoint_arn,
         )
         .map_err(CreateAcmeExternalAccountBindingErrorModeled::AccessDeniedException)?;
+        // Binding a role HANDS this service that role to act as, which is the action
+        // `iam:PassRole` on the ROLE — a permission AWS keeps separate from the permission
+        // to create the binding, so a caller that may create one but holds no pass of the
+        // role it names is refused here and nothing is created
+        // ([`crate::service::authorization::authorize_pass_role`]).
+        crate::service::authorization::authorize_pass_role(
+            &*self.engine,
+            ctx,
+            &input.role_arn,
+            crate::service::acme_role_trust::SERVICE_PRINCIPAL,
+        )
+        .map_err(CreateAcmeExternalAccountBindingErrorModeled::AccessDeniedException)?;
+        // Tags applied AT CREATION are the tagging action on the resource being created,
+        // which for every ACM resource type but the certificate is `acm:TagResource`
+        // ("use this action for all ACM resource types except the certificate resource
+        // type", `TagResource` doc): a caller that may create the binding but may not tag
+        // it is refused and nothing is created.
+        crate::service::authorization::authorize_tag_on_create(
+            &*self.engine,
+            ctx,
+            crate::service::authorization::GENERIC_TAGGING_OPERATION,
+            &format!(
+                "{}*",
+                crate::state::acme_external_account_binding_arn_prefix(&input.acme_endpoint_arn)
+            ),
+            input.tags.as_deref().unwrap_or_default(),
+        )
+        .map_err(CreateAcmeExternalAccountBindingErrorModeled::AccessDeniedException)?;
         let Some(state) = crate::state::service_state(&*self.engine) else {
             // Unreachable in the assembled emulator (the engine IS the shared store);
             // this operation models a server fault, so that is the honest answer.

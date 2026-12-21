@@ -673,6 +673,24 @@ pub struct VolumeRecord {
     /// next writer materialises that
     /// ([`VolumeRecord::materialize_due_attachments`]).
     pub attaching_at: BTreeMap<(String, String), Instant>,
+    /// The ARN of the KMS key this volume is encrypted under, as the service that owns that
+    /// key resolved the reference the volume was created with — and `None` for a volume whose
+    /// reference resolved to no key of the account, and for one created where there was no KMS
+    /// to ask.
+    ///
+    /// A `KmsKeyId` is "a key ID, key alias, key ARN, or alias ARN"
+    /// (`CreateVolumeRequest$KmsKeyId`), so the string a creator carried is a REFERENCE to a
+    /// key rather than the key's own name; the key itself is named by the ARN KMS reports for
+    /// whichever of those forms arrived ([`super::volume_key_arn`]). The two are kept apart
+    /// because they have different readers: every read of the volume names the KEY
+    /// ([`VolumeRecord::kms_key`], which is what [`VolumeRecord::view_at`] reports and what a
+    /// snapshot of this volume carries), while the create's own answer names the reference it
+    /// was given ([`VolumeRecord::create_response`]).
+    ///
+    /// Not charged against the store's byte budget: it is the key's own name as KMS reports it
+    /// — a derived, fixed-size value like this volume's own ARN — rather than caller-supplied
+    /// text, which is [`VolumeRecord::view`]'s `kms_key_id` and is charged there.
+    pub kms_key_arn: Option<String>,
     /// The instant at which EC2 takes this volume back, because the KMS key it was to be
     /// encrypted under will not produce its data key
     /// ([`crate::state::volume_key_refusal`]) — and `None` for every volume whose key will,
@@ -745,6 +763,9 @@ impl VolumeRecord {
             io_enabled: true,
             detaching_at: BTreeMap::new(),
             attaching_at: BTreeMap::new(),
+            // The reference a volume is created with is resolved by the path that creates it,
+            // which records the key it named here.
+            kms_key_arn: None,
             // Every volume this store mints is one its encryption key will serve: the one
             // path that learns otherwise is `CreateVolume`, which sets the instant itself.
             withdrawn_at: None,
@@ -774,7 +795,23 @@ impl VolumeRecord {
         let mut view = self.view.clone();
         view.attachments = Some(self.attachments_at(now));
         view.state = Some(self.state_at(now).to_string());
+        // A read of the volume names the KEY it is encrypted under rather than the reference
+        // it was created with ([`VolumeRecord::kms_key`]).
+        view.kms_key_id = self.kms_key();
         view
+    }
+
+    /// The KMS key this volume is encrypted under, AS IT IS REPORTED: the ARN of the key its
+    /// reference resolved to ([`VolumeRecord::kms_key_arn`]), and the reference as given for a
+    /// volume whose key was never resolved. `None` for a volume under no key of its own.
+    ///
+    /// The ONE reading of "which key is this volume encrypted under", so a describe of the
+    /// volume, a filter over it and a snapshot taken of it cannot name that key three ways.
+    #[must_use]
+    pub fn kms_key(&self) -> Option<String> {
+        self.kms_key_arn
+            .clone()
+            .or_else(|| self.view.kms_key_id.clone())
     }
 
     /// The attachments this volume holds at `now`: every stored attachment except one
@@ -1011,12 +1048,22 @@ impl VolumeRecord {
     /// `CreateVolume` answer carries no `operator` element where a recorded describe of the
     /// same volume does. The two justifications are named apart here so a later reader can
     /// tell which members the model decides and which one the corpus does.
+    ///
+    /// `KmsKeyId` is the REFERENCE the volume was created with rather than the key it names,
+    /// on the model's own word and the corpus's together: "Amazon Web Services authenticates
+    /// the KMS key asynchronously. Therefore, if you specify an ID, alias, or ARN that is not
+    /// valid, the action can appear to complete, but eventually fails"
+    /// (`CreateVolumeRequest$KmsKeyId`) — the key is not resolved at the instant the create is
+    /// answered, so the answer names what was asked for, and a recorded `CreateVolume` answer
+    /// carries the reference the request gave where a recorded describe of the same volume
+    /// carries the key's ARN ([`VolumeRecord::kms_key_arn`]).
     pub fn create_response(&self, now: Instant) -> VolumeView {
         VolumeView {
             attachments: None,
             fast_restored: None,
             sse_type: None,
             operator: None,
+            kms_key_id: self.view.kms_key_id.clone(),
             ..self.view_at(now)
         }
     }

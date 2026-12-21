@@ -136,13 +136,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // that holds nothing is left as it was found.
         let region = crate::state::region_from_request(ctx.parts());
         let mut guard = state.lock();
-        if let Some(records) = guard.load_balancers_in_mut(&region) {
-            records.remove(&input.load_balancer_name);
-        }
+        let removed = guard
+            .load_balancers_in_mut(&region)
+            .and_then(|records| records.remove(&input.load_balancer_name));
         // "The DNS name associated with a deleted load balancer is no longer usable": the
         // address the load balancer answered on is the socket this closes, which severs
         // every connection in flight on it.
         guard.forget_endpoint(&region, &input.load_balancer_name);
+        // And the interfaces it was reached at inside its VPC go back to the account's
+        // inventory: they carry this load balancer's traffic, so they do not outlive it
+        // ([`crate::state::service_interfaces`]), and the addresses they held can be handed
+        // out again.
+        if let Some(removed) = removed.as_ref() {
+            crate::state::release_load_balancer_interfaces(
+                &*self.engine,
+                &removed.network_interface_ids,
+            );
+        }
         // A load balancer that is gone presents no certificate, so the service that HOLDS
         // the certificates its listeners named is told it has given every one of them up —
         // each staying accounted for until the teardown falls due.

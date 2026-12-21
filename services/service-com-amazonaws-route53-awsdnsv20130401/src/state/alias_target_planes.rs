@@ -28,10 +28,22 @@
 //! is an endpoint whose address is known here, and one it serves nothing at
 //! carries no more than the address the caller wrote.
 //!
+//! A target that names a RESOURCE of another service by the name that service's
+//! own control plane published — a load balancer's `DNSName` — is answered out of
+//! a third register, the one the owning service records what its published names
+//! stand for in ([`::service_common::published_resource_names`], read through
+//! [`ServedPlanes::published_addresses`] and [`ServedPlanes::published_health`]):
+//! the addresses are the ones the resource's own nodes hold, and the condition
+//! that resource is in is that service's to state, so neither is copied here.
+//!
 //! Both registers are taken LAST by their own lock order and take no lock of
 //! their own, so a reading here is safe with this service's store held — which
 //! is where the answer path reads it — as well as with no store locked at all,
-//! which is how the write path reads it.
+//! which is how the write path reads it. The register of published NAMES takes
+//! the owning service's own store to answer, and that service takes nothing of
+//! this one's: the order is this service, then the service that published the
+//! name, then the inventory its addresses live in, and no path runs the other
+//! way round.
 
 /// The two registers, as a handle something that is NOT generic over the engine
 /// holds: the answer path reads them for every alias it resolves
@@ -50,6 +62,14 @@ pub struct ServedPlanes {
     dialable: Option<::service_common::dialable_data_planes::DialablePlanes>,
     /// The addresses a service announced that it answers HTTP at.
     published: Option<::service_common::published_data_planes::PublishedPlanes>,
+    /// The NAMES services publish for their own resources, and the addresses each one stands
+    /// for: a load balancer's `DNSName` and the names beside it, answered out of the owning
+    /// service's own live records ([`::service_common::published_resource_names`]). An alias
+    /// target names such a resource by exactly that name, so this is where the addresses a
+    /// query for the alias is answered with come from — and where the condition the resource
+    /// is in is read, for an alias that evaluates its target's health.
+    published_names:
+        Option<::service_common::published_resource_names::PublishedResourceNameRegister>,
 }
 
 impl ServedPlanes {
@@ -61,6 +81,10 @@ impl ServedPlanes {
         Self {
             dialable: ::service_common::dialable_data_planes::DialablePlanes::of(engine),
             published: ::service_common::published_data_planes::PublishedPlanes::of(engine),
+            published_names:
+                ::service_common::published_resource_names::PublishedResourceNameRegister::of(
+                    engine,
+                ),
         }
     }
 
@@ -128,6 +152,54 @@ impl ServedPlanes {
         let host = ::service_common::data_plane_addressing::host_only(&authority);
         ::service_common::data_plane_addressing::names_the_loopback_interface(host)
             .then_some(::std::net::IpAddr::V4(::std::net::Ipv4Addr::LOCALHOST))
+    }
+
+    /// The addresses the resource the NAME `target` names is reached at, as the service that
+    /// published that name answers it — and EMPTY for every name no service of this emulator
+    /// publishes.
+    ///
+    /// An `AliasTarget` names "the Amazon Web Services resource … that you want to route
+    /// traffic to" by the name that resource's own control plane published, so the addresses a
+    /// query for the alias is answered with are the addresses of THAT resource: the ones the
+    /// owning service reports its nodes hold, read off its own live records at the instant the
+    /// query is answered ([`::service_common::published_resource_names`]) rather than copied
+    /// here. A resource whose nodes have moved, grown or gone is answered out of what that
+    /// service holds now.
+    ///
+    /// The name is read in presentation form through the same label parse every other alias
+    /// target is identified by, and the register compares it without its trailing dot and
+    /// without regard to case.
+    #[must_use]
+    pub fn published_addresses(&self, target: &str) -> Vec<::std::net::IpAddr> {
+        let name = super::dns_name_text(target);
+        if name.is_empty() {
+            return Vec::new();
+        }
+        self.published_names
+            .as_ref()
+            .map(|register| register.addresses_of(&name))
+            .unwrap_or_default()
+    }
+
+    /// Whether the resource the name `target` names is SERVING right now, as the service that
+    /// published that name assesses it — and `None` for a name no service of this emulator
+    /// publishes, and for a resource whose condition its own service assesses nothing about.
+    ///
+    /// This is the health an alias record set INHERITS: "when `EvaluateTargetHealth` is `true`,
+    /// an alias resource record set inherits the health of the referenced Amazon Web Services
+    /// resource, such as an ELB load balancer" (`AliasTarget$EvaluateTargetHealth`), and
+    /// whether that resource is healthy — "either no Amazon EC2 instances are healthy or the
+    /// load balancer itself is unhealthy" — is the owning service's own fact, read off its live
+    /// records the same way the addresses are ([`Self::published_addresses`]).
+    #[must_use]
+    pub fn published_health(&self, target: &str) -> Option<bool> {
+        let name = super::dns_name_text(target);
+        if name.is_empty() {
+            return None;
+        }
+        self.published_names
+            .as_ref()
+            .and_then(|register| register.health_of(&name))
     }
 }
 

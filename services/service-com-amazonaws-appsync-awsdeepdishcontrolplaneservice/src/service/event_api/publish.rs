@@ -396,9 +396,10 @@ pub async fn publish(
         return Err(PublishRefusal::BadRequest(BadPublish::TooManyEvents));
     }
     // WHO is publishing, by the whole of this plane's decision: the providers the API set up
-    // for a publish on this namespace, and then — where it set up a Lambda authorizer for one —
-    // that authorizer's own decision about this very call, whose published context is what the
-    // namespace's handler reads as `ctx.identity` ([`super::decided_call`]).
+    // for a publish on this namespace, then — where it set one up — the token provider that
+    // issued the material, and then its own Lambda authorizer. What the admitted token claims,
+    // or what that authorizer published, is what the namespace's handler reads as `ctx.identity`
+    // ([`super::decided_call`]).
     let identity = match super::decided_call(
         context,
         super::PlaneCall::Publish,
@@ -618,9 +619,11 @@ fn read_event(event: &Json) -> Option<Json> {
 /// channel the publish addressed, its segments, the channel namespace it belongs to and the
 /// operation being handled.
 ///
-/// `identity` is what the API's Lambda authorizer published about this caller, where one
-/// decided the call ([`super::authorizer`]): it is carried as `ctx.identity`, which is where a
-/// handler reads what the authorizer published. A call no authorizer decided carries no
+/// `identity` is WHO is publishing: what the token the call presented CLAIMS where a provider
+/// that reads one admitted it ([`super::token_providers`]) — its claim set, the subject it
+/// names, the user's own name and the groups it claims — and what the API's Lambda authorizer
+/// published where one decided the call ([`super::authorizer`]). It is carried as
+/// `ctx.identity`, which is where a handler reads the caller; a call neither decided carries no
 /// identity at all.
 fn handler_context(
     path: &str,

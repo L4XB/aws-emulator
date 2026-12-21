@@ -118,6 +118,15 @@ pub mod lambda_action_event;
 /// message as a subscriber of that topic parses it.
 pub mod sns_action_notification;
 
+/// The sending events a message this account ACCEPTED produces, and which of the account's
+/// destinations — an identity's notification topic, a configuration set's event destinations —
+/// receives each of them.
+pub mod sending_events;
+
+/// The work this service carries out BEHIND a request — the receipt rules of a received message,
+/// the notifications an accepted one owes — and the ONE bound on it.
+pub mod background;
+
 /// The bound a caller's MIME tree is held to BEFORE anything parses it — the ONE pre-parse
 /// reading of a raw message every path of this service that reads one applies.
 pub mod mime_bounds;
@@ -1606,16 +1615,55 @@ impl ComAmazonawsSesSimpleemailserviceState {
     /// The address is keyed ONCE ([`identity_key`]) and every name walked from that
     /// key, so a domain the identity was recorded with in another case covers the
     /// sender all the same — which is how DNS compares a domain name.
+    ///
+    /// Asked of the identity the send would GO OUT UNDER
+    /// ([`Self::sending_identity`]): whether the account holds such an identity at
+    /// all is whether there is one, so the gate and every report about an accepted
+    /// send read one relation between them.
     pub fn is_verified_sender(&self, address: &str) -> bool {
+        self.sending_identity(address).is_some()
+    }
+
+    /// The identity a send from `address` is ATTRIBUTED to: the most specific identity
+    /// of this account that is VERIFIED for it — the mailbox's own identity where that
+    /// is verified, and otherwise the verified domain nearest above it — and `None`
+    /// when the account holds no verified identity for the address at all.
+    ///
+    /// WHICH identity a send goes out under, which is what every report about the send
+    /// names: `SetIdentityNotificationTopic` says "when you send an email that uses the
+    /// chosen identity in the `Source` field, Amazon SES sends notifications to the
+    /// topic you specified", and `SendEmail$Source` admits an address that is "either
+    /// individually verified with Amazon SES, or from a domain that has been verified
+    /// with Amazon SES" — so the identity used is the first of those names that IS
+    /// verified, walked from the mailbox outwards ([`sender_identity_keys`]). An
+    /// identity whose verification was only REQUESTED is not one of them, so a send from
+    /// a pending address under a verified domain goes out under the DOMAIN.
+    ///
+    /// This is the one reading behind [`Self::is_verified_sender`] as well — whether
+    /// the account holds such an identity at all is whether this finds one — so the
+    /// sender gate and every report about an accepted send cannot disagree about which
+    /// identity covers which mailbox. The caller settles the identity list against the
+    /// clock first ([`Self::settle_identities`]), so what this reads is the verification
+    /// the clock has carried through.
+    ///
+    /// The address is keyed ONCE ([`identity_key`]) and every name walked from that key,
+    /// so a domain the identity was recorded with in another case covers the sender all
+    /// the same — which is how DNS compares a domain name. An identity ARN is read down
+    /// to the identity it names, like every other value this surface resolves to one.
+    pub fn sending_identity(&self, address: &str) -> Option<&Identity> {
         let key = identity_key(address);
         // Finished inside the body: the walk borrows the local `key`, which has to
         // outlive the iterator over it.
         for name in sender_identity_keys(&key) {
-            if self.holds_verified_key(name) {
-                return true;
+            let held = self
+                .identities
+                .get(name)
+                .filter(|identity| identity.verification_status == VerificationStatus::Success);
+            if held.is_some() {
+                return held;
             }
         }
-        false
+        None
     }
 
     /// Whether this account HOLDS an identity for `address` — the addr-spec

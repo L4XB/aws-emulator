@@ -758,28 +758,31 @@ const MULTIVALUE_ANSWER_NOT_MARKED: &str =
 /// `ResourceRecordSetFailover` spells it.
 const FAILOVER_PRIMARY: &str = "PRIMARY";
 
-/// What a failover record set whose own health nothing decides is refused with,
-/// as the clause the service's refusal frame carries for it.
+/// The CLAUSE a failover record set whose own health nothing decides is refused with, stated
+/// over the record set the refusal names.
 ///
-/// Stated in the frame this service's own refusals of a record set name it in —
-/// "RRSet with DNS name <name>, type <type>, SetIdentifier <id> cannot be
-/// created because …", the frame its geoproximity collision and its unsupported
-/// type refusals are recorded carrying — so a caller reads the record set that
-/// was refused and the rule it broke in the one form.
-const FAILOVER_PRIMARY_HEALTH_CHECK: &str =
-    "a failover PRIMARY RRSet must be associated with a health check.";
-
-/// What a failover ALIAS that does not evaluate its target's health is refused
-/// with, in the same frame: the element that decides such a record set's health
-/// is the one the clause names.
-const FAILOVER_ALIAS_TARGET_HEALTH: &str =
-    "a failover alias RRSet must have EvaluateTargetHealth set to true.";
+/// A failover pair answers from the primary while it is healthy and from the
+/// secondary while it is not, so the PRIMARY is the record set whose health
+/// something has to decide — and the two things that can decide it are the
+/// health check the record set is associated with and, for an alias, the health
+/// of the target it evaluates. The sentence states both alternatives and the
+/// consequence of carrying neither, which is why the refusal exists: with the
+/// primary always healthy, the secondary would never be served.
+const FAILOVER_PRIMARY_HEALTH_SIGNAL: &str = "cannot be a primary without EvaluateTargetHealth \
+     set to true or an associated health check as a secondary would never be returned.";
 
 /// One refusal of a RECORD SET, in the frame this service states them in: the
 /// three members that identify the record set, then the clause naming the rule.
 fn record_set_refusal(record: &ResourceRecordSet, because: &str) -> String {
+    record_set_clause(record, &format!("cannot be created because {because}"))
+}
+
+/// The same frame, for a clause that states the rule in its OWN words rather than
+/// as a reason the record set could not be created: the three members that
+/// identify the record set, then the clause.
+fn record_set_clause(record: &ResourceRecordSet, clause: &str) -> String {
     format!(
-        "RRSet with DNS name {}, type {}, SetIdentifier {} cannot be created because {because}",
+        "RRSet with DNS name {}, type {}, SetIdentifier {} {clause}",
         record.name,
         record.r#type,
         set_identifier_of(record).unwrap_or("null")
@@ -949,22 +952,6 @@ fn routing_policy_batch_problem(
     // neither a multivalue answer record set nor a record set without one.
     if record.multi_value_answer == Some(false) {
         return Some(MULTIVALUE_ANSWER_NOT_MARKED.to_string());
-    }
-    // A FAILOVER ALIAS answers for the resource it routes to, so the health that
-    // decides the failover is that resource's: "for failover alias resource
-    // record sets, you must also include the `EvaluateTargetHealth` element and
-    // set the value to true" (`Failover`'s own documentation). An alias told not
-    // to evaluate its target's health is always healthy, which would leave the
-    // pair with nothing to fail over on. Asked before the rule below, because an
-    // alias is held to the element that decides ITS health rather than to the
-    // health check a record set with its own data names.
-    if record.failover.is_some()
-        && record
-            .alias_target
-            .as_ref()
-            .is_some_and(|alias| !alias.evaluate_target_health)
-    {
-        return Some(record_set_refusal(record, FAILOVER_ALIAS_TARGET_HEALTH));
     }
     if let Some(problem) = unsupported_rr_type_problem(record) {
         return Some(problem);
@@ -1201,10 +1188,12 @@ fn failover_role_collision(
 /// A primary routing to an ALIAS has its health decided by the target instead
 /// ([`health_is_decided`]), which is what "for failover alias resource record
 /// sets, you must also include the `EvaluateTargetHealth` element and set the
-/// value to true" asks of it.
+/// value to true" asks of it — so one rule holds whichever source of record data
+/// the primary answers from, and the refusal states both alternatives
+/// ([`FAILOVER_PRIMARY_HEALTH_SIGNAL`]).
 fn failover_pair_problem(record: &ResourceRecordSet) -> Option<String> {
     (record.failover.as_deref() == Some(FAILOVER_PRIMARY) && !health_is_decided(record))
-        .then(|| record_set_refusal(record, FAILOVER_PRIMARY_HEALTH_CHECK))
+        .then(|| record_set_clause(record, FAILOVER_PRIMARY_HEALTH_SIGNAL))
 }
 
 /// Why one change is not a well-formed change at all, if it is not.

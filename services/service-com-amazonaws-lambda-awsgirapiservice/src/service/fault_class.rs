@@ -209,14 +209,26 @@ const NAMES_NO_CLASS: &[NamesNoClass] = &[
     // The PARAMETER refusal of `PutRuntimeManagementConfig`, recorded with its message alone
     // (corpus `simparity-wire-aws-v1`, fixture `lambda-runtime-version-arn-pattern`, step
     // `task#6`, where a `RuntimeVersionArn` naming no runtime version the service serves is
-    // answered `400 InvalidParameterValueException` with no `Type` member at all). The
-    // sibling runtime-management operation answers no such refusal, and the same shape raised
-    // by the other function-configuration operations IS recorded with the member, which is
-    // why this row names this operation alone.
+    // answered `400 InvalidParameterValueException` with no `Type` member at all). The same
+    // shape raised by the other function-configuration operations IS recorded with the
+    // member, which is why this row names this operation alone.
     NamesNoClass {
         operation: "PutRuntimeManagementConfig",
         shape: "InvalidParameterValueException",
         states: None,
+    },
+    // The ALIAS refusal of the runtime-management READ — the qualifier naming an alias, which
+    // addresses no version's configuration
+    // (`crate::state::alias_qualifier_unsupported_message`) — recorded with its message alone
+    // (corpus `simparity-wire-aws-v1`, fixture
+    // `lambda-get-runtime-management-config-qualifier-and-absent-function`, step `task#8`,
+    // where it is answered `400 InvalidParameterValueException` with no `Type` member at all).
+    // The row names the SENTENCE as well as the operation, because it is the one refusal of
+    // this shape this read is recorded answering.
+    NamesNoClass {
+        operation: "GetRuntimeManagementConfig",
+        shape: "InvalidParameterValueException",
+        states: Some(crate::state::ALIAS_QUALIFIER_UNSUPPORTED_PREFIX),
     },
     // The PARAMETER refusal of `InvokeWithResponseStream`, recorded with its message alone
     // (corpus `simparity-wire-aws-v1`, fixture
@@ -418,7 +430,7 @@ mod tests {
             (
                 400,
                 "InvalidParameterValueException",
-                "The qualifier '1' in 'functionName' names a version or alias",
+                crate::state::FUNCTION_ONLY_OPERATION_MESSAGE,
                 USER_FAULT,
             ),
             (

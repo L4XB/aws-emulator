@@ -1086,6 +1086,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A `DryRun` probe asks nothing of KMS: it is answered below without creating
         // anything, and a data key is requested for volumes that are really being created.
         let mut volume_key_refusal = None;
+        // The ARN each of those references resolves to, as `(reference, key ARN)`: a volume is
+        // encrypted under the KEY rather than under the reference a launch happened to name it
+        // by, so the record of every volume this launch creates keeps the key beside the
+        // reference
+        // ([`crate::state::ComAmazonawsEc2Amazonec2State::record_launched_volume_key_arns`]).
+        let mut resolved_key_arns: Vec<(String, String)> = Vec::new();
         if !probe {
             for key_id in crate::state::launch_volume_encryption_keys(
                 root_block_device.as_ref(),
@@ -1098,6 +1104,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     crate::state::volume_key_refusal(ctx, &region, &key_id, None).await;
                 if volume_key_refusal.is_some() {
                     break;
+                }
+                if let Some(key_arn) = crate::state::volume_key_arn(ctx, &region, &key_id).await {
+                    resolved_key_arns.push((key_id, key_arn));
                 }
             }
         }
@@ -2287,6 +2296,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if let Some(refusal) = volume_key_refusal.as_ref() {
                 store.withdraw_launch_under_unusable_volume_key(&instance_id, refusal);
             }
+            // The volumes this launch created for the instance are encrypted under the KEYS
+            // their references named, resolved above: each volume's record keeps the key
+            // beside the reference, so every read of such a volume names the key while the
+            // reference it was created with stays as the launch gave it
+            // ([`crate::state::VolumeRecord::kms_key_arn`]).
+            store.record_launched_volume_key_arns(&instance_id, &resolved_key_arns);
         }
 
         if let Some(token) = input.client_token.clone() {

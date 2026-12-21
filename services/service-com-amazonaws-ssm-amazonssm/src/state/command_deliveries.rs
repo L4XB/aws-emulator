@@ -322,7 +322,7 @@ async fn record_run<Eng: Send + Sync + 'static>(
     let staged = ::std::mem::take(&mut run.staged);
     // The record is written with the guard held and the guard ends with this block, so
     // the delivery below — which reaches CloudWatch Logs and the object store — holds none.
-    let (streaming, owed_writes, stored) = {
+    let (streaming, owed_writes, stored, moves_owed_at) = {
         let mut store = state.lock();
         // Where this command's output is STORED, for a send that named a bucket
         // ([`super::command_s3_output`]): read off the command this invocation belongs to, which
@@ -398,7 +398,19 @@ async fn record_run<Eng: Send + Sync + 'static>(
         // ([`super::command_guest_writes`]).
         let staged = super::command_guest_writes::owed(staged, taken_at, ends_at);
         invocation.staged_writes = staged.clone();
-        (streaming, staged, stored)
+        // The instants THIS run's outcome is owed its status moves at: the move off `Pending`
+        // the span after the agent took it, and the end of the run itself
+        // ([`super::commands::CommandRecord::status_moves_owed_at`] reads the same instants off
+        // a whole command). A run recorded before those instants — which is every run this
+        // call records, since the move is never owed at the instant the run is written down —
+        // reaches the bus and the topic when they come due
+        // ([`super::command_events::arm_due_command_events`]).
+        let moves_owed_at: Vec<SystemTime> = taken_at
+            .checked_add(super::commands::INVOCATION_COMPLETES_AFTER)
+            .into_iter()
+            .chain([ends_at])
+            .collect();
+        (streaming, staged, stored, moves_owed_at)
     };
     // The pieces this run still owes its node are armed for their own instants, with no guard
     // of this store held: what a run writes is read through the node rather than through this
@@ -429,6 +441,15 @@ async fn record_run<Eng: Send + Sync + 'static>(
         )
         .await;
     }
+    // This run ENDED outside any request of this service — a delivery the clock owed, or the
+    // end of a run a send answered over — so the statuses it carries its invocation and its
+    // command to are published from here as well: a client watching the command through the
+    // events or the notifications it publishes calls EventBridge or Amazon SNS and nothing of
+    // this service. What is already due is published now, and what this outcome is owed at a
+    // later instant is armed for that instant, exactly as a send arms its own
+    // ([`super::command_events`] holds both halves).
+    super::command_events::publish_due_command_events(engine, callback, region).await;
+    super::command_events::arm_due_command_events(engine, callback, region, &moves_owed_at);
 }
 
 /// One delivery a SEND left owed, with the delivery its own context resolved for that node's

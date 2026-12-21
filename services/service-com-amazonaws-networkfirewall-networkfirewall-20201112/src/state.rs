@@ -19,6 +19,7 @@ use crate::ops::types::{
 };
 
 pub mod application_criteria;
+pub mod dns_firewall_rule_groups;
 pub mod firewall_endpoints;
 pub mod firewall_policies_v2;
 pub mod log_destinations;

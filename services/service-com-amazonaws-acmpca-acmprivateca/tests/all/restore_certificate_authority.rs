@@ -515,9 +515,37 @@ fn optional_string(value: &Value, member: &str) -> String {
 
 /// Everything the CA at `arn` holds, read back through the four operations that report it.
 ///
-/// None of these four is a write, so each keeps working while the CA is soft-deleted —
-/// which is what makes a refused write observable.
+/// None of these four is a write, so each keeps working while the CA is soft-deleted — all
+/// but the grant listing, which is answered about the CA's state because the grants are part
+/// of what the restoration window holds ([`holdings_while_deleted`]).
 async fn holdings(emulator: &Emulator, case: &str, arn: &str) -> Holdings {
+    let listed = emulator
+        .ok(case, "ListPermissions", &json!({"CertificateAuthorityArn": arn}))
+        .await;
+    let mut grants: Vec<(String, String)> = list_of(&listed, "Permissions")
+        .iter()
+        .map(|grant| {
+            (
+                string(grant, "Principal", case),
+                optional_string(grant, "SourceAccount"),
+            )
+        })
+        .collect();
+    grants.sort();
+
+    Holdings {
+        grants,
+        ..holdings_outside_the_grant_set(emulator, case, arn).await
+    }
+}
+
+/// The same holdings but the grant set, which the caller supplies: what a CA reports through
+/// the three reads that keep working whatever status it is in, with an empty grant set.
+async fn holdings_outside_the_grant_set(
+    emulator: &Emulator,
+    case: &str,
+    arn: &str,
+) -> Holdings {
     let (status, answered) = emulator.call("GetPolicy", &json!({"ResourceArn": arn})).await;
     let policy = match status {
         200 => Some(string(&answered, "Policy", case)),
@@ -543,20 +571,6 @@ async fn holdings(emulator: &Emulator, case: &str, arn: &str) -> Holdings {
     tags.sort();
 
     let listed = emulator
-        .ok(case, "ListPermissions", &json!({"CertificateAuthorityArn": arn}))
-        .await;
-    let mut grants: Vec<(String, String)> = list_of(&listed, "Permissions")
-        .iter()
-        .map(|grant| {
-            (
-                string(grant, "Principal", case),
-                optional_string(grant, "SourceAccount"),
-            )
-        })
-        .collect();
-    grants.sort();
-
-    let listed = emulator
         .ok(
             case,
             "ListCertificateAuthorityAssociations",
@@ -572,7 +586,7 @@ async fn holdings(emulator: &Emulator, case: &str, arn: &str) -> Holdings {
     Holdings {
         policy,
         tags,
-        grants,
+        grants: Vec::new(),
         associations,
     }
 }
@@ -584,6 +598,35 @@ fn seeded_holdings(arn: &str) -> Holdings {
         tags: vec![(SEEDED_TAG.0.to_string(), SEEDED_TAG.1.to_string())],
         grants: vec![(PRINCIPAL.to_string(), ACCOUNT.to_string())],
         associations: vec![seeded_resource(arn)],
+    }
+}
+
+/// What a SOFT-DELETED CA still reports of its holdings: its policy, its tag set and the
+/// resources it is associated with, read back through the same three reads, with its grant
+/// set left empty.
+///
+/// The grant set is not among them: a deleted CA's grants are part of what the restoration
+/// window holds, so the listing of them is refused for the CA's state with the restore
+/// sentence, which this requires before reading the rest. What the CA still HOLDS in that set
+/// is what the read after the restore shows.
+async fn holdings_while_deleted(emulator: &Emulator, case: &str, arn: &str) -> Holdings {
+    let answered = emulator
+        .refused(
+            case,
+            "ListPermissions",
+            &json!({"CertificateAuthorityArn": arn}),
+            "InvalidStateException",
+        )
+        .await;
+    let message = error_message(&answered, case);
+    assert_eq!(
+        message, DELETED_STATE_MESSAGE,
+        "case {case:?}: expected the grant listing of a deleted CA to carry \
+         {DELETED_STATE_MESSAGE:?}, got {message:?}"
+    );
+    Holdings {
+        grants: Vec::new(),
+        ..holdings_outside_the_grant_set(emulator, case, arn).await
     }
 }
 
@@ -834,10 +877,15 @@ async fn the_restoration_window_takes_no_write_to_what_the_deleted_ca_holds() {
             "case {case:?}: expected {DELETED_STATE_MESSAGE:?}, got {message:?}"
         );
 
-        // And it wrote nothing: the CA still holds everything it was deleted with.
-        let after_refusal = holdings(&emulator, case, arn).await;
+        // And it wrote nothing: the CA still holds everything it was deleted with, as far as a
+        // deleted CA reports it — its grant set is read back after the restore below.
+        let after_refusal = holdings_while_deleted(&emulator, case, arn).await;
         assert_eq!(
-            after_refusal, held,
+            after_refusal,
+            Holdings {
+                grants: Vec::new(),
+                ..held.clone()
+            },
             "case {case:?}: a refused write must leave the CA as it was, got {after_refusal:?}"
         );
 

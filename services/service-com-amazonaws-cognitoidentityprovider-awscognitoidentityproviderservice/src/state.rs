@@ -97,6 +97,9 @@ mod software_tokens;
 /// Which call handed a challenge session out, and which sessions an operation
 /// that takes one resolves.
 mod sessions;
+/// The pool-wide session configuration a user pool holds: whether it tracks its
+/// users' token sessions, and how many of them one user may hold at once.
+mod session_tracking;
 /// Answering the `NEW_PASSWORD_REQUIRED` challenge: the password a user chooses
 /// for it and the attributes it asked for, checked and stored in one place for
 /// both of the operations that carry such a response.
@@ -214,6 +217,7 @@ pub use explicit_auth_flow_order::*;
 pub use scope_order::*;
 pub use ses_sender_gate::*;
 pub use sessions::*;
+pub use session_tracking::*;
 pub use software_tokens::*;
 pub use token_exchange::*;
 pub use token_validity::*;
@@ -253,6 +257,7 @@ use crate::ops::types::{
     UserImportJobType,
     UserPoolAddOnsType,
     UserPoolClientType, UserPoolDescriptionType, UserPoolPolicyType, UserPoolReplicaType,
+    UserPoolTokenSessionConfigType,
     UserPoolType, UserType,
     UsernameConfigurationType, VerificationMessageTemplateType, WebAuthnConfigurationType,
     WebAuthnCredentialDescription,

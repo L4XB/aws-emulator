@@ -582,33 +582,13 @@ fn matches_recipients(rule: &crate::ops::types::ReceiptRule, recipient: &str) ->
 /// does not depend on it.
 pub const MAX_IN_FLIGHT_DELIVERY_TASKS: usize = 16;
 
-/// How many delivery tasks are in flight right now; see [`MAX_IN_FLIGHT_DELIVERY_TASKS`].
-static IN_FLIGHT_DELIVERY_TASKS: ::std::sync::atomic::AtomicUsize =
-    ::std::sync::atomic::AtomicUsize::new(0);
-
-/// One task's claim on an in-flight permit, released when the task ends — including when it
-/// ends by panicking or by being dropped at runtime shutdown, because the release is a `Drop`.
-struct DeliveryPermit;
-
-impl DeliveryPermit {
-    /// Claim a permit, or `None` when [`MAX_IN_FLIGHT_DELIVERY_TASKS`] are already in flight.
-    fn claim() -> Option<Self> {
-        IN_FLIGHT_DELIVERY_TASKS
-            .try_update(
-                ::std::sync::atomic::Ordering::SeqCst,
-                ::std::sync::atomic::Ordering::SeqCst,
-                |in_flight| (in_flight < MAX_IN_FLIGHT_DELIVERY_TASKS).then_some(in_flight + 1),
-            )
-            .ok()
-            .map(|_| Self)
-    }
-}
-
-impl Drop for DeliveryPermit {
-    fn drop(&mut self) {
-        IN_FLIGHT_DELIVERY_TASKS.fetch_sub(1, ::std::sync::atomic::Ordering::SeqCst);
-    }
-}
+/// The delivery of a received message as the ONE bounded background work of this service knows it
+/// ([`super::background`]), which is what applies [`MAX_IN_FLIGHT_DELIVERY_TASKS`] and
+/// [`DELIVERY_DEADLINE`] to one delivery.
+static DELIVERIES: super::background::Tasks = super::background::Tasks::new(
+    "the receipt rules of a received message",
+    MAX_IN_FLIGHT_DELIVERY_TASKS,
+);
 
 /// Carry out `steps` for the message `accepted` describes, on the runtime's own time.
 ///
@@ -644,23 +624,6 @@ pub fn deliver<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
     if steps.is_empty() {
         return;
     }
-    let Ok(runtime) = ::tokio::runtime::Handle::try_current() else {
-        ::tracing::warn!(
-            message_id = accepted.message_id,
-            "no async runtime is available to carry out the receipt rules of this received \
-             message on"
-        );
-        return;
-    };
-    let Some(permit) = DeliveryPermit::claim() else {
-        ::tracing::warn!(
-            message_id = accepted.message_id,
-            in_flight = MAX_IN_FLIGHT_DELIVERY_TASKS,
-            "this emulator is already delivering as many received messages as it delivers at \
-             once; this message is delivered nowhere"
-        );
-        return;
-    };
     // The callback is an owned handle into this same emulator, so the task that carries the
     // actions out outlives the request that accepted the message. The message flow a
     // `WorkmailAction` delivers into is reached through an owned handle for the same reason,
@@ -672,34 +635,22 @@ pub fn deliver<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
         .then(|| email_flow::email_flow(engine))
         .flatten();
     let region = region.to_string();
-    let identifier = accepted.message_id.to_string();
     let delivered = DeliveredMessage {
-        message_id: identifier.clone(),
+        message_id: accepted.message_id.to_string(),
         envelope_from: accepted.envelope_from.to_string(),
         from_domain: accepted.from_domain.to_string(),
         accepted_at: accepted.accepted_at,
         raw: accepted.raw.to_vec(),
     };
     let steps = steps.to_vec();
-    runtime.spawn(async move {
-        // Moved into the task, so the permit is held for exactly as long as the task runs and
-        // is released however it ends.
-        let _permit = permit;
-        if ::tokio::time::timeout(
-            DELIVERY_DEADLINE,
-            carry_out(&callback, email_flow.as_ref(), &region, &delivered, &steps),
-        )
-        .await
-        .is_err()
-        {
-            ::tracing::warn!(
-                message_id = identifier,
-                deadline_secs = DELIVERY_DEADLINE.as_secs(),
-                "the receipt rules of this received message were not carried out inside the \
-                 deadline and were abandoned"
-            );
-        }
-    });
+    super::background::spawn(
+        &DELIVERIES,
+        DELIVERY_DEADLINE,
+        accepted.message_id,
+        async move {
+            carry_out(&callback, email_flow.as_ref(), &region, &delivered, &steps).await;
+        },
+    );
 }
 
 /// How long the actions of ONE received message are carried out for before the delivery is

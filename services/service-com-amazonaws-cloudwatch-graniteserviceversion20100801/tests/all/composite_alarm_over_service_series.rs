@@ -25,10 +25,14 @@
 //! taken from a recording.
 //!
 //! Every wait here is for a CONDITION — the state an evaluation owes, the notification a
-//! transition owes — looked at again until it holds or a generous ceiling passes, so how fast the
-//! host runs decides nothing asserted here. The rows are driven at the same time, each against
-//! its own emulator, because each of them waits for the close of the period window its children
-//! are graded over.
+//! transition owes, the room in the period a row's work needs — looked at again until it holds or
+//! a generous ceiling passes, so how fast the host runs decides nothing asserted here. For the
+//! same reason a row's work is ARRANGED inside one period window ([`work_inside_one_window`]):
+//! each child grades its series a window at a time and over the NEWEST window that series really
+//! holds a datapoint in, so work a window boundary fell inside of is two partial windows and
+//! which of them decided a child would be a question of how long the host took over that work.
+//! The rows are driven at the same time, each against its own emulator, because each of them
+//! waits for the close of the period window its children are graded over.
 
 use std::time::{Duration, Instant};
 
@@ -37,8 +41,8 @@ use service_com_amazonaws_sqs_amazonsqs::state::queue_depth_metrics::DEPTH_PUBLI
 use service_com_amazonaws_sqs_amazonsqs::state::ComAmazonawsSqsAmazonsqsState;
 
 use crate::harness::{
-    given_queue, given_topic_with_subscriber, received_messages, rpc, Emulator, LOOK_INTERVAL,
-    REGION,
+    given_queue, given_topic_with_subscriber, now_secs, received_messages, rpc,
+    wait_for_period_room, Emulator, LOOK_INTERVAL, REGION,
 };
 use crate::lambda_errors_alarm_notification::{
     emulator_with_lambda_and_notifications, given_function, invoke, ERRORS_METRIC,
@@ -80,6 +84,16 @@ const THRESHOLD: f64 = 0.0;
 /// purpose: it bounds a state or a message that never arrives, and nothing asserted here is about
 /// how fast the host runs.
 const PERIOD_GRADING_WAIT: Duration = Duration::from_secs(180);
+
+/// How much of a period window a row's work needs left in it when it starts.
+///
+/// The invocations of a function and the sends to a queue a row makes are a handful of in-process
+/// calls in one go, so this is room for that work many times over even where the host is loaded.
+/// What it buys is that the whole of a row's work lands in the SAME window, the unit each child
+/// grades its series over; the only thing a short room could cost is the work being done again in
+/// the window a boundary opened ([`work_inside_one_window`]) rather than a verdict, because which
+/// window the work fell in is asserted there rather than assumed.
+const WORK_ROOM: f64 = 10.0;
 
 /// How long a row watches for a delivery that must NOT be made, and for a state the parent must
 /// HOLD, once both children have been graded: several of the alarm clock's own wake-ups. A bound
@@ -302,6 +316,81 @@ async fn next_queue_reading(emulator: &Emulator) {
     sqs(emulator, "ListQueues", &json!({})).await;
 }
 
+/// Which period window of the grid this suite's children are graded on the clock is in now, as a
+/// count of whole windows.
+///
+/// Both series a row's work publishes into are stored at the resolution those children are graded
+/// at ([`PERIOD`]), so the grid an evaluation reads is the one each series is aggregated into: an
+/// observation belongs to the window the instant it carries falls in, and two observations are
+/// folded into ONE datapoint of a graded series exactly when this count is the same for both.
+fn graded_window() -> i64 {
+    #[allow(clippy::cast_possible_truncation)]
+    let window = (now_secs() / PERIOD as f64).floor() as i64;
+    window
+}
+
+/// Do `row`'s work — the invocations of its function and the sends to its queue, each through its
+/// own service's API, and then the queue's next reading — so that every datapoint of it falls
+/// inside ONE of the windows the children are graded over.
+///
+/// Which window a datapoint belongs to is fixed by its own time stamp, a window carries one
+/// datapoint of each series — the fold of every observation stamped inside it — and each child is
+/// graded over the NEWEST window its series really holds one in. So work a window boundary fell
+/// inside of is graded as two partial windows, and the children then report the states the NEWER
+/// of them implies rather than the ones the row's work as a whole does: a row whose failing
+/// invocations landed before such a boundary and whose returning one landed after it leaves an
+/// `Errors` window holding nothing but that zero, which reads as a function that failed nothing.
+///
+/// So the row starts its work with room to spare in the window it is in ([`wait_for_period_room`])
+/// and then looks at whether the window it started in is the window it ended in, doing the work
+/// AGAIN in the window a boundary opened where it is not — a condition looked at again rather
+/// than a span slept on, so neither where in the minute the row began nor how fast the host runs
+/// decides what the children grade. The window then graded holds the whole of the row's work, and
+/// whatever a split attempt left in it besides: more of the same work, which is what every row's
+/// expected states are computed from.
+async fn work_inside_one_window(
+    emulator: &Emulator,
+    case: &str,
+    row: &Row,
+    function: &str,
+    backlog_url: &str,
+) {
+    let deadline = Instant::now() + PERIOD_GRADING_WAIT;
+    loop {
+        wait_for_period_room(PERIOD as f64, WORK_ROOM).await;
+        let opened_in = graded_window();
+        for _ in 0..row.failing {
+            invoke(emulator, case, function, true).await;
+        }
+        for _ in 0..row.returning {
+            invoke(emulator, case, function, false).await;
+        }
+        for ordinal in 0..row.messages {
+            sqs(
+                emulator,
+                "SendMessage",
+                &json!({
+                    "QueueUrl": backlog_url,
+                    "MessageBody": format!("backlog {ordinal}"),
+                }),
+            )
+            .await;
+        }
+        next_queue_reading(emulator).await;
+        if graded_window() == opened_in {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: no period window ever held the whole of the row's work — {} failing \
+             and {} returning invocation(s) beside {} message(s)",
+            row.failing,
+            row.returning,
+            row.messages
+        );
+    }
+}
+
 /// The ARNs of the children the parent's rule references, sorted — the identities its explanation
 /// and its notification have to name, whatever state each child is in.
 async fn child_arns(emulator: &Emulator, children: &[&str]) -> Vec<String> {
@@ -430,25 +519,9 @@ async fn drive(index: usize, row: &'static Row) {
     // action, so that first evaluation delivers nothing.
     until_alarm(&emulator, case, "CompositeAlarms", &parent, OK).await;
 
-    // The work the two children grade, each done through its own service's API.
-    for _ in 0..row.failing {
-        invoke(&emulator, case, &function, true).await;
-    }
-    for _ in 0..row.returning {
-        invoke(&emulator, case, &function, false).await;
-    }
-    for ordinal in 0..row.messages {
-        sqs(
-            &emulator,
-            "SendMessage",
-            &json!({
-                "QueueUrl": &backlog_url,
-                "MessageBody": format!("backlog {ordinal}"),
-            }),
-        )
-        .await;
-    }
-    next_queue_reading(&emulator).await;
+    // The work the two children grade, each done through its own service's API and all of it
+    // inside ONE of the windows those children are graded over.
+    work_inside_one_window(&emulator, case, row, &function, &backlog_url).await;
 
     // Both children, graded on the work their own service published.
     let errors_breached = row.failing > 0;

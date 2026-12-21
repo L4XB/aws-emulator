@@ -15,7 +15,10 @@
 //! > sentences are fixed text.
 //!
 //! The rows span what the rule generalises over: which operation refused (every one that
-//! takes a connection token, POST- and GET-bound), and which kind of value was presented.
+//! takes a connection token, POST- and GET-bound), which kind of value was presented, and —
+//! for a participant token — where the chat it names stands, since the identity policy denies
+//! the value for WHAT IT IS before any chat is resolved: never exchanged, exchanged for a
+//! live connection, and a chat already ended all carry the same sentence.
 
 use std::sync::Arc;
 
@@ -237,12 +240,42 @@ async fn a_participant_token_presented_as_a_connection_token_carries_the_explici
     .await;
     assert_eq!(status, 200, "DisconnectParticipant: got {body:?}");
 
+    // A chat that is LIVE and whose participant token has already been exchanged: the
+    // connection token that exchange minted authenticates this chat's calls, and the
+    // participant token still authenticates none of them.
+    let exchanged_participant_token = "participant-token-exchanged-live";
+    harness.start_chat(exchanged_participant_token);
+    let (status, _, body) = call(
+        &harness,
+        "POST",
+        "/participant/connection",
+        exchanged_participant_token,
+        &json!({"Type": ["CONNECTION_CREDENTIALS"]}),
+    )
+    .await;
+    assert_eq!(status, 200, "CreateParticipantConnection: got {body:?}");
+    let live_token = body["ConnectionCredentials"]["ConnectionToken"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no ConnectionToken: {body:?}"))
+        .to_string();
+
     // The rows span the kinds of value a bearer header can carry, each with the sentence it
-    // is refused with.
+    // is refused with: a participant token carries the identity policy's denial whatever
+    // became of its chat, and a value that authenticates no chat carries this service's own.
     let values: &[(&str, &str, &str)] = &[
         (
             "a participant token this service issued",
             participant_token,
+            EXPLICIT_DENY,
+        ),
+        (
+            "a participant token already exchanged for a live connection",
+            exchanged_participant_token,
+            EXPLICIT_DENY,
+        ),
+        (
+            "a participant token whose chat has ended",
+            "participant-token-ended-chat",
             EXPLICIT_DENY,
         ),
         (
@@ -282,6 +315,20 @@ async fn a_participant_token_presented_as_a_connection_token_carries_the_explici
             );
         }
     }
+
+    // And the live chat whose participant token was refused above is itself still served —
+    // on the value that token was EXCHANGED for. The denial is about what the presented
+    // value is, not about the chat it belongs to.
+    let case = "GetTranscript with the connection token of the live chat";
+    let (status, _, document) = call(
+        &harness,
+        "POST",
+        "/participant/transcript",
+        &live_token,
+        &json!({}),
+    )
+    .await;
+    assert_eq!(status, 200, "case {case:?}: got {document:?}");
 }
 
 #[tokio::test]

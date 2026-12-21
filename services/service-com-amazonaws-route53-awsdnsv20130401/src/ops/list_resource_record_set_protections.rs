@@ -85,7 +85,7 @@
 #[allow(unused_imports)]
 use super::types::*;
 
-use crate::state::record_set_protection::ProtectionKey;
+use crate::state::record_set_protection::{unusable_start_record_name, ProtectionKey};
 use crate::state::{
     invalid_next_token, no_such_hosted_zone, normalize_zone_id, served_page_size_worded,
     DEFAULT_PAGE_SIZE, NON_POSITIVE_MAX_RESULTS_MESSAGE,
@@ -202,6 +202,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(ListResourceRecordSetProtectionsErrorModeled::InvalidInput(
                 InvalidInput {
                     message: Some(START_RECORD_TYPE_WITHOUT_NAME_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        }
+        // The position this listing starts at is a DNS NAME, and the modelled `@length` on
+        // it bounds the request FIELD rather than the names DNS itself admits: a value
+        // inside that bound that is no domain name positions nothing, so it is refused
+        // naming the name it could not use (`unusable_start_record_name`) rather than read
+        // as "start from the beginning".
+        if let Some(problem) = unusable_start_record_name(start_name) {
+            return Err(ListResourceRecordSetProtectionsErrorModeled::InvalidInput(
+                InvalidInput {
+                    message: Some(problem),
                 },
             )
             .into());

@@ -201,6 +201,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
+        // How many changes the request may carry at all, asked FIRST: it is a property of the
+        // request's own parameters, so it is answered before anything the request names is
+        // resolved and before any of it is applied. The count the API accepts and the clause
+        // that states the submitted list back live in one place
+        // (`crate::service::submitted_change_list`), beside the content-model bound the
+        // request schema holds the same list to.
+        if let Some(clause) =
+            crate::service::submitted_change_list::over_the_change_maximum(&input.changes)
+        {
+            return Err(ChangeCidrCollectionErrorModeled::InvalidInput(InvalidInput {
+                message: Some(clause),
+            })
+            .into());
+        }
+
         // The collection's own quota bounds the WORK below before any of it is done: a
         // change can never leave the collection holding more than
         // [`MAX_CIDR_BLOCKS_PER_COLLECTION`] blocks, so a request carrying more than that

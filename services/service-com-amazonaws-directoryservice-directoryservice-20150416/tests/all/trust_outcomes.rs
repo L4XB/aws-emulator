@@ -18,15 +18,16 @@
 //!   domains and the ordinary ones, in both spellings a domain name has (mixed case, and
 //!   the fully qualified form with its root dot);
 //! * a verification can only be started on a relationship there is something to verify
-//!   about, so `VerifyTrust` from a state the relationship did not establish in — or from
-//!   its teardown — is refused with `InvalidParameterException` naming that state;
-//! * the teardown `DeleteTrust` starts settles on the modelled `Deleted` state, which a
-//!   caller can read, before the relationship leaves the service altogether.
+//!   about, so `VerifyTrust` from a state the relationship did not establish in is refused
+//!   with `InvalidParameterException` naming that state;
+//! * the teardown `DeleteTrust` finishes takes the relationship out of the service with the
+//!   call that ordered it, so the first read after it already reports a relationship this
+//!   service does not hold.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::directory_lifecycle::{PAST_ONE_SPAN, PAST_ONE_SPAN_ONLY};
+use crate::directory_lifecycle::PAST_ONE_SPAN;
 use crate::harness::{call, ok, service, string};
 use crate::microsoft_ad::{create_microsoft_ad, minimal_microsoft_ad};
 
@@ -42,9 +43,7 @@ const TRUST_DIRECTION: &str = "Two-Way";
 const TRUST_STATE_CREATING: &str = "Creating";
 const TRUST_STATE_CREATED: &str = "Created";
 const TRUST_STATE_FAILED: &str = "Failed";
-const TRUST_STATE_VERIFYING: &str = "Verifying";
-const TRUST_STATE_DELETING: &str = "Deleting";
-const TRUST_STATE_DELETED: &str = "Deleted";
+const TRUST_STATE_VERIFIED: &str = "Verified";
 
 /// The `TrustStateReason` a trust whose creation failed carries
 /// (`state::TRUST_CREATE_FAILURE_REASON`), as the recorded body for that outcome words it.
@@ -65,6 +64,25 @@ async fn directory(router: &MultiServiceRouter, name: &str, case: &str) -> Strin
     let id = create_microsoft_ad(router, minimal_microsoft_ad(name), case).await;
     tokio::time::sleep(PAST_ONE_SPAN).await;
     id
+}
+
+/// The `Trust` `DescribeTrusts` reports for `trust_id` once its `TrustState` is `state`,
+/// polled the way a client waiting for a clock-owed transition polls: the CONDITION is what
+/// the case waits for, so no outcome depends on how fast the host runs.
+async fn settles_on(
+    router: &MultiServiceRouter,
+    trust_id: &str,
+    state: &str,
+    case: &str,
+) -> Value {
+    crate::harness::poll_until_reported(
+        case,
+        &format!("{trust_id} to settle on {state}"),
+        crate::harness::POLL_DEADLINE,
+        || describe_one(router, trust_id, case),
+        |reported: &Value| reported["TrustState"] == json!(state),
+    )
+    .await
 }
 
 /// `CreateTrust` for `remote_domain_name`, asserting it was ACCEPTED — the outcome is the
@@ -222,28 +240,13 @@ async fn a_verification_is_refused_from_a_state_a_trust_cannot_be_verified_from(
         "a failed trust",
     )
     .await;
-    let torn_down = create_trust(
-        &router,
-        &directory_id,
-        "teardown.example.com",
-        "a trust being torn down",
-    )
-    .await;
-    tokio::time::sleep(PAST_ONE_SPAN).await;
-    ok(
-        &router,
-        "DeleteTrust",
-        json!({ "TrustId": &torn_down }),
-        "a trust being torn down",
-    )
-    .await;
+    settles_on(&router, &failed, TRUST_STATE_FAILED, "a failed trust").await;
 
-    // The rows are the states a relationship cannot be verified from: the failure its
-    // creation settled on, and the teardown a delete started.
-    for (case, trust_id, state) in [
-        ("a failed trust", &failed, TRUST_STATE_FAILED),
-        ("a trust being torn down", &torn_down, TRUST_STATE_DELETING),
-    ] {
+    // The row is the state a relationship that is there cannot be verified from: the failure
+    // its creation settled on. A relationship a delete took away is not one of them — the
+    // record goes with the delete, so a verification naming it finds no relationship at all,
+    // which the teardown case below asserts.
+    for (case, trust_id, state) in [("a failed trust", &failed, TRUST_STATE_FAILED)] {
         let before = describe_one(&router, trust_id, case).await;
         assert_eq!(
             before["TrustState"],
@@ -291,7 +294,13 @@ async fn a_verification_is_refused_from_a_state_a_trust_cannot_be_verified_from(
         "an established trust",
     )
     .await;
-    tokio::time::sleep(PAST_ONE_SPAN).await;
+    settles_on(
+        &router,
+        &established,
+        TRUST_STATE_CREATED,
+        "an established trust",
+    )
+    .await;
     ok(
         &router,
         "VerifyTrust",
@@ -299,18 +308,19 @@ async fn a_verification_is_refused_from_a_state_a_trust_cannot_be_verified_from(
         "an established trust",
     )
     .await;
-    let verifying = describe_one(&router, &established, "an established trust").await;
+    let verified = describe_one(&router, &established, "an established trust").await;
     assert_eq!(
-        verifying["TrustState"],
-        json!(TRUST_STATE_VERIFYING),
-        "case \"an established trust\": expected the verification to start, got {verifying}"
+        verified["TrustState"],
+        json!(TRUST_STATE_VERIFIED),
+        "case \"an established trust\": expected the verification to be recorded, got {verified}"
     );
 }
 
-/// RULE: the teardown a delete starts settles on the modelled `Deleted` state — which a
-/// caller can still read — before the relationship leaves the service.
+/// RULE: the teardown a delete finishes takes the relationship out of the service with the
+/// call that ordered it, so the FIRST read after the delete — and every later one — reports a
+/// relationship this service does not hold.
 #[tokio::test]
-async fn a_torn_down_trust_settles_on_deleted_before_it_leaves_the_service() {
+async fn a_torn_down_trust_leaves_the_service_with_the_call_that_deleted_it() {
     let router = service();
     let directory_id = directory(&router, "corp.example.com", "the teardown").await;
     let trust_id = create_trust(
@@ -320,7 +330,7 @@ async fn a_torn_down_trust_settles_on_deleted_before_it_leaves_the_service() {
         "the teardown",
     )
     .await;
-    tokio::time::sleep(PAST_ONE_SPAN).await;
+    settles_on(&router, &trust_id, TRUST_STATE_CREATED, "the teardown").await;
     ok(
         &router,
         "DeleteTrust",
@@ -329,39 +339,27 @@ async fn a_torn_down_trust_settles_on_deleted_before_it_leaves_the_service() {
     )
     .await;
 
-    // (case, how long to wait first, the state the relationship is then in)
-    for (case, state) in [
-        ("right after the delete", TRUST_STATE_DELETING),
-        ("once the teardown fell due", TRUST_STATE_DELETED),
-    ] {
-        let reported = describe_one(&router, &trust_id, case).await;
+    // Resolving the id reports that it does not exist, on the first look after the delete and
+    // on a later one, with the sentence for an id that names no relationship.
+    for case in ["right after the delete", "a later look"] {
+        let (status, parsed) =
+            call(&router, "DescribeTrusts", json!({ "TrustIds": [&trust_id] })).await;
         assert_eq!(
-            reported["TrustState"],
-            json!(state),
-            "case {case:?}: expected {state}, got {reported}"
+            status, 400,
+            "case {case:?}: expected the trust to be gone, got {status} with {parsed}"
         );
-        // One span at a time, so the state the teardown settles on is read BEFORE the
-        // next transition it owes takes the relationship out of the service.
-        tokio::time::sleep(PAST_ONE_SPAN_ONLY).await;
+        let message = parsed["Message"].as_str().unwrap_or_default();
+        let (text, _) = message
+            .split_once(REQUEST_ID_SEPARATOR)
+            .unwrap_or((message, ""));
+        assert_eq!(
+            text,
+            format!("Trust: {trust_id} does not exist"),
+            "case {case:?}: expected the not-found sentence for the id the request named, got \
+             {message:?}"
+        );
     }
-
-    // One span past `Deleted` the relationship is gone from this service: resolving it by
-    // id reports that it does not exist, and the directory can trust that domain again.
-    let (status, parsed) = call(&router, "DescribeTrusts", json!({ "TrustIds": [&trust_id] })).await;
-    assert_eq!(
-        status, 400,
-        "case \"past the teardown\": expected the trust to be gone, got {status} with {parsed}"
-    );
-    let message = parsed["Message"].as_str().unwrap_or_default();
-    let (text, _) = message
-        .split_once(REQUEST_ID_SEPARATOR)
-        .unwrap_or((message, ""));
-    assert_eq!(
-        text,
-        format!("Trust: {trust_id} does not exist"),
-        "case \"past the teardown\": expected the not-found sentence for the id the request \
-         named, got {message:?}"
-    );
+    // ...and the directory can trust that domain again.
     create_trust(
         &router,
         &directory_id,

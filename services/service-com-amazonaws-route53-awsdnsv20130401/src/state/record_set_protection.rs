@@ -55,6 +55,31 @@ pub const MAX_PROTECTIONS_PER_BATCH: usize = crate::state::MAX_CHANGES_PER_BATCH
 /// amplified by the batch size, and the message says how many entries failed in all.
 pub const MAX_REPORTED_PROTECTION_ERRORS: usize = crate::state::MAX_REPORTED_CHANGE_PROBLEMS;
 
+/// The refusal text the protections LISTING answers a `StartRecordName` that is no usable
+/// DNS name with (`InvalidInput`, HTTP 400).
+///
+/// The listing judges the SAME rule of the domain-name format every other path that takes a
+/// name judges ([`dns_name_fault`], through [`unusable_start_record_name`]) and words it this
+/// API's own way for this operation: a protections listing states the name it could not use
+/// and nothing else, where the record-set paths state the rule token and the part that broke
+/// it. A refusal's text belongs to the operation that answers it, so this sentence is not
+/// substituted for the other and neither for this one.
+pub fn invalid_dns_name_message(name: &str) -> String {
+    format!("Invalid DNS name: {name}")
+}
+
+/// The refusal a `StartRecordName` earns from the domain-name format, or `None` when the
+/// name is usable — which includes a request that names no position at all.
+///
+/// A `DNSName` member's modelled `@length` bounds the request FIELD (up to 1024 characters),
+/// which is far looser than the names DNS admits, so a value inside that bound can still be
+/// no domain name at all: such a value positions nothing, and is refused rather than read as
+/// "start from the beginning".
+pub fn unusable_start_record_name(name: Option<&str>) -> Option<String> {
+    let name = name?;
+    dns_name_fault(name).map(|_| invalid_dns_name_message(name))
+}
+
 /// The refusal text a batch longer than [`MAX_PROTECTIONS_PER_BATCH`] is answered with.
 pub fn batch_too_long_message(entries: usize) -> String {
     format!(

@@ -145,7 +145,10 @@ fn collect_principals<'a>(
 /// The tracing modes SNS defines: "By default TracingConfig is set to PassThrough …
 /// If set to Active" (`SetTopicAttributesInput$AttributeName` doc).
 pub const TRACING_CONFIG_ATTRIBUTE: &str = "TracingConfig";
-const TRACING_CONFIG_VALUES: &[&str] = &["PassThrough", "Active"];
+/// The mode under which the topic RECORDS work of its own: "If set to Active, Amazon SNS will
+/// vend X-Ray segment data" (`SetTopicAttributesInput$AttributeName` doc).
+pub const TRACING_CONFIG_ACTIVE: &str = "Active";
+const TRACING_CONFIG_VALUES: &[&str] = &["PassThrough", TRACING_CONFIG_ACTIVE];
 
 /// The signature versions SNS defines: "The signature version corresponds to the
 /// hashing algorithm used while creating the signature … By default SignatureVersion
@@ -216,10 +219,6 @@ pub const FIFO_ONLY_ATTRIBUTES: &[&str] = &[
     CONTENT_BASED_DEDUPLICATION_ATTRIBUTE,
     FIFO_THROUGHPUT_SCOPE_ATTRIBUTE,
 ];
-
-/// The attributes SNS documents for a STANDARD topic alone: tracing, which "is only
-/// supported on standard topics" (`SetTopicAttributesInput$AttributeName` doc).
-pub const STANDARD_ONLY_ATTRIBUTES: &[&str] = &[TRACING_CONFIG_ATTRIBUTE];
 
 /// The value `topic` REPORTS for the attribute `name`, or `None` for an attribute it
 /// reports no value for at all.
@@ -571,13 +570,14 @@ fn value_refusal(
 /// [`super::INVALID_ATTRIBUTE_NAME_REFUSAL`], where an `ArchivePolicy` in a standard
 /// `CreateTopic`'s `Attributes` map answers `Invalid parameter: Attributes Reason: Unknown
 /// attribute ArchivePolicy`.
+///
+/// Only the FIFO attributes are scoped this way: a FIFO topic withholds no attribute of a
+/// standard one. Tracing in particular applies to either kind — recorded evidence has a
+/// `TracingConfig` of `Active` written on a FIFO topic accepted, and the topic reporting that
+/// mode afterwards — so a kind-scoped name is one of [`FIFO_ONLY_ATTRIBUTES`] and nothing
+/// else.
 fn kind_refusal(name: &str, is_fifo: bool, member: AttributeMember) -> Option<String> {
-    let scoped = if is_fifo {
-        STANDARD_ONLY_ATTRIBUTES
-    } else {
-        FIFO_ONLY_ATTRIBUTES
-    };
-    scoped.contains(&name).then(|| match member {
+    (!is_fifo && FIFO_ONLY_ATTRIBUTES.contains(&name)).then(|| match member {
         AttributeMember::Map => super::unknown_attribute_refusal(super::ATTRIBUTES_MEMBER, name),
         AttributeMember::Named => super::INVALID_ATTRIBUTE_NAME_REFUSAL.to_string(),
     })

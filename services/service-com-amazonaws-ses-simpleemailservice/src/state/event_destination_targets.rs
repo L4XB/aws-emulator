@@ -79,7 +79,10 @@ pub fn delivery_stream_not_found_message(delivery_stream_arn: &str) -> String {
 /// The resource type a delivery stream ARN names the stream under
 /// (`arn:<partition>:firehose:<region>:<account>:deliverystream/<name>`), which the stream's
 /// own name — the name Amazon Data Firehose's API addresses it by — is read out of.
-const DELIVERY_STREAM_RESOURCE_TYPE: &str = "deliverystream";
+///
+/// Shared with the publication that PUTS an event on that stream ([`super::sending_events`]), so
+/// the pre-flight and the publish address one stream.
+pub(crate) const DELIVERY_STREAM_RESOURCE_TYPE: &str = "deliverystream";
 
 /// Why the event destination `destination` names a target Amazon SES could not publish to,
 /// and `None` when every target it names is there — or when nothing establishes otherwise.

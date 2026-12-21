@@ -5,11 +5,13 @@
 //! operation's input models is written as sent, and a member the request leaves out
 //! goes back to the service default rather than keeping the value the pool held —
 //! "If you don't provide a value for an attribute, Amazon Cognito sets it to its
-//! default value" (this operation's own documentation, below). Three members are
+//! default value" (this operation's own documentation, below). Four members are
 //! not configuration the service holds a default for and so are KEPT by a request
-//! that does not mention them: the pool's name, its tags, and its feature plan,
+//! that does not mention them: the pool's name, its tags, its feature plan,
 //! which is what the pool is billed and gated on and whose change the model gives
-//! a refusal of its own. The pool's
+//! a refusal of its own, and its `SmsConfiguration`, the delivery path its text
+//! messages are published through, of which the pool holds one copy settable
+//! through three operations. The pool's
 //! `LastModifiedDate` advances, and a later `DescribeUserPool` renders the STORED
 //! pool. `src/state.rs` owns the pool record and the configuration defaults; this
 //! file owns this request's own refusals.
@@ -385,6 +387,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The key configuration this update would leave the pool with, computed
         // here because the key behind it is judged before the pool is written.
         let key_configuration = crate::state::effective_key_configuration(input.key_configuration);
+        // `SmsConfiguration` is a member an update that does not name it KEEPS.
+        // It is not configuration with a service default to fall back to: it is
+        // the pool's SMS DELIVERY PATH — the caller its text messages are
+        // published through — which is why the service documents it as settable
+        // "in `CreateUserPool` and `UpdateUserPool`, or in `SetUserPoolMfaConfig`"
+        // (`SmsMfaConfigType.SmsConfiguration` in this service's model) and keeps
+        // ONE copy of it per pool. An update about anything else therefore asks
+        // for no change to it, exactly as it asks for no change to the pool's
+        // name, its tags or its feature plan, rather than silently leaving a pool
+        // whose SMS MFA and phone-number verification can no longer be delivered.
+        //
+        // So the configuration this update LEAVES the pool with is the one the
+        // request carries, or the one the pool already holds where it carries
+        // none — and that is what the preconditions below are judged on, since
+        // each of them asks what the pool would hold once this update is written.
+        // The stored one is read here, before any of them, and the pool it names
+        // is looked up again under the write guard below.
+        let requested_sms_configuration = input.sms_configuration;
+        let sms_configuration = match requested_sms_configuration.clone() {
+            Some(requested) => Some(requested),
+            None => state
+                .lock()
+                .pool(&input.user_pool_id)
+                .and_then(|pool| pool.sms_configuration.clone()),
+        };
         // A cross-member precondition on the configuration this update would
         // leave the pool with, asked BEFORE the pool is looked up or written —
         // the same question `CreateUserPool` asks of the same values
@@ -401,7 +428,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         if crate::state::sms_configuration_missing_for_auto_verification(
             &auto_verified_attributes,
-            input.sms_configuration.as_ref(),
+            sms_configuration.as_ref(),
             Some(&lambda_config),
         ) {
             return Err(invalid_parameter(
@@ -431,11 +458,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         //
         // It is asked AFTER the three refusals above, and only before the one below,
         // because of what each of them is about: those three are refusals of the
-        // REQUEST ALONE — they hold whatever pool the request addresses, and so are
-        // answered without the store being read at all — while this one is about the
-        // pool the request addresses and the one below is about the configuration this
-        // mode needs. So the order is: what is wrong with the request, then whether
-        // this pool may make the move, then what the moved-to mode rests on.
+        // CONFIGURATION this update would leave the pool with, whichever pool it
+        // addresses — the store is read for them only to learn what an omitted member
+        // keeps — while this one is about the pool the request addresses and the one
+        // below is about the configuration this mode needs. So the order is: what is
+        // wrong with the configuration, then whether this pool may make the move, then
+        // what the moved-to mode rests on.
         //
         // The pool's stored mode and feature plan are read in a scope of their
         // own, so no guard is held
@@ -475,7 +503,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // than told to supply the factor of a mode it may not reach.
         if crate::state::mfa_mode_without_sms_second_factor(
             &mfa_configuration,
-            input.sms_configuration.as_ref(),
+            sms_configuration.as_ref(),
         ) {
             return Err(invalid_parameter(
                 crate::state::MFA_MODE_SMS_SECOND_FACTOR_MESSAGE.to_string(),
@@ -490,6 +518,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // stored one, and the one its id names where this account holds no such
         // pool (which the lookup below reports). Awaited with no state guard held,
         // before the pool is read.
+        //
+        // What is probed is the configuration this request NAMES: a role the pool
+        // already holds was probed by the write that stored it, and an update that
+        // says nothing about the delivery path asks nothing of it.
         let region = crate::state::request_region(ctx.parts());
         let user_pool_arn = state.lock().pool(&input.user_pool_id).map_or_else(
             || crate::state::user_pool_arn(&region, &input.user_pool_id),
@@ -499,7 +531,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ctx,
             &region,
             &user_pool_arn,
-            input.sms_configuration.as_ref(),
+            requested_sms_configuration.as_ref(),
         )
         .await
         {
@@ -590,8 +622,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // `PoolName` is "the updated name of your user pool" and a pool must carry a
         // name — there is no default to fall back to — so an absent `PoolName` leaves
-        // the stored name alone, as an absent `UserPoolTier` and absent `UserPoolTags`
-        // leave the pool's plan and tags alone. Every OTHER member below is REPLACED:
+        // the stored name alone, as an absent `UserPoolTier`, `UserPoolTags` and
+        // `SmsConfiguration` leave the pool's plan, its tags and its SMS delivery path
+        // alone. Every OTHER member below is REPLACED:
         // the request's value when it carries one, the service default when it does not.
         if let Some(pool_name) = input.pool_name {
             pool.name = pool_name;
@@ -620,13 +653,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Everything else is optional with no default but "absent", so an omitted
         // member clears what the pool held — except the configuration blocks the
         // service materialises for every pool, which go back to the defaults
-        // `state.rs` owns, exactly as a create with no such member stores them.
+        // `state.rs` owns, exactly as a create with no such member stores them, and
+        // the SMS delivery path, which an omitted member keeps (stated above).
         pool.auto_verified_attributes = auto_verified_attributes;
         pool.lambda_config = lambda_config;
         pool.device_configuration = input.device_configuration;
         pool.email_configuration =
             crate::state::effective_email_configuration(input.email_configuration);
-        pool.sms_configuration = input.sms_configuration;
+        // The SMS delivery path this update leaves the pool with: the
+        // configuration the request named, or the one the pool already holds
+        // where it named none (stated above), with the Region of its Amazon SNS
+        // integration resolved the way every writer of this member resolves it
+        // ([`crate::state::effective_sms_configuration`]).
+        let pool_region = pool.region.clone();
+        pool.sms_configuration =
+            crate::state::effective_sms_configuration(&pool_region, sms_configuration);
         pool.verification_message_template =
             crate::state::verification_message_template_of(
                 input.verification_message_template,

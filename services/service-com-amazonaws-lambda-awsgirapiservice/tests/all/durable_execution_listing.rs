@@ -826,8 +826,9 @@ struct Refusal {
 }
 
 /// The refusal table: a function this emulator does not hold, however it is addressed; a
-/// qualifier naming a version it does not have; a `FunctionName` and a `Qualifier` naming
-/// two different versions; and a marker naming no execution in the order.
+/// qualifier naming a version it does not have; a qualifier naming an ALIAS, which this
+/// listing does not filter by however the pair names it; a `FunctionName` and a `Qualifier`
+/// naming two different versions; and a marker naming no execution in the order.
 fn refusal_cases() -> Vec<Refusal> {
     vec![
         Refusal {
@@ -855,8 +856,15 @@ fn refusal_cases() -> Vec<Refusal> {
             case: "an alias the function does not have",
             reference: "durable".to_string(),
             query: "?Qualifier=live".to_string(),
-            status: 404,
-            code: "ResourceNotFoundException",
+            status: 400,
+            code: "InvalidParameterValueException",
+        },
+        Refusal {
+            case: "an alias named by the function name itself",
+            reference: "durable:live".to_string(),
+            query: String::new(),
+            status: 400,
+            code: "InvalidParameterValueException",
         },
         Refusal {
             case: "a name and a qualifier naming two different versions",

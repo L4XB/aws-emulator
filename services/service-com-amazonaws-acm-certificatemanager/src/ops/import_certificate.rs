@@ -170,9 +170,17 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-acm-certificatemanager.
 // here — hence the `ImportCertificateError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.acm#ImportCertificate")]
+// `extra_errors` widens the accepted set with a shape the SERVICE models but this
+// operation does not list: `AccessDeniedException` (HTTP 403) is what AWS answers a request
+// IAM does not allow, and every operation of this service is judged by IAM before it reads
+// or writes anything (`crate::service::authorization`).
+#[smithy_macros::operation_error(
+    "com.amazonaws.acm#ImportCertificate",
+    extra_errors = ["AccessDeniedException"]
+)]
 #[derive(Debug)]
 pub enum ImportCertificateErrorModeled {
+    AccessDeniedException(AccessDeniedException),
     ConflictException(ConflictException),
     InvalidArnException(InvalidArnException),
     InvalidParameterException(InvalidParameterException),
@@ -235,6 +243,43 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // Authorization comes FIRST: AWS decides it at the IAM layer, ahead of the service
+        // acting, so a caller whose identity-based policies do not allow the action is
+        // refused and NO certificate is stored. A reimport addresses the certificate its
+        // `CertificateArn` names; a new import names no resource of its own, so what IAM
+        // evaluates is the collection it reaches — every certificate of this account in the
+        // Region the caller signed for ([`crate::service::authorization`]).
+        let addressed = match input.certificate_arn.as_deref() {
+            Some(target) => target.to_string(),
+            None => crate::service::authorization::collection_arn(
+                ctx,
+                crate::state::CERTIFICATE_RESOURCE_TYPE,
+            ),
+        };
+        let requested_tags = input.tags.as_deref().unwrap_or_default();
+        crate::service::authorization::authorize_request(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &addressed,
+            crate::service::authorization::RequestContext {
+                applied_tags: requested_tags,
+                ..Default::default()
+            },
+        )
+        .map_err(ImportCertificateErrorModeled::AccessDeniedException)?;
+        // Tags applied AT CREATION are the certificate-tagging action on the certificate
+        // being created, which AWS keeps separate from the permission to import one: a
+        // caller that may import a certificate but may not tag one is refused and nothing
+        // is stored ([`crate::service::authorization::authorize_tag_on_create`]).
+        crate::service::authorization::authorize_tag_on_create(
+            &*self.engine,
+            ctx,
+            crate::service::authorization::CERTIFICATE_TAGGING_OPERATION,
+            &addressed,
+            requested_tags,
+        )
+        .map_err(ImportCertificateErrorModeled::AccessDeniedException)?;
         // Unreachable in the assembled emulator (the engine is the shared store), and
         // this operation models no server fault, so the modelled validation failure is
         // the one honest answer left.

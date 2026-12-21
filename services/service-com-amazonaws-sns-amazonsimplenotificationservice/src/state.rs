@@ -980,6 +980,22 @@ impl TopicRecord {
         self.attributes.contains_key(ARCHIVE_POLICY_ATTRIBUTE)
     }
 
+    /// Whether this topic RECORDS work of its own for a publish: its
+    /// [`topic_attributes::TRACING_CONFIG_ATTRIBUTE`] is
+    /// [`topic_attributes::TRACING_CONFIG_ACTIVE`].
+    ///
+    /// "By default TracingConfig is set to PassThrough, and the topic passes through the
+    /// tracing header it receives from an Amazon SNS publisher to its subscriptions. If set
+    /// to Active, Amazon SNS will vend X-Ray segment data"
+    /// (`SetTopicAttributesInput$AttributeName` doc) — so this is what decides whether a
+    /// notification names a span of the TOPIC's own as the parent the subscriber's work hangs
+    /// from, or carries the publisher's header on as it arrived.
+    pub fn traces_actively(&self) -> bool {
+        self.attributes
+            .get(topic_attributes::TRACING_CONFIG_ATTRIBUTE)
+            .is_some_and(|mode| mode == topic_attributes::TRACING_CONFIG_ACTIVE)
+    }
+
     /// Whether this topic's message archive is ACTIVE: the archive policy it holds sets a
     /// retention period for the messages in that archive.
     ///
@@ -2639,20 +2655,29 @@ pub fn subscription_required_attribute_refusal(
 }
 
 /// The WHOLE `InvalidParameter` message SNS refuses a subscription attribute with when
-/// the TOPIC the subscription belongs to gives it nothing to govern, or `None` when the
-/// topic accepts it.
+/// the SUBSCRIPTION it is written on gives it nothing to govern, or `None` when the
+/// subscription accepts it.
 ///
 /// A `ReplayPolicy` names a window of the topic's message archive to redeliver from
 /// (`SubscribeInput$Attributes` doc), so it can only be set where that archive exists: a
 /// topic with no archive policy archives nothing. A `RedrivePolicy` names the queue the
 /// subscription's undeliverable messages are held in, and a queue takes a message only
 /// of its OWN kind — so the dead-letter queue of a subscription is a FIFO queue exactly
-/// when its topic is a FIFO topic. Shared by every operation that writes a subscription
-/// attribute, so the rule does not depend on which call carried the write.
+/// when the SUBSCRIPTION is a FIFO one, which is what its own endpoint says
+/// ([`is_fifo_queue_arn`]) and not what the topic's kind says: a FIFO topic delivers to a
+/// standard queue, and such a subscriber's undeliverable messages are held in a standard
+/// queue like any other standard subscriber's. Recorded evidence: `Subscribe` of a STANDARD
+/// queue to a FIFO topic naming a STANDARD dead-letter queue answers with a subscription ARN.
+/// Shared by every operation that writes a subscription attribute, so the rule does not
+/// depend on which call carried the write.
+///
+/// `endpoint` is the subscription's own endpoint — the one the write lands on, which for a
+/// re-subscribe is the endpoint the request named.
 pub fn subscription_attribute_topic_refusal(
     name: &str,
     value: &str,
     topic: Option<&TopicRecord>,
+    endpoint: Option<&str>,
     member: AttributeMember,
 ) -> Option<String> {
     if name == REPLAY_POLICY_ATTRIBUTE && topic.is_none_or(|topic| !topic.is_archiving()) {
@@ -2661,7 +2686,9 @@ pub fn subscription_attribute_topic_refusal(
     if name != REDRIVE_POLICY_ATTRIBUTE {
         return None;
     }
-    let topic = topic?;
+    // A subscription of a FIFO queue is a FIFO subscription; every other endpoint — a
+    // standard queue, and an endpoint that is no queue at all — is a standard one.
+    let fifo_subscription = endpoint.is_some_and(is_fifo_queue_arn);
     let target = json_object(value)
         .and_then(|members| {
             members
@@ -2670,13 +2697,13 @@ pub fn subscription_attribute_topic_refusal(
                 .map(str::to_string)
         })
         .unwrap_or_default();
-    (is_fifo_queue_arn(&target) != topic.is_fifo).then(|| {
+    (is_fifo_queue_arn(&target) != fifo_subscription).then(|| {
         // SNS states the requirement as a sentence of its own — which queue kind the
         // subscription has to use as its DLQ, and the subscription and topic kind that
         // require it — with no value of the request in it. Recorded evidence: a standard
         // queue as the `deadLetterTargetArn` of a FIFO subscription to a FIFO topic
         // answers `400 InvalidParameter` with exactly the FIFO sentence below.
-        let reason = if topic.is_fifo {
+        let reason = if fifo_subscription {
             "must use a FIFO queue as DLQ for a FIFO Subscription to a FIFO Topic."
         } else {
             "must use a standard queue as DLQ for a Standard Subscription to a Standard \

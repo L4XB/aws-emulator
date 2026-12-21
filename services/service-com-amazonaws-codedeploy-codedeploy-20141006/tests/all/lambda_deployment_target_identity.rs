@@ -141,7 +141,10 @@ async fn a_lambda_target_is_identified_by_its_function_and_the_alias_traffic_mov
             case: "another alias of a differently named function, moving to a later version",
             function: "target-identity-payments",
             alias: "blue",
-            current_version: "2",
+            // The fixture points the alias at version 1, and an AppSpec describes a move OFF
+            // the version the alias is on, so this row moves it from there to the last
+            // version the function publishes.
+            current_version: "1",
             target_version: "3",
             versions: 3,
         },

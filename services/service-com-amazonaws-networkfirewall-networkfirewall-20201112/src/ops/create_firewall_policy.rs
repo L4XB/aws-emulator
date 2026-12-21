@@ -229,6 +229,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let region = crate::state::request_region(ctx);
+
+        // The DNS Firewall rule group the document's resolved IP validation names
+        // is Route 53 Resolver's resource, and the id "must also exist and be
+        // accessible from your account. Network Firewall validates this when you
+        // create or update the policy"
+        // (`Route53ResolvedIPValidation$DNSFirewallRuleGroupId`) — so it is
+        // resolved against the service that OWNS it
+        // ([`crate::state::dns_firewall_rule_groups`]). The ask awaits, so it runs
+        // BEFORE this service's store is reached and with no guard held; it runs
+        // for a dry run too, since pre-flighting exactly this reference is what
+        // "check whether the request can run successfully" means, and it runs
+        // before anything is looked up or inserted, so a refused create consumes
+        // neither the name nor any other state.
+        if let Some(breach) = crate::state::dns_firewall_rule_groups::validation_breach(
+            ctx,
+            &region,
+            input.firewall_policy.route53_resolved_ip_validation.as_ref(),
+        )
+        .await
+        {
+            return Err(
+                CreateFirewallPolicyErrorModeled::InvalidRequestException(
+                    InvalidRequestException {
+                        message: Some(breach),
+                    },
+                )
+                .into(),
+            );
+        }
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(CreateFirewallPolicyErrorModeled::InternalServerError(
                 InternalServerError {

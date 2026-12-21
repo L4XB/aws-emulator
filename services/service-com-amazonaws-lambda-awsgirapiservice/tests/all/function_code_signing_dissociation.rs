@@ -489,7 +489,7 @@ fn cases() -> Vec<Case> {
             detach: 3,
             held: Held::AtCreate,
             page_size: None,
-            reference: Some(|function| format!("{function}:$LATEST")),
+            reference: Some(|function| format!("function:{function}")),
         },
         Case {
             name: "the first of four, put over what creation stated, two entries per page",

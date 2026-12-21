@@ -324,6 +324,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> DeleteObjects<Eng
             ));
         }
 
+        // The KEYS this batch names, judged on their bytes alone before anything is taken
+        // away: "the name for a key is a sequence of Unicode characters whose UTF-8 encoding
+        // is at most 1,024 bytes long" (Amazon S3 User Guide, *Creating object key names*),
+        // so a name past that ceiling names no object S3 could ever hold — refused through
+        // the one rule every call of this service judges a key by
+        // ([`crate::service::object_write::key_refusal`], which also words the envelope,
+        // `KeyTooLongError` with the `<Size>` / `<MaxSizeAllowed>` pair). The WHOLE request
+        // is refused, not the one identifier: the refusal is about a name the document
+        // carries rather than about a delete that was attempted, so nothing this batch named
+        // is taken away — a per-key `<Error>` would mean the other keys had been deleted
+        // (recorded response, which answers the batch 400 and leaves every key it named
+        // exactly as it was).
+        if let Some(refusal) = identifiers
+            .iter()
+            .find_map(|identifier| crate::service::object_write::key_refusal(&identifier.key))
+        {
+            return Err(refusal.scaffolded());
+        }
+
         // A table bucket's warehouse storage does not serve object REMOVALS, and a batch is
         // removals: "for each key, Amazon S3 performs a delete operation and returns the
         // result of that delete, success or failure, in the response", so each identifier
@@ -381,28 +400,43 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> DeleteObjects<Eng
         };
         let directory_bucket = bucket_record.is_directory();
 
-        // "The `If-Match` header is supported for both general purpose and directory
-        // buckets. `IfMatchLastModifiedTime` and `IfMatchSize` is only supported for
-        // directory buckets" (`DeleteObject`'s own documentation) — and this batch's
-        // identifiers carry the same three conditions, as `ObjectIdentifier$LastModifiedTime`
-        // and `$Size` repeat ("this functionality is only supported for directory buckets").
-        // So a batch addressed to a general purpose bucket that makes any identifier
-        // conditional on a modification time or a size asks for functionality the service
-        // does not implement there: the 501 S3 answers a header it cannot honour with,
-        // refusing the request whole rather than dropping the condition and deleting anyway.
-        if !directory_bucket
-            && identifiers
-                .iter()
-                .any(|identifier| {
-                    identifier.last_modified_time.is_some() || identifier.size.is_some()
-                })
-        {
-            return Err(crate::scaffolded::Scaffolded::unmodeled(
-                crate::state::NOT_IMPLEMENTED_CODE,
-                crate::state::NOT_IMPLEMENTED_STATUS,
-                crate::state::NOT_IMPLEMENTED_HEADER_MESSAGE,
-            ));
+        // The governance BYPASS this batch asks for, judged against the bucket it addresses
+        // before anything is taken away: the field asks for a retention only an Object Lock
+        // enabled bucket can hold to be lifted, so on a bucket without Object Lock the whole
+        // request is refused rather than the field ignored — the same rule, and the same
+        // envelope, a single-object delete carrying it is refused by
+        // ([`crate::service::object_write::governance_bypass_refusal`]). Whole, not per key:
+        // the field is the REQUEST's, not an identifier's, so no key it named is taken away.
+        if let Some(refusal) = crate::service::object_write::governance_bypass_refusal(
+            bucket_record,
+            input.bypass_governance_retention,
+        ) {
+            return Err(refusal);
         }
+
+        // The conditional members ONE IDENTIFIER of this batch may carry — "an entity tag
+        // (ETag) … makes the request method conditional on `ETags`"
+        // (`ObjectIdentifier$ETag`), beside `$LastModifiedTime` and `$Size`, both of which
+        // state "this functionality is only supported for directory buckets" — are a
+        // DIRECTORY bucket's. A batch addressed to a general purpose bucket that makes an
+        // identifier conditional therefore asks for functionality the service does not
+        // implement there, and S3 answers it per KEY rather than refusing the request: "for
+        // each key, Amazon S3 performs a delete operation and returns the result of that
+        // delete, success or failure, in the response", so the identifier that carried the
+        // field is THIS key's failure — `NotImplemented` with the sentence S3 publishes for a
+        // field of a request DOCUMENT that implies unimplemented functionality
+        // ([`crate::state::NOT_IMPLEMENTED_FORM_FIELD_MESSAGE`]) — and nothing of that key is
+        // taken away, while the identifiers that carry no condition are carried out in the
+        // same batch (recorded response). The single-object delete is the other way round:
+        // its `If-Match` "is supported for both general purpose and directory buckets"
+        // (`DeleteObject`'s own documentation), and the two members only a directory bucket
+        // serves are refused there as the HEADERS they arrive on.
+        let unserved_condition = |identifier: &super::types::ObjectIdentifier| {
+            !directory_bucket
+                && (identifier.e_tag.is_some()
+                    || identifier.last_modified_time.is_some()
+                    || identifier.size.is_some())
+        };
 
         // "For each key, Amazon S3 performs a delete operation and returns the result of
         // that delete, success or failure, in the response" — one entry per identifier, in
@@ -465,6 +499,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> DeleteObjects<Eng
                     version_id: identifier.version_id.clone(),
                     code: Some(crate::state::ACCESS_DENIED_CODE.to_string()),
                     message: Some(message),
+                });
+                continue;
+            }
+            // The conditional members only a DIRECTORY bucket serves: this key's own failure
+            // on a general purpose bucket, reported beside the keys that did delete, with
+            // nothing of it removed (see `unserved_condition` above).
+            if unserved_condition(identifier) {
+                errors.push(Error {
+                    key: Some(key.to_string()),
+                    version_id: identifier.version_id.clone(),
+                    code: Some(crate::state::NOT_IMPLEMENTED_CODE.to_string()),
+                    message: Some(crate::state::NOT_IMPLEMENTED_FORM_FIELD_MESSAGE.to_string()),
                 });
                 continue;
             }

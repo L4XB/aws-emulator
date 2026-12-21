@@ -13,7 +13,10 @@
 //! `UpdateUserPool`, or in `SetUserPoolMfaConfig`", and `SmsAuthenticationMessage`
 //! is a member of the pool itself): the pool keeps ONE copy of each, every reader
 //! renders the same stored value, and a pool-level setting this call says nothing
-//! about keeps the value the pool held.
+//! about keeps the value the pool held. A stored `SmsConfiguration` that names an Amazon SNS
+//! caller also carries the Region of that integration, which the service resolves to the
+//! pool's own Region where the request names none
+//! (`smithy_query(query="doc",shape="SmsConfigurationType",member="SnsRegion")`).
 //!
 //! Each table row names the case it asserts and every assertion reports the actual
 //! value.
@@ -29,6 +32,11 @@ use std::time::Duration;
 const AUTHORIZATION: &str = "AWS4-HMAC-SHA256 \
      Credential=AKIDEXAMPLE/20260101/us-east-1/cognito-idp/aws4_request, \
      SignedHeaders=host;x-amz-date, Signature=0000";
+
+/// The Region every call of this suite is made in, which is the Region the service resolves
+/// an SMS configuration's Amazon SNS integration to when the request names none
+/// (`SmsConfigurationType.SnsRegion`, "you can choose the same Region as your user pool").
+const REGION: &str = "us-east-1";
 
 /// The Amazon SNS caller role an SMS MFA factor is delivered through.
 const SNS_CALLER_ARN: &str = "arn:aws:iam::000000000000:role/sms-caller";
@@ -171,6 +179,13 @@ fn full_sms_configuration() -> Value {
     })
 }
 
+/// The configuration a pool STORES for a request naming `sns_caller_arn` and nothing else:
+/// the caller it was given, with the Region of its Amazon SNS integration resolved to the
+/// Region of the pool, which the request left to the service.
+fn stored_sms_configuration(sns_caller_arn: &str) -> Value {
+    json!({ "SnsCallerArn": sns_caller_arn, "SnsRegion": REGION })
+}
+
 /// The table. Every row runs against a freshly created pool with no SMS settings
 /// of its own, so each expectation is exactly what the request configured.
 fn mfa_cases() -> Vec<MfaCase> {
@@ -264,7 +279,7 @@ fn mfa_cases() -> Vec<MfaCase> {
             expected: json!({
                 "MfaConfiguration": "OPTIONAL",
                 "SmsMfaConfiguration": {
-                    "SmsConfiguration": { "SnsCallerArn": SNS_CALLER_ARN }
+                    "SmsConfiguration": stored_sms_configuration(SNS_CALLER_ARN)
                 }
             }),
         },
@@ -491,7 +506,7 @@ async fn a_set_replaces_the_factors_the_request_leaves_out() {
         at(&replaced, "SmsMfaConfiguration"),
         Some(&json!({
             "SmsAuthenticationMessage": "SMS code {####}",
-            "SmsConfiguration": { "SnsCallerArn": OTHER_SNS_CALLER_ARN }
+            "SmsConfiguration": stored_sms_configuration(OTHER_SNS_CALLER_ARN)
         })),
         "case {case:?}: a carried SMS member replaces the stored one and an absent one \
          survives, got {replaced}"
@@ -519,7 +534,11 @@ async fn the_sms_settings_a_pool_already_holds_are_the_ones_reported() {
         at(&read, "SmsMfaConfiguration"),
         Some(&json!({
             "SmsAuthenticationMessage": "Created code {####}",
-            "SmsConfiguration": { "SnsCallerArn": SNS_CALLER_ARN, "ExternalId": "created" }
+            "SmsConfiguration": {
+                "SnsCallerArn": SNS_CALLER_ARN,
+                "ExternalId": "created",
+                "SnsRegion": REGION
+            }
         })),
         "case {case:?}: the SMS MFA view must render the pool's stored SMS settings, got {read}"
     );
@@ -541,7 +560,7 @@ async fn the_sms_settings_a_pool_already_holds_are_the_ones_reported() {
         at(&after_update, "SmsMfaConfiguration"),
         Some(&json!({
             "SmsAuthenticationMessage": "Updated code {####}",
-            "SmsConfiguration": { "SnsCallerArn": OTHER_SNS_CALLER_ARN }
+            "SmsConfiguration": stored_sms_configuration(OTHER_SNS_CALLER_ARN)
         })),
         "case {case:?}: the MFA read must follow the pool's stored SMS settings, got \
          {after_update}"
@@ -643,7 +662,7 @@ async fn an_sms_factor_without_an_sns_caller_is_refused_while_mfa_is_on() {
         at(&answered, "SmsMfaConfiguration"),
         Some(&json!({
             "SmsAuthenticationMessage": "Code {####}",
-            "SmsConfiguration": { "SnsCallerArn": SNS_CALLER_ARN }
+            "SmsConfiguration": stored_sms_configuration(SNS_CALLER_ARN)
         })),
         "case {case:?}: the stored SNS caller must survive, got {answered}"
     );

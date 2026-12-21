@@ -8,9 +8,9 @@
 //! exactly what `GetFunctionEventInvokeConfig` reports for that qualifier.
 //!
 //! A configuration belongs to one function, version or alias and this operation lists those
-//! OF A FUNCTION — it takes no `Qualifier` to select one with — so a `FunctionName`
-//! qualifying a version or an alias names no function whose configurations to list and is
-//! refused `InvalidParameterValueException`.
+//! OF A FUNCTION — it takes no `Qualifier` to select one with — so a `FunctionName` carrying
+//! ANY qualifier, the unpublished version included, names no function whose configurations to
+//! list and is refused `InvalidParameterValueException`.
 //!
 //! A REPORT: it changes nothing, so the next caller reads exactly what this one did.
 //!
@@ -175,11 +175,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A configuration belongs to one function, version or alias, and this operation
         // lists every configuration OF A FUNCTION — it takes no `Qualifier` to select one
-        // with — so a `FunctionName` qualifying a version or an alias names no function
-        // whose configurations to list. The value is judged as a REQUEST, before anything is
-        // looked up, so the refusal is the same whether or not the function exists (see
-        // [`crate::state::request_form`]).
-        if crate::state::names_a_qualifier(&input.function_name) {
+        // with — so a `FunctionName` carrying a qualifier names no function whose
+        // configurations to list. The unpublished version is one too: the listing is per
+        // function, which is what an unqualified name already addresses
+        // (`crate::state::carries_a_qualifier`). The value is judged as a REQUEST, before
+        // anything is looked up, so the refusal is the same whether or not the function
+        // exists (see [`crate::state::request_form`]).
+        if crate::state::carries_a_qualifier(&input.function_name) {
             return Err(invalid_parameter(
                 crate::state::EVENT_INVOKE_CONFIGS_QUALIFIER_MESSAGE.to_string(),
             ));

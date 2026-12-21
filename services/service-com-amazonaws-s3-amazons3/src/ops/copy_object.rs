@@ -893,9 +893,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyObject<Eng> {
         };
 
         // S3 refuses a copy of an object onto ITSELF that would change nothing about it:
-        // the request names no new metadata, no new tag set, no storage class, no website
-        // redirect location and no encryption, so the write would replace the object with
-        // itself. `InvalidRequest` (400) is the code, and the `<Message>` is the sentence S3
+        // the request names no new metadata, no storage class, no website redirect location
+        // and no encryption, so the write would replace the object with itself.
+        // `InvalidRequest` (400) is the code, and the `<Message>` is the sentence S3
         // publishes for THIS condition
         // ([`crate::state::SELF_COPY_WITHOUT_CHANGE_MESSAGE`]) rather than the generic one
         // the shape carries for any invalid parameter — the condition is computed here, so
@@ -912,10 +912,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyObject<Eng> {
         // the object they address and change nothing about it, whatever the store holds — so
         // it is answered ahead of the preconditions the request carries, the order
         // [`crate::service::object_write`]'s own header states.
+        //
+        // WHICH arguments count as a change is the four attributes the refusal's own sentence
+        // enumerates — the metadata, the storage class, the website redirect location and the
+        // encryption — and no others: the TAGGING directive is not one of them (a tag set is
+        // not an attribute of the object's representation, and S3 refuses such a self-copy the
+        // same way), and neither is the ANNOTATION directive, which states which of the
+        // source's annotations the copy carries over, where a self-copy's source and
+        // destination are one object.
         let onto_itself =
             source.bucket == input.bucket && source.key == input.key && source.version_id.is_none();
         let changes_nothing = !replaces_metadata
-            && !replaces_tags
             && input.storage_class.is_none()
             && input.website_redirect_location.is_none()
             && requested.names_no_member();
@@ -1433,10 +1440,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyObject<Eng> {
         // value is over its whole bytes even where the source's was composed of its parts'
         // checksums.
         let (etag, copied_checksum) = crate::service::digest_work::off_the_worker(|| {
-            let etag = crate::state::stored_object_etag(
-                &source_object.plaintext_etag(),
-                &encryption,
-            );
+            // A copy is ONE write of the whole object, so the destination is not assembled
+            // from parts even when the source was (`parts` below is empty for every copy) —
+            // and the entity tag of an object no multipart upload assembled is the digest of
+            // its bytes, where the tag of one that was carries the `-<parts>` S3 "appends …
+            // with the total number of parts" to the digest of its parts' digests. So a copy
+            // whose SOURCE was assembled from parts cannot carry that tag across: the
+            // destination has no parts for it to describe. Its digest is taken here, over the
+            // bytes being stored, exactly as a one-shot write of the same bytes takes it; a
+            // source stored as one object already holds that digest and nothing is walked.
+            let copied = match source_object.parts.is_empty() {
+                true => source_object.plaintext_etag(),
+                false => crate::state::object_etag(&source_object.body),
+            };
+            let etag = crate::state::stored_object_etag(&copied, &encryption);
             let checksum = crate::state::stored_object_checksum(
                 input.checksum_algorithm.as_deref().or(source_object
                     .checksum
@@ -1759,13 +1776,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyObject<Eng> {
             }),
             // "Version ID of the source object that was copied"
             // (`CopyObjectOutput$CopySourceVersionId`) — read off the stored version the
-            // copy was taken from, reported "if you have enabled versioning on the source
-            // bucket": the id that bucket minted for the version, and `null` for the version
-            // it stored while its status was not `Enabled`
-            // ([`crate::state::Bucket::reported_version_id`]).
+            // copy was taken from: the id the source bucket minted for that version, and the
+            // literal `null` where it minted none, which is a bucket whose versioning status
+            // is not `Enabled` as well as one carrying no versioning configuration at all
+            // ([`crate::state::Bucket::copied_source_version_id`] holds that rule for both
+            // copies).
             copy_source_version_id: store
                 .bucket(&source.bucket)
-                .and_then(|bucket| bucket.reported_version_id(source_object.version_id.as_deref())),
+                .map(|bucket| bucket.copied_source_version_id(source_object.version_id.as_deref())),
             // "Version ID of the newly created copy": "If you enable versioning on the
             // destination bucket, Amazon S3 generates a unique version ID for the copied
             // object … If you do not enable versioning or suspend it on the destination

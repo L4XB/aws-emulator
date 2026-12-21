@@ -5,11 +5,13 @@
 //!
 //! The rule under test: a destination whose own destination IS Amazon S3 is reported under
 //! BOTH spellings the model gives it — the deprecated `S3DestinationDescription` beside the
-//! variant-specific description — and both are rendered from the same effective
-//! configuration, so every member the two shapes share agrees and carries the value the
-//! create supplied or the default the model documents for it. A destination that merely
-//! uses Amazon S3 as its intermediate location reports that location inside its own
-//! description, where the model places it, and carries no top-level mirror.
+//! variant-specific description — whichever of the two members configured it, because the
+//! deprecated configuration is the extended one's subset and describes the same destination.
+//! Both are rendered from the same effective configuration, so every member the two shapes
+//! share agrees and carries the value the create supplied or the default the model documents
+//! for it. A destination that merely uses Amazon S3 as its intermediate location reports that
+//! location inside its own description, where the model places it, and carries no top-level
+//! mirror.
 //!
 //! The rows span what the rule generalises over rather than one request: which spelling the
 //! create used, whether each shared member was supplied or left to its default, the values
@@ -90,14 +92,15 @@ fn mirror_cases() -> Vec<MirrorCase> {
     let redshift_url =
         "jdbc:redshift://example-cluster.abc123.us-west-2.redshift.amazonaws.com:5439/dev";
     vec![
-        // The deprecated spelling of the configuration: the mirror IS this destination's
-        // description, and the defaults are materialised into it.
+        // The deprecated spelling of the configuration: it configures the same destination
+        // the extended member does, so the destination is reported under the extended
+        // description as well, with the defaults materialised into both.
         MirrorCase {
             case: "a plain Amazon S3 destination with nothing but the role and the bucket",
             stream: "mirror-plain-defaulted",
             config_member: "S3DestinationConfiguration",
             config: json!({ "RoleARN": ROLE_ARN, "BucketARN": BUCKET_ARN }),
-            variant_member: "S3DestinationDescription",
+            variant_member: "ExtendedS3DestinationDescription",
             mirror: defaulted_mirror(),
         },
         MirrorCase {
@@ -122,7 +125,7 @@ fn mirror_cases() -> Vec<MirrorCase> {
                     "LogStreamName": "S3Delivery",
                 },
             }),
-            variant_member: "S3DestinationDescription",
+            variant_member: "ExtendedS3DestinationDescription",
             mirror: json!({
                 "RoleARN": ROLE_ARN,
                 "BucketARN": BUCKET_ARN,

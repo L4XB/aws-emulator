@@ -307,40 +307,41 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 );
             };
 
-            // A CA takes its certificate exactly once, while it waits for one. A CA whose
-            // creation has not settled yet is answered "already in progress"; any other
-            // status (it already holds a certificate, say) is a state error.
-            match record.status.as_str() {
-                crate::state::STATUS_PENDING_CERTIFICATE => {}
-                crate::state::STATUS_CREATING => {
-                    return Err(
-                    ImportCertificateAuthorityCertificateErrorModeled::RequestInProgressException(
-                        RequestInProgressException {
-                            message: Some(crate::state::CREATE_IN_PROGRESS_MESSAGE.to_string()),
+            // A CA takes a certificate over the key pair IT holds, so it takes one while it
+            // waits for its first and again whenever it is handed one reissued for the
+            // certification request it still publishes
+            // ([`crate::state::IMPORTABLE_STATUSES`]). Every other status is answered about
+            // the CA ([`unimportable_state`]).
+            if !record.is_importable() {
+                return Err(unimportable_state(&record.status));
+            }
+
+            // WHO signed the certificate is judged first: a root CA is a trust anchor, so the
+            // certificate it takes is the one it signed for itself, while a subordinate CA
+            // holds a certificate another authority issued to it — the authority that can
+            // revoke it. Taking the other kind would leave a root attesting nothing of its own,
+            // or a subordinate standing as a trust anchor, so such a certificate is ineligible
+            // for this kind of CA whatever else it carries, which is what the modelled invalid
+            // request answers
+            // ([`crate::state::CertificateAuthorityRecord::self_signedness_requirement_refusal`]).
+            if let Some(message) = record.self_signedness_requirement_refusal(&presented) {
+                return Err(
+                    ImportCertificateAuthorityCertificateErrorModeled::InvalidRequestException(
+                        InvalidRequestException {
+                            message: Some(message),
                         },
                     )
                     .into(),
-                )
-                }
-                status => {
-                    // A CA waiting to be restored is answered the restore sentence; any
-                    // other status that cannot take a certificate is answered this
-                    // operation's own state sentence. Both are fixed text: the ARN and the
-                    // status are values of the request and the store, not of the refusal.
-                    let message = if status == crate::state::STATUS_DELETED {
-                        crate::state::DELETED_INVALID_STATE_MESSAGE
-                    } else {
-                        crate::state::IMPORT_INVALID_STATE_MESSAGE
-                    };
-                    return Err(
-                        ImportCertificateAuthorityCertificateErrorModeled::InvalidStateException(
-                            InvalidStateException {
-                                message: Some(message.to_string()),
-                            },
-                        )
-                        .into(),
-                    )
-                }
+                );
+            }
+            // And a CA whose certificate is issued by an authority above it is given the path
+            // up to that authority's trust anchor with it, so an import that presents none for
+            // such a CA carries no chain to serve at all
+            // ([`crate::state::CertificateAuthorityRecord::requires_a_certificate_chain`]).
+            if chain.is_none() && record.requires_a_certificate_chain() {
+                return Err(ImportCertificateAuthorityCertificateError::validation(
+                    crate::state::EMPTY_CERTIFICATE_CHAIN_MESSAGE,
+                ));
             }
 
             // The certificate a CA takes has to be the one that was issued for the
@@ -352,34 +353,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if let Some(mismatch) = record.certificate_mismatch(&presented) {
                 return Err(certificate_mismatch(mismatch));
             }
-            // Then WHO signed it: a root CA is a trust anchor, so the certificate it takes is
-            // the one it signed for itself, while a subordinate CA holds a certificate
-            // another authority issued to it — the authority that can revoke it. Taking the
-            // other kind would leave a root attesting nothing of its own, or a subordinate
-            // standing as a trust anchor
-            // ([`crate::state::CertificateAuthorityRecord::signing_requirement_mismatch`]).
-            if let Some(mismatch) = record.signing_requirement_mismatch(&presented) {
-                return Err(certificate_mismatch(mismatch));
-            }
-            // And where the certificate sits is judged after what it is over and who signed
-            // it, so a certificate that is not this CA's at all is reported as that rather
-            // than as the path it does not complete. A certificate that does not chain up to
-            // the chain presented with it would leave the CA signing under a path no relying
-            // party can build, which is why nothing is written until all of them hold.
+            // And where the certificate sits is judged after what it is over, so a certificate
+            // that is not this CA's at all is reported as that rather than as the path it does
+            // not complete. A certificate that does not chain up to the chain presented with it
+            // would leave the CA signing under a path no relying party can build, which is why
+            // nothing is written until all of them hold.
             if let Some(mismatch) = chain_mismatch {
                 return Err(certificate_mismatch(mismatch));
             }
 
-            record.ca_certificate_pem = Some(certificate);
-            record.ca_certificate_chain_pem = chain;
-            record.status = crate::state::STATUS_ACTIVE.to_string();
-            record.last_state_change_at = now;
-            // The CA's validity window is the window of the certificate it has just taken:
-            // both instants are properties of that certificate, and its NotAfter is the
-            // limit every certificate this CA goes on to issue has to fit inside.
-            let (not_before, not_after) = crate::state::certificate_validity_window(&presented);
-            record.not_before = Some(not_before);
-            record.not_after = Some(not_after);
+            record.install_own_certificate(certificate, chain, &presented, now);
 
             // The certificate the CA has just taken is the one it signs its CRL under, so a
             // CA whose CRLs were enabled before it held one publishes its CRL now.
@@ -391,6 +374,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         Ok(ImportCertificateAuthorityCertificateOutput)
     }
+}
+
+/// What a CA in `status` answers an import with, for a status that takes no certificate at
+/// all ([`crate::state::IMPORTABLE_STATUSES`]).
+///
+/// A CA whose creation has not settled yet has published no certification request, so there
+/// is nothing a certificate could have been issued for: that is the create still in progress.
+/// A CA waiting to be restored is answered the restore sentence, and any other status this
+/// operation's own state sentence. Every one of them is fixed text: the ARN and the status
+/// are values of the request and the store, not of the refusal.
+fn unimportable_state(status: &str) -> ImportCertificateAuthorityCertificateError {
+    if status == crate::state::STATUS_CREATING {
+        return ImportCertificateAuthorityCertificateErrorModeled::RequestInProgressException(
+            RequestInProgressException {
+                message: Some(crate::state::CREATE_IN_PROGRESS_MESSAGE.to_string()),
+            },
+        )
+        .into();
+    }
+    let message = if status == crate::state::STATUS_DELETED {
+        crate::state::DELETED_INVALID_STATE_MESSAGE
+    } else {
+        crate::state::IMPORT_INVALID_STATE_MESSAGE
+    };
+    ImportCertificateAuthorityCertificateErrorModeled::InvalidStateException(
+        InvalidStateException {
+            message: Some(message.to_string()),
+        },
+    )
+    .into()
 }
 
 /// `CertificateMismatchException` carrying the sentence for `mismatch`: what tells the

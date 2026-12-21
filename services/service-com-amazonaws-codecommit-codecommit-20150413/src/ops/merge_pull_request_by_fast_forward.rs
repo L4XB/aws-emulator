@@ -366,10 +366,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(
                     MergePullRequestByFastForwardErrorModeled::RepositoryNotAssociatedWithPullRequestException(
                         RepositoryNotAssociatedWithPullRequestException {
-                            message: Some(
-                                crate::state::REPOSITORY_NOT_ASSOCIATED_WITH_PULL_REQUEST_MESSAGE
-                                    .to_string(),
-                            ),
+                            message: crate::state::unworded_refusal(),
                         },
                     )
                     .into(),
@@ -458,10 +455,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(
                     MergePullRequestByFastForwardErrorModeled::TipOfSourceReferenceIsDifferentException(
                         TipOfSourceReferenceIsDifferentException {
-                            message: Some(
-                                crate::state::TIP_OF_SOURCE_REFERENCE_IS_DIFFERENT_MESSAGE
-                                    .to_string(),
-                            ),
+                            message: crate::state::unworded_refusal(),
                         },
                     )
                     .into(),

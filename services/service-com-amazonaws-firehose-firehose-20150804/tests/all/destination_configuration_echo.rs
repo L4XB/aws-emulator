@@ -468,13 +468,29 @@ fn logging_cases() -> Vec<LoggingCase> {
             config: json!({
                 "EndpointConfiguration": { "Url": "https://example.com/firehose" },
                 "S3Configuration": s3_configuration(),
-                "CloudWatchLoggingOptions": { "Enabled": true },
+                // An enabled block names the group and the stream it reports into: "This
+                // value is required if CloudWatch logging is enabled"
+                // (`smithy_query(query="shape",shape="CloudWatchLoggingOptions")`).
+                "CloudWatchLoggingOptions": {
+                    "Enabled": true,
+                    "LogGroupName": "/aws/kinesisfirehose/http-endpoint",
+                    "LogStreamName": "HttpEndpointDelivery",
+                },
             }),
             blocks: vec![(
                 "HttpEndpointDestinationDescription/CloudWatchLoggingOptions/Enabled",
                 json!(true),
             )],
-            named: vec![],
+            named: vec![
+                (
+                    "HttpEndpointDestinationDescription/CloudWatchLoggingOptions/LogGroupName",
+                    json!("/aws/kinesisfirehose/http-endpoint"),
+                ),
+                (
+                    "HttpEndpointDestinationDescription/CloudWatchLoggingOptions/LogStreamName",
+                    json!("HttpEndpointDelivery"),
+                ),
+            ],
         },
     ]
 }

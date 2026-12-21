@@ -238,7 +238,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // which the call that takes it gives back, and only then is the key asked for that
         // volume's data key — so the ask can NAME the volume it is made for, and no lock of
         // this store is held while another service is called.
-        let minted = match self.accept_volume(input, ctx).await? {
+        //
+        // WHICH KEY the request named is asked of that same service FIRST, because the key is
+        // what the volume is stored under: "you can specify the KMS key using any of the
+        // following: Key ID … Key alias … Key ARN … Alias ARN"
+        // (`CreateVolumeRequest$KmsKeyId`), so the string a request carries is a REFERENCE to a
+        // key rather than the key's own name, and what a volume reports for it is the KEY — the
+        // ARN the service that owns it answers for whichever of those forms arrived
+        // ([`crate::state::volume_key_arn`]). A reference that resolves to no key of the
+        // account, and an emulator with no KMS to ask, leave the reference as given, exactly as
+        // the key-state judgement below does; a volume protected by the key of the SNAPSHOT it
+        // restores carries that key through as the snapshot holds it, which for a snapshot of a
+        // volume of the account is already the key itself.
+        //
+        // Nothing is asked for a `DryRun` probe, which is answered below without creating
+        // anything, nor for a reference longer than a key identifier may be
+        // ([`crate::state::MAX_KMS_KEY_ID_CHARS`], refused below): neither call creates a
+        // volume, so neither has a key to resolve.
+        let region = crate::state::request_region(ctx.parts());
+        let resolved_key_arn = match input.kms_key_id.as_deref() {
+            Some(reference)
+                if !reference.is_empty()
+                    && reference.chars().count() <= crate::state::MAX_KMS_KEY_ID_CHARS
+                    && input.dry_run != Some(true) =>
+            {
+                crate::state::volume_key_arn(ctx, &region, reference).await
+            }
+            _ => None,
+        };
+        let minted = match self.accept_volume(input, resolved_key_arn.as_deref(), ctx).await? {
             // A replayed `ClientToken` created nothing, so nothing is drawn for it: it
             // reports the volume that token minted the first time.
             AcceptedVolume::Replayed(response) => return Ok(*response),
@@ -246,7 +274,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let MintedVolume {
             volume_id,
-            region,
             kms_key_id,
             accepted_at,
         } = minted;
@@ -278,11 +305,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
             None => None,
         };
-        // And HOW THAT KEY IS NAMED, asked of the same service, because a `KmsKeyId` may be a
-        // key id, a key ARN, an alias or an alias ARN and the failed outcome implicates the
-        // KEY rather than the reference the request happened to use
-        // ([`crate::state::volume_key_arn`]). Asked only where the key really refused: a key
-        // that served decided nothing, so the outcome names the volume alone.
+        // A failed outcome implicates the KEY rather than the reference the volume happens to
+        // name it by, so it names the key that reference resolves to
+        // ([`crate::state::volume_key_arn`]) — asked here of the key the volume is PROTECTED
+        // BY, which is the request's own reference or, for a volume restored from an encrypted
+        // snapshot, the snapshot's. Asked only where the key really refused: a key that served
+        // decided nothing, so the outcome names the volume alone.
         let refused_key_arn = match (key_refusal.as_ref(), kms_key_id.as_deref()) {
             (Some(_), Some(key_id)) => crate::state::volume_key_arn(ctx, &region, key_id).await,
             _ => None,
@@ -362,10 +390,14 @@ enum AcceptedVolume {
 struct MintedVolume {
     /// The id the store minted for it, which is the volume the data key is drawn FOR.
     volume_id: String,
-    /// The Region the create was signed for: where the volume lives, and so where its key is
-    /// asked about.
-    region: String,
-    /// Requested key, inherited snapshot key or regional selection for a new disk.
+    /// The encryption key the volume is PROTECTED BY — the one the request named, else the
+    /// key of the snapshot it restores — whichever of the four forms a `KmsKeyId` may take it
+    /// is held in, and `None` for a volume protected by no key of the account's.
+    ///
+    /// The REFERENCE as it was given, not the key it resolves to: the data key is asked for
+    /// under the name the caller gave, which is the name the account's record of that ask
+    /// reports.
+    /// A new encrypted volume can also inherit the regional selection.
     kms_key_id: Option<String>,
     /// The instant the create was accepted at, which the states this call reports are read as
     /// of.
@@ -376,11 +408,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateVolume<Eng>
     /// Judge every parameter of `input` and store the volume it describes, answering what the
     /// call accepted.
     ///
+    /// `resolved_key_arn` is the ARN of the key the request's `KmsKeyId` named, as the service
+    /// that owns that key resolved the reference, and `None` for a request that named no key
+    /// or a reference that resolved to none: it is recorded beside the reference the volume is
+    /// created with, because every read of the volume names the KEY while this call's own
+    /// answer names the reference it was given
+    /// ([`crate::state::VolumeRecord::kms_key_arn`]).
+    ///
     /// The store's guard is taken and given back WITHIN this call, so the data-key ask the
     /// handler makes for the volume this minted holds no lock of this store.
     async fn accept_volume(
         &self,
         input: CreateVolumeInput,
+        resolved_key_arn: Option<&str>,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<AcceptedVolume, CreateVolumeError> {
         use crate::scaffolded::Scaffolded;
@@ -919,9 +959,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateVolume<Eng>
             }
         }
 
+        // The KEY that volume is encrypted under, kept beside the reference it was created
+        // with: every read of the volume names the key, while the create's own answer names
+        // the reference it was given ([`crate::state::VolumeRecord::kms_key_arn`], where both
+        // readers are stated).
+        if let Some(key_arn) = resolved_key_arn {
+            if let Some(record) = store.volumes.get_mut(&volume_id) {
+                record.kms_key_arn = Some(key_arn.to_string());
+            }
+        }
+
         Ok(AcceptedVolume::Minted(MintedVolume {
             volume_id,
-            region,
             // The regional customer key is subject to the same per-volume check as an
             // explicit one. The service-managed alias was resolved before taking the lock.
             kms_key_id: if managed { None } else { kms_key_id },

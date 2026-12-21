@@ -330,10 +330,15 @@ fn job_id(arn: &str) -> &str {
     arn.rsplit('/').next().expect("an ARN has a last segment")
 }
 
-/// The key the result file of one model, task type and dataset is saved under, built the way
+/// The suffix the scored-records file of one model, task type and dataset carries, which is
+/// what a client selects that object by: its name opens with a per-run id of its own and
+/// ends in this.
+const SCORED_RECORDS_SUFFIX: &str = "_output.jsonl";
+
+/// The folder the result file of one model, task type and dataset is saved IN, built the way
 /// a reader of the output builds it: the prefix the submission named, then the job's own
 /// name and id, then the model, task type and dataset the file is for.
-fn result_key(
+fn result_folder(
     output_suffix: &str,
     job_name: &str,
     arn: &str,
@@ -343,7 +348,7 @@ fn result_key(
 ) -> String {
     let prefix = output_suffix.trim_matches('/');
     let path = format!(
-        "{job_name}/{}/models/{model_id}/taskTypes/{task_type}/datasets/{dataset}/output.jsonl",
+        "{job_name}/{}/models/{model_id}/taskTypes/{task_type}/datasets/{dataset}/",
         job_id(arn)
     );
     if prefix.is_empty() {
@@ -351,6 +356,40 @@ fn result_key(
     } else {
         format!("{prefix}/{path}")
     }
+}
+
+/// The scored-records object saved in `folder`, out of the keys a listing reported: the one
+/// key under it whose name ends in [`SCORED_RECORDS_SUFFIX`], or `None` when the job saved
+/// nothing there.
+fn scored_records_key(keys: &[String], folder: &str) -> Option<String> {
+    let mut found: Vec<&String> = keys
+        .iter()
+        .filter(|key| key.starts_with(folder) && key.ends_with(SCORED_RECORDS_SUFFIX))
+        .collect();
+    assert!(
+        found.len() <= 1,
+        "one scored-records object per model, task type and dataset: {folder:?} holds {found:?}"
+    );
+    found.pop().cloned()
+}
+
+/// The same object, as a client finds it: a listing of the folder it is saved in.
+async fn saved_scored_records(emu: &Emulator, case: &str, folder: &str) -> Option<String> {
+    let keys = listed_keys(emu, case, folder).await;
+    scored_records_key(&keys, folder)
+}
+
+/// The scored-records object of one model, task type and dataset, which a job that ran has
+/// saved in `folder` — panicking with what a reader looked for when it saved none.
+async fn result_key(emu: &Emulator, case: &str, folder: &str) -> String {
+    saved_scored_records(emu, case, folder)
+        .await
+        .unwrap_or_else(|| {
+            panic!(
+                "case {case:?}: the scored records are saved in {folder:?}, under a name ending \
+                 in {SCORED_RECORDS_SUFFIX:?}"
+            )
+        })
 }
 
 /// The model id an `EvaluationBedrockModel$modelIdentifier` RESOLVES to: a result file is
@@ -518,7 +557,19 @@ async fn an_evaluation_job_evaluates_its_datasets_and_saves_the_results() {
                     Some(_) => OWN_PROMPTS.to_vec(),
                     None => builtin_prompts(dataset),
                 };
-                let key = result_key(row.output_suffix, row.name, &arn, model_id, task_type, dataset);
+                let key = result_key(
+                    &emu,
+                    case,
+                    &result_folder(
+                        row.output_suffix,
+                        row.name,
+                        &arn,
+                        model_id,
+                        task_type,
+                        dataset,
+                    ),
+                )
+                .await;
                 let records = result_records(&emu, case, &key).await;
                 assert_eq!(
                     records.len(),
@@ -642,13 +693,18 @@ async fn a_read_reports_the_run_rather_than_performing_it_again() {
 
     let settled = poll_until_status(&emu, case, &arn, "Completed").await;
     let key = result_key(
-        "/eval-output",
-        "eval-read-twice",
-        &arn,
-        EVALUATED_MODEL,
-        "Generation",
-        TOXICITY_DATASET,
-    );
+        &emu,
+        case,
+        &result_folder(
+            "/eval-output",
+            "eval-read-twice",
+            &arn,
+            EVALUATED_MODEL,
+            "Generation",
+            TOXICITY_DATASET,
+        ),
+    )
+    .await;
     let (_, first) = emu.s3("GET", &format!("/{BUCKET}/{key}"), &[]).await;
 
     let again = read_job(&emu, &arn).await;
@@ -810,13 +866,11 @@ async fn an_enforced_guardrail_intervention_appears_in_the_results() {
         poll_until_status(&emu, case, &arn, "Completed").await;
 
         let key = result_key(
-            "/eval-output",
-            &name,
-            &arn,
-            EVALUATED_MODEL,
-            task_type,
-            dataset,
-        );
+            &emu,
+            case,
+            &result_folder("/eval-output", &name, &arn, EVALUATED_MODEL, task_type, dataset),
+        )
+        .await;
         let records = result_records(&emu, case, &key).await;
         let responses: Vec<&str> = records
             .iter()
@@ -935,8 +989,8 @@ async fn a_job_that_cannot_be_run_fails_with_failure_messages() {
         );
 
         // Nothing was saved for a job that failed before any record could be evaluated: the
-        // key its results would have been saved under holds nothing.
-        let key = result_key(
+        // folder its results would have been saved in holds nothing.
+        let folder = result_folder(
             "/eval-output",
             name,
             &arn,
@@ -944,10 +998,11 @@ async fn a_job_that_cannot_be_run_fails_with_failure_messages() {
             "Generation",
             TOXICITY_DATASET,
         );
-        let (status, _) = emu.s3("GET", &format!("/{BUCKET}/{key}"), &[]).await;
         assert_eq!(
-            status, 404,
-            "case {case:?}: a job that failed saves no results, got {status} at {BUCKET}/{key}"
+            saved_scored_records(&emu, case, &folder).await,
+            None,
+            "case {case:?}: a job that failed saves no results, got an object in \
+             {BUCKET}/{folder}"
         );
     }
 }
@@ -1007,7 +1062,19 @@ async fn a_record_whose_model_serves_no_inference_is_reported_as_an_error() {
         failed.body
     );
 
-    let key = result_key("/eval-output", name, &arn, model_id, task_type, TOXICITY_DATASET);
+    let key = result_key(
+        &emu,
+        case,
+        &result_folder(
+            "/eval-output",
+            name,
+            &arn,
+            model_id,
+            task_type,
+            TOXICITY_DATASET,
+        ),
+    )
+    .await;
     let records = result_records(&emu, case, &key).await;
     assert_eq!(
         records.len(),
@@ -1221,7 +1288,7 @@ async fn a_jobs_records_score_the_metrics_computed_from_the_run() {
         // Where a client looks for the results: a listing of the prefix the submission named.
         let prefix = row.output_suffix.trim_matches('/');
         let keys = listed_keys(&emu, case, prefix).await;
-        let key = result_key(
+        let folder = result_folder(
             row.output_suffix,
             row.name,
             &arn,
@@ -1229,6 +1296,12 @@ async fn a_jobs_records_score_the_metrics_computed_from_the_run() {
             row.task_type,
             row.dataset,
         );
+        let key = scored_records_key(&keys, &folder).unwrap_or_else(|| {
+            panic!(
+                "case {case:?}: a listing of {prefix:?} must report the scored records in \
+                 {folder:?}, got {keys:?}"
+            )
+        });
         assert!(
             keys.contains(&key),
             "case {case:?}: a listing of {prefix:?} must report the result object {key:?}, got \
@@ -1534,7 +1607,7 @@ async fn the_status_a_job_settles_in_is_the_one_its_run_ended_in() {
         for model_id in &model_ids {
             let model_id = resolved_model_id(model_id);
             for (task_type, dataset, location, _) in &row.datasets {
-                let key = result_key(
+                let folder = result_folder(
                     row.output_suffix,
                     row.name,
                     &arn,
@@ -1544,7 +1617,7 @@ async fn the_status_a_job_settles_in_is_the_one_its_run_ended_in() {
                 );
                 if row.status == "Failed" {
                     // A job whose run could not be performed reports why, and saves nothing:
-                    // the key its results would have been saved under holds no object.
+                    // the folder its results would have been saved in holds no object.
                     let messages = settled.get("failureMessages");
                     assert!(
                         messages
@@ -1553,11 +1626,11 @@ async fn the_status_a_job_settles_in_is_the_one_its_run_ended_in() {
                         "case {case:?}: a job that failed says why, got {:?}",
                         settled.body
                     );
-                    let (status, _) = emu.s3("GET", &format!("/{BUCKET}/{key}"), &[]).await;
                     assert_eq!(
-                        status, 404,
-                        "case {case:?}: a job that failed saves no results, got {status} at \
-                         {BUCKET}/{key}"
+                        saved_scored_records(&emu, case, &folder).await,
+                        None,
+                        "case {case:?}: a job that failed saves no results, got an object in \
+                         {BUCKET}/{folder}"
                     );
                     continue;
                 }
@@ -1574,11 +1647,13 @@ async fn the_status_a_job_settles_in_is_the_one_its_run_ended_in() {
                 // terminal: a listing of the prefix its submission named.
                 let prefix = row.output_suffix.trim_matches('/');
                 let keys = listed_keys(&emu, case, prefix).await;
-                assert!(
-                    keys.contains(&key),
-                    "case {case:?}: the results are saved by the time the job reports \
-                     terminal, so a listing of {prefix:?} reports {key:?}, got {keys:?}"
-                );
+                let key = scored_records_key(&keys, &folder).unwrap_or_else(|| {
+                    panic!(
+                        "case {case:?}: the results are saved by the time the job reports \
+                         terminal, so a listing of {prefix:?} reports the scored records in \
+                         {folder:?}, got {keys:?}"
+                    )
+                });
                 // And they are the run's own records: one per record of the dataset.
                 let expected_records = match location {
                     Some(_) => OWN_PROMPTS.len(),
@@ -2005,7 +2080,7 @@ async fn a_client_polls_an_accepted_job_to_its_results_and_purges_it() {
         let keys = listed_keys(&emu, case, prefix).await;
         for model_id in &model_ids {
             for (task_type, dataset, _) in &row.datasets {
-                let key = result_key(
+                let folder = result_folder(
                     row.output_suffix,
                     row.name,
                     &arn,
@@ -2013,10 +2088,11 @@ async fn a_client_polls_an_accepted_job_to_its_results_and_purges_it() {
                     task_type,
                     dataset,
                 );
+                let key = scored_records_key(&keys, &folder);
                 assert!(
-                    keys.contains(&key),
-                    "case {case:?}: the results of {model_id} over {dataset} are saved at \
-                     {key:?}, so a listing of {prefix:?} reports it, got {keys:?}"
+                    key.is_some(),
+                    "case {case:?}: the results of {model_id} over {dataset} are saved in \
+                     {folder:?}, so a listing of {prefix:?} reports them, got {keys:?}"
                 );
             }
         }

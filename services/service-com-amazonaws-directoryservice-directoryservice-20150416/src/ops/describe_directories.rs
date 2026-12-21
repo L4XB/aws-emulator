@@ -240,11 +240,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // worded differently.
         //
         // An id of a directory this account HAD is NOT such a value: the filter named
-        // something that was there, so it narrows this reporting call to the record the
-        // teardown still has — the `Deleting` then `Deleted` stage chain a delete owes — and
-        // to nothing at all once that record has left, which is served as an empty page
+        // something that was there, so it narrows this reporting call to nothing at all,
+        // which is served as an empty page
         // (HTTP 200). That is what a client polling this listing to confirm its own
-        // `DeleteDirectory` finished reads the deletion off, and it is this operation's
+        // `DeleteDirectory` reads the deletion off — on its FIRST look, because the delete
+        // took the record away itself — and it is this operation's
         // reading alone: a MUTATION of a deleted id still refuses, since there is no live
         // directory to act on.
         if let Some(filtered_ids) = input.directory_ids.as_ref() {
@@ -272,10 +272,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // Every directory the request asks for, in creation order, from the cursor on: the
-        // ones the account holds and the ones whose teardown is still running, which report
-        // the stage it has reached.
+        // ones the account holds, which are the only ones there are to report — a delete
+        // takes its directory's record away itself.
         let mut selected: Vec<(u64, DirectoryDescription)> = store
-            .describable_directories_in_creation_order()
+            .directories_in_creation_order()
             .into_iter()
             .filter(|directory| directory.seq > after_seq)
             .filter(|directory| {

@@ -135,25 +135,108 @@ fn breaks_a_critical_extension_rule_itself(certificate: &Certificate) -> bool {
         })
 }
 
+/// What Amazon Web Services Private CA answers a CA certificate whose self-signedness is not
+/// the one the CA's `CertificateAuthorityType` requires: one sentence stating what the
+/// certificate is and the type it therefore cannot be imported for.
+///
+/// `self_signed` is what the presented certificate is, and `ca_type` the member the CA was
+/// created with, which is the ONE value the sentence carries — as the type's own word, the
+/// way a type is spelled in prose ([`certificate_authority_type_word`]). Everything else is
+/// fixed text, so the two refusals this covers are mirror images of each other.
+pub fn self_signedness_requirement_message(ca_type: &str, self_signed: bool) -> String {
+    let state = if self_signed {
+        "is self-signed"
+    } else {
+        "is not self-signed"
+    };
+    format!(
+        "The CA certificate {state} and hence can not be imported for a CA with type {}.",
+        certificate_authority_type_word(ca_type)
+    )
+}
+
+/// A `CertificateAuthorityType` member as the type's word in a sentence: the member's own
+/// letters, capitalised (`ROOT` -> `Root`), since the member is written in the upper case an
+/// enumeration member is declared in and a sentence names the type rather than the member.
+pub fn certificate_authority_type_word(ca_type: &str) -> String {
+    let mut characters = ca_type.chars();
+    match characters.next() {
+        None => String::new(),
+        Some(first) => {
+            first.to_uppercase().collect::<String>() + &characters.as_str().to_lowercase()
+        }
+    }
+}
+
+/// What Amazon Web Services Private CA answers an import that presents no `CertificateChain`
+/// for a CA whose type requires one: one sentence about the chain, carrying no value of the
+/// request or of the store.
+pub const EMPTY_CERTIFICATE_CHAIN_MESSAGE: &str = "Certificate chain cannot be empty.";
+
 impl CertificateAuthorityRecord {
-    /// What tells `certificate` apart from the certificate this CA's
-    /// `CertificateAuthorityType` can take, when something does — and `None` when the
-    /// authority that signed it is the one this kind of CA's certificate is signed by.
+    /// The sentence refusing `certificate` for this CA's `CertificateAuthorityType`, when its
+    /// self-signedness is not the one that type requires — and `None` when the authority that
+    /// signed it is the one this kind of CA's certificate is signed by.
     ///
     /// A ROOT CA is a trust anchor, so its certificate is the one it signed for itself; a
     /// SUBORDINATE CA holds a certificate another authority issued to it, which is the
     /// authority that can revoke that certificate. So the two refusals are mirror images:
     /// a root presenting a certificate some other authority issued, and a subordinate
-    /// presenting a self-signed one.
-    pub fn signing_requirement_mismatch(
+    /// presenting a self-signed one. Either is a certificate that is INELIGIBLE for this kind
+    /// of CA however well it matches the CA's own certification request, which is why it is
+    /// answered as the modelled invalid request rather than as a mismatch of the certificate's
+    /// fields against that request ([`CertificateMismatch`]).
+    pub fn self_signedness_requirement_refusal(
         &self,
         certificate: &Certificate,
-    ) -> Option<CertificateMismatch> {
-        match (self.ca_type == CA_TYPE_ROOT, is_self_signed(certificate)) {
-            (true, false) => Some(CertificateMismatch::RootNotSelfSigned),
-            (false, true) => Some(CertificateMismatch::SubordinateSelfSigned),
-            _ => None,
+    ) -> Option<String> {
+        let self_signed = is_self_signed(certificate);
+        let required_self_signed = self.ca_type == CA_TYPE_ROOT;
+        (self_signed != required_self_signed)
+            .then(|| self_signedness_requirement_message(&self.ca_type, self_signed))
+    }
+
+    /// Whether a CA of this kind has to be presented a `CertificateChain` with the
+    /// certificate it takes: "This parameter must be supplied when you import a subordinate
+    /// CA. When you import a root CA, there is no chain."
+    /// (`ImportCertificateAuthorityCertificateRequest$CertificateChain` docs.)
+    ///
+    /// The member is modelled as an optional blob of 0..2097152 bytes, so the requirement is
+    /// one this service holds a request to rather than one the model states: a subordinate
+    /// CA's certificate is issued by an authority above it, and the chain is the path a
+    /// relying party builds up to that authority's trust anchor, so a subordinate without one
+    /// would serve certificates nothing can verify.
+    pub fn requires_a_certificate_chain(&self) -> bool {
+        self.ca_type == CA_TYPE_SUBORDINATE
+    }
+
+    /// Install `certificate` (and the `chain` presented with it) as the certificate this CA
+    /// holds, as of `now`.
+    ///
+    /// `presented` is that same certificate decoded, which is what the CA's validity window is
+    /// read off: both instants are properties of the certificate it has just taken, and its
+    /// NotAfter is the limit every certificate this CA goes on to issue has to fit inside.
+    ///
+    /// The status: a CA that was waiting for a certificate, or whose certificate had run out,
+    /// is in service with the one it has just taken, while one an administrator DISABLED stays
+    /// disabled — a CA "can be disabled and enabled" through `UpdateCertificateAuthority`
+    /// alone, so taking a certificate is not what re-enables it.
+    pub fn install_own_certificate(
+        &mut self,
+        certificate: String,
+        chain: Option<String>,
+        presented: &Certificate,
+        now: SystemTime,
+    ) {
+        self.ca_certificate_pem = Some(certificate);
+        self.ca_certificate_chain_pem = chain;
+        if self.status != STATUS_DISABLED {
+            self.status = STATUS_ACTIVE.to_string();
         }
+        self.last_state_change_at = now;
+        let (not_before, not_after) = certificate_validity_window(presented);
+        self.not_before = Some(not_before);
+        self.not_after = Some(not_after);
     }
 
     /// The certificate this CA was activated with, decoded, when it holds one this service

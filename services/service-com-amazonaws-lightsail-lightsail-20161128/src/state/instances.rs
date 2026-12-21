@@ -27,6 +27,13 @@ pub struct StoredInstance {
     pub ipv6_addresses: Vec<String>,
     pub ip_address_type: String,
     pub bundle: BundleSpec,
+    /// The kind of general purpose SSD volume this instance's SYSTEM volume was
+    /// provisioned as, which is what decides the IOPS that volume provides
+    /// ([`VolumeType::iops`]). It is recorded when the instance is created,
+    /// because the two creates provision it differently: a directly created
+    /// instance gets a newly provisioned volume of the current generation, and a
+    /// restore gets the volume the snapshot it restores was taken of.
+    pub root_volume_type: VolumeType,
     pub ssh_key_name: String,
     /// The launch script the request carried, kept so the operations that serve
     /// it can report it; no member of `Instance` exposes it.
@@ -98,6 +105,16 @@ pub const INSTANCE_METADATA_STATE_APPLIED: &str = "applied";
 /// "If the parameter is not specified in the request, the default state is
 /// `optional`" (the modelled `UpdateInstanceMetadataOptionsRequest$httpTokens`).
 pub const HTTP_TOKENS_OPTIONAL: &str = "optional";
+
+/// The `HttpTokens` value a metadata request must carry a signed token under,
+/// and the value an instance's metadata service is CREATED with.
+///
+/// SOURCE: recorded behaviour. The modelled `httpTokens` documents only what an
+/// UPDATE that names no value means ([`HTTP_TOKENS_OPTIONAL`]); a Lightsail
+/// instance nobody has configured is recorded serving its metadata with a signed
+/// token required, which is the hardened default the instance metadata service
+/// is created with and what a hardening audit reads off a new instance.
+pub const HTTP_TOKENS_REQUIRED: &str = "required";
 
 /// The `HttpEndpoint` value an instance's metadata endpoint answers on, which is
 /// how Lightsail creates an instance: the endpoint serves, and
@@ -203,12 +220,13 @@ pub struct StoredMetadataOptions {
 
 impl Default for StoredMetadataOptions {
     /// The configuration Lightsail creates an instance's metadata service with:
-    /// the endpoint serving, no signed token required, and the as-created hop
-    /// limit ([`DEFAULT_HTTP_PUT_RESPONSE_HOP_LIMIT`]). Nothing is in flight, so
-    /// it is `applied` already.
+    /// the endpoint serving, a signed token required
+    /// ([`HTTP_TOKENS_REQUIRED`]), and the as-created hop limit
+    /// ([`DEFAULT_HTTP_PUT_RESPONSE_HOP_LIMIT`]). Nothing is in flight, so it is
+    /// `applied` already.
     fn default() -> Self {
         Self {
-            http_tokens: HTTP_TOKENS_OPTIONAL.to_string(),
+            http_tokens: HTTP_TOKENS_REQUIRED.to_string(),
             http_endpoint: HTTP_ENDPOINT_ENABLED.to_string(),
             http_put_response_hop_limit: DEFAULT_HTTP_PUT_RESPONSE_HOP_LIMIT,
             http_protocol_ipv6: None,
@@ -409,7 +427,22 @@ impl StoredInstance {
                 monthly_transfer: Some(MonthlyTransfer {
                     gb_per_month_allocated: Some(self.bundle.transfer_gb_per_month),
                 }),
-                ports: Some(self.ports.iter().map(StoredPortRule::port_info_view).collect()),
+                // The firewall's rules, highest port range first.
+                //
+                // SOURCE: recorded behaviour. The instance read reports the
+                // same rules the firewall read does, in the REVERSE of the
+                // order that read reports them in (see
+                // [`StoredInstance::sort_ports`]): a new Linux instance's two
+                // default rules are recorded here as HTTP and then the
+                // management port, where `GetInstancePortStates` reports the
+                // management port first.
+                ports: Some(
+                    self.ports
+                        .iter()
+                        .rev()
+                        .map(StoredPortRule::port_info_view)
+                        .collect(),
+                ),
             }),
             state: Some(InstanceState {
                 code: Some(self.state.code),
@@ -519,13 +552,7 @@ impl StoredInstance {
     /// every read reports its rules in the same sequence however they were
     /// opened.
     pub(super) fn sort_ports(&mut self) {
-        self.ports.sort_by(|left, right| {
-            (left.from_port, left.to_port, left.protocol.as_str()).cmp(&(
-                right.from_port,
-                right.to_port,
-                right.protocol.as_str(),
-            ))
-        });
+        sort_port_rules(&mut self.ports);
     }
 
     /// The size of this instance's system disk, in GB: the SSD the plan table
@@ -555,6 +582,13 @@ impl StoredInstance {
             location: Some(self.location.view()),
             size_in_gb: Some(self.root_disk_size_in_gb()),
             is_system_disk: Some(true),
+            // The system disk is a general purpose SSD volume like every other
+            // this service reports, so the IOPS it provides follow from the kind
+            // of volume it was provisioned as and its size, through the crate's
+            // one owner of that derivation ([`VolumeType::iops`]): sizing a
+            // workload off `iops` reads a figure for the root volume as much as
+            // for an attached disk.
+            iops: Some(self.root_volume_type.iops(self.root_disk_size_in_gb())),
             path: Some(SYSTEM_DISK_PATH.to_string()),
             // `DiskState` enum: a disk an instance is using is `in-use`.
             state: Some("in-use".to_string()),

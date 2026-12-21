@@ -466,7 +466,9 @@ pub(super) fn session_audit_directory<Eng: Send + Sync + 'static>(
 
 /// `operation` served as the DATA event of the function it runs, as a call of `kind`.
 ///
-/// The three layers, outermost first: the DELIVERY of the record
+/// The four layers, outermost first: the endpoint's own REGION ADMISSION
+/// ([`super::region_admission`]), because a request addressed to a Region the account has not
+/// turned on is refused before anything of it is read or recorded; the DELIVERY of the record
 /// ([`DeliveringDataEvents`]), which needs the rendered response because the record names the
 /// request the CALLER was answered under; this service's own per-operation wrapper
 /// ([`super::StatedPerOperation`]), which every row of this service's table carries; and the
@@ -474,6 +476,7 @@ pub(super) fn session_audit_directory<Eng: Send + Sync + 'static>(
 /// outcome.
 fn served_as_data_event<Eng, O>(
     recorder: &Arc<FunctionDataEvents<Eng>>,
+    engine: &Arc<Eng>,
     operation: O,
     kind: CallKind,
 ) -> Box<dyn ErasedOperation>
@@ -482,9 +485,12 @@ where
     O: Operation + ErasedOperation + 'static,
 {
     let audited = AuditedOperation::data_event(operation, Arc::clone(recorder), kind, JSON_ENVELOPE);
-    Box::new(DeliveringDataEvents::new(
-        super::StatedPerOperation::new(audited),
-        Arc::clone(recorder),
+    Box::new(super::region_admission::RegionAdmitted::new(
+        Arc::clone(engine),
+        DeliveringDataEvents::new(
+            super::StatedPerOperation::new(audited),
+            Arc::clone(recorder),
+        ),
     ))
 }
 
@@ -508,6 +514,7 @@ pub fn serve_invocation_data_events<Eng: Send + Sync + 'static>(
                         name,
                         served_as_data_event(
                             &recorder,
+                            engine,
                             crate::ops::$module::$operation::new(Arc::clone(engine)),
                             kind,
                         ),

@@ -11,7 +11,10 @@
 //! * `GetActivationCredentials` REPORTS the activation credentials the stored appliance
 //!   holds — the token the create minted and the instant it expires — so the create, this
 //!   read and a second read of it agree member for member, in every environment the
-//!   appliance runs in and whatever management status it stands in;
+//!   appliance runs in and every management status it serves them in;
+//! * an appliance whose deletion has been asked for has nothing left to activate, so the
+//!   read is REFUSED 409 `ConflictException` naming this operation, the appliance's own
+//!   identifier and the status it stands in;
 //! * each appliance has credentials of its OWN: no two appliances report one token;
 //! * the operation is `@readonly`, so reading changes nothing a later caller sees — not the
 //!   token, not its expiry and not the appliance's status;
@@ -258,14 +261,12 @@ fn appliance_id(appliance_arn: &str) -> String {
 #[tokio::test]
 async fn the_credentials_a_create_minted_are_what_a_read_reports() {
     // Every environment an appliance runs in (`ApplianceEnvironmentType`), caught in every
-    // management status a caller can reach through this API: the credentials belong to the
+    // management status it serves its credentials in: the credentials belong to the
     // appliance, so what is reported is the stored record whatever the appliance is doing.
     for environment_type in APPLIANCE_ENVIRONMENT_TYPE_VALUES {
         for (stage, expected_status) in [
             ("while pending", state::STATUS_PENDING),
             ("once available", state::STATUS_AVAILABLE),
-            ("while deleting", state::STATUS_DELETING),
-            ("once deleted", state::STATUS_DELETED),
         ] {
             let case = format!("a {environment_type} appliance {stage}");
             // A fresh emulator per case, so neither the quota nor another case's store can
@@ -276,13 +277,6 @@ async fn the_credentials_a_create_minted_are_what_a_read_reports() {
                 .await;
             let arn = created.text(&case, "ApplianceArn");
             if expected_status != state::STATUS_PENDING {
-                emulator.settle();
-            }
-            if expected_status == state::STATUS_DELETING || expected_status == state::STATUS_DELETED
-            {
-                emulator.delete_appliance(&case, &arn).await;
-            }
-            if expected_status == state::STATUS_DELETED {
                 emulator.settle();
             }
 
@@ -366,6 +360,69 @@ async fn the_credentials_a_create_minted_are_what_a_read_reports() {
                 "case {case:?}: reading the credentials must move no status, got {}",
                 after.document
             );
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_appliance_on_its_way_out_serves_no_credentials() {
+    // Both statuses a deletion puts an appliance through — the wait for it to confirm the
+    // deletion, and the deletion itself — in every environment an appliance runs in: once a
+    // deletion has been asked for there is nothing left for a credential to activate.
+    for environment_type in APPLIANCE_ENVIRONMENT_TYPE_VALUES {
+        for (stage, cross_the_span, expected_status) in [
+            ("while deleting", false, state::STATUS_DELETING),
+            ("once deleted", true, state::STATUS_DELETED),
+        ] {
+            let case = format!("a {environment_type} appliance {stage}");
+            let emulator = Emulator::new();
+            let arn = emulator
+                .create_appliance(&case, environment_type)
+                .await
+                .text(&case, "ApplianceArn");
+            emulator.settle();
+            emulator.delete_appliance(&case, &arn).await;
+            if cross_the_span {
+                emulator.settle();
+            }
+            // The appliance really is in the status this case means to catch it in.
+            let appliance = emulator.get_appliance(&arn).await;
+            appliance.expect_status(&case, 200);
+            assert_eq!(
+                appliance.text(&case, "ApplianceManagementStatus"),
+                expected_status,
+                "case {case:?}: got {}",
+                appliance.document
+            );
+
+            let answer = emulator.activation_credentials(&arn).await;
+            answer.expect_status(&case, 409);
+            assert_eq!(
+                answer.error_code(),
+                "ConflictException",
+                "case {case:?}: got {}",
+                answer.document
+            );
+            // The refusal names this operation, the appliance's own identifier and where it
+            // stands, and carries no credential at all.
+            let expected = format!(
+                "Cannot get activation credentials for appliance {}: appliance is in state \
+                 {expected_status}.",
+                appliance_id(&arn)
+            );
+            assert_eq!(
+                answer.message(),
+                expected,
+                "case {case:?}: expected {expected:?}, got {:?}",
+                answer.message()
+            );
+            for member in CREDENTIAL_MEMBERS {
+                assert!(
+                    answer.document[member].is_null(),
+                    "case {case:?}: a refused read must report no {member}, got {}",
+                    answer.document
+                );
+            }
         }
     }
 }

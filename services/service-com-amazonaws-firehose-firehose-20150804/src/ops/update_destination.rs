@@ -267,8 +267,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         .map_err(crate::scaffolded::Scaffolded::validation)?;
 
         // And the data processors it carries must each carry the parameters their type
-        // cannot run without, exactly as on the create path.
-        if let Some(message) = crate::state::incomplete_processor(update.processing_configuration())
+        // cannot run without, and a value inside the bounds Firehose puts on it, exactly as on
+        // the create path.
+        if let Some(message) = crate::state::unrunnable_processor(update.processing_configuration())
         {
             return Err(invalid_argument(message));
         }
@@ -432,6 +433,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Firehose converts, is the same argument fault
         // (`crate::state::destination_rules`).
         if let Some(message) = crate::state::destination_rules::unbuildable_destination(&updated) {
+            return Err(invalid_argument(message));
+        }
+        // And the members the configuration cannot be built WITHOUT once it turns a feature on,
+        // over the configuration the merge leaves IN FORCE: an update that enables the
+        // destination's CloudWatch logging without naming the log group or the log stream it
+        // would report into, or that turns on a conversion missing the schema or one of the two
+        // formats, is the same argument fault as a create carrying one
+        // (`crate::state::destination_requirements`). A supplied block of either kind replaces
+        // the stored one whole, so what is judged is the block the destination ends up with.
+        if let Some(message) =
+            crate::state::destination_requirements::incomplete_destination(&updated)
+        {
             return Err(invalid_argument(message));
         }
         destination.config = updated;

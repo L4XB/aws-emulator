@@ -42,7 +42,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use crate::instance_lifecycle::{
-    error_code, is_modelled_ipv4, is_modelled_ipv6, is_uuid_shaped, wait_for_state, Emulator,
+    error_code, is_canonical_ipv6, is_modelled_ipv4, is_uuid_shaped, wait_for_state, Emulator,
 };
 use crate::instance_metadata_ipv6_region::IPV6_METADATA_REGION;
 // The static IP attachment fixture `instance_start_addresses.rs` already
@@ -294,8 +294,8 @@ fn assert_addresses_follow_type(
     let held = ipv6_addresses(before);
     for address in &reported {
         assert!(
-            is_modelled_ipv6(address),
-            "case {case}: expected a modelled IPv6 address, got {address:?}"
+            is_canonical_ipv6(address),
+            "case {case}: expected a canonical IPv6 address, got {address:?}"
         );
         if held.is_empty() {
             assert!(

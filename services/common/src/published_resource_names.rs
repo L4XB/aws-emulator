@@ -29,6 +29,13 @@
 //! * nothing at all (`None`), for a name no zone of that service covers, which this register
 //!   decides nothing about: the resolver that asked goes on with its own reading of the name.
 //!
+//! Beside the addresses, a service may state whether the resource a published name names is
+//! SERVING right now ([`PublishedResourceNames::published_name_health`]): a load balancer behind
+//! which nothing healthy is registered still resolves to its nodes' addresses, and only the
+//! owning service can say that nothing there answers. Whatever has to CHOOSE between that
+//! resource and another one — a DNS record set that routes by the health of what it points at —
+//! asks for that assessment; a service that states none is one nothing may be concluded from.
+//!
 //! Two things this register never does. It resolves nothing ITSELF — it only hands over what
 //! the owning service answered — so a name no service published reaches no resolver outside
 //! this process; and a name a service does publish is answered with the addresses that
@@ -88,6 +95,23 @@ pub trait PublishedResourceNames: Send + Sync + 'static {
     ///
     /// `name` may be spelled with the trailing dot of a fully qualified name and in any case.
     fn published_name_answer(&self, name: &str) -> Option<PublishedNameAnswer>;
+
+    /// Whether the resource `name` names is one that is SERVING right now, as the service that
+    /// owns it decides — `None` for a name it publishes nothing for, and for a resource whose
+    /// condition it assesses nothing about.
+    ///
+    /// A resource whose addresses a name resolves to may be in no condition to answer at them —
+    /// a load balancer behind which nothing healthy is registered — and only the owning service
+    /// knows: the resource is its record, and the assessment is made over the same live store the
+    /// addresses are read off. Whatever ROUTES to a published name asks this where it has to
+    /// decide between that resource and another one.
+    ///
+    /// The default is `None`: a service whose resources are either there or not publishes no such
+    /// assessment, and nothing routing by it may conclude anything from the silence.
+    fn published_name_health(&self, name: &str) -> Option<bool> {
+        let _ = name;
+        None
+    }
 }
 
 /// One engine's registered services.
@@ -172,6 +196,21 @@ impl PublishedResourceNameRegister {
             Some(PublishedNameAnswer::Addresses(addresses)) => addresses,
             Some(PublishedNameAnswer::Nonexistent(..)) | None => Vec::new(),
         }
+    }
+
+    /// Whether the resource `name` names is SERVING right now, as the service that published the
+    /// name assesses it ([`PublishedResourceNames::published_name_health`]) — `None` where no
+    /// registered service assesses it, which is a name nothing may be concluded about.
+    ///
+    /// The services are cloned out of the record first, exactly as [`Self::answer`] does, so each
+    /// one's own store is taken with this record's guard already released.
+    #[must_use]
+    pub fn health_of(&self, name: &str) -> Option<bool> {
+        let answering: Vec<Arc<dyn PublishedResourceNames>> =
+            self.0.lock().answering.values().map(Arc::clone).collect();
+        answering
+            .into_iter()
+            .find_map(|names| names.published_name_health(name))
     }
 }
 

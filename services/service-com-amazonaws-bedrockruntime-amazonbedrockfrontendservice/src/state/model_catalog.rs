@@ -17,15 +17,24 @@
 //! invocation, so they are invoked by naming an inference profile that contains them
 //! rather than by a foundation-model identifier.
 //!
-//! What a model is served WITH is decided per row, by how it is [`Served`]:
+//! What a model is served WITH is decided per row, by how it is [`Served`] — and the line
+//! every row is placed on either side of is whether this emulator can COMPUTE the model's
+//! answer from the request, or would have to invent it:
 //!
 //! * a TEXT model answers in its provider's own `InvokeModel` body envelope
 //!   ([`super::invoke_model_response_body`]) and through the Converse API, whose
 //!   request and response shapes are the SERVICE's own and therefore the same for every
 //!   model it serves;
-//! * a model of another modality (an embedding vector, an image) is recognised and refused
-//!   with the modelled model-processing error rather than answered with a fabricated
-//!   payload;
+//! * a TEXT-EMBEDDING model answers a vector in its provider's own embedding envelope
+//!   ([`super::embedding`]), which is the surface AWS publishes an embedding on: the vector
+//!   is the TEXT's own term distribution, computed by the workspace's one text
+//!   vectorization — the same vector this emulator's knowledge bases index a text by — so
+//!   it is computed from the request rather than invented, and the invoke action serves it
+//!   while every action that answers a TURN refuses it;
+//! * a model whose answer could only be INVENTED is recognised and refused with the
+//!   modelled model-processing error rather than answered with a fabricated payload: a
+//!   generated image, a generated video, a reranking model's relevance judgement over a
+//!   list of documents, and an embedding of an IMAGE beside its text;
 //! * a video generation model is served by `StartAsyncInvoke` alone, which is the surface
 //!   AWS publishes asynchronous invocation on;
 //! * a speech-to-speech model is served by `InvokeModelWithBidirectionalStream` alone,
@@ -43,6 +52,7 @@
 //! ones in "Model lifecycle", and each provider's own request/response format in "Inference
 //! request parameters and response fields for foundation models" for the family a row names.
 
+use super::embedding::{EmbeddingFamily, EmbeddingSpec};
 use super::{ModelEntry, ModelFamily, ModelLifecycle, ModelModality};
 
 use ModelFamily::{AnthropicMessages, CohereCommand, Llama, Mistral, Nova, OpenAiChat, TitanText};
@@ -63,6 +73,10 @@ pub(super) enum Served {
     },
     /// A recognised model whose modality this emulator computes no inference for.
     Unserved(ModelModality),
+    /// A TEXT-EMBEDDING model: text in, a vector out, answered in the provider's own
+    /// embedding envelope ([`super::embedding`]). The spec says which envelope the model
+    /// speaks and how many values its vector carries.
+    TextEmbedding(EmbeddingSpec),
     /// A speech-to-speech model: it takes a spoken turn and answers with one, carrying the
     /// conversation as a stream in both directions at once, so the only action it is
     /// published on is `InvokeModelWithBidirectionalStream`. It is neither a text nor a
@@ -196,6 +210,35 @@ fn context_window(model_id: &str, family: ModelFamily) -> u32 {
         .find(|(prefix, _)| model_id.starts_with(prefix))
         .map_or_else(|| family_context_window(family), |(_, window)| *window)
 }
+
+/// The context window each embedding line's provider publishes: the most input tokens one
+/// embedding request may send the model ("Supported foundation models in Amazon Bedrock",
+/// the per-model context-window column, and each provider's own embedding page).
+const TITAN_EMBED_CONTEXT_WINDOW: u32 = 8_192;
+const COHERE_EMBED_CONTEXT_WINDOW: u32 = 512;
+
+/// Amazon Titan Text Embeddings G1, whose vector carries 1 536 values and whose request
+/// publishes no choice of size.
+const TITAN_EMBED_G1: Served = Served::TextEmbedding(EmbeddingSpec {
+    family: EmbeddingFamily::TitanTextEmbeddings,
+    dimensions: 1_536,
+    selectable_dimensions: &[],
+});
+
+/// Amazon Titan Text Embeddings V2, which publishes a choice of vector size and answers
+/// 1 024 values when a request names none ("Amazon Titan Text Embeddings").
+const TITAN_EMBED_V2: Served = Served::TextEmbedding(EmbeddingSpec {
+    family: EmbeddingFamily::TitanTextEmbeddings,
+    dimensions: 1_024,
+    selectable_dimensions: &[256, 512, 1_024],
+});
+
+/// Cohere Embed, whose text models answer 1 024 values in that provider's own envelope.
+const COHERE_EMBED: Served = Served::TextEmbedding(EmbeddingSpec {
+    family: EmbeddingFamily::CohereEmbed,
+    dimensions: 1_024,
+    selectable_dimensions: &[],
+});
 
 /// The catalogued models that are NOT offered for on-demand invocation, so an
 /// invocation has to name an inference profile that contains the model.
@@ -354,22 +397,25 @@ pub(super) const CATALOGUE: &[(&str, Served)] = &[
     ("zai.glm-4.7-flash", text(OpenAiChat, OPENAI_CHAT_MAX_TOKENS)),
     ("zai.glm-5", text(OpenAiChat, OPENAI_CHAT_MAX_TOKENS)),
     ("zai.glm-5.3", text(OpenAiChat, OPENAI_CHAT_MAX_TOKENS)),
-    // Recognised ids whose modality this emulator serves no inference for: the embedding
-    // and reranking models, which answer a vector or a score rather than a turn, and the
-    // image generation and image editing models.
+    // The TEXT-embedding models, which take text and answer a vector in their provider's
+    // own embedding envelope ([`super::embedding`]).
+    ("amazon.titan-embed-g1-text-02", TITAN_EMBED_G1),
+    ("amazon.titan-embed-text-v1", TITAN_EMBED_G1),
+    ("amazon.titan-embed-text-v1:2:8k", TITAN_EMBED_G1),
+    ("amazon.titan-embed-text-v2:0", TITAN_EMBED_V2),
+    ("cohere.embed-english-v3", COHERE_EMBED),
+    ("cohere.embed-english-v3:0", COHERE_EMBED),
+    ("cohere.embed-english-v3:0:512", COHERE_EMBED),
+    ("cohere.embed-multilingual-v3", COHERE_EMBED),
+    ("cohere.embed-multilingual-v3:0", COHERE_EMBED),
+    ("cohere.embed-multilingual-v3:0:512", COHERE_EMBED),
+    // Recognised ids whose modality this emulator serves no inference for: the RERANKING
+    // models, which answer a relevance score over a list of documents rather than a vector
+    // of a text; the MULTIMODAL embedding models, whose input is an image beside its text;
+    // and the image generation and image editing models.
     ("amazon.rerank-v1:0", Served::Unserved(Embedding)),
-    ("amazon.titan-embed-g1-text-02", Served::Unserved(Embedding)),
-    ("amazon.titan-embed-text-v1", Served::Unserved(Embedding)),
-    ("amazon.titan-embed-text-v1:2:8k", Served::Unserved(Embedding)),
-    ("amazon.titan-embed-text-v2:0", Served::Unserved(Embedding)),
     ("amazon.titan-embed-image-v1", Served::Unserved(Embedding)),
     ("amazon.titan-embed-image-v1:0", Served::Unserved(Embedding)),
-    ("cohere.embed-english-v3", Served::Unserved(Embedding)),
-    ("cohere.embed-english-v3:0", Served::Unserved(Embedding)),
-    ("cohere.embed-english-v3:0:512", Served::Unserved(Embedding)),
-    ("cohere.embed-multilingual-v3", Served::Unserved(Embedding)),
-    ("cohere.embed-multilingual-v3:0", Served::Unserved(Embedding)),
-    ("cohere.embed-multilingual-v3:0:512", Served::Unserved(Embedding)),
     ("cohere.embed-v4:0", Served::Unserved(Embedding)),
     ("cohere.rerank-v3-5:0", Served::Unserved(Embedding)),
     ("amazon.nova-canvas-v1:0", Served::Unserved(Image)),
@@ -452,6 +498,29 @@ fn entry(model_id: &str, served: Served) -> ModelEntry {
             max_output_tokens,
             max_token_budget: token_budget_ceiling(family, max_output_tokens),
             offers_on_demand,
+            embedding: None,
+        },
+        // A text-embedding model: no response family, since the envelope it answers is its
+        // provider's own embedding envelope rather than a text one, and no action that
+        // serves a TURN serves it — so the Converse API, the response stream and
+        // `CountTokens` each refuse it in their own words. The window is the most input
+        // tokens one embedding request may send it.
+        Served::TextEmbedding(spec) => ModelEntry {
+            context_window: match spec.family {
+                EmbeddingFamily::TitanTextEmbeddings => TITAN_EMBED_CONTEXT_WINDOW,
+                EmbeddingFamily::CohereEmbed => COHERE_EMBED_CONTEXT_WINDOW,
+            },
+            model_id,
+            family: None,
+            modality: Embedding,
+            lifecycle: ModelLifecycle::Active,
+            supports_converse: false,
+            supports_count_tokens: false,
+            supports_async_invoke: false,
+            max_output_tokens: 0,
+            max_token_budget: 0,
+            offers_on_demand,
+            embedding: Some(spec),
         },
         Served::Unserved(modality) => ModelEntry {
             model_id,
@@ -465,6 +534,7 @@ fn entry(model_id: &str, served: Served) -> ModelEntry {
             max_token_budget: 0,
             context_window: 0,
             offers_on_demand,
+            embedding: None,
         },
         // A speech-to-speech model: no response family, since no unary action renders a
         // body for it, and no surface of this plane other than the bidirectional stream
@@ -482,6 +552,7 @@ fn entry(model_id: &str, served: Served) -> ModelEntry {
             max_token_budget: 0,
             context_window: 0,
             offers_on_demand,
+            embedding: None,
         },
         Served::AsyncVideo => ModelEntry {
             model_id,
@@ -495,6 +566,7 @@ fn entry(model_id: &str, served: Served) -> ModelEntry {
             max_token_budget: 0,
             context_window: 0,
             offers_on_demand,
+            embedding: None,
         },
         Served::Retired(modality) => ModelEntry {
             model_id,
@@ -508,6 +580,7 @@ fn entry(model_id: &str, served: Served) -> ModelEntry {
             max_token_budget: 0,
             context_window: 0,
             offers_on_demand,
+            embedding: None,
         },
     }
 }

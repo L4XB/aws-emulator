@@ -13,16 +13,14 @@
 //! whatever transition the relationship ALREADY owes (a create still being established, a
 //! verification still running) falls due exactly as it would have.
 //!
-//! The states it CANNOT be asked for divide in two, and the two are different answers:
-//!
-//! * a relationship that has been DELETED is not one the account holds any more, whatever
-//!   this service still reports while the clock works through the teardown
-//!   ([`super::TORN_DOWN_TRUST_STATES`]) — so an update of it names an entity that is not
-//!   there, exactly as an id this service never minted does;
-//! * a relationship that EXISTS but whose establishment or last act failed (`Failed`,
-//!   `VerifyFailed`, `UpdateFailed`) is there to be read, and has nothing to update — so the
-//!   update is refused by naming the state it was asked for from, the way a verification
-//!   asked for from such a state is ([`super::cannot_verify_trust`]).
+//! The states it CANNOT be asked for are the ones in which the relationship EXISTS but its
+//! establishment or last act failed (`Failed`, `VerifyFailed`, `UpdateFailed`): such a
+//! relationship is there to be read, and has nothing to update — so the update is refused by
+//! naming the state it was asked for from, the way a verification asked for from such a state
+//! is ([`super::cannot_verify_trust`]). A relationship the account no longer holds is not one
+//! of them: a delete takes the record away with the call that ordered it, so the handler's
+//! own lookup refuses the id as an entity that is not there, exactly as an id this service
+//! never minted is refused.
 //!
 //! Kept beside the state struct rather than inside the handler because the set below is the
 //! same fact about a stored relationship that the refused verification turns on
@@ -34,15 +32,12 @@
 /// The same set a verification is accepted from ([`super::VERIFIABLE_TRUST_STATES`]), and for
 /// the same reason: an update changes the Amazon Web Services side a create established, so
 /// it needs a relationship there is something to change about.
-pub const UPDATABLE_TRUST_STATES: [&str; 6] = super::VERIFIABLE_TRUST_STATES;
+pub const UPDATABLE_TRUST_STATES: [&str; 5] = super::VERIFIABLE_TRUST_STATES;
 
-/// Why an update of a stored relationship cannot be served: the two classes the module
-/// header sets out.
+/// Why an update of a stored relationship cannot be served: the class the module header sets
+/// out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UpdateRefusal {
-    /// The relationship has been deleted, so the update names an entity the account does not
-    /// hold.
-    Gone,
     /// The relationship is there, in a state it cannot be updated from.
     NotInThatState,
 }
@@ -55,9 +50,6 @@ pub enum UpdateRefusal {
 /// name.
 #[must_use]
 pub fn update_refusal(trust_state: &str) -> Option<UpdateRefusal> {
-    if super::TORN_DOWN_TRUST_STATES.contains(&trust_state) {
-        return Some(UpdateRefusal::Gone);
-    }
     (!UPDATABLE_TRUST_STATES.contains(&trust_state)).then_some(UpdateRefusal::NotInThatState)
 }
 

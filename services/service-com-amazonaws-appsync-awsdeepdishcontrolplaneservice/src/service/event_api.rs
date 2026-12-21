@@ -64,6 +64,7 @@ pub mod integration;
 pub mod metrics;
 pub mod publish;
 pub mod realtime;
+pub mod token_providers;
 
 /// The largest message either endpoint reads from a client, in bytes, and so the largest
 /// an event's own bytes can be.
@@ -576,7 +577,9 @@ fn authorized_modes<'a>(
 #[derive(Debug, Clone)]
 pub enum CallDecision {
     /// The call is served, with what a channel namespace's handler reads as `ctx.identity` —
-    /// `None` where no Lambda authorizer decided the call, there being nothing to publish.
+    /// what the token the call presented CLAIMS where a provider that reads one admitted it
+    /// ([`token_providers`]), what the API's Lambda authorizer published where one decided the
+    /// call ([`authorizer`]), and `None` where neither did, there being nothing to publish.
     Admitted {
         /// See [`CallDecision::Admitted`].
         identity: Option<::serde_json::Value>,
@@ -593,12 +596,16 @@ pub enum CallDecision {
 }
 
 /// Whether `call` is served, by the WHOLE of this plane's decision: the floor every call is
-/// judged on ([`refused`]) and then, where the API set one up for this call, the client's own
-/// Lambda authorizer ([`authorizer::decided`]).
+/// judged on ([`refused`]), then the providers that decide a call by the TOKEN it presented
+/// ([`token_providers::decided`]), and then — where the API set one up for this call and no
+/// other provider placed the material — the client's own Lambda authorizer
+/// ([`authorizer::decided`]).
 ///
 /// The floor comes first because it is what says the material presented belongs to a provider
 /// the API set up for this call at all: an authorizer is handed a token only on an API that
-/// configured one to be handed it. No guard of this service's store is held across the
+/// configured one to be handed it. A token one of the two providers that READ it has placed is
+/// not handed on either — the three read the same field, and the provider that issued the
+/// material is the one that decides it. No guard of this service's store is held across the
 /// invocation.
 pub async fn decided_call(
     context: &PlaneContext,
@@ -619,6 +626,31 @@ pub async fn decided_call(
     };
     if let Some(refused) = on_the_floor {
         return CallDecision::Unauthorized(refused);
+    }
+    match token_providers::decided(
+        context,
+        call,
+        scope.namespace,
+        auth,
+        ::std::time::SystemTime::now(),
+    ) {
+        token_providers::Decided::Refused(refused) => {
+            ::tracing::info!(
+                api_id = %context.api_id,
+                reason = %refused.reason,
+                "the token this call presented authorizes no call on this API"
+            );
+            // The plane's own unauthorized refusal, which states the class alone: nothing about
+            // the material presented, the providers the API configured or the channel it
+            // addressed is reported back to a caller nothing authorized.
+            return CallDecision::Unauthorized(super::presented_material::Unauthorized::Material);
+        }
+        token_providers::Decided::Admitted { identity } => {
+            return CallDecision::Admitted {
+                identity: Some(identity),
+            }
+        }
+        token_providers::Decided::NotApplicable => {}
     }
     match authorizer::decided(context, call, scope, auth).await {
         authorizer::Decided::NotApplicable => CallDecision::Admitted { identity: None },

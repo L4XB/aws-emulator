@@ -121,9 +121,17 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-acm-certificatemanager.
 // here — hence the `ListCertificatesError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.acm#ListCertificates")]
+// `extra_errors` widens the accepted set with a shape the SERVICE models but this
+// operation does not list: `AccessDeniedException` (HTTP 403) is what AWS answers a request
+// IAM does not allow, and every operation of this service is judged by IAM before it reads
+// or writes anything (`crate::service::authorization`).
+#[smithy_macros::operation_error(
+    "com.amazonaws.acm#ListCertificates",
+    extra_errors = ["AccessDeniedException"]
+)]
 #[derive(Debug)]
 pub enum ListCertificatesErrorModeled {
+    AccessDeniedException(AccessDeniedException),
     InvalidArgsException(InvalidArgsException),
     ValidationException(ValidationException),
 }
@@ -179,7 +187,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
+        // Authorization comes FIRST: AWS decides it at the IAM layer, ahead of the service
+        // reading anything, so a caller whose identity-based policies do not allow the
+        // action is refused and learns nothing about what this account holds. The request
+        // names no resource of its own, so what IAM evaluates is the collection this list
+        // reaches — every certificate of this account in the Region the caller signed for
+        // ([`crate::service::authorization::collection_arn`]).
+        crate::service::authorization::authorize(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &crate::service::authorization::collection_arn(
+                ctx,
+                crate::state::CERTIFICATE_RESOURCE_TYPE,
+            ),
+        )
+        .map_err(ListCertificatesErrorModeled::AccessDeniedException)?;
         // The sort key comes first: a value outside the set this operation accepts names
         // no field to order by, so it is refused before anything of the request or the
         // store is looked at — the same place the framework's validating walk refuses a

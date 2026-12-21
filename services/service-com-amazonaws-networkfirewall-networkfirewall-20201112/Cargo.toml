@@ -43,6 +43,12 @@ aws-sdk-s3 = { version = "1", default-features = false }
 # Gateway Load Balancer VPC endpoint, which is EC2's resource and the only thing a route
 # can name as its `VpcEndpointId` target (`state::firewall_endpoints`).
 aws-sdk-ec2 = { version = "1", default-features = false }
+# The Amazon Route 53 Resolver client a firewall policy's resolved IP validation reference is
+# resolved through, over the emulator's in-process callback: the DNS Firewall rule group a
+# policy names is THAT service's resource, so whether it exists and is reachable from the
+# account is a question only the service owning it can answer
+# (`state::dns_firewall_rule_groups`).
+aws-sdk-route53resolver = { version = "1", default-features = false }
 # The Suricata rule parser the stateful rules a caller submits in Suricata flat format are
 # read with, so nothing here hand-writes a parse of that format
 # (`state::stateful_rules`). Pinned EXACTLY: the crate publishes no stable line yet, and an
@@ -70,6 +76,11 @@ service-com-amazonaws-s3-amazons3 = { workspace = true }
 # The AWS SDK for Amazon S3, which that suite drives the bucket and its policy
 # through — the same client the handler resolves a destination with.
 aws-sdk-s3 = { version = "1", default-features = false }
+# The resolved-IP-validation suite mounts Amazon Route 53 Resolver beside Network
+# Firewall on one engine, because the DNS Firewall rule group a policy's validation
+# names is ITS resource: the suite mints the rule groups there and configures the
+# policies here. A workspace member this repository already locks.
+service-com-amazonaws-route53resolver-route53resolver = { workspace = true }
 # The firewall-endpoint suite mounts Amazon EC2 beside Network Firewall on one engine,
 # because a firewall endpoint is ITS resource: the suite creates the VPC, the subnets and
 # the route table there, and reads the endpoints back through `DescribeVpcEndpoints`.

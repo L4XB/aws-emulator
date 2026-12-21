@@ -14,7 +14,8 @@
 //! a job this emulator reports as having begun has read every record of the object its
 //! `inputDataConfig` names, has invoked the model on each record's `modelInput`, has
 //! written one result record per input record under the prefix its `outputDataConfig`
-//! names, and reports record counts that account for them.
+//! names — with the job's own manifest beside them ([`manifest`]) — and reports record
+//! counts that account for them.
 //!
 //! WHERE the records come from and go: this emulator's OWN Amazon S3, over the in-process
 //! callback every cross-service call of an emulated service uses ([`s3_client`] — no
@@ -24,10 +25,12 @@
 //! WHAT performs the inference: the Amazon Bedrock Runtime emulator's own invocation
 //! path, read through that service's state module — the very functions its `InvokeModel`
 //! and `Converse` handlers answer from ([`runtime::invoke_turn`],
-//! [`runtime::emulated_completion`]) — so a record of a batch job and a synchronous call
-//! carrying the same `modelInput` are served by one inference rather than by two that
-//! could drift. Nothing is echoed back as if generated: the completion is that service's
-//! own, which says in so many words that no language model runs here.
+//! [`runtime::emulated_completion`]), and for a job over a text-embedding model the very
+//! embedding stage its `InvokeModel` answers a vector from
+//! ([`runtime::embedding::serve_embedding`]) — so a record of a batch job and a
+//! synchronous call carrying the same `modelInput` are served by one inference rather than
+//! by two that could drift. Nothing is echoed back as if generated: the answer is that
+//! service's own.
 //!
 //! WHAT a verdict rests on: a job is failed over its input only when the object store
 //! ITSELF said something about it ([`names_nothing`]) — an emulator assembled with no
@@ -63,6 +66,20 @@ pub const MAX_INPUT_RECORDS: usize = 10_000;
 /// records apiece.
 pub const MAX_INPUT_BYTES: i64 = 32 * 1024 * 1024;
 
+/// The most bytes of RESULTS one job accumulates before it is failed for the size of the
+/// output it would store.
+///
+/// The emulator's own ceiling, for the reason [`MAX_INPUT_BYTES`] is one and standing where
+/// the same documented validation criterion puts it ("your files fulfill the requirements
+/// for file size and number of records"): the results of every record are held in this
+/// process and stored as one object, and a record's own `modelInput` decides how much the
+/// model answers for it — an embedding record asks for one vector per text it submits — so
+/// what one bounded input accumulates is bounded here rather than left to the product of the
+/// records, the texts of each and the values of each vector. It is larger than
+/// [`MAX_INPUT_BYTES`] because a result record carries the input record beside what the
+/// model answered for it.
+pub const MAX_OUTPUT_BYTES: usize = 64 * 1024 * 1024;
+
 /// The most runs one request performs, however many jobs are owed one.
 ///
 /// A listing settles every job of the Region, so without this the work one call does would
@@ -75,6 +92,10 @@ pub const MAX_RUNS_PER_REQUEST: usize = 4;
 /// The suffix the output object of an input object carries: a batch inference job writes
 /// its results beside the name of the input file it read, under a folder named for the job.
 const OUTPUT_SUFFIX: &str = ".out";
+
+/// The name of the job-level manifest a finished job writes in the same folder as its
+/// output files ([`manifest`]).
+const MANIFEST_FILE: &str = "manifest.json.out";
 
 /// The content type the output object is stored with: its records are JSON objects, one
 /// per line.
@@ -323,6 +344,15 @@ fn oversized_message(uri: &str) -> String {
     )
 }
 
+/// Why a job whose results are larger than this emulator stores could not be run: the same
+/// documented criterion, naming the ceiling the OUTPUT stands at.
+fn oversized_output_message(output_uri: &str) -> String {
+    format!(
+        "The results of this job are larger than the {MAX_OUTPUT_BYTES} bytes a batch inference \
+         job writes to {output_uri}. Split the input and submit the job again."
+    )
+}
+
 /// The records a `.jsonl` input file holds, or the sentence the job fails with.
 ///
 /// One record per non-blank line, in the order the file lists them, because that is the
@@ -473,6 +503,8 @@ pub async fn run_batch_inference<Eng: Send + Sync + 'static>(
 
     let mut success = 0i64;
     let mut error = 0i64;
+    let mut input_tokens = 0i64;
+    let mut output_tokens = 0i64;
     let mut first_error: Option<String> = None;
     let mut lines = String::new();
     for (index, record) in records.iter().enumerate() {
@@ -484,15 +516,33 @@ pub async fn run_batch_inference<Eng: Send + Sync + 'static>(
             crate::state::MODEL_INVOCATION_TYPE_CONVERSE => {
                 converse_output(&model, &record.model_input)
             }
-            _ => invoke_model_output(&model, &record.model_input),
+            _ => match model.embedding.as_ref() {
+                // A text-embedding model: the record's `modelInput` is an embedding request
+                // of that provider, and what it is invoked with is the inference plane's own
+                // embedding stage — the very one its `InvokeModel` answers from — so a
+                // record of this job and a synchronous call carrying the same body are
+                // served alike. The identifier the provider's envelope reports is minted by
+                // that plane, per record, exactly as a synchronous call's is.
+                Some(spec) => {
+                    let request_id = runtime_state
+                        .lock()
+                        .mint_embedding_id(&due.model_id, i64::try_from(index).unwrap_or_default());
+                    embedding_output(spec, &model, &record.model_input, &request_id)
+                }
+                None => invoke_model_output(&model, &record.model_input),
+            },
         };
         let line = match served {
-            Ok(model_output) => {
+            Ok(served) => {
                 success += 1;
+                // The tokens this record's own invocation counted, which the job's manifest
+                // reports the sum of ([`manifest`]).
+                input_tokens = input_tokens.saturating_add(i64::from(served.input_tokens));
+                output_tokens = output_tokens.saturating_add(i64::from(served.output_tokens));
                 json!({
                     RECORD_ID: record_id,
                     MODEL_INPUT: record.model_input,
-                    "modelOutput": model_output,
+                    "modelOutput": served.output,
                 })
             }
             Err(message) => {
@@ -509,50 +559,76 @@ pub async fn run_batch_inference<Eng: Send + Sync + 'static>(
         };
         lines.push_str(&line.to_string());
         lines.push('\n');
+        // The results one job accumulates are bounded, like its input: a record's own
+        // `modelInput` decides how much the invoked model answers for it (a vector per text
+        // of an embedding record, say), so the records of a job multiply into an output far
+        // larger than the input that asked for it. A run past the ceiling is FAILED on what
+        // it could not store rather than carried on with, which is the documented validation
+        // criterion for a job whose files do not fulfil the size requirements.
+        if lines.len() > MAX_OUTPUT_BYTES {
+            return RunOutcome::Failed(oversized_output_message(&due.output_uri));
+        }
+        // The records of one job are the caller's own count, and invoking the model over
+        // each of them is CPU-bound work: the loop yields between records, so a run stays
+        // cancellable and does not hold the async worker for the whole input.
+        ::tokio::task::yield_now().await;
     }
 
     // WHERE the results go: a folder named for the job under the prefix the submission
-    // named, holding one output file per input file it read, named for that file.
-    let key = output_key(&prefix, due.job_id(), &due.input_uri);
+    // named, holding one output file per input file it read, named for that file, and the
+    // job's own manifest beside them.
+    let total = i64::try_from(records.len()).unwrap_or(i64::MAX);
     let client = s3_client(ctx.callback(), &due.region);
-    if let Err(error) = client
-        .put_object()
-        .bucket(&bucket)
-        .key(&key)
-        .body(::aws_sdk_s3::primitives::ByteStream::from(
+    let written = [
+        (
+            output_key(&prefix, due.job_id(), &due.input_uri),
             lines.into_bytes(),
-        ))
-        .content_type(OUTPUT_CONTENT_TYPE)
-        .send()
-        .await
-    {
-        if names_nothing(&error) {
-            // S3 says there is no such bucket to write into: the job cannot store its
-            // results where it was told to, which is a failure of the job.
-            return RunOutcome::Failed(format!(
-                "The results could not be written to {}. Make sure that the location exists \
-                 and that the service role has access to it, then submit the job again.",
-                due.output_uri
-            ));
+        ),
+        (
+            manifest_key(&prefix, due.job_id()),
+            manifest(total, success, error, input_tokens, output_tokens)
+                .to_string()
+                .into_bytes(),
+        ),
+    ];
+    for (key, body) in written {
+        if let Err(failure) = client
+            .put_object()
+            .bucket(&bucket)
+            .key(&key)
+            .body(::aws_sdk_s3::primitives::ByteStream::from(body))
+            .content_type(OUTPUT_CONTENT_TYPE)
+            .send()
+            .await
+        {
+            if names_nothing(&failure) {
+                // S3 says there is no such bucket to write into: the job cannot store its
+                // results where it was told to, which is a failure of the job.
+                return RunOutcome::Failed(format!(
+                    "The results could not be written to {}. Make sure that the location exists \
+                     and that the service role has access to it, then submit the job again.",
+                    due.output_uri
+                ));
+            }
+            // Anything else leaves the results unstored without saying the location is wrong
+            // — an emulator with no object store mounted, say — so the run stays owed and a
+            // later call takes it again.
+            ::tracing::warn!(
+                bucket = ?bucket,
+                key = ?key,
+                detail = %::aws_smithy_types::error::display::DisplayErrorContext(&failure),
+                "the batch inference results were not stored in this emulator's Amazon S3"
+            );
+            return RunOutcome::Deferred;
         }
-        // Anything else leaves the results unstored without saying the location is wrong —
-        // an emulator with no object store mounted, say — so the run stays owed and a later
-        // call takes it again.
-        ::tracing::warn!(
+        ::tracing::info!(
             bucket = ?bucket,
             key = ?key,
-            detail = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
-            "the batch inference results were not stored in this emulator's Amazon S3"
+            success,
+            error,
+            "the batch inference results were stored"
         );
-        return RunOutcome::Deferred;
     }
-    ::tracing::info!(
-        bucket = ?bucket,
-        key = ?key,
-        success,
-        error,
-        "the batch inference results were stored"
-    );
     RunOutcome::Ran {
         success,
         error,
@@ -560,6 +636,43 @@ pub async fn run_batch_inference<Eng: Send + Sync + 'static>(
         // the job failed": a job no record of which could be invoked failed, and what it
         // failed on is what the first of them answered.
         message: (success == 0).then(|| first_error.unwrap_or_default()),
+    }
+}
+
+/// The job-level MANIFEST a finished batch inference job writes beside its output files:
+/// what the run came to over the whole input, as a reader of the output location reads it
+/// off one object rather than by tallying the records itself.
+///
+/// Amazon Bedrock writes it under [`MANIFEST_FILE`] in the same folder as the output files
+/// ("Format and upload your batch inference data" / "View the results of a batch inference
+/// job" in the Amazon Bedrock User Guide), carrying the record counts of the job and the
+/// tokens its invocations counted. Every member is the run's OWN tally: the records read,
+/// the records the model answered for and could not be invoked for, and the input and output
+/// tokens each of those invocations counted.
+fn manifest(
+    total: i64,
+    success: i64,
+    error: i64,
+    input_tokens: i64,
+    output_tokens: i64,
+) -> Value {
+    json!({
+        "totalRecordCount": total,
+        "processedRecordCount": success.saturating_add(error),
+        "successRecordCount": success,
+        "errorRecordCount": error,
+        "inputTokenCount": input_tokens,
+        "outputTokenCount": output_tokens,
+    })
+}
+
+/// The key the job's manifest is stored under: the folder its output files live in, which is
+/// the prefix the submission named and then the job's own id.
+fn manifest_key(prefix: &str, job_id: &str) -> String {
+    if prefix.is_empty() {
+        format!("{job_id}/{MANIFEST_FILE}")
+    } else {
+        format!("{prefix}/{job_id}/{MANIFEST_FILE}")
     }
 }
 
@@ -594,9 +707,49 @@ fn minted_record_id(job_id: &str, index: usize) -> String {
     hex::encode(digest.finalize())[..RECORD_ID_LENGTH].to_string()
 }
 
+/// What one record's invocation answered: the `modelOutput` the result record carries, and
+/// the tokens that invocation counted, which the job's manifest reports the sum of.
+#[derive(Debug, Clone)]
+struct ServedRecord {
+    /// The invoked model's own response envelope.
+    output: Value,
+    /// The input tokens the invocation counted for this record's `modelInput`.
+    input_tokens: u32,
+    /// The output tokens it counted for what the model answered — zero for an invocation
+    /// that generates no text, such as an embedding.
+    output_tokens: u32,
+}
+
+/// The `modelOutput` of one record invoked through the `InvokeModel` endpoint on a
+/// TEXT-EMBEDDING model: the vector that endpoint answers for this body, in the provider's
+/// own embedding envelope.
+///
+/// Served by the inference plane's own embedding stage
+/// ([`runtime::embedding::serve_embedding`]) — the very one its `InvokeModel` answers a
+/// synchronous embedding from — so a record of this job and a synchronous call carrying the
+/// same body are answered alike. An embedding generates no text, so the invocation counts
+/// the input's tokens and no output tokens.
+fn embedding_output(
+    spec: &runtime::embedding::EmbeddingSpec,
+    model: &runtime::ModelEntry,
+    model_input: &Value,
+    request_id: &str,
+) -> Result<ServedRecord, String> {
+    let body = serde_json::to_vec(model_input).map_err(|error| error.to_string())?;
+    let served = runtime::embedding::serve_embedding(spec, model, &body, request_id)?;
+    Ok(ServedRecord {
+        output: served.response,
+        input_tokens: served.input_tokens,
+        output_tokens: 0,
+    })
+}
+
 /// The `modelOutput` of one record invoked through the `InvokeModel` endpoint: the response
 /// body in the model family's own envelope, as that operation answers with it.
-fn invoke_model_output(model: &runtime::ModelEntry, model_input: &Value) -> Result<Value, String> {
+fn invoke_model_output(
+    model: &runtime::ModelEntry,
+    model_input: &Value,
+) -> Result<ServedRecord, String> {
     let Some(family) = model.family else {
         return Err(no_inference_message(model));
     };
@@ -626,7 +779,12 @@ fn invoke_model_output(model: &runtime::ModelEntry, model_input: &Value) -> Resu
     let input_tokens = runtime::body_input_tokens(&body);
     // A batch record is invoked with no tool configuration of its own minted here: the
     // tool request a turn makes is issued by the data plane that serves the invocation.
-    Ok(runtime::invoke_turn(model, family, &body, input_tokens, None).response)
+    let turn = runtime::invoke_turn(model, family, &body, input_tokens, None);
+    Ok(ServedRecord {
+        output: turn.response,
+        input_tokens: turn.input_tokens,
+        output_tokens: turn.output_tokens,
+    })
 }
 
 /// The `modelOutput` of one record invoked through the `Converse` endpoint: the turn that
@@ -637,16 +795,22 @@ fn invoke_model_output(model: &runtime::ModelEntry, model_input: &Value) -> Resu
 /// [`runtime::emulated_completion`], bounded by the model's own output ceiling and halted
 /// at the first configured stop sequence — so a record of a batch job and a `Converse` call
 /// carrying the same body are answered with the same text and the same token accounting.
-fn converse_output(model: &runtime::ModelEntry, model_input: &Value) -> Result<Value, String> {
-    if model.family.is_none() {
-        return Err(no_inference_message(model));
-    }
+fn converse_output(
+    model: &runtime::ModelEntry,
+    model_input: &Value,
+) -> Result<ServedRecord, String> {
     // Not every base model is served by the Converse API, and the operation refuses one
     // that is not — so a record addressed to such a model is one that failed to process,
     // and the reason it reports is that API's own sentence for the class, stated once in
-    // the plane that owns it.
+    // the plane that owns it. Read BEFORE what this emulator can compute for the model,
+    // because what is wrong is the endpoint the record was addressed to: an embedding
+    // model, for one, IS served here (through the invoke endpoint) and is served by no
+    // conversation.
     if !model.supports_converse {
         return Err(runtime::CONVERSE_UNSUPPORTED_MODEL_MESSAGE.to_string());
+    }
+    if model.family.is_none() {
+        return Err(no_inference_message(model));
     }
     let messages = model_input
         .get("messages")
@@ -691,23 +855,27 @@ fn converse_output(model: &runtime::ModelEntry, model_input: &Value) -> Result<V
         &stop_sequences,
     );
     let output_tokens = runtime::count_text_tokens(&completion.text);
-    Ok(json!({
-        "output": {
-            "message": {
-                "role": "assistant",
-                "content": [{"text": completion.text}],
+    Ok(ServedRecord {
+        output: json!({
+            "output": {
+                "message": {
+                    "role": "assistant",
+                    "content": [{"text": completion.text}],
+                },
             },
-        },
-        // The modelled `StopReason` the turn ended on: the generation cap cut it short, or
-        // it finished on its own.
-        "stopReason": if completion.truncated { "max_tokens" } else { "end_turn" },
-        "usage": {
-            "inputTokens": input_tokens,
-            "outputTokens": output_tokens,
-            "totalTokens": input_tokens.saturating_add(output_tokens),
-        },
-        "metrics": {"latencyMs": runtime::latency_ms(started.elapsed())},
-    }))
+            // The modelled `StopReason` the turn ended on: the generation cap cut it short,
+            // or it finished on its own.
+            "stopReason": if completion.truncated { "max_tokens" } else { "end_turn" },
+            "usage": {
+                "inputTokens": input_tokens,
+                "outputTokens": output_tokens,
+                "totalTokens": input_tokens.saturating_add(output_tokens),
+            },
+            "metrics": {"latencyMs": runtime::latency_ms(started.elapsed())},
+        }),
+        input_tokens,
+        output_tokens,
+    })
 }
 
 /// Why a record addressed to a model this emulator runs no inference for could not be
@@ -803,7 +971,8 @@ mod tests {
     }
 
     /// RULE: the output of one input file is stored under the prefix the submission named,
-    /// in a folder named for the job, under the input file's own name plus `.out`.
+    /// in a folder named for the job, under the input file's own name plus `.out` — and the
+    /// job's own manifest is stored in that same folder.
     #[test]
     fn the_output_object_is_named_for_the_job_and_its_input_file() {
         // (case, prefix, input uri, expected key)
@@ -840,6 +1009,46 @@ mod tests {
                 actual, expected,
                 "case {case:?}: expected {expected:?}, got {actual:?}"
             );
+            // The manifest goes in the SAME folder as the output file, under its own name,
+            // so a reader that found one finds the other.
+            let manifest = manifest_key(prefix, "abcdefghijkl");
+            let folder = expected
+                .rsplit_once('/')
+                .map_or(String::new(), |(folder, _)| format!("{folder}/"));
+            assert_eq!(
+                manifest,
+                format!("{folder}{MANIFEST_FILE}"),
+                "case {case:?}: expected the manifest beside the output file, got {manifest:?}"
+            );
+        }
+    }
+
+    /// RULE: the manifest reports what the run came to over the whole input — the records
+    /// read, the records served and not served, and the tokens the invocations counted.
+    #[test]
+    fn the_manifest_reports_the_runs_own_tally() {
+        // (case, total, success, error, input tokens, output tokens)
+        let rows: [(&str, i64, i64, i64, i64, i64); 3] = [
+            ("every record served", 3, 3, 0, 120, 48),
+            ("some records served", 4, 3, 1, 90, 36),
+            ("no record served", 2, 0, 2, 0, 0),
+        ];
+        for (case, total, success, error, input_tokens, output_tokens) in rows {
+            let reported = manifest(total, success, error, input_tokens, output_tokens);
+            for (member, expected) in [
+                ("totalRecordCount", total),
+                ("processedRecordCount", success + error),
+                ("successRecordCount", success),
+                ("errorRecordCount", error),
+                ("inputTokenCount", input_tokens),
+                ("outputTokenCount", output_tokens),
+            ] {
+                assert_eq!(
+                    reported[member].as_i64(),
+                    Some(expected),
+                    "case {case:?}: expected {member} to be {expected}, got {reported}"
+                );
+            }
         }
     }
 

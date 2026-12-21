@@ -20,7 +20,9 @@
 //!   `yaml-rust2`, the pure-Rust YAML 1.2 implementation the other services that read
 //!   caller-supplied YAML use. Its `bootcmd` runs on EVERY boot and its `runcmd` on the
 //!   first, which is the split cloud-init publishes for those two modules (`bootcmd` is run
-//!   from the init stage of every boot, `runcmd` from the final stage once per instance), and
+//!   from the init stage of every boot, `runcmd` from the final stage once per instance), its
+//!   `packages` names packages to INSTALL once per instance, before those `runcmd` commands
+//!   run, and
 //!   its `write_files` names FILES the machine's storage holds — "write arbitrary files",
 //!   written once per instance, with the directories above them made as needed;
 //! * a text that starts with `#!` — a user-data SCRIPT, which cloud-init runs once per
@@ -177,6 +179,14 @@ pub const CLOUD_CONFIG_BOOTCMD: &str = "bootcmd";
 
 /// The key of the cloud-config module whose commands run on the FIRST boot only.
 pub const CLOUD_CONFIG_RUNCMD: &str = "runcmd";
+
+/// The key of the cloud-config module that INSTALLS packages on the first boot of a new
+/// instance: "packages: a list of packages to install".
+pub const CLOUD_CONFIG_PACKAGES: &str = "packages";
+
+/// The package manager the install of such a package is performed by; see
+/// [`module_packages`].
+const CLOUD_CONFIG_PACKAGE_MANAGER: &str = "dnf";
 
 /// The key of the cloud-config module that WRITES FILES on the machine's storage, and the
 /// keys of one of its entries: "write arbitrary files" at `path`, holding `content`, which
@@ -538,11 +548,65 @@ fn cloud_config_program(text: &str) -> GuestProgram {
     let Some(document) = loaded_document(text) else {
         return GuestProgram::default();
     };
+    // cloud-init installs the packages the document names BEFORE it runs `runcmd`
+    // (its `package_update_upgrade_install` module runs in the config stage, and
+    // `runcmd` in the final one), so a document that installs a unit and then starts
+    // it has the unit by the time the command that starts it runs.
+    let mut first_boot = module_packages(&document);
+    first_boot.extend(module_commands(&document, CLOUD_CONFIG_RUNCMD));
+    first_boot.truncate(MAX_GUEST_COMMANDS);
     GuestProgram {
         every_boot: module_commands(&document, CLOUD_CONFIG_BOOTCMD),
-        first_boot: module_commands(&document, CLOUD_CONFIG_RUNCMD),
+        first_boot,
         written_files: module_files(&document),
     }
+}
+
+/// The installs the `packages` module names, as the commands the guest performs them
+/// by: cloud-init's "packages: a list of packages to install" is the distribution's
+/// own package manager run once per boot of a new instance, which is a program this
+/// guest HAS ([`super::guest_services`]) — so the module is read as what it does
+/// rather than modelled a second time beside it.
+///
+/// An entry is the package's name, or the two-element list cloud-init documents for a
+/// pinned one (`- [pkgname, version]`) whose first word is that name; an entry of any
+/// other form names no package. The list is held to the same command budget every
+/// other module of the document is.
+fn module_packages(document: &::yaml_rust2::Yaml) -> Vec<String> {
+    let Some(entries) = document[CLOUD_CONFIG_PACKAGES].as_vec() else {
+        // A module written as one scalar names one package, the form cloud-init
+        // accepts for its other list modules too.
+        return document[CLOUD_CONFIG_PACKAGES]
+            .as_str()
+            .and_then(package_install)
+            .into_iter()
+            .collect();
+    };
+    entries
+        .iter()
+        .filter_map(|entry| match entry {
+            ::yaml_rust2::Yaml::String(name) => package_install(name),
+            ::yaml_rust2::Yaml::Array(words) => match words.first() {
+                Some(::yaml_rust2::Yaml::String(name)) => package_install(name),
+                _ => None,
+            },
+            _ => None,
+        })
+        .take(MAX_GUEST_COMMANDS)
+        .collect()
+}
+
+/// The command that installs the package `name`, or `None` for an entry naming none.
+///
+/// One package per command, so a name this guest has no package for leaves the others
+/// installed, exactly as the manager's own per-package reporting does
+/// ([`super::guest_services`]). The manager named is one of the managers every image
+/// of this emulator answers for; which one a distribution ships does not change what
+/// installing a package DOES here.
+fn package_install(name: &str) -> Option<String> {
+    let name = name.trim();
+    (!name.is_empty() && !name.contains(char::is_whitespace))
+        .then(|| format!("{CLOUD_CONFIG_PACKAGE_MANAGER} install -y {name}"))
 }
 
 /// `text` loaded as the YAML document it is — `None` for one outside any bound a load is
@@ -907,6 +971,64 @@ mod tests {
         format!(
             "Content-Type: multipart/mixed; boundary=\"{boundary}\"\nMIME-Version: 1.0\n\n{parts}"
         )
+    }
+
+    /// RULE: a `#cloud-config` document's `packages` module INSTALLS the packages it names on
+    /// the first boot of the instance, before the `runcmd` commands run — so a document that
+    /// installs a unit and then starts it has that unit by the time the command that starts it
+    /// runs.
+    #[test]
+    fn the_packages_module_installs_what_it_names_before_runcmd() {
+        // Rows differ along what the rule generalises over: how many packages the module
+        // names, the form each entry takes (a name, the two-element list cloud-init documents
+        // for a pinned one), whether a `runcmd` stands beside it, and the module written as
+        // one scalar.
+        let rows: &[(&str, String, Vec<&str>)] = &[
+            (
+                "one package and the command that starts its unit",
+                encoded(
+                    "#cloud-config\npackages:\n  - codedeploy-agent\nruncmd:\n  - systemctl enable --now codedeploy-agent\n",
+                ),
+                vec![
+                    "dnf install -y codedeploy-agent",
+                    "systemctl enable --now codedeploy-agent",
+                ],
+            ),
+            (
+                "several packages, installed in the order they are named",
+                encoded("#cloud-config\npackages:\n  - ruby\n  - wget\n"),
+                vec!["dnf install -y ruby", "dnf install -y wget"],
+            ),
+            (
+                "an entry naming a package and the version it is pinned to",
+                encoded("#cloud-config\npackages:\n  - [codedeploy-agent, 1.3.2]\n"),
+                vec!["dnf install -y codedeploy-agent"],
+            ),
+            (
+                "the module written as one scalar",
+                encoded("#cloud-config\npackages: ruby\n"),
+                vec!["dnf install -y ruby"],
+            ),
+            (
+                "an entry that names no package at all",
+                encoded("#cloud-config\npackages:\n  - \"\"\n  - ruby\n"),
+                vec!["dnf install -y ruby"],
+            ),
+        ];
+        for (case, user_data, expected) in rows {
+            let program = guest_program(Some(user_data));
+            assert_eq!(
+                program.first_boot, *expected,
+                "case {case:?}: expected the first boot to install and then run {expected:?}, \
+                 got {:?}",
+                program.first_boot
+            );
+            assert!(
+                program.every_boot.is_empty(),
+                "case {case:?}: expected an install to happen once per instance, got {:?}",
+                program.every_boot
+            );
+        }
     }
 
     /// RULE: a `#cloud-config` document's `bootcmd` runs on every boot and its `runcmd` on

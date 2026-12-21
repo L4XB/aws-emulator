@@ -1009,7 +1009,7 @@ async fn a_deletion_that_cannot_be_applied_is_refused_and_persists_nothing() {
 }
 
 #[tokio::test]
-async fn a_branch_name_that_names_a_tag_is_refused_as_a_tag_name() {
+async fn a_branch_name_that_names_only_a_tag_names_no_branch() {
     use service_com_amazonaws_codecommit_codecommit_20150413::state::ComAmazonawsCodecommitCodecommit20150413State;
 
     let (router, engine) = emulator_with_engine();
@@ -1030,32 +1030,37 @@ async fn a_branch_name_that_names_a_tag_is_refused_as_a_tag_name() {
             .get_mut("tagged")
             .expect("the repository was created above");
         repository.git_tags.insert("v1.0".to_string(), tip.clone());
+        repository
+            .git_tags
+            .insert("release/next".to_string(), tip.clone());
     }
 
-    let code = error(
-        &router,
-        "DeleteFile",
-        &delete_request("tagged", "v1.0", "README.md", &tip, None),
-        400,
-    )
-    .await;
-    assert_eq!(
-        code, "BranchNameIsTagNameException",
-        "a name the repository holds as a TAG is not a branch name"
-    );
-
-    // And a name it holds in neither namespace is simply no branch of it.
-    let code = error(
-        &router,
-        "DeleteFile",
-        &delete_request("tagged", "v2.0", "README.md", &tip, None),
-        400,
-    )
-    .await;
-    assert_eq!(
-        code, "BranchDoesNotExistException",
-        "a name held in neither namespace names no branch"
-    );
+    // `branchName` names a BRANCH, resolved in the branch namespace alone, so a name
+    // the repository holds only as a tag names no branch of it — the same refusal,
+    // and the same fixed sentence, as a name it holds in neither namespace. The rows
+    // span a tag whose name looks like a version, a tag named like a branch, and a
+    // name held in neither namespace.
+    for (label, branch_name) in [
+        ("a name held as a tag", "v1.0"),
+        ("a name held as a tag that reads like a branch", "release/next"),
+        ("a name held in neither namespace", "v2.0"),
+    ] {
+        let (code, message) = crate::harness::error_with_message(
+            &router,
+            "DeleteFile",
+            &delete_request("tagged", branch_name, "README.md", &tip, None),
+            400,
+        )
+        .await;
+        assert_eq!(
+            code, "BranchDoesNotExistException",
+            "case {label:?}: expected BranchDoesNotExistException, got {code:?} with {message:?}"
+        );
+        assert_eq!(
+            message, "The specified branch does not exist",
+            "case {label:?}: the refusal's message is fixed for the class, got {message:?}"
+        );
+    }
 
     // Neither refusal touched the file.
     let got = ok(&router, "GetFile", &get_file("tagged", "README.md", None)).await;

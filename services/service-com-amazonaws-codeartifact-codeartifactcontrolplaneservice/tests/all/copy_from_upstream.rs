@@ -747,7 +747,8 @@ async fn an_upstream_copy_reports_each_named_version_in_one_of_the_two_maps() {
     // The `NOT_FOUND` entry states the per-code sentence of the `failedVersions` map: the
     // map is keyed by the version already, so the entry is about that version and carries
     // no repository, id or coordinate rendering
-    // (`tests/all/package_version_not_found_coordinate.rs` pins it over the whole class).
+    // (`tests/all/batch_version_failure_sentences.rs` pins the per-code sentences over the
+    // whole family).
     let answer = copy(
         &router,
         FRONT,

@@ -33,7 +33,11 @@
 //! The digest half is asserted against the value Amazon ECR of this emulator ITSELF minted
 //! for a pushed manifest, read back over that service's own API on the SAME engine, so this
 //! suite states "one image, one digest, whichever service reports it" rather than comparing
-//! against a value it composed.
+//! against a value it composed. That the registry the reported path names is nevertheless
+//! ANSWERED here — the pull such a path exists to make possible, which is why no address of
+//! this emulator's own has to be substituted into it — is the suite's third test, the same
+//! half of the rule `deployed_image_path_resolves_in_the_served_registry.rs` states for a
+//! deployed image.
 //!
 //! Every case goes over the wire (`POST /` with `X-Amz-Target: SageMaker.<Op>` and Amazon
 //! ECR's own target form, `awsJson1_1`) through the same `MultiServiceRouter` the production
@@ -42,6 +46,7 @@
 
 use serde_json::{json, Value};
 
+use crate::deployed_image_path_resolves_in_the_served_registry::{docker_login, registry_get};
 use crate::deployed_image_registry_is_served::{is_image_digest, Emulator};
 
 /// The canonical account id every emulator ARN carries (`engine::EMULATOR_ACCOUNT_ID`), which
@@ -343,6 +348,62 @@ async fn an_image_versions_registry_is_the_base_images_and_not_an_address_of_thi
             "case {:?}: expected every read of the version to report {reported:?}, got \
              {again:?}",
             case.case
+        );
+    }
+}
+
+/// RULE: the registry the reported path names is nevertheless one this emulator ANSWERS — the
+/// other half of the rule, which is why the registry component does not have to be replaced by
+/// an address of this emulator's own: read the way a container client reads it, the authority
+/// the path names serves the repository's manifest at the digest the path pins, for the
+/// registry host AWS publishes a registry under among them, which this emulator's `/v2` plane
+/// answers whatever host a request arrives with.
+///
+/// The rows are this suite's own, restricted to the ones whose image Amazon ECR of this
+/// emulator holds — for every such row the registry holding it is the one the call is signed
+/// for, which is the Region the `docker login` credential that plane authorises itself with is
+/// minted in.
+#[tokio::test]
+async fn the_reported_path_is_pulled_back_at_the_registry_it_names() {
+    let emulator = Emulator::new();
+    for (index, case) in cases(&emulator)
+        .await
+        .into_iter()
+        .filter(|case| case.digest.is_some())
+        .enumerate()
+    {
+        let image_name = format!("pulledimage{index}");
+        create_version(&emulator, &case, &image_name, &format!("pulled-token-{index}")).await;
+
+        let described = describe(&emulator, case.case, case.region, &image_name).await;
+        let reported = container_image(case.case, &described);
+        let (authority, held) = reported.split_once('/').unwrap_or_else(|| {
+            panic!(
+                "case {:?}: expected <registry>/<repository>@<digest>, got {reported:?}",
+                case.case
+            )
+        });
+        let (repository, digest) = held.rsplit_once('@').unwrap_or_else(|| {
+            panic!(
+                "case {:?}: expected <repository>@<digest>, got {held:?}",
+                case.case
+            )
+        });
+
+        let credential = docker_login(&emulator, case.case, case.region).await;
+        let path = format!("/v2/{repository}/manifests/{digest}");
+        let served = registry_get(&emulator, authority, &path, Some(&credential)).await;
+        assert_eq!(
+            served.status, 200,
+            "case {:?}: expected the registry at {authority:?} to serve {path:?}, got {} with \
+             {:?}",
+            case.case, served.status, served.body
+        );
+        assert_eq!(
+            served.content_digest, digest,
+            "case {:?}: expected the manifest the path pins ({digest:?}) from {path:?}, got \
+             {:?}",
+            case.case, served.content_digest
         );
     }
 }

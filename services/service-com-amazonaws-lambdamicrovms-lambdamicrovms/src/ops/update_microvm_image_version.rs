@@ -353,10 +353,11 @@ fn payload_of(
         // reason its builds recorded, so a failed build's diagnosis stays readable
         // through a status change.
         state_reason: version.reported_state_reason(),
-        // "Key-value pairs associated with the version": the tag set of the image resource
-        // holding it, through that record's one projection of it
-        // (`crate::state::MicrovmImage::reported_version_tags`), so this answer, a later read
-        // of the version and the image's own tag read paths cannot disagree.
-        tags: image.reported_version_tags(),
+        // "Key-value pairs associated with the version": the pairs recorded for the
+        // version this call answers for, through that record's one projection of them
+        // (`crate::state::MicrovmImageVersion::reported_tags`), so this answer, a later read
+        // of the version and its listing row cannot disagree — publishing a status writes
+        // no pairs.
+        tags: version.reported_tags(),
     }
 }

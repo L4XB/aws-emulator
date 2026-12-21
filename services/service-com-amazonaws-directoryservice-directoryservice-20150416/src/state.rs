@@ -18,17 +18,17 @@
 //!   materialises the status transitions the clock has already made due (a directory
 //!   leaving `Requested`, a snapshot leaving `Creating`, an IP route leaving `Adding`
 //!   (and a removed one leaving the store), a
-//!   trust leaving `Creating` or `Verifying` (and a torn-down one settling on `Deleted`
-//!   and then leaving the store), an
+//!   trust leaving `Creating`, an
 //!   assessment leaving `IN_PROGRESS`, a
 //!   registered certificate leaving `Registering`, an organization directory share
 //!   leaving `Sharing` (and an unshared one leaving the store), a schema extension
 //!   walking the phases of its application (and a cancelled one its rollback), a domain controller leaving
 //!   `Creating` (and a retired one
-//!   leaving the store), a directory whose teardown is running leaving `Deleting` (and one
-//!   that has reported the chain's terminal `Deleted` leaving the store)).
+//!   leaving the store)).
 //!   Every handler calls it before reading or writing, so a reporting operation reports
-//!   what the clock already owed and nothing more.
+//!   what the clock already owed and nothing more. What a CALL settled itself is not here:
+//!   a delete takes its record away and a verification records what it confirmed inside the
+//!   call that ordered it ([`TRANSITION_SPAN`]).
 //! * [`Directory::to_description`], the one place a stored directory is rendered as the
 //!   modelled `DirectoryDescription`, so every operation that reports a directory
 //!   reports the same derived values (`Alias`, `AccessUrl`), and
@@ -223,6 +223,16 @@ use crate::ops::types::{
 /// rather than skipping over it. Three seconds is the span this emulator gives every one
 /// of them.
 ///
+/// WHICH transitions are owed to the clock at all: only the ones standing for work whose
+/// OUTCOME this service has not settled when the call is answered — a directory's servers
+/// coming up, a snapshot being taken, an assessment running, whether a peer answers for the
+/// remote domain of a requested trust. A call that TAKES a resource or a relationship away,
+/// or that CONFIRMS one this service already holds, settles its whole outcome inside the
+/// call: nothing is left for a clock to finish, nothing a later call does is gated on an
+/// intermediate value, and so the FIRST reporting call after it already reports the settled
+/// result ([`directory_deletion`], `DeleteTrust`, `VerifyTrust`). A span there would gate
+/// nothing and would only hold back the first look a client takes.
+///
 /// A directory's create owes a CHAIN rather than one transition, and each LEG of that
 /// chain ([`DIRECTORY_REQUESTED_SPAN`], [`DIRECTORY_BUILD_SPAN`]) is one whole span of
 /// this length rather than a fraction of one: the legs stand for different work — the
@@ -330,24 +340,6 @@ pub const SNAPSHOTTABLE_DIRECTORY_TYPES: [&str; 2] = [TYPE_SIMPLE_AD, "Microsoft
 /// The stage a created directory reaches once the whole chain its create owes — one
 /// [`DIRECTORY_REQUESTED_SPAN`] then one [`DIRECTORY_BUILD_SPAN`] — has run out.
 pub const STAGE_ACTIVE: &str = "Active";
-
-/// The stage a directory is in while the teardown `DeleteDirectory` started runs: the
-/// `Deleting` value of the modelled `DirectoryStage` enum
-/// (`smithy_query(query="shape",shape="DirectoryStage")`).
-///
-/// A delete does NOT hand back a directory that is already gone: the request is accepted
-/// and the directory stays readable in THIS stage while it is torn down, reaching
-/// [`STAGE_DELETED`] and then leaving the account's records on the clock's own schedule.
-/// That window is what a delete-and-wait client reads its own deletion off, so it is
-/// owed to the clock rather than to any later call (`advance_clock` materialises both
-/// steps).
-pub const STAGE_DELETING: &str = "Deleting";
-
-/// The stage a torn-down directory reaches once [`TRANSITION_SPAN`] has elapsed in
-/// [`STAGE_DELETING`]: the `Deleted` value of the same modelled enum, the terminal stage
-/// of the teardown chain, which the record reports for one more span before it leaves the
-/// account's records.
-pub const STAGE_DELETED: &str = "Deleted";
 
 /// The stage a directory that is in service but degraded reports: the `Impaired` value of
 /// the modelled `DirectoryStage` enum
@@ -1005,18 +997,13 @@ pub const TRUST_STATE_CREATING: &str = "Creating";
 /// elapsed: the `Created` value of the modelled `TrustState` enum.
 pub const TRUST_STATE_CREATED: &str = "Created";
 
-/// The `TrustState` a trust relationship carries between `VerifyTrust` and
-/// [`TRANSITION_SPAN`]: the `Verifying` value of the modelled `TrustState` enum.
+/// The `TrustState` a trust relationship a verification has confirmed carries: the
+/// `Verified` value of the modelled `TrustState` enum.
 ///
-/// `VerifyTrust` starts the verification rather than reporting its outcome — the enum
-/// carries both the transient `Verifying` and the settled `Verified` — so the move to
-/// [`TRUST_STATE_VERIFIED`] is owed by the clock, on the same span a create's transition
-/// uses.
-pub const TRUST_STATE_VERIFYING: &str = "Verifying";
-
-/// The `TrustState` a trust relationship reaches once its verification's
-/// [`TRANSITION_SPAN`] has elapsed: the `Verified` value of the modelled `TrustState`
-/// enum.
+/// `VerifyTrust` CONFIRMS a relationship this service already holds, and what it confirms is
+/// decided from the stored relationship alone — nothing is left outstanding once the call is
+/// answered — so the state is recorded by the call rather than owed to the clock, and the
+/// first `DescribeTrusts` after it already reports it (see [`TRANSITION_SPAN`]).
 pub const TRUST_STATE_VERIFIED: &str = "Verified";
 
 /// The `TrustState` a trust relationship whose establishment did not succeed settles on:
@@ -1091,58 +1078,8 @@ pub fn remote_domain_has_a_peer(
         || !remote_domain_has_a_reserved_top_level_domain(remote_domain_name)
 }
 
-/// The `TrustState` a trust relationship carries between `DeleteTrust` and
-/// [`TRANSITION_SPAN`], after which the relationship is gone: the `Deleting` value of the
-/// modelled `TrustState` enum.
-///
-/// `DeleteTrust` answers while the Amazon Web Services side is still being torn down, so a
-/// caller acting straight after it still sees the trust in this state, and the removal is
-/// owed by the clock rather than by any later call.
-pub const TRUST_STATE_DELETING: &str = "Deleting";
-
-/// The `TrustState` a torn-down trust relationship settles on before it leaves this
-/// service: the `Deleted` value of the modelled `TrustState` enum.
-///
-/// The teardown `DeleteTrust` starts has a settled state of its own — the enum carries
-/// `Deleted` beside the transient `Deleting` — so a trust reports it once the teardown has
-/// fallen due, and the record leaves the store one span later, because a relationship the
-/// service no longer holds is not one `DescribeTrusts` reports. A trust in either of these
-/// two states is already torn down, so it is not one
-/// [`ComAmazonawsDirectoryserviceDirectoryservice20150416State::trust_of`] resolves: the
-/// directory can establish a trust with that remote domain again.
-pub const TRUST_STATE_DELETED: &str = "Deleted";
-
-/// The `TrustState` values of a relationship that is being, or has been, torn down —
-/// [`TRUST_STATE_DELETING`] and [`TRUST_STATE_DELETED`].
-///
-/// A trust in one of them is still reported while the clock works through the teardown,
-/// but it is no longer the relationship the directory has with that remote domain.
-pub const TORN_DOWN_TRUST_STATES: [&str; 2] = [TRUST_STATE_DELETING, TRUST_STATE_DELETED];
-
-/// Whether tearing a relationship in `trust_state` down is work the clock has to finish.
-///
-/// `DeleteTrust` "deletes an existing trust relationship between your Managed Microsoft AD
-/// directory and an external domain", and what a teardown has to undo is the Amazon Web
-/// Services side a create established — which is why the delete answers in the transient
-/// [`TRUST_STATE_DELETING`], settles on [`TRUST_STATE_DELETED`] and only then lets the
-/// record go. A relationship whose creation established NOTHING ([`TRUST_STATE_FAILED`],
-/// the state a create settles on when no peer answers for the remote domain) has no such
-/// side to take out of service, so its delete has nothing to wait for: the record leaves
-/// the store with the call that deleted it, and the next read of that trust id already
-/// reports a relationship this service does not hold. The other failures of the modelled
-/// enum (`VerifyFailed`, `UpdateFailed`) belong to a relationship that WAS established, so
-/// their teardown is owed like any other.
-///
-/// Decided from the stored record's own state, so it holds for every relationship this
-/// service ever settles that way rather than for the ones a caller happens to delete.
-#[must_use]
-pub fn trust_teardown_is_owed(trust_state: &str) -> bool {
-    trust_state != TRUST_STATE_FAILED
-}
-
-/// The `TrustState` values of a relationship the directory no longer HOLDS: the teardown
-/// states ([`TORN_DOWN_TRUST_STATES`]) and [`TRUST_STATE_FAILED`], where nothing was
-/// established at all.
+/// The `TrustState` values of a relationship the directory no longer HOLDS:
+/// [`TRUST_STATE_FAILED`], where nothing was established at all.
 ///
 /// Such a trust is still reported, and still counted against the per-directory trust
 /// quota while the store holds it
@@ -1150,11 +1087,12 @@ pub fn trust_teardown_is_owed(trust_state: &str) -> bool {
 /// not the relationship the directory HAS with that remote domain — so it is not what a
 /// second `CreateTrust` for that domain collides with
 /// ([`ComAmazonawsDirectoryserviceDirectoryservice20150416State::trust_of`]).
-pub const TRUST_STATES_NOT_HELD: [&str; 3] = [
-    TRUST_STATE_DELETING,
-    TRUST_STATE_DELETED,
-    TRUST_STATE_FAILED,
-];
+///
+/// The teardown values of the modelled enum (`Deleting`, `Deleted`) are not among them
+/// because no stored relationship rests in one: `DeleteTrust` dissolves the Amazon Web
+/// Services side inside the call, so the record it applied to is gone rather than reported in
+/// a state the directory does not hold it in (see [`TRANSITION_SPAN`]).
+pub const TRUST_STATES_NOT_HELD: [&str; 1] = [TRUST_STATE_FAILED];
 
 /// The `TrustState` values a trust relationship can be verified from: the states in
 /// which the relationship EXISTS and nothing has failed or torn it down.
@@ -1162,13 +1100,13 @@ pub const TRUST_STATES_NOT_HELD: [&str; 3] = [
 /// `VerifyTrust` "verifies a trust relationship between your Managed Microsoft AD
 /// directory and an external domain", so it needs a relationship there is something to
 /// verify about. The remaining values of the modelled `TrustState` enum are the failures
-/// ([`TRUST_STATE_FAILED`], `VerifyFailed`, `UpdateFailed`) and the teardown
-/// ([`TRUST_STATE_DELETING`], [`TRUST_STATE_DELETED`]), and a verification asked for from
-/// one of those is refused with [`cannot_verify_trust`].
-pub const VERIFIABLE_TRUST_STATES: [&str; 6] = [
+/// ([`TRUST_STATE_FAILED`], `VerifyFailed`, `UpdateFailed`), from which a verification is
+/// refused with [`cannot_verify_trust`], and the teardown values (`Deleting`, `Deleted`),
+/// which no stored relationship rests in: a delete dissolves the relationship inside the
+/// call, so a verification naming it finds no record at all.
+pub const VERIFIABLE_TRUST_STATES: [&str; 5] = [
     TRUST_STATE_CREATING,
     TRUST_STATE_CREATED,
-    TRUST_STATE_VERIFYING,
     TRUST_STATE_VERIFIED,
     "Updating",
     "Updated",
@@ -1327,8 +1265,7 @@ pub const SHARE_STATUS_SHARED: &str = "Shared";
 /// `UnshareDirectory` answers while the shared directory in the consumer account is still
 /// being torn down, so the move out of this status is owed by the clock. There is no
 /// settled status to move to: unsharing takes the consumer's shared directory away, so
-/// once the teardown falls due the share is gone from this service — the same way
-/// [`TrustRecord`] handles [`TRUST_STATE_DELETING`].
+/// once the teardown falls due the share is gone from this service.
 pub const SHARE_STATUS_DELETING: &str = "Deleting";
 
 /// The most consumer accounts one directory can be shared with in this emulator.
@@ -3675,21 +3612,6 @@ pub struct ComAmazonawsDirectoryserviceDirectoryservice20150416State {
     /// ([`Self::remember_deleted_directory`]), which drops the earliest-created id once the
     /// bound is reached — so a create/delete cycle cannot grow this store without end.
     pub deleted_directories: BTreeMap<String, u64>,
-    /// The directories whose teardown is still running, keyed by `DirectoryId`: the record
-    /// `DeleteDirectory` took out of [`Self::directories`], kept READABLE while the clock
-    /// works through the teardown chain ([`STAGE_DELETING`], [`STAGE_DELETED`], then gone).
-    ///
-    /// Why it is a store of its own rather than a stage of the live one: a directory being
-    /// torn down is no longer one the account HOLDS — every call whose subject has to be a
-    /// live directory is refused for it, it counts towards no directory limit and it serves
-    /// no DNS — but it is still one the account can DESCRIBE, which is what a client polling
-    /// its own delete reads the teardown off. Keeping it here is what lets both be true
-    /// without every lookup having to exclude a stage.
-    ///
-    /// Bounded by the chain itself: a record leaves on the second transition the delete
-    /// owes ([`directory_deletion`]), so the store holds only the teardowns of the last
-    /// span.
-    pub deleting_directories: BTreeMap<String, Directory>,
     /// Drives [`Self::mint_directory_id`]; see there for how an id is derived from it.
     id_seed: u64,
     /// Drives [`Self::mint_assessment_id`], the way [`Self::id_seed`] drives the
@@ -3999,7 +3921,7 @@ impl ComAmazonawsDirectoryserviceDirectoryservice20150416State {
     /// This is the ONLY write a reporting operation performs: the changes here were
     /// owed at `now` whether or not anybody called, because each due instant was stored
     /// when the record it belongs to was created — a directory's stage when
-    /// `CreateDirectory` ran, the teardown's stages when `DeleteDirectory` ran, a
+    /// `CreateDirectory` ran, a
     /// snapshot's status when `CreateSnapshot` ran, an IP
     /// route's status when `AddIpRoutes` or `RemoveIpRoutes` ran, an assessment's
     /// status when
@@ -4010,13 +3932,12 @@ impl ComAmazonawsDirectoryserviceDirectoryservice20150416State {
     /// setting's status when
     /// `UpdateSettings` ran, a domain controller's status when the placement or the
     /// retirement of it ran, a directory's setup update when `UpdateDirectorySetup` ran, a
-    /// directory's teardown stage when `DeleteDirectory` ran.
+    /// trust's state when `CreateTrust` ran.
+    ///
+    /// What is NOT here is a transition a call already settled: a delete takes its record
+    /// away and a verification records what it confirmed inside the call that ordered it
+    /// ([`TRANSITION_SPAN`]), so there is nothing of either left for this pass to find.
     pub fn advance_clock(&mut self, now: SystemTime) {
-        // The stage chain a DELETE owes, for the records it took out of service: the
-        // teardown walks `Deleting` then `Deleted` and the record then leaves the account's
-        // describable set, each step on the clock's own schedule
-        // ([`Self::advance_directory_teardowns`]).
-        self.advance_directory_teardowns(now);
         for directory in self.directories.values_mut() {
             // The stage a create owes is a CHAIN — `Requested`, then `Creating` for the
             // build window, then `Active` — so every step the clock has already made due
@@ -4176,7 +4097,7 @@ impl ComAmazonawsDirectoryserviceDirectoryservice20150416State {
                 snapshot.status_due_at = None;
             }
         }
-        // The state transitions the trust writes owe: the transient `Creating` a create
+        // The state transition the trust create owes: the transient `Creating` a create
         // answers in settles on `Created` when a peer answers for its remote domain, and on
         // `Failed` when none does — establishing the Amazon Web Services side needs a peer
         // at that domain, and that is the state reason the failed trust then carries. Which
@@ -4185,11 +4106,9 @@ impl ComAmazonawsDirectoryserviceDirectoryservice20150416State {
         // and of the external names the ones the IETF reserves as never installed can have
         // none. Nothing here resolves a name, consults a resolver or opens a socket, so no
         // caller-supplied value leaves this process and the outcome is the same on every
-        // host. The
-        // `Verifying` a verify answers in settles on `Verified`, and the `Deleting` a
-        // delete answers in settles on `Deleted` — after which the relationship leaves
-        // the store one span later, because a trust this service no longer holds is not
-        // one `DescribeTrusts` reports. `UpdateTrust` owes no transition of its own: it
+        // host. It is the one trust transition the clock owes, because it is the one whose
+        // outcome the create did not settle: a verification and a delete settle theirs inside
+        // their own call ([`TRANSITION_SPAN`]). `UpdateTrust` owes no transition either: it
         // changes the selective authentication and leaves the relationship's state alone,
         // so a transition that state ALREADY owes still falls due here.
         //
@@ -4215,30 +4134,18 @@ impl ComAmazonawsDirectoryserviceDirectoryservice20150416State {
                         )
                     }
                 }
-                TRUST_STATE_VERIFYING => (TRUST_STATE_VERIFIED, None),
-                TRUST_STATE_DELETING => (TRUST_STATE_DELETED, None),
-                // A trust that has reached `Deleted`, or whose failure has been on record
-                // for as long as this service keeps one, has no further state to move to:
-                // it leaves the store below, so its due instant is left in place for that
-                // pass to find.
+                // A trust whose failure has been on record has no further state to move to:
+                // nothing the clock owes moves it, so it is left exactly as it is.
                 _ => continue,
             };
             trust.trust_state = settled.to_string();
             trust.trust_state_reason = reason;
             trust.state_last_updated = due;
             trust.last_updated = due;
-            // A trust that has just been torn down is held for one more span, so the
-            // settled `Deleted` state is one a caller can read before the record goes.
-            trust.trust_state_due_at = if settled == TRUST_STATE_DELETED {
-                Some(due + TRANSITION_SPAN)
-            } else {
-                None
-            };
+            // The create's chain has run out: the state it settled on is the one the
+            // relationship keeps until a later call changes it.
+            trust.trust_state_due_at = None;
         }
-        self.trusts.retain(|_, trust| {
-            trust.trust_state != TRUST_STATE_DELETED
-                || trust.trust_state_due_at.is_some_and(|due| now < due)
-        });
         // The status transition an organization share owes: `ShareDirectory` answers
         // while the share is still being put in service, so the transient `Sharing`
         // settles on `Shared`. A handshake share rests at `PendingAcceptance` instead,
@@ -4288,20 +4195,6 @@ impl ComAmazonawsDirectoryserviceDirectoryservice20150416State {
     /// Directories in creation order — the order `DescribeDirectories` pages over.
     pub fn directories_in_creation_order(&self) -> Vec<&Directory> {
         let mut ordered: Vec<&Directory> = self.directories.values().collect();
-        ordered.sort_by_key(|directory| directory.seq);
-        ordered
-    }
-
-    /// Every directory the account can still DESCRIBE, in creation order: the ones it
-    /// holds, and the ones whose teardown is still running
-    /// ([`Self::deleting_directories`]), which report the stage the teardown has reached
-    /// until their records leave.
-    pub fn describable_directories_in_creation_order(&self) -> Vec<&Directory> {
-        let mut ordered: Vec<&Directory> = self
-            .directories
-            .values()
-            .chain(self.deleting_directories.values())
-            .collect();
         ordered.sort_by_key(|directory| directory.seq);
         ordered
     }
@@ -4420,18 +4313,16 @@ impl ComAmazonawsDirectoryserviceDirectoryservice20150416State {
     /// [`MAX_TRUSTS_PER_DIRECTORY`] bounds, and so the bound on what the trust store can
     /// hold for one directory.
     ///
-    /// A relationship whose teardown the clock is still working through
-    /// ([`TORN_DOWN_TRUST_STATES`]) is on its way out of the store, so it is not counted.
-    /// Every other record is — a relationship that FAILED included: it stays on record
-    /// until the directory is deleted, so the quota has to see it, or a caller naming one
-    /// non-resolvable domain after another could grow the store without end.
+    /// Every record the store holds for the directory is counted — a relationship that
+    /// FAILED included: it stays on record until the directory is deleted, so the quota has
+    /// to see it, or a caller naming one non-resolvable domain after another could grow the
+    /// store without end. A relationship a delete took away is not among them: the record
+    /// goes with the call ([`TRANSITION_SPAN`]), so the quota it held is free from that
+    /// instant.
     pub fn trust_count(&self, directory_id: &str) -> usize {
         self.trusts
             .values()
-            .filter(|trust| {
-                trust.directory_id == directory_id
-                    && !TORN_DOWN_TRUST_STATES.contains(&trust.trust_state.as_str())
-            })
+            .filter(|trust| trust.directory_id == directory_id)
             .count()
     }
 

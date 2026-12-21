@@ -66,6 +66,12 @@ amq-protocol = { version = "10.7", default-features = false }
 # identity-based policies an INVOCATION is authorized against
 # (`state::invoke_authorization`).
 service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
+# The AWS Account service, which OWNS which Regions this account has turned on (`EnableRegion`,
+# `DisableRegion`, `GetRegionOptStatus`). Lambda's endpoint is regional, so a request addressed
+# to a Region the account has not turned on is refused ahead of every operation
+# (`state::region_opt_in`). A cross-service READ of the account's own opt-in state over the
+# shared engine, which needs that service's state TYPE.
+service-com-amazonaws-account-account = { workspace = true }
 # An event source also carries a RESOURCE-based policy of its own, held by the service that
 # owns the source (`state::event_source_resource_policy`): a queue's `Policy` attribute lives
 # in the Amazon SQS store above, and a data stream's or a table stream's attached policy in

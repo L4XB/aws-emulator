@@ -149,6 +149,15 @@ pub fn carries_an_uppercase_letter(value: &str) -> bool {
 /// `member` overrides the rule's own member name, so `NewClusterIdentifier` and
 /// `FinalClusterSnapshotIdentifier` are refused under the same rule as the
 /// member it was documented on, while still naming themselves.
+///
+/// The LENGTH is judged first and answered with the shared validator's own
+/// sentence ([`identifier_too_long_message`]), the one Amazon Redshift words a
+/// value past an identifier's documented maximum with wherever that member is
+/// judged — on the paths that resolve an identifier
+/// ([`check_identifier_syntax`], [`check_parameter_group_identifier`]) and on
+/// the paths here that MINT one alike. It names the member and the documented
+/// maximum and echoes nothing of the value, so the refusal a caller matches on
+/// is the same whatever it sent and is bounded however long the value was.
 pub fn check_identifier(rule: IdentifierRule, member: &str, value: &str) -> Result<(), String> {
     let refuse = |why: &str| {
         Err(format!(
@@ -161,7 +170,7 @@ pub fn check_identifier(rule: IdentifierRule, member: &str, value: &str) -> Resu
         return refuse("The identifier cannot be null, empty, or blank.");
     }
     if value.chars().count() > rule.max_len {
-        return refuse("The identifier is longer than allowed.");
+        return Err(identifier_too_long_message(member, rule.max_len));
     }
     if !holds_only_the_identifier_alphabet(value) {
         return refuse("The identifier contains a character that is neither alphanumeric nor a hyphen.");

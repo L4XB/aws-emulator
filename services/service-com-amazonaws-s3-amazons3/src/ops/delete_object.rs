@@ -438,6 +438,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> DeleteObject<Eng>
         let caller = crate::service::request_authorization::request_caller(&*self.engine, ctx);
         let mut store = state.lock();
 
+        // The governance BYPASS this delete asks for, judged against the bucket it addresses
+        // before anything is taken away: the field asks for a retention only an Object Lock
+        // enabled bucket can hold to be lifted, so on a bucket without Object Lock it is
+        // refused rather than ignored, through the one rule every call of this service that
+        // binds it is judged by ([`crate::service::object_write::governance_bypass_refusal`]).
+        // A bucket this emulator does not hold is answered about its absence by the delete
+        // below.
+        if let Some(refusal) = store.bucket(&input.bucket).and_then(|bucket| {
+            crate::service::object_write::governance_bypass_refusal(
+                bucket,
+                input.bypass_governance_retention,
+            )
+        }) {
+            return Err(refusal);
+        }
+
         // "`s3:DeleteObject` — to delete an object (or add a delete marker)" and
         // "`s3:DeleteObjectVersion` — to delete a specific version of an object"
         // (`DeleteObject`'s own documentation of the permissions a delete needs): a delete
@@ -527,6 +543,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> DeleteObject<Eng>
                 super::types::DELETE_OBJECT_INPUT_SCHEMA,
             ) {
                 return Err(crate::scaffolded::Scaffolded::invalid_header_value(header));
+            }
+            // A condition the request sent EMPTY states no tag to compare against, so it is
+            // a field the request could not state rather than a comparison that failed:
+            // `InvalidArgument` (400) with that condition's own sentence
+            // ([`crate::state::empty_condition_message`]) and the `<ArgumentName>` naming the
+            // field the caller has to fill in or drop — judged before the comparison below,
+            // and before anything is taken away. A value is empty whether the request sent
+            // the field with nothing in it or with the empty QUOTED STRING an entity tag is
+            // carried in ([`crate::state::etag_value`] reads past those quotes), because
+            // neither spells a tag.
+            if input
+                .if_match
+                .as_deref()
+                .is_some_and(|value| crate::state::etag_value(value.trim()).trim().is_empty())
+            {
+                return Err(crate::scaffolded::Scaffolded::invalid_argument(
+                    crate::state::IF_MATCH_CONDITION,
+                    None,
+                    crate::state::empty_condition_message(crate::state::IF_MATCH_CONDITION),
+                ));
             }
             // A delete that names a `versionId` addresses that stored version; one that
             // names none addresses the key's CURRENT object, which is nothing at all where

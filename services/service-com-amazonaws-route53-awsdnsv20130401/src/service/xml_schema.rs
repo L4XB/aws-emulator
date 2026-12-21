@@ -15,12 +15,16 @@
 //! classifies a failure by its shape (re-serialize the document, or re-prompt for
 //! a field) takes the wrong branch when a body-schema rejection arrives in it.
 //!
-//! Three facet classes are held to here, and the frame is the same for all three
-//! ([`frame`]): the value SET an element is enumerated over
-//! (`cvc-enumeration-valid`), the LENGTH bounds of its type (`cvc-minLength-valid`
-//! and `cvc-maxLength-valid`) and its type's PATTERN (`cvc-pattern-valid`), in the
-//! order a schema validator checks them — the length facets, then the pattern,
-//! then the enumeration.
+//! Four schema rules are held to here, and the frame is the same for all of them
+//! ([`frame`]). Three are FACETS of the type an element is declared with: the value
+//! SET an element is enumerated over (`cvc-enumeration-valid`), the LENGTH bounds of
+//! its type (`cvc-minLength-valid` and `cvc-maxLength-valid`) and its type's PATTERN
+//! (`cvc-pattern-valid`), in the order a schema validator checks them — the length
+//! facets, then the pattern, then the enumeration. The fourth is the CONTENT MODEL
+//! of an element: how many children it admits, so a document carrying one child too
+//! many is content the model has no place for
+//! (`cvc-complex-type.2.4.d`), exactly as an element the schema does not declare at
+//! all is (`cvc-complex-type.2.4.a`).
 //!
 //! The position is why the check lives here rather than in an operation's
 //! handler: a handler is given the deserialized input, which no longer knows how
@@ -33,16 +37,17 @@
 //! against a facet, and is refused by the codec that reads the request for its
 //! type instead.
 //!
-//! The two catalogs below say WHICH elements those are. [`ENUMERATED_ELEMENTS`]
+//! The catalogs below say WHICH elements those are. [`ENUMERATED_ELEMENTS`]
 //! holds a value set that is not in the model at all — a model records the type,
 //! not the service's schema — so each row names where its set comes from.
 //! [`FACETED_ELEMENTS`] holds the length and pattern facets, which ARE the
 //! model's: each row carries the schema TYPE its element is declared with, which
 //! no generated schema can state (a member schema carries the member's own id and
 //! nothing of the shape it targets), and the facets of that type as the model
-//! declares them, with the member each is read off named. An element the catalogs
-//! do not name is judged by the parameter validation in front of the handler, in
-//! its own envelope.
+//! declares them, with the member each is read off named. [`BOUNDED_CONTAINERS`]
+//! holds the content models that bound their children, which are the model's own
+//! collection bounds. An element the catalogs do not name is judged by the parameter
+//! validation in front of the handler, in its own envelope.
 
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
 use aws_smithy_schema_server::ProtocolError;
@@ -395,6 +400,70 @@ impl FacetedElement {
     }
 }
 
+/// One element of the request schema whose CONTENT MODEL admits only a bounded
+/// number of children, so a document can carry one child too many of an element
+/// every single value of which the schema accepts.
+struct BoundedContainer {
+    /// The root element of the request document the element belongs to, as
+    /// [`FacetedElement::request`] names it.
+    request: &'static str,
+    /// The element whose content model bounds its children. The count starts afresh
+    /// with each one, so the bound is about what ONE of them carries rather than
+    /// about the document as a whole.
+    container: &'static str,
+    /// The most children that content model admits.
+    max_occurs: usize,
+}
+
+/// The most children one `Changes` element's content model admits.
+///
+/// The `@length` maximum the model declares for `CidrCollectionChanges`
+/// (`smithy_query(query="shape",shape="CidrCollectionChanges")`), which is the number the
+/// request schema bounds that element's children at. The count of changes the API ACCEPTS
+/// is narrower and is answered by the parameter validation in front of the handler
+/// ([`crate::service::submitted_change_list::MAX_CHANGES`]); the two are layered, and this
+/// is the one the PARSE answers.
+pub const MAX_CHANGE_LIST_CHILDREN: usize = 1000;
+
+/// Every element of this service's request bodies whose CHILDREN the request schema
+/// bounds the number of.
+///
+/// `ChangeCidrCollectionRequest$Changes` carries `CidrCollectionChanges`, `@length
+/// min 1 max 1000`
+/// (`smithy_query(query="shape",shape="CidrCollectionChanges")`), and the
+/// operation's own documentation states that bound in words as well: "The max
+/// number of CIDR blocks included in the request is 1000. As a result, big updates
+/// require multiple API calls." The schema spells that bound as the occurrence
+/// bound of the element one change arrives in, so one child past it is content the
+/// content model has no place for — refused while the body is PARSED, before any
+/// parameter of the request is read, which is why it is answered here rather than
+/// by the parameter validation in front of the handler.
+///
+/// The bound is on the COUNT and the refusal names the child as the body spells it:
+/// the element one item of a wrapped list arrives in is the list member's own
+/// `@xmlName`, and `CidrCollectionChanges`'s member declares none
+/// (`smithy_query(query="shape",shape="CidrCollectionChanges")`), so the name is
+/// whatever the sender wrote there — which is also the name the request's own
+/// deserializer reads a list item under, whichever it is.
+///
+/// Every other list bound of this model is answered by the parameter validation in
+/// front of the handler, in its own envelope: this catalog holds the occurrence
+/// bounds this service's own refusals evidence, exactly as [`FACETED_ELEMENTS`]
+/// holds the facets (see the note there).
+const BOUNDED_CONTAINERS: &[BoundedContainer] = &[BoundedContainer {
+    request: "ChangeCidrCollectionRequest",
+    container: "Changes",
+    max_occurs: MAX_CHANGE_LIST_CHILDREN,
+}];
+
+/// The container the reader is inside: the row that bounds it, the DEPTH its own
+/// element sits at, and how many children it has carried so far.
+struct CountedChildren {
+    row: &'static BoundedContainer,
+    container_depth: usize,
+    seen: usize,
+}
+
 /// Where one element's value sits in a request body, as a parser reports a
 /// position: the 1-based line, and the 1-based column the value ENDS at.
 struct Position {
@@ -449,9 +518,16 @@ pub fn violation_in(body: &str) -> Option<String> {
     // nothing per element.
     let mut faceted: Option<&'static FacetedElement> = None;
     let mut enumerated: Option<&'static EnumeratedElement> = None;
+    // The container the reader is inside, with how many children it has carried so far
+    // ([`BOUNDED_CONTAINERS`]), and how deep the reader stands — which is what tells a
+    // CHILD of that container from anything deeper inside it. One container at a time,
+    // which is every document of the catalog.
+    let mut counted: Option<CountedChildren> = None;
+    let mut depth: usize = 0;
     loop {
         let value = match reader.read_event() {
             Ok(Event::Start(start)) => {
+                depth += 1;
                 let local = start.local_name();
                 let name = local.as_ref();
                 if let Some(element) = undefined
@@ -462,6 +538,13 @@ pub fn violation_in(body: &str) -> Option<String> {
                     return Some(frame(
                         &position_of(body, ends_at)?,
                         &undefined_element_violated(element),
+                    ));
+                }
+                if let Some(element) = child_past_the_bound(request, &mut counted, depth, name) {
+                    let ends_at = usize::try_from(reader.buffer_position()).ok()?;
+                    return Some(frame(
+                        &position_of(body, ends_at)?,
+                        &no_more_content_violated(element),
                     ));
                 }
                 if !root_read {
@@ -498,8 +581,33 @@ pub fn violation_in(body: &str) -> Option<String> {
             // The value of an element ends with it, so nothing after its end tag
             // is judged against that element's facets.
             Ok(Event::End(_)) => {
+                depth = depth.saturating_sub(1);
+                // The container the children were counted in has closed, so its count is
+                // spent: a later container of the same document starts afresh.
+                if counted
+                    .as_ref()
+                    .is_some_and(|open| depth < open.container_depth)
+                {
+                    counted = None;
+                }
                 faceted = None;
                 enumerated = None;
+                continue;
+            }
+            // An element spelled with no content at all (`<member/>`) carries no value
+            // to judge against a facet, but it IS a child: the content model counts it
+            // like any other.
+            Ok(Event::Empty(empty)) => {
+                let local = empty.local_name();
+                let name = local.as_ref();
+                if let Some(element) = child_past_the_bound(request, &mut counted, depth + 1, name)
+                {
+                    let ends_at = usize::try_from(reader.buffer_position()).ok()?;
+                    return Some(frame(
+                        &position_of(body, ends_at)?,
+                        &no_more_content_violated(element),
+                    ));
+                }
                 continue;
             }
             Ok(Event::Eof) | Err(_) => return None,
@@ -546,6 +654,53 @@ fn frame(position: &Position, violated: &str) -> String {
         "Invalid XML ; javax.xml.stream.XMLStreamException: \
          org.xml.sax.SAXParseException; lineNumber: {}; columnNumber: {}; {violated}",
         position.line, position.column
+    )
+}
+
+/// The child element `name` is, when this child is one past the number its
+/// container's content model admits, and `None` for every other element — which is
+/// every child inside the bound, every element deeper inside a container than its
+/// own children, and every element of a document no row of [`BOUNDED_CONTAINERS`]
+/// belongs to.
+///
+/// `counted` carries the container the reader is inside and how many children it has
+/// carried; `depth` is the depth of the element being read, so a child is told from
+/// anything deeper by its depth alone and the bound stays about ONE container.
+fn child_past_the_bound<'a>(
+    request: Option<&'static str>,
+    counted: &mut Option<CountedChildren>,
+    depth: usize,
+    name: &'a [u8],
+) -> Option<&'a str> {
+    let request = request?;
+    if let Some(row) = BOUNDED_CONTAINERS
+        .iter()
+        .find(|row| row.request == request && row.container.as_bytes() == name)
+    {
+        *counted = Some(CountedChildren {
+            row,
+            container_depth: depth,
+            seen: 0,
+        });
+        return None;
+    }
+    let open = counted.as_mut()?;
+    if depth != open.container_depth + 1 {
+        return None;
+    }
+    open.seen += 1;
+    (open.seen > open.row.max_occurs)
+        .then(|| std::str::from_utf8(name).ok())
+        .flatten()
+}
+
+/// The violation an element the content model has no place for is stated as: the
+/// standard schema-validator clause for content found where the model admits no
+/// more of it.
+fn no_more_content_violated(element: &str) -> String {
+    format!(
+        "cvc-complex-type.2.4.d: Invalid content was found starting with element \
+         '{element}'. No child element is expected at this point."
     )
 }
 
@@ -833,5 +988,109 @@ mod tests {
                  alone"
             );
         }
+    }
+
+    /// One `ChangeCidrCollectionRequest` body carrying `changes` changes, each spelled as
+    /// an `item` element naming `location` and one block of its own.
+    fn change_cidr_collection_body(changes: usize, item: &str, location: &str) -> String {
+        let carried: String = (0..changes)
+            .map(|index| {
+                format!(
+                    "<{item}><LocationName>{location}</LocationName><Action>PUT</Action>\
+                     <CidrList><Cidr>10.{}.{}.0/24</Cidr></CidrList></{item}>",
+                    index / 256,
+                    index % 256
+                )
+            })
+            .collect();
+        format!(
+            "<ChangeCidrCollectionRequest xmlns=\"https://route53.amazonaws.com/doc/2013-04-01/\">\
+             <Changes>{carried}</Changes></ChangeCidrCollectionRequest>"
+        )
+    }
+
+    /// The bound the catalog states for the changes of one CIDR collection request.
+    fn change_bound() -> usize {
+        BOUNDED_CONTAINERS
+            .iter()
+            .find(|row| row.container == "Changes")
+            .map(|row| row.max_occurs)
+            .expect("the catalog bounds the changes container")
+    }
+
+    /// A container carrying as many children as its content model admits is accepted, and
+    /// one child past that bound is refused as content the model has no place for — named
+    /// as the body spells it, positioned where the parser reached it, and reported before
+    /// any parameter of the request is read.
+    ///
+    /// The rows span what the rule generalises over: the number of children (far inside the
+    /// bound, one short of it, exactly at it, one and sixty-four past it) and the element
+    /// one child arrives in, which is the sender's to spell (`CidrCollectionChanges`'s
+    /// member declares no `@xmlName`, and the request's own deserializer reads a list item
+    /// under whatever name it finds).
+    #[test]
+    fn a_container_past_its_child_bound_is_refused_as_a_schema_violation() {
+        let bound = change_bound();
+        for item in ["member", "Change"] {
+            for accepted in [1, bound - 1, bound] {
+                assert_eq!(
+                    violation_in(&change_cidr_collection_body(accepted, item, "edge_a")),
+                    None,
+                    "case {item:?} x{accepted}: a batch inside the bound must be accepted"
+                );
+            }
+            for refused in [bound + 1, bound + 64] {
+                let body = change_cidr_collection_body(refused, item, "edge_a");
+                let violation = violation_in(&body).unwrap_or_else(|| {
+                    panic!("case {item:?} x{refused}: the batch must be refused")
+                });
+                let expected = format!(
+                    "cvc-complex-type.2.4.d: Invalid content was found starting with element \
+                     '{item}'. No child element is expected at this point."
+                );
+                assert!(
+                    violation.starts_with("Invalid XML ;") && violation.contains(&expected),
+                    "case {item:?} x{refused}: expected the parse failure to state \
+                     {expected:?}, got {violation:?}"
+                );
+                // The position is where the parser reached: just past the start tag of the
+                // child that broke the bound, which is the (bound + 1)th one.
+                let past_the_bound = body
+                    .match_indices(&format!("<{item}>"))
+                    .nth(bound)
+                    .map(|(at, tag)| at + tag.len() + 1)
+                    .expect("the body carries more children than the bound");
+                assert!(
+                    violation.contains(&format!("lineNumber: 1; columnNumber: {past_the_bound};")),
+                    "case {item:?} x{refused}: expected the column the offending child opens \
+                     at ({past_the_bound}), got {violation:?}"
+                );
+            }
+        }
+    }
+
+    /// The count is about ONE container and about its CHILDREN: a document carrying
+    /// children in each of two containers bounds each on its own, and the elements inside a
+    /// child are not children of the container.
+    #[test]
+    fn the_child_count_is_per_container_and_counts_children_alone() {
+        let within = change_cidr_collection_body(2, "member", "edge_a");
+        let two_containers = within.replace(
+            "</Changes>",
+            "</Changes><Changes><member><LocationName>edge_b</LocationName><Action>PUT</Action>\
+             <CidrList><Cidr>10.9.0.0/24</Cidr></CidrList></member></Changes>",
+        );
+        assert_eq!(
+            violation_in(&two_containers),
+            None,
+            "case \"two containers\": each container is bounded on its own"
+        );
+        // Each child carries four elements of its own, so a batch at the bound carries far
+        // more ELEMENTS than the bound and is still accepted.
+        assert_eq!(
+            violation_in(&change_cidr_collection_body(change_bound(), "member", "edge_a")),
+            None,
+            "case \"a batch at the bound\": only the container's own children are counted"
+        );
     }
 }

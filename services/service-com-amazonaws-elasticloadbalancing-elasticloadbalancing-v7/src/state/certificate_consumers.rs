@@ -180,6 +180,8 @@ mod tests {
             source_security_group: None,
             vpc_id: None,
             instances: crate::state::InstanceSet::default(),
+            // No network of its own: this record is built to be read, not placed.
+            network_interface_ids: Vec::new(),
             health_check: crate::state::HealthCheckConfig::default_for_instance_port(80),
             policies: ::std::collections::BTreeMap::new(),
             attributes: crate::state::AttributeConfig::default(),

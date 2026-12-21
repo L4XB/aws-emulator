@@ -456,10 +456,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(
                 PostCommentForPullRequestErrorModeled::RepositoryNotAssociatedWithPullRequestException(
                     RepositoryNotAssociatedWithPullRequestException {
-                        message: Some(
-                            crate::state::REPOSITORY_NOT_ASSOCIATED_WITH_PULL_REQUEST_MESSAGE
-                                .to_string(),
-                        ),
+                        message: crate::state::unworded_refusal(),
                     },
                 )
                 .into(),

@@ -71,14 +71,22 @@
 use super::types::*;
 
 use crate::state::{
-    no_such_cidr_collection, page_marker::invalid_pagination_token, served_page_size,
-    DEFAULT_PAGE_SIZE,
+    no_such_cidr_collection,
+    opaque_page_token::{opaque_page_cursor, opaque_page_token},
+    page_marker::invalid_pagination_token,
+    served_page_size, DEFAULT_PAGE_SIZE,
 };
 
 /// The largest page this listing serves: the default page size every Route 53 listing is
 /// served in, which is past the locations one collection can hold under any faithful
 /// workload — so one page reports them all.
 const MAX_PAGE_SIZE: i32 = DEFAULT_PAGE_SIZE;
+
+/// The SEQUENCE this listing's tokens name a position in: the locations of ONE collection,
+/// so a token minted for one collection names no page of another's.
+fn paged_sequence(collection_id: &str) -> String {
+    format!("ListCidrLocations/{collection_id}")
+}
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -159,25 +167,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         // "An opaque pagination token to indicate where the service is to begin
-        // enumerating results": the token this operation mints is the name of the first
-        // location the previous page left out, so resuming is a lower bound on the order the
-        // collection holds its locations in. A location name admits only `[0-9A-Za-z_\-]`
-        // (`CidrLocationNameDefaultNotAllowed`'s own pattern), so a token carrying anything
-        // else identifies no page at all.
-        let resume_at = match input.next_token.as_deref().map(str::trim) {
-            None | Some("") => None,
-            Some(token)
-                if token
-                    .chars()
-                    .all(|character| character.is_ascii_alphanumeric() || "_-".contains(character)) =>
-            {
-                Some(token.to_string())
-            }
-            Some(_) => {
-                return Err(
-                    ListCidrLocationsErrorModeled::InvalidInput(invalid_pagination_token()).into(),
-                );
-            }
+        // enumerating results": the token this operation mints carries the name of the first
+        // location the previous page left out SEALED under this store's own secret
+        // (`crate::state::opaque_page_token`), so the position is the service's to read and
+        // nothing of the collection travels on the token. A value this store did not seal
+        // for this collection's listing identifies no page at all.
+        let token_key = state.lock().cidr_page_tokens;
+        // The token is read AS IT ARRIVED: the service minted its bytes, so a reader that
+        // trimmed them would alter a value this listing handed out (a query value's own
+        // grammar reads `+` as a space, which the token's reading undoes).
+        let resume_at = match input.next_token.as_deref().filter(|token| !token.is_empty()) {
+            None => None,
+            Some(token) => Some(
+                opaque_page_cursor(&token_key, &paged_sequence(&input.collection_id), token)
+                    .ok_or_else(|| {
+                        ListCidrLocationsErrorModeled::InvalidInput(invalid_pagination_token())
+                    })?,
+            ),
         };
         // A page size below one asks for no page at all, so it is refused rather than
         // served.
@@ -207,7 +213,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut next_token = None;
         for location in matching {
             if cidr_locations.len() >= page_size {
-                next_token = Some(location.clone());
+                next_token = Some(opaque_page_token(
+                    &token_key,
+                    &paged_sequence(&input.collection_id),
+                    location,
+                ));
                 break;
             }
             cidr_locations.push(LocationSummary {

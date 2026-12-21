@@ -153,12 +153,27 @@ pub fn configuration_definition_schema(type_name: &str, properties: &[&str]) -> 
 /// publishes, and whichever of the blocks above the workspace records for it — and not by the
 /// absence of one.
 pub fn resource_type_schema(type_name: &str) -> Option<String> {
-    if !super::registry::holds_aws_published_resource_type(type_name) {
-        return None;
-    }
-    let published = super::template::published_attribute_names(type_name);
-    Some(document(type_name, published).to_string())
+    PUBLISHED_RESOURCE_TYPE_SCHEMAS.get(type_name).cloned()
 }
+
+/// The document [`resource_type_schema`] answers with, for every resource type the registry
+/// holds an Amazon-Web-Services-published record for
+/// ([`super::registry::aws_published_resource_types`]) — built ONCE per process.
+///
+/// Each document is derived from the workspace's own static catalogues and from nothing else,
+/// so the document for a type is the same text every time it is asked for; a read that
+/// resolves the registry's records asks for one per RECORD, and the registry holds a record
+/// per published type.
+static PUBLISHED_RESOURCE_TYPE_SCHEMAS: ::std::sync::LazyLock<
+    ::std::collections::BTreeMap<&'static str, String>,
+> = ::std::sync::LazyLock::new(|| {
+    super::registry::aws_published_resource_types()
+        .map(|type_name| {
+            let published = super::template::published_attribute_names(type_name);
+            (type_name, document(type_name, published).to_string())
+        })
+        .collect()
+});
 
 /// The schema document for `type_name`, built from the properties it publishes.
 fn document(type_name: &str, published: &[&str]) -> Value {

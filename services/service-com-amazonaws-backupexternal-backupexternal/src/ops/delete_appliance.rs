@@ -185,12 +185,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if !appliance.may_be_force_deleted() {
                 return Err(DeleteApplianceErrorModeled::ConflictException(
                     appliance_state_conflict(
+                        "force delete",
                         &appliance.arn,
                         &appliance.management_status,
-                        &format!(
-                            "an appliance can be force deleted only when that status is {}",
-                            crate::state::FORCE_DELETABLE_STATUSES.join(" or ")
-                        ),
+                        crate::state::FORCE_DELETABLE_STATUSES,
                     ),
                 )
                 .into());

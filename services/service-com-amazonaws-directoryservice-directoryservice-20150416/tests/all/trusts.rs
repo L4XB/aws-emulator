@@ -16,12 +16,12 @@
 //! `Creating` -> `Created` transition the clock owes; the one-trust-per-remote-domain rule
 //! over a table of spellings of one domain; the refusals over tables of directory ids that
 //! name nothing and of directory types a trust is not supported for; the narrowing and
-//! paging `DescribeTrusts` performs over a table of filters; the `Verifying` -> `Verified`
-//! transition `VerifyTrust` starts, from either state a trust can be verified in; the
+//! paging `DescribeTrusts` performs over a table of filters; the `Verified` state
+//! `VerifyTrust` records, from either state a trust can be verified in; the
 //! selective authentication `UpdateTrust` changes over the whole modelled `SelectiveAuth`
 //! catalog on both sides of the call, with the `Updating` -> `Updated` transition it owes
 //! and the states it is refused from; and the
-//! teardown `DeleteTrust` starts over a table of what the request says about the
+//! teardown `DeleteTrust` finishes over a table of what the request says about the
 //! conditional forwarder the trust created; and this emulator's two documented guards
 //! (the per-directory trust count and the conditional-forwarder slot a trust's remote DNS
 //! addresses need) at the bound and one past it.
@@ -32,9 +32,7 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::conditional_forwarders::{domain_of_length, REMOTE_DOMAIN_NAME_MAX_LEN};
-use crate::directory_lifecycle::{
-    create_directory, minimal_create, PAST_ONE_SPAN, PAST_ONE_SPAN_ONLY,
-};
+use crate::directory_lifecycle::{create_directory, minimal_create, PAST_ONE_SPAN};
 use crate::harness::{call, ok, refused, service, string};
 use crate::microsoft_ad::{create_microsoft_ad, minimal_microsoft_ad};
 
@@ -64,28 +62,17 @@ const DEFAULT_SELECTIVE_AUTH: &str = "Disabled";
 /// The `TrustState` a trust carries between `CreateTrust` and the transition the clock
 /// owes: the first value of the modelled `TrustState` enum.
 ///
-/// This and the four states below are `pub(crate)` because the sibling suite
+/// This and the two states below are `pub(crate)` because the sibling suite
 /// `polled_lifecycles` waits on the same states when it drives the trust state machine
-/// through its clock-owed transitions, rather than naming them a second time.
+/// through its clock-owed transition, rather than naming them a second time.
 pub(crate) const TRUST_STATE_CREATING: &str = "Creating";
 
 /// The `TrustState` a trust reaches once that transition has fallen due.
 pub(crate) const TRUST_STATE_CREATED: &str = "Created";
 
-/// The `TrustState` a trust carries between `VerifyTrust` and the transition that call
-/// owes: the `Verifying` value of the modelled `TrustState` enum.
-pub(crate) const TRUST_STATE_VERIFYING: &str = "Verifying";
-
-/// The `TrustState` a verified trust settles on: the enum's `Verified` value.
+/// The `TrustState` a verified trust carries: the enum's `Verified` value, which the
+/// verification records itself.
 pub(crate) const TRUST_STATE_VERIFIED: &str = "Verified";
-
-/// The `TrustState` a trust carries between `DeleteTrust` and the teardown falling due:
-/// the enum's `Deleting` value.
-pub(crate) const TRUST_STATE_DELETING: &str = "Deleting";
-
-/// The `TrustState` a torn-down trust settles on before it leaves the service: the enum's
-/// `Deleted` value.
-const TRUST_STATE_DELETED: &str = "Deleted";
 
 /// This emulator's documented per-directory trust guard
 /// (`state::MAX_TRUSTS_PER_DIRECTORY`).
@@ -831,7 +818,7 @@ async fn describe_trusts_narrows_and_pages_over_what_is_stored() {
 }
 
 #[tokio::test]
-async fn verifying_a_trust_moves_it_through_the_verifying_state() {
+async fn verifying_a_trust_records_the_verified_state_it_confirmed() {
     let router = service();
     let directory_id = managed_microsoft_ad(&router, "corp.example.com", "verification").await;
 
@@ -856,8 +843,12 @@ async fn verifying_a_trust_moves_it_through_the_verifying_state() {
         .await;
         rows.push((case, trust_id));
     }
-    tokio::time::sleep(PAST_ONE_SPAN).await;
-    // The second row's create has settled; the first row gets a fresh trust so its
+    // The second row's create has to have settled before its verification is asked for, so
+    // the CONDITION is polled for rather than waited out.
+    for (case, trust_id) in &rows {
+        settles_on(&router, trust_id, TRUST_STATE_CREATED, case).await;
+    }
+    // The first row gets a fresh trust so its
     // verification starts from the transient create state.
     let fresh = create_trust(
         &router,
@@ -889,13 +880,13 @@ async fn verifying_a_trust_moves_it_through_the_verifying_state() {
         let started = describe_one(&router, trust_id, case).await;
         assert_eq!(
             started["TrustState"],
-            json!(TRUST_STATE_VERIFYING),
-            "case {case:?}: expected the transient Verifying state, got {started}"
+            json!(TRUST_STATE_VERIFIED),
+            "case {case:?}: expected the state the verification confirmed, got {started}"
         );
     }
 
-    // The settled state is owed by the clock, not by the read that observes it.
-    tokio::time::sleep(PAST_ONE_SPAN).await;
+    // ...and it stays that state: the verification settled its own outcome, so a repeated
+    // read reports the same relationship and no clock moves it on.
     for (case, trust_id) in &rows {
         let settled = describe_one(&router, trust_id, case).await;
         assert_eq!(
@@ -977,14 +968,17 @@ async fn deleting_a_trust_tears_it_down_and_takes_the_asked_for_forwarder() {
              {answer}"
         );
 
-        // The teardown is answered while it is still under way, so a caller reading
-        // straight afterwards still sees the relationship in the transient state.
-        let tearing_down = describe_one(&router, &trust_id, case).await;
-        assert_eq!(
-            tearing_down["TrustState"],
-            json!(TRUST_STATE_DELETING),
-            "case {case:?}: expected the transient Deleting state, got {tearing_down}"
-        );
+        // The teardown is finished by the delete, so the FIRST read after it already reports
+        // a relationship this service does not hold: the listing filtered by the id is
+        // refused with the modelled not-found class.
+        refused(
+            &router,
+            "DescribeTrusts",
+            json!({ "TrustIds": [&trust_id] }),
+            "EntityDoesNotExistException",
+            case,
+        )
+        .await;
 
         let forwarders = forwarder_domains(&router, &directory_id, case).await;
         assert_eq!(
@@ -996,36 +990,12 @@ async fn deleting_a_trust_tears_it_down_and_takes_the_asked_for_forwarder() {
         deleted.push((case, trust_id, domain));
     }
 
-    // Once the teardown has fallen due, the relationship carries the settled `Deleted`
-    // state of the modelled enum — still reported, so a caller polling the teardown sees
-    // how it ended — and one span later it is gone from this service altogether: in no
-    // listing, and resolving it by id reports that it does not exist. One span at a time,
-    // so the settled state is read before the transition that takes it away.
-    tokio::time::sleep(PAST_ONE_SPAN_ONLY).await;
-    let torn_down = describe(&router, json!({}), "after the teardowns fell due").await;
-    for (case, trust_id, _) in &deleted {
-        let reported = torn_down
-            .iter()
-            .find(|trust| trust["TrustId"] == json!(trust_id))
-            .unwrap_or_else(|| {
-                panic!(
-                    "case {case:?}: expected the torn-down trust to still be reported, got \
-                     {torn_down:?}"
-                )
-            });
-        assert_eq!(
-            reported["TrustState"],
-            json!(TRUST_STATE_DELETED),
-            "case {case:?}: expected the settled Deleted state once the teardown fell due, \
-             got {reported}"
-        );
-    }
-
-    tokio::time::sleep(PAST_ONE_SPAN).await;
-    let left = describe(&router, json!({}), "after the teardowns fell due").await;
+    // The relationships are gone from this service altogether: in no listing, and resolving
+    // one by id reports that it does not exist.
+    let left = describe(&router, json!({}), "after the deletes").await;
     assert!(
         left.is_empty(),
-        "case \"after the teardowns fell due\": expected no trust to be left, got {left:?}"
+        "case \"after the deletes\": expected no trust to be left, got {left:?}"
     );
     for (case, trust_id, domain) in &deleted {
         refused(
@@ -1752,11 +1722,10 @@ async fn an_update_needs_a_relationship_there_is_something_to_change() {
         "case {failed_case:?}: expected the refused update to change no setting, got {after}"
     );
 
-    // A relationship the account has DELETED is not one it holds any more, whatever this
-    // service still reports while the clock works through the teardown: the update names an
-    // entity that is not there, exactly as an id this service never minted does. Asserted at
-    // both points of the teardown — the state the delete answers in, and the settled state
-    // the clock moves it to — and the teardown still runs out afterwards.
+    // A relationship the account has DELETED is not one it holds any more: the delete takes
+    // the record away with it, so an update naming it names an entity that is not there,
+    // exactly as an id this service never minted does — on the FIRST call after the delete and
+    // on every later one.
     let deleted_case = "a relationship the account has deleted";
     let deleted = create_trust(
         &router,
@@ -1776,9 +1745,8 @@ async fn an_update_needs_a_relationship_there_is_something_to_change() {
         deleted_case,
     )
     .await;
-    for state in [TRUST_STATE_DELETING, TRUST_STATE_DELETED] {
-        let case = format!("{deleted_case}, reported in {state}");
-        settles_on(&router, &deleted, state, &case).await;
+    for look in ["the first call after the delete", "a later call"] {
+        let case = format!("{deleted_case}, {look}");
         refused_update(
             &router,
             json!({ "TrustId": &deleted, "SelectiveAuth": SELECTIVE_AUTH_CATALOG[0] }),
@@ -1788,20 +1756,12 @@ async fn an_update_needs_a_relationship_there_is_something_to_change() {
         )
         .await;
     }
-    crate::harness::poll_until_reported(
-        deleted_case,
-        &format!("{deleted} to leave the service"),
-        crate::harness::POLL_DEADLINE,
-        || call(&router, "DescribeTrusts", json!({ "TrustIds": [&deleted] })),
-        |(status, _): &(u16, Value)| *status == 400,
-    )
-    .await;
-    // ...and once the record has left, the same call names the same absent entity.
-    refused_update(
+    // ...and the listing filtered by it reports the same absent entity.
+    refused(
         &router,
-        json!({ "TrustId": &deleted, "SelectiveAuth": SELECTIVE_AUTH_CATALOG[0] }),
+        "DescribeTrusts",
+        json!({ "TrustIds": [&deleted] }),
         "EntityDoesNotExistException",
-        &format!("Trust: {deleted} does not exist"),
         deleted_case,
     )
     .await;

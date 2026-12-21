@@ -224,6 +224,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let region = crate::state::request_region(ctx);
         let now = ::std::time::SystemTime::now();
+
+        // "Specify a version of the function. This can be $LATEST or a published version
+        // number": a runtime management configuration belongs to ONE VERSION of a function,
+        // and an alias is a pointer to a version rather than a version itself, so a
+        // qualifier naming one — in the `Qualifier` parameter or in the name itself — names
+        // no configuration this operation can set. The reading, the refusal and the reason
+        // it is settled before anything is looked up are the READ's
+        // (`crate::ops::get_runtime_management_config`): one rule for the pair of operations
+        // that address one version's configuration.
+        if let Some(message) = crate::state::alias_qualifier_unsupported_message(
+            &region,
+            &input.function_name,
+            input.qualifier.as_deref(),
+        ) {
+            return Err(
+                PutRuntimeManagementConfigErrorModeled::InvalidParameterValueException(
+                    InvalidParameterValueException {
+                        r#type: None,
+                        message: Some(message),
+                    },
+                )
+                .into(),
+            );
+        }
+
         let mut store = state.lock();
         // "Specify a version of the function" — the `Qualifier` names the version this
         // configuration belongs to, and with "no value specified" it is the `$LATEST`

@@ -24,6 +24,7 @@ pub mod access_log_delivery;
 pub mod environment_updates;
 pub mod git_connections;
 pub mod identity_provider;
+pub mod source_uploads;
 
 use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime};
@@ -36,6 +37,13 @@ pub use access_log_delivery::{
     ACCESS_LOG_DELIVERY_DISABLED, ACCESS_LOG_RETENTION_IN_DAYS,
     CLOUD_WATCH_LOGS_DELIVERY_ENABLED, DEFAULT_ACCESS_LOG_SAMPLING_RATE,
     DISABLED_ACCESS_LOG_SAMPLING_RATE,
+};
+pub use source_uploads::{
+    digest_mismatch_message, digest_names_bytes, mint_source_upload_id, mint_upload_token,
+    parse_source_upload_zip_path, source_upload_not_found_message, source_upload_zip_path,
+    source_upload_zip_url, too_many_source_uploads_message, SourceUpload, SourceUploadTarget,
+    SourceUploads, MAX_SOURCE_UPLOADS, MAX_STORED_ZIP_BYTES, MAX_ZIP_BYTES,
+    SOURCE_UPLOAD_URL_VALIDITY, SOURCE_UPLOAD_WINDOW, UPLOAD_URL_UNAVAILABLE_MESSAGE,
 };
 pub use git_connections::{
     branch_not_found_message, file_not_found_message, file_too_large_message,
@@ -221,6 +229,10 @@ pub struct ComAmazonawsAmplifygen3OmegaState {
     /// `BTreeMap`, so `ListApps` walks one total order and a continuation token can
     /// name the position it stopped at.
     pub apps: BTreeMap<String, App>,
+    /// Every source upload this service holds, keyed by the id it is addressed by — the
+    /// .zip artifacts an app's source is deployed from, with the destination each
+    /// publishes ([`source_uploads`]). A `BTreeMap` for the same reason as [`Self::apps`].
+    pub source_uploads: SourceUploads,
     /// Every Git provider account this account is connected to, keyed by the provider and
     /// the owner each connection is for ([`git_connection_key`]). A `BTreeMap` for the same
     /// reason as [`Self::apps`]: one total order for a listing to walk.
@@ -575,6 +587,12 @@ pub fn decode_next_token(key: &PageTokenKey, sequence: &str, token: &str) -> Opt
 /// The sequence `ListApps` pages over: every app this store holds.
 pub fn apps_sequence() -> String {
     "apps".to_string()
+}
+
+/// The sequence `ListSourceUploads` pages over: every source upload this store holds. Its
+/// own sequence, so a token one listing issues is refused by the other.
+pub fn source_uploads_sequence() -> String {
+    "source-uploads".to_string()
 }
 
 /// The sequence `ListEnvironments` pages over: the environments of ONE app.

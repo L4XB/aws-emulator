@@ -1341,8 +1341,15 @@ fn admit_write(
 }
 
 /// Lift a store refusal into this operation's error channel.
+///
+/// Every refusal this operation answers passes here, which is where the one sentence that
+/// follows the SURFACE rather than the rule is worded for a call that runs ONE statement:
+/// the documented nesting quota is stated as its lead-in alone
+/// ([`crate::state::stated_for_a_single_statement`]), where the surfaces that refuse that
+/// quota about an item's attributes name the over-nested input after it. Every other
+/// refusal is lifted exactly as the store worded it.
 fn lift(error: crate::state::RequestError) -> ExecuteStatementError {
-    match error {
+    match crate::state::stated_for_a_single_statement(error) {
         crate::state::RequestError::NotFound(message) => {
             ExecuteStatementErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
                 message: Some(message),

@@ -161,15 +161,39 @@ pub struct Admitted {
     pub groups: Vec<String>,
 }
 
-/// One user pool the API accepts tokens of: the pool, and the app-client expression the
+/// One user pool an API accepts tokens of: the pool, and the app-client expression the
 /// configuration validates a token's audience against.
+///
+/// Read off the configuration of EITHER API family, because both name a pool the same way: a
+/// GraphQL API's `userPoolConfig` and the `CognitoConfig` of an Event API's own
+/// `AuthProvider` carry the same two members ([`ConfiguredPool::of_cognito_config`]).
 #[derive(Debug, Clone)]
-struct ConfiguredPool {
-    user_pool_id: String,
-    app_id_client_regex: Option<String>,
+pub struct ConfiguredPool {
+    /// The pool a token has to have been issued by.
+    pub user_pool_id: String,
+    /// "A regular expression for validating the incoming Amazon Cognito user pool app client
+    /// ID. If this value isn't set, no filtering is applied."
+    pub app_id_client_regex: Option<String>,
     /// The action the API takes for a call this configuration does not match, which is what
     /// `$context.identity.defaultAuthStrategy` reports.
-    default_action: String,
+    pub default_action: String,
+}
+
+impl ConfiguredPool {
+    /// The pool one `CognitoConfig` names — the shape an EVENT API states this provider in
+    /// (`EventConfig$authProviders`), whose `userPoolId` and `appIdClientRegex` are the
+    /// members a GraphQL API's `UserPoolConfig` states too.
+    ///
+    /// `CognitoConfig` carries no `defaultAction` member at all, so the action reported is the
+    /// mode's own default, exactly as it is for a GraphQL API's additional provider.
+    #[must_use]
+    pub fn of_cognito_config(configured: &crate::ops::types::CognitoConfig) -> Self {
+        Self {
+            user_pool_id: configured.user_pool_id.clone(),
+            app_id_client_regex: configured.app_id_client_regex.clone(),
+            default_action: DEFAULT_ACTION.to_string(),
+        }
+    }
 }
 
 /// Decide `presented` under the `AMAZON_COGNITO_USER_POOLS` mode of the API `context` serves,
@@ -189,7 +213,38 @@ pub fn decided(
     source_ip: Option<String>,
     now: SystemTime,
 ) -> Decided {
-    let configured = configured_pools(context);
+    decided_over(
+        &context.engine,
+        &configured_pools(context),
+        defers_to_another_token_mode(context),
+        presented,
+        source_ip,
+        now,
+    )
+}
+
+/// The WHOLE of this mode's rule, over the pools an API configured for the call being decided
+/// — the one reading both of this service's data planes take.
+///
+/// A GraphQL API states the pools in its `userPoolConfig` and its additional providers
+/// ([`decided`]); an Event API states them in the `AMAZON_COGNITO_USER_POOLS` entries of its
+/// `EventConfig$authProviders` for the modes that call is authorized under
+/// ([`crate::service::event_api::token_providers`]). What follows from the token is the same
+/// either way: the pool that issued it has to be one of `configured`, its signature has to
+/// check out against that pool's published key set, it has to be inside its own window and to
+/// name an app client the configuration admits — and what it CLAIMS is then who the call speaks
+/// for.
+///
+/// `defers` is whether the API set up another provider that reads the same field, which decides
+/// whether a value this mode cannot place is refused here or left to that one.
+pub fn decided_over(
+    engine: &::engine::InMemoryEngine,
+    configured: &[ConfiguredPool],
+    defers: bool,
+    presented: &str,
+    source_ip: Option<String>,
+    now: SystemTime,
+) -> Decided {
     if configured.is_empty() {
         return Decided::NotApplicable;
     }
@@ -200,7 +255,7 @@ pub fn decided(
     // Whether a value this mode cannot place is REFUSED here or left to another mode: an API
     // that also set up a mode reading the same field has a second reader for it, and an API
     // that did not has none, so such a value authorizes nobody.
-    let unplaced = |refusal: Refusal| match defers_to_another_token_mode(context) {
+    let unplaced = |refusal: Refusal| match defers {
         true => Decided::NotApplicable,
         false => Decided::Refused(refusal),
     };
@@ -217,7 +272,7 @@ pub fn decided(
             "the presented token names no issuer".to_string(),
         ));
     };
-    let Some((pool, key_set)) = issuing_pool(context, &configured, issuer) else {
+    let Some((pool, key_set)) = issuing_pool(engine, configured, issuer) else {
         return unplaced(Refusal::unauthorized(
             "the presented token's issuer is no user pool this API configured".to_string(),
         ));
@@ -430,12 +485,12 @@ fn defers_to_another_token_mode(context: &PlaneContext) -> bool {
 /// What is read out of the pool is the PUBLIC key set it publishes, so a token that verifies
 /// here is one any holder of the same key set could have verified.
 fn issuing_pool(
-    context: &PlaneContext,
+    engine: &::engine::InMemoryEngine,
     configured: &[ConfiguredPool],
     issuer: &str,
 ) -> Option<(ConfiguredPool, Json)> {
     let pools = ::service_com_amazonaws_cognitoidentityprovider_awscognitoidentityproviderservice
-        ::state::service_state(&*context.engine)?;
+        ::state::service_state(engine)?;
     let claimed = issuer.trim().trim_end_matches('/');
     let pools = pools.lock();
     configured.iter().find_map(|configured| {

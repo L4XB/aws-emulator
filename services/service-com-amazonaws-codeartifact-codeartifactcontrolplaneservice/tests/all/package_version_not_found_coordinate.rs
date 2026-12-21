@@ -10,7 +10,9 @@
 //! `tests/all/package_coordinate_refusals.rs`. `ListPackageVersionDependencies` is not one
 //! of the operations below: it resolves the coordinate as one subject and states the
 //! package sentence for a version it holds none of, pinned by
-//! `tests/all/dependency_view_absent_coordinate.rs`.)
+//! `tests/all/dependency_view_absent_coordinate.rs`. The per-code sentences of the batch
+//! operations' `failedVersions` map, for every one of its codes rather than `NOT_FOUND`
+//! alone, are pinned by `tests/all/batch_version_failure_sentences.rs`.)
 //!
 //! The rules under test, each asserted over a TABLE rather than one example:
 //!

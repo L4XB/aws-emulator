@@ -204,10 +204,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(
                 BatchDisassociateApprovalRuleTemplateFromRepositoriesErrorModeled::MaximumRepositoryNamesExceededException(
                     MaximumRepositoryNamesExceededException {
-                        message: Some(format!(
-                            "the maximum number of allowed repository names was exceeded: {} names were specified and the maximum is {MAX_REPOSITORY_NAMES}",
-                            input.repository_names.len()
-                        )),
+                        message: Some(
+                            crate::state::maximum_repository_names_exceeded_message(
+                                MAX_REPOSITORY_NAMES,
+                            ),
+                        ),
                     },
                 )
                 .into(),

@@ -710,6 +710,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             raw,
             now,
         );
+        let tags: Vec<(String, String)> = input
+            .tags
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .map(|tag| (tag.name.clone(), tag.value.clone()))
+            .collect();
+        // What the acceptance of this message PUBLISHES, read while the store is held
+        // and published once it has been released, for the reasons `send_email.rs`
+        // records: a raw send states its sending-authorization ARN either in the
+        // request or in the message's own X-header, so the identity the events are
+        // attributed to is read from the same pair the sender gate weighed.
+        let published = crate::state::sending_events::publications(
+            &state,
+            &region,
+            &crate::state::sending_events::AcceptedSend {
+                message_id: &message_id,
+                source: &source,
+                source_arn: sender_arn.as_deref(),
+                destinations: &destinations,
+                raw: accepted.message(),
+                configuration_set: configuration_set_name.as_deref(),
+                tags: &tags,
+                accepted_at: now,
+            },
+        );
         state.log_sent_message(crate::state::SentMessage {
             message_id: message_id.clone(),
             source,
@@ -719,19 +745,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             subject: crate::state::logged_text(subject.as_deref()),
             body: crate::state::logged_text(body.as_deref()),
             configuration_set: configuration_set_name,
-            tags: input
-                .tags
-                .as_deref()
-                .unwrap_or_default()
-                .iter()
-                .map(|tag| (tag.name.clone(), tag.value.clone()))
-                .collect(),
+            tags,
             sent_at: now,
         });
         // The receive path runs behind the acceptance, on a task of its own: a
         // message is RECEIVED after it has been accepted, so nothing a caller is
         // told depends on it and nothing it does reaches this service's store.
         crate::state::inbound_delivery::deliver_accepted(ctx, &*self.engine, &region, &accepted);
+
+        // The events this acceptance owes are published behind it for the same
+        // reason, on a task of their own.
+        crate::state::sending_events::publish(ctx, &region, published);
 
         Ok(SendRawEmailOutput { message_id })
     }

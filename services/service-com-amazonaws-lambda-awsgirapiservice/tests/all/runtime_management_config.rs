@@ -20,7 +20,7 @@
 //! mode (the whole [`UPDATE_RUNTIME_ON_VALUES`] set), the runtime version pinned (see
 //! [`RUNTIME_VERSION_ARNS`]), the
 //! version the configuration is addressed on (`$LATEST` implicitly, `$LATEST`
-//! explicitly, a published version number, a qualified `FunctionName`, an alias), the
+//! explicitly, a published version number, a qualified `FunctionName`), the
 //! documented `FunctionName` form, and how many calls have been made (none, one,
 //! several).
 //!
@@ -30,8 +30,10 @@
 //! the same stored value and reports the same canonical `FunctionArn`; a pair whose two
 //! halves name two DIFFERENT versions names no single resource and is refused
 //! `InvalidParameterValueException` (HTTP 400) without storing anything; and because the
-//! configuration belongs to the version, a qualifier naming an alias reads (and writes)
-//! the configuration of the version that alias invokes.
+//! configuration belongs to the version, a qualifier naming an ALIAS — which is a pointer to
+//! a version rather than a version itself — is refused `InvalidParameterValueException`
+//! (HTTP 400) by the read and the write alike, with AWS's sentence over the alias-qualified
+//! function ARN the request resolves to, whether or not the function holds that alias.
 //!
 //! Storing a configuration is an update of the function, and Lambda refuses a second
 //! modification while that update is still being applied (`function_update_window_conflict.rs`
@@ -940,16 +942,6 @@ type Group = (
 /// name, how the name is built, and the `Qualifier` it disagrees with.
 type Conflict = (&'static str, fn(&str) -> String, &'static str);
 
-/// One read of a configuration: `(FunctionName, Qualifier, mode, runtime version ARN,
-/// FunctionArn)`.
-type Read = (
-    String,
-    Option<&'static str>,
-    &'static str,
-    Option<&'static str>,
-    String,
-);
-
 /// Every documented way of naming the `$LATEST` version, from the `FunctionName`
 /// member's own pattern (`smithy_query(query="shape", shape="NamespacedFunctionName")`:
 /// an optional ARN prefix, region and account id, an optional `function:` literal, the
@@ -1238,8 +1230,16 @@ async fn a_name_and_qualifier_that_name_two_versions_are_refused() {
     }
 }
 
+/// The refusal an alias qualifier gets, over the function ARN the request resolves to.
+fn aliases_not_allowed(function: &str, alias: &str) -> String {
+    format!(
+        "The provided function name {}:{alias} is invalid. Aliases are not allowed.",
+        function_arn(function)
+    )
+}
+
 #[tokio::test]
-async fn an_alias_reads_the_configuration_of_the_version_it_invokes() {
+async fn an_alias_qualifier_is_refused_by_both_runtime_management_operations() {
     let engine = Arc::new(engine::InMemoryEngine::new());
     let router = router_on(&engine);
 
@@ -1268,96 +1268,116 @@ async fn an_alias_reads_the_configuration_of_the_version_it_invokes() {
         // a client does.
         make_update_settled(&engine);
     }
-    // Two aliases over the same function, invoking the two different versions.
+    // Two aliases over the same function, invoking the two different versions, so the
+    // refusals below cannot be read as those of an alias that does not exist.
     create_alias(&router, function, "live", "1").await;
     create_alias(&router, function, "edge", "$LATEST").await;
 
-    // The configuration belongs to the VERSION, so each alias reports the configuration
-    // of the version it invokes, whether the alias arrives as the `Qualifier` parameter
-    // or as the name's own qualifier, while the reported `FunctionArn` names what the
-    // request addressed.
-    let reads: Vec<Read> = vec![
+    // "Specify a version of the function. This can be $LATEST or a published version
+    // number": the configuration belongs to a VERSION, and an alias is a pointer to one
+    // rather than a version itself, so a qualifier naming an alias is refused — by the read
+    // and by the write alike, however the pair names it, and whether or not the function
+    // holds such an alias. One row per way of naming it: the `Qualifier` parameter, the
+    // name's own qualifier in each documented `FunctionName` form, an alias nobody created,
+    // and an alias name made of the other characters the member admits.
+    let refused: Vec<(&str, String, Option<&str>, String)> = vec![
         (
+            "an alias in the Qualifier parameter",
             function.to_string(),
             Some("live"),
-            "FunctionUpdate",
-            None,
-            format!("{}:live", function_arn(function)),
+            aliases_not_allowed(function, "live"),
         ),
         (
+            "an alias in a bare name",
             format!("{function}:live"),
             None,
-            "FunctionUpdate",
-            None,
-            format!("{}:live", function_arn(function)),
+            aliases_not_allowed(function, "live"),
         ),
         (
-            function.to_string(),
+            "an alias in the function: prefix form",
+            format!("function:{function}"),
             Some("edge"),
-            MANUAL,
-            Some(RUNTIME_VERSION_ARNS[0]),
-            format!("{}:edge", function_arn(function)),
+            aliases_not_allowed(function, "edge"),
         ),
         (
-            format!("arn:aws:lambda:{REGION}:{ACCOUNT}:function:{function}:edge"),
+            "an alias in a partial ARN",
+            format!("{ACCOUNT}:function:{function}:edge"),
             None,
-            MANUAL,
-            Some(RUNTIME_VERSION_ARNS[0]),
-            format!("{}:edge", function_arn(function)),
+            aliases_not_allowed(function, "edge"),
+        ),
+        (
+            "an alias in a function ARN",
+            format!("arn:aws:lambda:{REGION}:{ACCOUNT}:function:{function}:live"),
+            None,
+            aliases_not_allowed(function, "live"),
+        ),
+        (
+            "an alias the function does not have",
+            function.to_string(),
+            Some("no-such-alias"),
+            aliases_not_allowed(function, "no-such-alias"),
+        ),
+        (
+            "an alias named with the other characters the member admits",
+            function.to_string(),
+            Some("Edge-2_release"),
+            aliases_not_allowed(function, "Edge-2_release"),
         ),
     ];
 
-    for (reference, qualifier, mode, arn, expected_function_arn) in &reads {
-        let label = format!("{reference}?Qualifier={qualifier:?}");
-        let fetched = get_runtime_management_config(&router, reference, *qualifier).await;
-        assert_reports(
-            &label,
-            "GetRuntimeManagementConfig",
-            &fetched,
-            mode,
-            *arn,
-            expected_function_arn,
-        );
+    for (case, reference, qualifier, expected) in &refused {
+        let label = format!("{case} ({reference}?Qualifier={qualifier:?})");
+        for (operation, answer) in [
+            (
+                "GetRuntimeManagementConfig",
+                get_runtime_management_config(&router, reference, *qualifier).await,
+            ),
+            (
+                "PutRuntimeManagementConfig",
+                put_runtime_management_config(&router, reference, *qualifier, "Auto", None).await,
+            ),
+        ] {
+            assert_eq!(
+                answer.status,
+                400,
+                "case {label:?}: expected 400 from {operation}, got {} {}",
+                answer.status,
+                answer.text()
+            );
+            assert!(
+                answer.error_code().contains("InvalidParameterValueException"),
+                "case {label:?}: expected InvalidParameterValueException from {operation}, got \
+                 {:?}",
+                answer.error_code()
+            );
+            assert_eq!(
+                answer.string("message").as_deref(),
+                Some(expected.as_str()),
+                "case {label:?}: expected the sentence {expected:?} from {operation}, got {}",
+                answer.text()
+            );
+        }
     }
 
-    // A call addressed by an alias and one addressed by the version that alias invokes
-    // reach the SAME configuration: setting it through `live` is what version 1 reports,
-    // and `$LATEST` (and therefore `edge`) is untouched.
-    make_update_settled(&engine);
-    let through_alias =
-        put_runtime_management_config(&router, function, Some("live"), "Auto", None).await;
-    assert_reports(
-        "through the alias",
-        "PutRuntimeManagementConfig",
-        &through_alias,
-        "Auto",
-        None,
-        &format!("{}:live", function_arn(function)),
-    );
+    // Neither refusal stored anything, and a qualifier naming a VERSION is still served: what
+    // the refusal turns on is the alias, not the presence of a qualifier.
     for (qualifier, mode, arn, expected_function_arn) in [
-        ("1", "Auto", None, format!("{}:1", function_arn(function))),
         (
-            "live",
-            "Auto",
             None,
-            format!("{}:live", function_arn(function)),
-        ),
-        (
-            "$LATEST",
             MANUAL,
             Some(RUNTIME_VERSION_ARNS[0]),
             function_arn(function),
         ),
         (
-            "edge",
-            MANUAL,
-            Some(RUNTIME_VERSION_ARNS[0]),
-            format!("{}:edge", function_arn(function)),
+            Some("1"),
+            "FunctionUpdate",
+            None,
+            format!("{}:1", function_arn(function)),
         ),
     ] {
-        let fetched = get_runtime_management_config(&router, function, Some(qualifier)).await;
+        let fetched = get_runtime_management_config(&router, function, qualifier).await;
         assert_reports(
-            qualifier,
+            qualifier.unwrap_or("$LATEST"),
             "GetRuntimeManagementConfig",
             &fetched,
             mode,

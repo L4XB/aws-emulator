@@ -305,6 +305,47 @@ pub fn sns_caller_role_arn(sms_configuration: Option<&SmsConfigurationType>) -> 
         .filter(|role_arn| !role_arn.is_empty())
 }
 
+/// `sms_configuration` as a pool STORES it: the configuration the request
+/// carried with the Region its Amazon SNS integration uses resolved.
+///
+/// `SnsRegion` is "the Amazon Web Services Region to use with Amazon SNS
+/// integration. You can choose the same Region as your user pool, or a supported
+/// Legacy Amazon SNS alternate Region" (`SmsConfigurationType.SnsRegion` in this
+/// service's model), so the Region is part of the delivery path rather than of
+/// the request: a configuration that names one keeps it, and one that names none
+/// is stored against `region`, the Region of the pool the configuration belongs
+/// to. A later read of the pool therefore always reports WHERE its text messages
+/// are published, and a `DescribeUserPool` -> `UpdateUserPool` round trip carries
+/// the same Region back.
+///
+/// Only a configuration naming an Amazon SNS caller ([`sns_caller_role_arn`]) has
+/// an Amazon SNS integration to resolve a Region for: a pool that sends through
+/// Amazon Web Services End User Messaging instead
+/// (`SmsConfigurationType.EumsSms`), or that names no caller at all, is stored
+/// exactly as it was sent.
+///
+/// The ONE place that resolution is made, so every operation that writes a pool's
+/// SMS configuration — `CreateUserPool`, `UpdateUserPool` and
+/// `SetUserPoolMfaConfig`, the three the member is settable in — stores the same
+/// thing, and applying it to an already-stored configuration changes nothing.
+#[must_use]
+pub fn effective_sms_configuration(
+    region: &str,
+    sms_configuration: Option<SmsConfigurationType>,
+) -> Option<SmsConfigurationType> {
+    sms_configuration.map(|mut sms| {
+        if sns_caller_role_arn(Some(&sms)).is_some()
+            && sms
+                .sns_region
+                .as_deref()
+                .is_none_or(|named| named.is_empty())
+        {
+            sms.sns_region = Some(region.to_string());
+        }
+        sms
+    })
+}
+
 /// Whether `sms_configuration` names a caller an SMS message can be sent through
 /// at all.
 ///

@@ -172,13 +172,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         appliance.settle(now);
 
         // An appliance that is on its way out, or already gone, holds no configuration a
-        // caller can change: the request conflicts with the state it stands in.
+        // caller can change: the request conflicts with the state it stands in, and the
+        // refusal names this operation, the appliance and where it stands.
         if appliance.is_leaving() {
             return Err(UpdateApplianceErrorModeled::ConflictException(
                 appliance_state_conflict(
+                    "update",
                     &appliance.arn,
                     &appliance.management_status,
-                    "an appliance can be updated only before it is deleted",
+                    STATE_CONFLICT_REQUIRES_AVAILABLE,
                 ),
             )
             .into());

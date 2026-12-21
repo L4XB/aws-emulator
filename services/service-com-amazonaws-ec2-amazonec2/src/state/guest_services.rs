@@ -1418,7 +1418,12 @@ impl UnitFilePrograms {
         let start = |files: &mut dyn ProgramFiles| {
             self.started_unit(&declared, working_directory, environment, files)
         };
-        match verb {
+        // The init system's control program writes NOTHING when the invocation asked
+        // for a quiet one, whichever verb it was asked of ([`quieted`]); the program
+        // that controls a unit the other way round (`service <unit> <verb>`) has no
+        // such option, so only this one is read for it.
+        let quiet = program == INIT_CONTROL && suppresses_output(arguments);
+        let performed = match verb {
             "start" => Some(start(files)),
             // A restart ends what the unit was running before it starts it again.
             "restart" | "reload-or-restart" | "try-restart" => {
@@ -1432,9 +1437,10 @@ impl UnitFilePrograms {
             "enable" => {
                 self.held().enabled.insert(declared.name.clone());
                 if now {
-                    return Some(start(files));
+                    Some(start(files))
+                } else {
+                    Some(changed())
                 }
-                Some(changed())
             }
             "disable" => {
                 self.held().enabled.remove(&declared.name);
@@ -1465,7 +1471,8 @@ impl UnitFilePrograms {
             DAEMON_RELOAD_VERB | DAEMON_REEXEC_VERB => Some(changed()),
             // Every other verb is one this guest's control program performs nothing of.
             _ => None,
-        }
+        };
+        performed.map(|outcome| quieted(outcome, quiet))
     }
 
     /// The services of this guest, which the verbs above change.
@@ -1772,6 +1779,9 @@ impl GuestEnvironment {
         if name == INIT_CONTROL {
             let (verb, operands, now) = invocation(arguments);
             let verb = verb?;
+            // What the control program writes is suppressed by `--quiet` whatever
+            // the verb answers ([`quieted`]).
+            let quiet = suppresses_output(arguments);
             let Some(unit) = operands.first().copied() else {
                 // The verbs that name NO unit: they are asked of the init system itself,
                 // which re-reads the unit files the machine holds — the files every verb on a
@@ -1788,7 +1798,7 @@ impl GuestEnvironment {
             return self
                 .services
                 .control(verb, unit, now, &self.agent_host, files)
-                .map(written);
+                .map(|outcome| written(quieted(outcome, quiet)));
         }
         if name == SERVICE_CONTROL {
             // `service <unit> <verb>`: the operands are the other way round.
@@ -1948,6 +1958,33 @@ fn invocation(arguments: &[String]) -> (Option<&str>, Vec<&str>, bool) {
         .filter(|word| !word.starts_with('-'));
     let verb = words.next();
     (verb, words.collect(), now)
+}
+
+/// Whether an invocation of the init system's control program asked for a QUIET one:
+/// `systemctl --quiet` (and its short spelling `-q`) suppresses the program's own
+/// output, so what it answers is carried by its EXIT STATUS alone.
+///
+/// Which is what a script that asks about a unit and then writes its own answer
+/// relies on (`systemctl is-active --quiet <unit> && echo active`): a caller parsing
+/// the standard output reads only the line the script wrote, and the state of the
+/// unit is the status the control program exited with. An option is one word here,
+/// the same reading [`invocation`] takes of the rest of them.
+fn suppresses_output(arguments: &[String]) -> bool {
+    arguments
+        .iter()
+        .any(|word| word == "--quiet" || word == "-q")
+}
+
+/// `outcome` as the control program answers it when `quiet` says the invocation
+/// suppressed its output: the status it exited with, and nothing written at all.
+fn quieted(outcome: ProgramOutcome, quiet: bool) -> ProgramOutcome {
+    if !quiet {
+        return outcome;
+    }
+    ProgramOutcome {
+        status: outcome.status,
+        output: Vec::new(),
+    }
 }
 
 /// What one request to a guest's own server answered.

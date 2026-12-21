@@ -13,11 +13,14 @@
 //! `DeleteObjectRequest$IfMatchSize` and on `ObjectIdentifier$LastModifiedTime` /
 //! `$Size`, which carry the same two conditions for a batch delete). A delete addressed to a
 //! bucket whose kind does not support a member it carries asks for functionality the service
-//! does not implement there, which is HTTP 501 `NotImplemented` — "a header you provided
-//! implies functionality that is not implemented" — and nothing is deleted: a condition that
-//! cannot be judged must not be dropped and the object removed anyway.
+//! does not implement there, which is `NotImplemented`, and nothing is deleted: a condition
+//! that cannot be judged must not be dropped and the object removed anyway. WHERE the refusal
+//! lands differs with what carried the member: a HEADER refuses the whole request, HTTP 501
+//! with "a header you provided implies functionality that is not implemented" and the
+//! `<Header>` naming it, while a field of the batch's own DOCUMENT is that one key's failure
+//! in the `<Error>` entry S3 answers per key with — the batch itself being served.
 //!
-//! The sentence that code carries names the header CLASS rather than the member, so the
+//! The sentence the 501 carries names the header CLASS rather than the member, so the
 //! document carries the `<Header>` naming the one that asked for it — the only part of the
 //! refusal a client feature-detecting the member reads to learn which header to drop.
 //!
@@ -190,17 +193,13 @@ async fn a_condition_only_directory_buckets_support_is_not_implemented_on_a_gene
         );
     }
 
-    // The same two members in a BATCH delete, which carries them per identifier: the request
-    // is refused whole, so neither the conditional key nor the one beside it is removed.
+    // The same two members in a BATCH delete, which carries them per identifier: S3 answers
+    // such an identifier PER KEY — "for each key, Amazon S3 performs a delete operation and
+    // returns the result of that delete, success or failure, in the response" — so the batch
+    // itself is served, the conditioned key is its own `NotImplemented` failure and is left
+    // exactly as it was, and the identifier beside it that carries no condition is carried
+    // out.
     let batch_keys = ["batch/conditioned.bin", "batch/plain.bin"];
-    for key in batch_keys {
-        let stored = put_object(&router, name, key, PAYLOAD, &[]).await;
-        assert_eq!(
-            stored.status, 200,
-            "the batch fixture write of {key:?} must succeed, got {}",
-            stored.status
-        );
-    }
     for (case, conditioned) in [
         (
             "a size in one identifier",
@@ -211,42 +210,50 @@ async fn a_condition_only_directory_buckets_support_is_not_implemented_on_a_gene
             identifier(batch_keys[0], Some(ANOTHER_TIME), None),
         ),
     ] {
+        for key in batch_keys {
+            let stored = put_object(&router, name, key, PAYLOAD, &[]).await;
+            assert_eq!(
+                stored.status, 200,
+                "the batch fixture write of {key:?} must succeed, got {}",
+                stored.status
+            );
+        }
         let payload = format!(
             "<Delete>{conditioned}{}</Delete>",
             identifier(batch_keys[1], None, None)
         );
-        let refused = delete_objects(&router, name, &payload).await;
+        let answered = delete_objects(&router, name, &payload).await;
         assert_eq!(
-            refused.status,
-            501,
-            "case {case:?}: expected the published 501 for a batch naming a header this \
-             bucket kind does not support, got {} with body {:?}",
-            refused.status,
-            text(&refused)
+            answered.status,
+            200,
+            "case {case:?}: a batch naming a field this bucket kind does not serve is itself \
+             served, got {} with body {:?}",
+            answered.status,
+            text(&answered)
         );
+        let body = text(&answered);
+        assert!(
+            body.contains(NOT_IMPLEMENTED_CODE),
+            "case {case:?}: the conditioned key must be reported {NOT_IMPLEMENTED_CODE}, got \
+             body {body:?}"
+        );
+        assert!(
+            body.contains(batch_keys[0]),
+            "case {case:?}: the entry must name the key that carried the field, got body \
+             {body:?}"
+        );
+        let conditioned_after = get_object(&router, name, batch_keys[0], "", &[]).await;
         assert_eq!(
-            refused.error_code(),
-            NOT_IMPLEMENTED_CODE,
-            "case {case:?}: expected the published code, got {:?}",
-            refused.error_code()
+            conditioned_after.status, 200,
+            "case {case:?}: the conditioned key must be left exactly as it was, got {}",
+            conditioned_after.status
         );
-        // A batch carries its conditions as MEMBERS of the request document rather than as
-        // headers, so there is no header name for the refusal to name.
+        let plain_after = get_object(&router, name, batch_keys[1], "", &[]).await;
         assert_eq!(
-            refused.element("Header"),
-            None,
-            "case {case:?}: no header asked for it, so the refusal names none, got {:?}",
-            refused.element("Header")
+            plain_after.status, 404,
+            "case {case:?}: the identifier carrying no condition must be carried out, got {}",
+            plain_after.status
         );
-        for key in batch_keys {
-            let after = get_object(&router, name, key, "", &[]).await;
-            assert_eq!(
-                after.status, 200,
-                "case {case:?}: the refused batch must leave {key:?} exactly as it was, got \
-                 {}",
-                after.status
-            );
-        }
     }
 }
 

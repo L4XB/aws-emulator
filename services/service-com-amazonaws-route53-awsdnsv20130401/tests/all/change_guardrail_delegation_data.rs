@@ -371,12 +371,13 @@ async fn the_alias_target_check_refuses_deleting_a_record_an_alias_still_routes_
         created.status, created.body
     );
     let zone = bare_zone_id(&created);
-    // Re-asking for the tier the zone is already in is a no-op, which keeps this suite's
-    // fixture independent of how the zone reached that tier.
+    // The zone was CREATED in the tier this suite needs, so a request to move it there asks
+    // for no move at all and is refused — which is what keeps this fixture independent of
+    // how the zone reached that tier.
     let same = update_tier(&router, &zone, HOSTED_ZONE_TIER_ADVANCED, false).await;
     assert_eq!(
-        same.status, 200,
-        "expected 200 from UpdateHostedZoneTier, got {} with body {}",
+        same.status, 400,
+        "expected the already-on-tier refusal from UpdateHostedZoneTier, got {} with body {}",
         same.status, same.body
     );
 

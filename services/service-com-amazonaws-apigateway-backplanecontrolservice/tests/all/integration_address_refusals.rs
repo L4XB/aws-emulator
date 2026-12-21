@@ -10,14 +10,15 @@
 //! assertion are this crate's existing harness, reused from `rest_api_lifecycle`,
 //! `method_integration` and `base_path_mapping`.
 //!
-//! The RULE under test: the URI of such a call is a CHAIN — API, resource, method,
-//! integration, response — each link resolved against the one above it, so the call is
-//! refused at the FIRST link that resolves to nothing and the `NotFoundException` names
-//! THAT link. A verb the resource holds no method under therefore reports the method
-//! ("Invalid Method identifier specified"), whatever hangs below it in the URI, while a
-//! method that stands with an empty integration slot reports the integration ("Invalid
-//! Integration identifier specified") — the two conditions are told apart by the sentence
-//! alone.
+//! The RULE under test: the `NotFoundException` names the record the CALL has to find
+//! already standing. A call that reaches for an integration — the integration's own read
+//! and patch, and every call on one of its integration responses — reports the integration
+//! ("Invalid Integration identifier specified") whichever way none stands at the addressed
+//! verb: the resource holds no method under it, or the method stands with an empty
+//! integration slot. The method ("Invalid Method identifier specified") is reported by the
+//! calls that write that slot themselves — `PutIntegration`, which attaches an integration
+//! to a method, and `DeleteIntegration`, which clears it — and by the calls whose own
+//! target IS the method.
 //!
 //! The rows span every operation whose URI carries the verb below the integration — the
 //! integration's own read, patch and delete, and all four calls on an integration
@@ -32,16 +33,16 @@ use crate::base_path_mapping::assert_refusal;
 use crate::method_integration::{put_integration, resource_with_a_method};
 use crate::rest_api_lifecycle::{create_api, Gateway};
 
-/// The sentence an unresolvable METHOD identifier earns, written out here rather than
-/// imported from the crate so a change of wording is caught rather than followed. Source:
-/// API Gateway's recorded refusals of a `PutIntegration` whose verb names no method of the
-/// addressed resource and of a `GetIntegration` for a verb no method of an imported API's
-/// resource stands under.
+/// The sentence a call that has to find the METHOD earns when the addressed verb names
+/// none, written out here rather than imported from the crate so a change of wording is
+/// caught rather than followed. Source: API Gateway's recorded refusal of a
+/// `PutIntegration` whose verb names no method of the addressed resource.
 const NO_SUCH_METHOD: &str = "Invalid Method identifier specified";
 
-/// The sentence a method that stands with an EMPTY integration slot earns; see
-/// [`NO_SUCH_METHOD`]. Source: API Gateway's recorded refusal of `GetIntegration` on a
-/// method whose integration had been deleted.
+/// The sentence a call that has to find an INTEGRATION earns when none stands at the
+/// addressed verb; see [`NO_SUCH_METHOD`]. Source: API Gateway's recorded refusals of
+/// `GetIntegration` on a method whose integration had been deleted, on a resource that
+/// never carried the addressed method, and on a method removed by `DeleteMethod`.
 const NO_SUCH_INTEGRATION: &str = "Invalid Integration identifier specified";
 
 /// The modelled failure both conditions are answered with.
@@ -96,7 +97,7 @@ pub(crate) fn calls_needing_the_integration() -> Vec<AddressedCall<'static>> {
 }
 
 #[tokio::test]
-async fn a_verb_the_resource_holds_no_method_under_reports_the_method() {
+async fn a_verb_the_resource_holds_no_method_under_reports_the_integration() {
     let gateway = Gateway::new();
     let (api, root) = create_api(&gateway, "integration-address-no-method").await;
     // The resource carries a GET method, so the rows address a verb of the catalog that
@@ -122,12 +123,12 @@ async fn a_verb_the_resource_holds_no_method_under_reports_the_method() {
                     body,
                 )
                 .await;
-            assert_refusal(&answer, NOT_FOUND, NO_SUCH_METHOD, &case);
+            assert_refusal(&answer, NOT_FOUND, NO_SUCH_INTEGRATION, &case);
         }
 
-        // The two calls that WRITE the method's integration slot stop at the same link, so
-        // they state the same sentence: the record `PutIntegration` has to find to attach
-        // an integration to, and the one `DeleteIntegration` clears, is the method itself.
+        // The two calls that WRITE the method's integration slot report the other record,
+        // the one THEY have to find: the record `PutIntegration` attaches an integration to,
+        // and the one `DeleteIntegration` clears, is the method itself.
         let case = format!("PutIntegration on the {verb} method, which was never created");
         let answer = put_integration(&gateway, &api, &resource, verb, json!({ "type": "MOCK" })).await;
         assert_refusal(&answer, NOT_FOUND, NO_SUCH_METHOD, &case);
@@ -201,7 +202,7 @@ async fn a_method_that_carries_no_integration_reports_the_integration() {
 }
 
 #[tokio::test]
-async fn the_two_conditions_each_report_the_link_that_did_not_resolve() {
+async fn each_call_reports_the_record_it_has_to_find() {
     let gateway = Gateway::new();
     let (api, root) = create_api(&gateway, "integration-address-contrast").await;
     let resource =
@@ -225,7 +226,7 @@ async fn the_two_conditions_each_report_the_link_that_did_not_resolve() {
     assert_refusal(
         &absent_method,
         NOT_FOUND,
-        NO_SUCH_METHOD,
+        NO_SUCH_INTEGRATION,
         "GetIntegration on a method that does not exist",
     );
     assert_refusal(
@@ -234,15 +235,17 @@ async fn the_two_conditions_each_report_the_link_that_did_not_resolve() {
         NO_SUCH_INTEGRATION,
         "GetIntegration on a method with no integration",
     );
-    assert_ne!(
+    assert_eq!(
         absent_method.body["message"], no_integration.body["message"],
-        "case the two conditions: expected a sentence each, got {:?} for both",
-        absent_method.body["message"]
+        "case the two ways an integration is absent: expected one sentence from the read, \
+         got {:?} and {:?}",
+        absent_method.body["message"], no_integration.body["message"]
     );
 
-    // The call that WRITES the slot stops at the same link as the read did, so the verb
-    // naming no method is reported the same way whether the call reads the integration or
-    // attaches one.
+    // The call that WRITES the slot has to find the method instead, so the same verb naming
+    // no method earns the other sentence there: the two are told apart by the call, which
+    // is what lets a client reading the refusal of a read know to call `PutIntegration` and
+    // the refusal of that write know to call `PutMethod` first.
     let attached = put_integration(&gateway, &api, &resource, "POST", json!({ "type": "MOCK" })).await;
     assert_refusal(
         &attached,
@@ -250,10 +253,10 @@ async fn the_two_conditions_each_report_the_link_that_did_not_resolve() {
         NO_SUCH_METHOD,
         "PutIntegration on a method that does not exist",
     );
-    assert_eq!(
+    assert_ne!(
         attached.body["message"], absent_method.body["message"],
-        "case the unresolvable method over both classes of call: expected one sentence, got \
-         {:?} and {:?}",
-        attached.body["message"], absent_method.body["message"]
+        "case the absent method over both classes of call: expected a sentence each, got \
+         {:?} for both",
+        attached.body["message"]
     );
 }

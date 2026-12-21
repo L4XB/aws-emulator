@@ -34,7 +34,11 @@ const FUNCTIONS_URI: &str = "/2015-03-31/functions";
 ///
 /// Answers the `FunctionArn` AWS Lambda minted for it, which is what the ARN in a
 /// Lambda refusal about one of its aliases is built from.
-async fn given_function(emulator: &Emulator, name: &str, versions: usize) -> String {
+///
+/// `pub(crate)` because the sibling suite about a shift whose `CurrentVersion` has been
+/// overtaken drives the same resources through the same front doors; there is one set of
+/// Lambda fixtures for the shift suites, not one per suite.
+pub(crate) async fn given_function(emulator: &Emulator, name: &str, versions: usize) -> String {
     let (status, body) = emulator
         .lambda(
             "POST",
@@ -74,7 +78,7 @@ async fn given_function(emulator: &Emulator, name: &str, versions: usize) -> Str
 
 /// Create the alias the deployment moves, invoking `version` and splitting its
 /// invocations with `weights` when the case asks for a weighted one.
-async fn given_alias(
+pub(crate) async fn given_alias(
     emulator: &Emulator,
     function: &str,
     alias: &str,
@@ -96,7 +100,7 @@ async fn given_alias(
 
 /// The alias as a client reads it: the version it invokes, and its routing
 /// configuration.
-async fn alias_of(emulator: &Emulator, function: &str, alias: &str) -> Value {
+pub(crate) async fn alias_of(emulator: &Emulator, function: &str, alias: &str) -> Value {
     let (status, body) = emulator
         .lambda(
             "GET",
@@ -113,7 +117,7 @@ async fn alias_of(emulator: &Emulator, function: &str, alias: &str) -> Value {
 
 /// An Lambda application with one deployment group on it, answering the group
 /// name.
-async fn given_lambda_group(emulator: &Emulator, application: &str) -> String {
+pub(crate) async fn given_lambda_group(emulator: &Emulator, application: &str) -> String {
     emulator
         .ok(
             "CreateApplication",
@@ -138,7 +142,7 @@ async fn given_lambda_group(emulator: &Emulator, application: &str) -> String {
 /// The AppSpec of an Lambda deployment, YAML-formatted as the AWS CodeDeploy User
 /// Guide writes one: one `Resources` entry naming the function, the alias and the
 /// two versions traffic moves between.
-fn app_spec_yaml(function: &str, alias: &str, current: &str, target: &str) -> String {
+pub(crate) fn app_spec_yaml(function: &str, alias: &str, current: &str, target: &str) -> String {
     format!(
         "version: 0.0\n\
          Resources:\n\
@@ -174,7 +178,7 @@ fn app_spec_json(function: &str, alias: &str, current: &str, target: &str) -> St
 }
 
 /// An `appSpecContent` revision carrying `content`.
-fn app_spec_revision(content: &str) -> Value {
+pub(crate) fn app_spec_revision(content: &str) -> Value {
     json!({"revisionType": "AppSpecContent", "appSpecContent": {"content": content}})
 }
 
@@ -183,7 +187,7 @@ fn app_spec_revision(content: &str) -> Value {
 /// the AppSpec's `Resources` entry names, and the sentence deliberately says
 /// neither which of the function, the version and the alias was missing nor what
 /// the alias was called.
-fn invalid_lambda_function_message(function: &str) -> String {
+pub(crate) fn invalid_lambda_function_message(function: &str) -> String {
     format!(
         "The deployment failed because either the target Lambda function {function} does not \
          exist or the specified function version or alias cannot be found"
@@ -198,7 +202,12 @@ fn raw_string_revision(content: &str) -> Value {
 
 
 /// Create a deployment of `revision` and answer its minted id.
-async fn deploy(emulator: &Emulator, application: &str, group: &str, revision: Value) -> String {
+pub(crate) async fn deploy(
+    emulator: &Emulator,
+    application: &str,
+    group: &str,
+    revision: Value,
+) -> String {
     let created = emulator
         .ok(
             "CreateDeployment",

@@ -494,7 +494,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         pool.device_configuration = input.device_configuration;
         pool.email_configuration =
             crate::state::effective_email_configuration(input.email_configuration);
-        pool.sms_configuration = input.sms_configuration;
+        pool.sms_configuration =
+            crate::state::effective_sms_configuration(&pool.region, input.sms_configuration);
         pool.verification_message_template =
             crate::state::verification_message_template_of(
                 input.verification_message_template,

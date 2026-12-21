@@ -7,8 +7,9 @@
 //! The rule asserted here, over a table spanning the class: **the gate on a
 //! `DurableExecutionArn`'s form runs ahead of every function and execution lookup, so an
 //! identifier one of whose parts is wider than the model declares the thing that part names to
-//! be is answered `400 InvalidParameterValueException` with `Invalid Durable Execution ARN` —
-//! the whole sentence, which carries nothing of the request — the SAME status, code and
+//! be is answered `400 InvalidParameterValueException` with `Invalid durable execution arn:
+//! '<the value sent>'` — fixed text and the value the request carried, which is the one thing
+//! that says which handle was refused — the SAME status, code and
 //! sentence whether or not the
 //! function it names exists — while an identifier whose parts are all within their own bounds
 //! is looked up however wide the whole value is, and a value past the MEMBER's own `@length`
@@ -64,9 +65,14 @@ const FUNCTION_NOT_FOUND: &str = "Function not found";
 /// does not hold.
 const EXECUTION_DOES_NOT_EXIST: &str = "Durable Execution does not exist";
 
-/// The whole sentence a value that is no durable-execution ARN of this endpoint is refused
-/// with: fixed text that carries nothing of the request.
-const INVALID_DURABLE_EXECUTION_ARN: &str = "Invalid Durable Execution ARN";
+/// The fixed text the refusal of a value that does not READ as a durable-execution ARN opens
+/// with; the value the request sent follows it, single-quoted.
+const UNREADABLE_DURABLE_EXECUTION_ARN: &str = "Invalid durable execution arn: ";
+
+/// The whole refusal a value that does not read as a durable-execution ARN draws.
+fn unreadable_arn(arn: &str) -> String {
+    format!("{UNREADABLE_DURABLE_EXECUTION_ARN}'{arn}'")
+}
 
 /// The `@length` maximum the model gives `DurableExecutionArn` itself
 /// (`smithy_query(query="shape",shape="DurableExecutionArn")` — 1..1024).
@@ -334,11 +340,7 @@ fn rows(base: &Handle) -> Vec<Row> {
 /// the three sentences belongs to the condition rather than to the operation.
 fn expected(row: &Row, function_is_held: bool) -> (u16, &'static str, String) {
     match row.unresolvable {
-        Unresolvable::Identifier => (
-            400,
-            INVALID_PARAMETER,
-            INVALID_DURABLE_EXECUTION_ARN.to_string(),
-        ),
+        Unresolvable::Identifier => (400, INVALID_PARAMETER, unreadable_arn(&row.handle.arn())),
         Unresolvable::Function => (404, RESOURCE_NOT_FOUND, FUNCTION_NOT_FOUND.to_string()),
         Unresolvable::Execution if !function_is_held => {
             (404, RESOURCE_NOT_FOUND, FUNCTION_NOT_FOUND.to_string())

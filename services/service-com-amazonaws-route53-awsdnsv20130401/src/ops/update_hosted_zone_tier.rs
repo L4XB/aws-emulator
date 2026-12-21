@@ -185,6 +185,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // returns this value" (`HostedZoneConfig$HostedZoneTier`), for a private hosted zone
         // as for a public one — so this operation moves either kind between tiers.
         //
+        // A MOVE is what this operation does, so there has to be somewhere to move FROM: a
+        // request naming the tier the zone already holds asks for no move and is refused
+        // naming the zone and the tier it is on, rather than served as a no-op a caller
+        // cannot tell from a move. It is answered before the dry run below for the same
+        // reason every other refusal is: "Route 53 returns the same errors as for a real
+        // request" (`UpdateHostedZoneTier$DryRun`).
+        if zone.tier == requested_tier {
+            return Err(UpdateHostedZoneTierErrorModeled::InvalidInput(InvalidInput {
+                message: Some(tier_features::already_on_tier_message(
+                    &zone.id,
+                    requested_tier,
+                )),
+            })
+            .into());
+        }
+
         // WHAT THE ZONE'S OWN FEATURE STATE STANDS IN THE WAY OF: the tier decides which
         // features a zone can have, so a zone cannot be put in a tier that does not offer a
         // feature it still has ON. The move is refused naming the first such feature, and
@@ -209,27 +225,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Ok(UpdateHostedZoneTierOutput {});
         }
 
-        // The write this operation exists for. A request naming the tier the zone is
-        // ALREADY in changes nothing, so re-asking for the current tier neither turns a
-        // feature off and on again nor moves what a read reports.
-        if zone.tier != requested_tier {
-            zone.tier = requested_tier.to_string();
-            // "When the hosted zone moves to a new tier, Route 53 turns on the features
-            // that the new tier includes." Change History is one such feature, and it is
-            // turned on or off "when the hosted zone moves to or from a tier that includes
-            // it" (`ChangeHistoryFeature$Status`) — so the history a read may report begins
-            // HERE, at the move, and a zone that leaves the tier loses what was readable
-            // before it (`crate::state::change_history`). The Change Guardrails the new tier
-            // does not offer are the other feature, and the move above was refused while the
-            // zone held one of them, so the call below is the backstop that keeps the stored
-            // set within the stored tier.
-            zone.change_history_since_millis =
-                change_history::retention_from(requested_tier, now_millis());
-            change_guardrails::retain_available_in_tier(
-                &mut zone.enabled_change_guardrails,
-                requested_tier,
-            );
-        }
+        // The write this operation exists for. The request names a tier the zone is NOT on
+        // — the refusal above answered every other request — so this is always a move.
+        zone.tier = requested_tier.to_string();
+        // "When the hosted zone moves to a new tier, Route 53 turns on the features
+        // that the new tier includes." Change History is one such feature, and it is
+        // turned on or off "when the hosted zone moves to or from a tier that includes
+        // it" (`ChangeHistoryFeature$Status`) — so the history a read may report begins
+        // HERE, at the move, and a zone that leaves the tier loses what was readable
+        // before it (`crate::state::change_history`). The Change Guardrails the new tier
+        // does not offer are the other feature, and the move above was refused while the
+        // zone held one of them, so the call below is the backstop that keeps the stored
+        // set within the stored tier.
+        zone.change_history_since_millis =
+            change_history::retention_from(requested_tier, now_millis());
+        change_guardrails::retain_available_in_tier(
+            &mut zone.enabled_change_guardrails,
+            requested_tier,
+        );
 
         // `UpdateHostedZoneTierResponse` models no members: the tier the update left is
         // read back through a hosted-zone read's `Config`.

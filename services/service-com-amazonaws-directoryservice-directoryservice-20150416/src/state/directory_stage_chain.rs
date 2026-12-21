@@ -19,8 +19,8 @@
 //! * the instant a stage was REACHED is the instant its step fell DUE — not the instant
 //!   somebody read the record — so every reader of a given stage is told the same instant,
 //!   and reading again (or reading late) moves neither the stage nor that instant;
-//! * only the two transient stages of THIS chain are walked, so a record a different walk
-//!   owns (a teardown's stages) or one no walk moves on is left exactly as it is.
+//! * only the two transient stages of THIS chain are walked, so a record no walk moves on
+//!   (a stage this service does not advance a directory out of) is left exactly as it is.
 //!
 //! `DirectoryDescription$Stage` ("The current stage of the directory") and
 //! `DirectoryDescription$StageLastUpdatedDateTime` ("The date and time when the stage was
@@ -122,7 +122,7 @@ mod tests {
         // yet, and how far past due the look is taken — including one taken before the first
         // step, two taken exactly ON a step's due instant, and two taken long after the whole
         // chain had run out.
-        let rows: [Row; 12] = [
+        let rows: [Row; 11] = [
             Row {
                 case: "the create's own instant",
                 stage: STAGE_REQUESTED,
@@ -190,13 +190,6 @@ mod tests {
                 case: "a directory in service, with no step left",
                 stage: STAGE_ACTIVE,
                 due_at: None,
-                looked_at: chain_until().saturating_add(AN_HOUR),
-                materialises: None,
-            },
-            Row {
-                case: "a stage a teardown's own walk owns",
-                stage: STAGE_DELETING,
-                due_at: Some(requested_until()),
                 looked_at: chain_until().saturating_add(AN_HOUR),
                 materialises: None,
             },

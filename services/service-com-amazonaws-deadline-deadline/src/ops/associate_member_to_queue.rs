@@ -4,6 +4,12 @@
 //! Assigns the membership level the request names to the principal it names, on the queue
 //! in its path.
 //!
+//! The member is an IAM Identity Center user or group, so the principal is resolved in the
+//! service that OWNS users and groups before any membership is written
+//! ([`crate::state::resolve_member_principal`]): a principal this emulator's Identity Center
+//! does not hold is the modelled 404 naming the principal, and the queue keeps the members it
+//! had.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -162,25 +168,57 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         };
-        let mut store = state.lock();
 
-        // A membership hangs off its queue and a queue off its farm, so an unheld farm or
-        // queue is a 404 naming the level that is missing, and nothing is stored.
-        if store.farm(&input.farm_id).is_none() {
-            return Err(
+        // A membership hangs off its queue and a queue off its farm, so both levels of the
+        // PATH are resolved first and the 404 names the level that is missing, and nothing
+        // is stored.
+        let missing_farm = || {
+            AssociateMemberToQueueError::from(
                 AssociateMemberToQueueErrorModeled::ResourceNotFoundException(
                     crate::state::not_found(crate::state::RESOURCE_TYPE_FARM, &input.farm_id),
-                )
-                .into(),
-            );
-        }
-        let Some(queue) = store.queue_mut(&input.farm_id, &input.queue_id) else {
-            return Err(
+                ),
+            )
+        };
+        let missing_queue = || {
+            AssociateMemberToQueueError::from(
                 AssociateMemberToQueueErrorModeled::ResourceNotFoundException(
                     crate::state::not_found(crate::state::RESOURCE_TYPE_QUEUE, &input.queue_id),
-                )
-                .into(),
+                ),
+            )
+        };
+        {
+            let store = state.lock();
+            if store.farm(&input.farm_id).is_none() {
+                return Err(missing_farm());
+            }
+            if store.queue(&input.farm_id, &input.queue_id).is_none() {
+                return Err(missing_queue());
+            }
+        }
+
+        // The member is an IAM Identity Center user or group, which belongs to the service
+        // that owns identity stores rather than to this one, so the principal is RESOLVED
+        // there before any membership is written: a principal this emulator's Identity
+        // Center does not hold earns the modelled 404 naming it, and the queue keeps the
+        // members it had. Resolved with NO state guard held — it takes the identity store's
+        // own lock (`crate::state::resolve_member_principal`).
+        if let Err(absent) = crate::state::resolve_member_principal(
+            &*self.engine,
+            &input.identity_store_id,
+            &input.principal_id,
+            &input.principal_type,
+        ) {
+            return Err(
+                AssociateMemberToQueueErrorModeled::ResourceNotFoundException(absent).into(),
             );
+        }
+
+        let mut store = state.lock();
+        if store.farm(&input.farm_id).is_none() {
+            return Err(missing_farm());
+        }
+        let Some(queue) = store.queue_mut(&input.farm_id, &input.queue_id) else {
+            return Err(missing_queue());
         };
 
         match queue.members.get_mut(&input.principal_id) {

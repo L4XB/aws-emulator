@@ -75,8 +75,10 @@
 use super::types::*;
 
 use crate::state::{
-    no_such_cidr_collection, page_marker::invalid_pagination_token, served_page_size,
-    DEFAULT_PAGE_SIZE, MAX_CIDR_BLOCKS_PER_COLLECTION,
+    no_such_cidr_collection,
+    opaque_page_token::{opaque_page_cursor, opaque_page_token},
+    page_marker::invalid_pagination_token,
+    served_page_size, DEFAULT_PAGE_SIZE, MAX_CIDR_BLOCKS_PER_COLLECTION,
 };
 
 /// The largest page this listing serves: one collection's whole block quota
@@ -85,11 +87,17 @@ use crate::state::{
 /// is served the [`DEFAULT_PAGE_SIZE`] every Route 53 listing defaults to.
 const MAX_PAGE_SIZE: i32 = MAX_CIDR_BLOCKS_PER_COLLECTION as i32;
 
-/// What separates the two halves of a page token: a location name admits only
-/// `[0-9A-Za-z_\-]` (`CidrLocationNameDefaultNotAllowed`'s own pattern) and a CIDR block
-/// carries no `|` either, so the token splits unambiguously — and the character needs no
-/// escaping in the query the next page is asked for with.
+/// What separates the two halves of the POSITION a page token carries: a location name
+/// admits only `[0-9A-Za-z_\-]` (`CidrLocationNameDefaultNotAllowed`'s own pattern) and a
+/// CIDR block carries no `|` either, so the position splits unambiguously into the location
+/// and the block it stands at.
 const TOKEN_SEPARATOR: char = '|';
+
+/// The SEQUENCE this listing's tokens name a position in: the blocks of ONE collection, so a
+/// token minted for one collection names no page of another's.
+fn paged_sequence(collection_id: &str) -> String {
+    format!("ListCidrBlocks/{collection_id}")
+}
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -171,23 +179,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         // "An opaque pagination token to indicate where the service is to begin
-        // enumerating results": the token this operation mints is the location and the
-        // block of the first row the previous page left out, so resuming is a lower bound
-        // on the order the collection holds its blocks in. A token of any other shape
-        // identifies no page.
-        let resume_at = match input.next_token.as_deref().map(str::trim) {
-            None | Some("") => None,
-            Some(token) => match token.split_once(TOKEN_SEPARATOR) {
-                Some((location, block)) if !location.is_empty() && !block.is_empty() => {
-                    Some((location.to_string(), block.to_string()))
+        // enumerating results": the token this operation mints carries the location and the
+        // block of the first row the previous page left out, SEALED under this store's own
+        // secret (`crate::state::opaque_page_token`) — so the position is the service's to
+        // read and no block of the collection travels on the token. A value this store did
+        // not seal for this collection's listing, and one whose position is not a location
+        // and a block, identify no page.
+        let token_key = state.lock().cidr_page_tokens;
+        // The token is read AS IT ARRIVED, for the reason the sibling listings read theirs
+        // that way (`crate::state::opaque_page_token`).
+        let resume_at = match input.next_token.as_deref().filter(|token| !token.is_empty()) {
+            None => None,
+            Some(token) => {
+                let position =
+                    opaque_page_cursor(&token_key, &paged_sequence(&input.collection_id), token);
+                match position
+                    .as_deref()
+                    .and_then(|position| position.split_once(TOKEN_SEPARATOR))
+                {
+                    Some((location, block)) if !location.is_empty() && !block.is_empty() => {
+                        Some((location.to_string(), block.to_string()))
+                    }
+                    _ => {
+                        return Err(ListCidrBlocksErrorModeled::InvalidInput(
+                            invalid_pagination_token(),
+                        )
+                        .into());
+                    }
                 }
-                _ => {
-                    return Err(
-                        ListCidrBlocksErrorModeled::InvalidInput(invalid_pagination_token())
-                            .into(),
-                    );
-                }
-            },
+            }
         };
         // "Maximum number of results you want returned": a page size below one asks for
         // no page at all, so it is refused rather than served.
@@ -228,10 +248,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut next_token = None;
         for row in matching {
             if cidr_blocks.len() >= page_size {
-                next_token = Some(format!(
-                    "{}{TOKEN_SEPARATOR}{}",
-                    row.location_name.clone().unwrap_or_default(),
-                    row.cidr_block.clone().unwrap_or_default()
+                next_token = Some(opaque_page_token(
+                    &token_key,
+                    &paged_sequence(&input.collection_id),
+                    &format!(
+                        "{}{TOKEN_SEPARATOR}{}",
+                        row.location_name.clone().unwrap_or_default(),
+                        row.cidr_block.clone().unwrap_or_default()
+                    ),
                 ));
                 break;
             }

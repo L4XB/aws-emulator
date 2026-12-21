@@ -245,6 +245,10 @@ async fn a_targets_state_walks_its_deployments_clock_owed_progress() {
 /// compute platform runs at that position — so a target nothing was reported for
 /// carries none, and a reported failure is the result the event carries and the
 /// status the target then holds.
+///
+/// The platforms whose hooks a validation function reports are the ones here; an
+/// EC2/on-premises target reports the sequence its own AGENT runs instead, which
+/// `instance_target_awaited_lifecycle_events` asserts.
 #[tokio::test]
 async fn a_targets_lifecycle_events_are_the_hook_results_reported_for_its_deployment() {
     // Rows differ along the compute platform whose hooks a validation function
@@ -305,19 +309,6 @@ async fn a_targets_lifecycle_events_are_the_hook_results_reported_for_its_deploy
             extras: ecs_service.clone(),
             fleet: &[],
             target_id: "prod:web",
-            reported: &[],
-            expected_status: "InProgress",
-        },
-        Case {
-            // EC2/on-premises lifecycle events are run by the CodeDeploy agent
-            // rather than by a Lambda validation function, so nothing reports a
-            // result for them and the target carries no event.
-            case: "an EC2/on-premises deployment, whose hooks the agent runs",
-            application: "hooks-agent-app",
-            platform: "Server",
-            extras: deployable(),
-            fleet: &["host-a"],
-            target_id: "host-a",
             reported: &[],
             expected_status: "InProgress",
         },

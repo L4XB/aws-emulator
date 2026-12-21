@@ -190,9 +190,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // other mutation of one.
         if appliance.is_leaving() {
             return Err(TagResourceErrorModeled::ConflictException(appliance_state_conflict(
+                "tag",
                 &appliance.arn,
                 &appliance.management_status,
-                "a resource can be tagged only before it is deleted",
+                STATE_CONFLICT_REQUIRES_AVAILABLE,
             ))
             .into());
         }

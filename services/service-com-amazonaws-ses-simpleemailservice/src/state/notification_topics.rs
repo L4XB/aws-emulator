@@ -32,6 +32,12 @@
 //! emulator with no Amazon SNS mounted beside this one, a transport that carried nothing, any
 //! failure to ask — establishes nothing, so it refuses nothing.
 //!
+//! A topic that IS bound is VALIDATED as it is bound, and Amazon SES says so on the topic itself:
+//! the notice a subscriber receives ([`TOPIC_VALIDATED_NOTIFICATION_TYPE`]) is published to the
+//! topic the write stored, so a subscriber can tell a topic that really takes this account's
+//! notifications from one nothing reaches. What that topic then receives is the identity's own
+//! notifications for the class it was bound for ([`super::sending_events`]).
+//!
 //! Nothing is cached: a topic created a moment ago resolves at once, and one that was deleted
 //! stops resolving at once.
 
@@ -80,4 +86,64 @@ pub async fn unreachable_notification_topic(
     super::topic_encryption_key::key_withholds_publish(ctx, region, &attributes, identity_arn)
         .await
         .then(|| invalid_sns_topic_message(topic_arn))
+}
+
+/// The notice Amazon SES publishes to a topic as it BINDS that topic to an identity's
+/// notifications: the message a subscriber of the topic receives telling it the topic is wired up
+/// and really takes this account's Amazon SES notifications.
+///
+/// A subscriber of such a topic reads every message of it as an Amazon SES notification document
+/// and tells the kinds apart by the `notificationType` each carries, so this notice is one too:
+/// the type below, and the sentence Amazon SES words the successful validation with
+/// ([`topic_validated_message`]).
+pub const TOPIC_VALIDATED_NOTIFICATION_TYPE: &str = "AmazonSnsSubscriptionSucceeded";
+
+/// The sentence that notice carries: the fixed sentence Amazon SES words a successful validation
+/// with, and then the three values the validated binding is OF — the topic that was validated, the
+/// identity whose notifications it now takes, and the class of notification it was bound for, each
+/// quoted the way the notice names a value.
+///
+/// Those three are what the notice tells a subscriber it has been wired up for, and each is taken
+/// from the call that bound the topic: a topic bound for two classes of one identity's
+/// notifications is validated once per binding, and each notice names the class it was bound for.
+#[must_use]
+pub fn topic_validated_message(topic_arn: &str, identity: &str, notification_type: &str) -> String {
+    format!(
+        "Successfully validated SNS topic for Amazon SES! Topic: '{topic_arn}'. Identity: \
+         '{identity}'. Notification type: '{notification_type}'."
+    )
+}
+
+/// The notice itself, as the document a subscriber parses
+/// ([`TOPIC_VALIDATED_NOTIFICATION_TYPE`]).
+#[must_use]
+pub fn topic_validated_notice_document(
+    topic_arn: &str,
+    identity: &str,
+    notification_type: &str,
+) -> String {
+    ::serde_json::json!({
+        "notificationType": TOPIC_VALIDATED_NOTIFICATION_TYPE,
+        "message": topic_validated_message(topic_arn, identity, notification_type),
+    })
+    .to_string()
+}
+
+/// The publication of that notice to `topic_arn`, for a call that BOUND it.
+///
+/// A topic is validated as it is bound, so the notice goes to the topic the write stored and to
+/// nothing else; a call that CLEARED the topic ("if the parameter is omitted from the request or
+/// a null value is passed, `SnsTopic` is cleared and publishing is disabled") binds nothing and
+/// so publishes nothing. Carried out by the ONE publication path of this service's outbound
+/// notifications ([`super::sending_events::publish`]).
+#[must_use]
+pub fn topic_validated_notice(
+    topic_arn: &str,
+    identity: &str,
+    notification_type: &str,
+) -> super::sending_events::Publication {
+    super::sending_events::Publication::Topic {
+        topic_arn: topic_arn.to_string(),
+        message: topic_validated_notice_document(topic_arn, identity, notification_type),
+    }
 }

@@ -158,7 +158,7 @@ use super::types::*;
 /// The per-version `failedVersions` entries, each carrying the sentence this service states
 /// for ITS modelled code — the one place every batch package-version operation builds them
 /// ([`crate::state::package_version_batch`]).
-use crate::state::package_version_batch::{already_exists, mismatched_revision, not_found as version_not_found, skipped};
+use crate::state::package_version_batch::{already_exists, mismatched_revision, not_found as version_not_found, skipped_copy};
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -580,7 +580,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyPackageVersio
                 .chain(unchanged.drain(..).map(|(version, _)| version))
                 .collect();
             for version in not_acted_on {
-                failed.insert(version.clone(), skipped(&version));
+                failed.insert(version.clone(), skipped_copy(&version));
             }
         }
 

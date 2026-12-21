@@ -161,6 +161,12 @@ pub(crate) fn return_values(
         | crate::state::provisioning::sagemaker_studio::SAGEMAKER_SPACE => {
             sagemaker_identities::sagemaker_return_values(resource_type, region, name, attributes)
         }
+        // ...and the fourteen ENTITIES of that same control plane, which answer the same pair
+        // through one row of that file: the ARN their `Ref` returns, and the attribute carrying
+        // the resource's own NAME.
+        other if sagemaker_identities::names_an_entity(other) => {
+            sagemaker_identities::sagemaker_entity_return_values(other, region, name, attributes)
+        }
         // "Ref returns the user pool ID"; Fn::GetAtt: Arn
         // ("arn:aws:cognito-idp:us-east-1:123412341234:userpool/us-east-1_123412341"),
         // ProviderName ("The provider name of the Amazon Cognito user pool") and

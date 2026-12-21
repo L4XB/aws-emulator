@@ -202,7 +202,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
         // A filter the request SENDS has to filter on something: an `externalId`
         // present while naming no external resource
         // ([`crate::state::external_id`]) asks for a filter on nothing, so it is
@@ -279,6 +278,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let application_name = input.application_name;
         let deployment_group_name = input.deployment_group_name;
+
+        // IAM's decision, taken before any deployment of the account is read: a
+        // listing the caller's policies do not allow discloses nothing, so the
+        // refusal comes before the resource the request addresses is resolved —
+        // which is why an ungranted group reads as a refusal rather than as
+        // whether that group exists. The resource is the deployment group the
+        // listing is SCOPED to, and the whole deployment-group resource type for
+        // a listing scoped to none: a grant over one group therefore admits that
+        // group's listing and no other
+        // ([`crate::state::any_deployment_group_arn`]).
+        let resource = match (&application_name, &deployment_group_name) {
+            (Some(application), Some(group)) => crate::state::deployment_group_arn(
+                &crate::state::request_region(ctx.parts()),
+                application,
+                group,
+            ),
+            _ => crate::state::any_deployment_group_arn(&crate::state::request_region(
+                ctx.parts(),
+            )),
+        };
+        if let Some(denial) = crate::service::caller_authorization::caller_action_denial(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &resource,
+        ) {
+            return Err(crate::scaffolded::Scaffolded::access_denied(denial));
+        }
+
         let external_id = input.external_id;
         let statuses = input.include_only_statuses;
         let token = input.next_token;

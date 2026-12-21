@@ -120,25 +120,42 @@ pub struct Admitted {
     pub identity: Json,
 }
 
-/// One OpenID Connect provider the API accepts tokens of: the configuration's own members,
+/// One OpenID Connect provider an API accepts tokens of: the configuration's own members,
 /// copied out of the record under one read of the store.
+///
+/// Read off the configuration of EITHER API family, because both state the same members: a
+/// GraphQL API's `openIDConnectConfig` and the `openIDConnectConfig` of an Event API's own
+/// `AuthProvider` are one shape ([`ConfiguredIssuer::of`]).
 #[derive(Debug, Clone)]
-struct ConfiguredIssuer {
+pub struct ConfiguredIssuer {
+    /// The issuer a token has to name.
     issuer: String,
+    /// "You can specify a regular expression so that AppSync can validate against multiple
+    /// client identifiers at a time."
     client_id: Option<String>,
+    /// "The number of milliseconds that a token is valid after it's issued to a user."
     iat_ttl: i64,
+    /// "The number of milliseconds that a token is valid after being authenticated."
     auth_ttl: i64,
 }
 
 impl ConfiguredIssuer {
     /// The provider one stored configuration describes.
-    fn of(configured: &OpenIDConnectConfig) -> Self {
+    #[must_use]
+    pub fn of(configured: &OpenIDConnectConfig) -> Self {
         Self {
             issuer: configured.issuer.trim().to_string(),
             client_id: configured.client_id.clone(),
             iat_ttl: configured.iat_ttl,
             auth_ttl: configured.auth_ttl,
         }
+    }
+
+    /// Whether this configuration names an issuer at all: one that names none accepts no
+    /// token, so it is left out of the providers a call is decided against.
+    #[must_use]
+    pub fn names_an_issuer(&self) -> bool {
+        !self.issuer.is_empty()
     }
 }
 
@@ -162,7 +179,33 @@ fn unadmitted(reason: String) -> Refusal {
 /// store is taken after it and never at the same time — the order the sibling token mode takes
 /// ([`super::user_pool::decided`]). Nothing in that service reads this one's state.
 pub fn decided(context: &PlaneContext, presented: &str, now: SystemTime) -> Decided {
-    let configured = configured_issuers(context);
+    decided_over(
+        &context.engine,
+        &configured_issuers(context),
+        defers_to_another_token_mode(context),
+        presented,
+        now,
+    )
+}
+
+/// The WHOLE of this mode's rule, over the providers an API configured for the call being
+/// decided — the one reading both of this service's data planes take.
+///
+/// A GraphQL API states the providers in its `openIDConnectConfig` and its additional providers
+/// ([`decided`]); an Event API states them in the `OPENID_CONNECT` entries of its
+/// `EventConfig$authProviders` for the modes that call is authorized under
+/// ([`crate::service::event_api::token_providers`]). What follows from the token is the same
+/// either way.
+///
+/// `defers` is whether the API set up another provider that reads the same field, which decides
+/// whether a value this mode cannot place is refused here or left to that one.
+pub fn decided_over(
+    engine: &::engine::InMemoryEngine,
+    configured: &[ConfiguredIssuer],
+    defers: bool,
+    presented: &str,
+    now: SystemTime,
+) -> Decided {
     if configured.is_empty() {
         return Decided::NotApplicable;
     }
@@ -173,7 +216,7 @@ pub fn decided(context: &PlaneContext, presented: &str, now: SystemTime) -> Deci
     // Whether a value this mode cannot place is REFUSED here or left to another mode: an API
     // that also set up a mode reading the same field has a second reader for it, and an API
     // that did not has none, so such a value authorizes nobody.
-    let unplaced = |refusal: Refusal| match defers_to_another_token_mode(context) {
+    let unplaced = |refusal: Refusal| match defers {
         true => Decided::NotApplicable,
         false => Decided::Refused(refusal),
     };
@@ -190,7 +233,7 @@ pub fn decided(context: &PlaneContext, presented: &str, now: SystemTime) -> Deci
             "the presented token names no issuer".to_string(),
         ));
     };
-    let Some((provider, key_set)) = accepting_provider(context, &configured, &claimed) else {
+    let Some((provider, key_set)) = accepting_provider(engine, configured, &claimed) else {
         return unplaced(unadmitted(
             "the presented token's issuer is not one this API configured".to_string(),
         ));
@@ -252,7 +295,7 @@ fn configured_issuers(context: &PlaneContext) -> Vec<ConfiguredIssuer> {
     );
     configured
         .into_iter()
-        .filter(|configured| !configured.issuer.is_empty())
+        .filter(ConfiguredIssuer::names_an_issuer)
         .collect()
 }
 
@@ -293,11 +336,11 @@ fn normalised_issuer(issuer: &str) -> String {
 /// addresses and a token minted under another name the same provider, and the signature decides
 /// the token either way.
 fn accepting_provider<'configured>(
-    context: &PlaneContext,
+    engine: &::engine::InMemoryEngine,
     configured: &'configured [ConfiguredIssuer],
     claimed: &str,
 ) -> Option<(&'configured ConfiguredIssuer, Option<Json>)> {
-    if let Some(emulated) = emulated_issuer(context, claimed, configured) {
+    if let Some(emulated) = emulated_issuer(engine, claimed, configured) {
         if let Some(at) = emulated.accepted {
             return Some((configured.get(at)?, Some(emulated.key_set)));
         }
@@ -325,12 +368,12 @@ struct Emulated {
 /// pool is found, and the WHOLE value still has to agree, because a pool answers only for an
 /// issuer it publishes. Only PUBLIC key parameters are read.
 fn emulated_issuer(
-    context: &PlaneContext,
+    engine: &::engine::InMemoryEngine,
     claimed: &str,
     configured: &[ConfiguredIssuer],
 ) -> Option<Emulated> {
     let pools = ::service_com_amazonaws_cognitoidentityprovider_awscognitoidentityproviderservice
-        ::state::service_state(&*context.engine)?;
+        ::state::service_state(engine)?;
     let claimed = normalised_issuer(claimed);
     let user_pool_id = claimed.rsplit('/').next()?.to_string();
     let pools = pools.lock();

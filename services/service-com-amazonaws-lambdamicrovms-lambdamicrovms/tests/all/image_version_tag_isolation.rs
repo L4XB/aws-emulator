@@ -4,14 +4,14 @@
 //! same router the emulator boots.
 //!
 //! RULE: a version's `tags` are "Key-value pairs associated with the version"
-//! (`smithy_query(query="operation", operation="GetMicrovmImageVersion")`), and the only
-//! resource those pairs can live on is the IMAGE holding the version: a version has no ARN
-//! of its own and this API's tagging operations address an image ARN only
-//! (`smithy_query(query="operation", operation="TagResource")`). So every projection of a
-//! version — its own read, its row in the version listing and the answer to a status
-//! publication — reports the tag set its image carries AT THAT MOMENT, whichever call
-//! minted the version and whichever call last edited the tags, and therefore always agrees
-//! with the image-addressed read paths (`GetMicrovmImage` and `ListTags`).
+//! (`smithy_query(query="operation", operation="GetMicrovmImageVersion")`), so every
+//! projection of a version — its own read, its row in the version listing and the answer
+//! to a status publication — reports exactly the pairs recorded for THAT version when it
+//! was minted, and omits the member entirely for a version that carries none. A version is
+//! not an addressable resource of this API: `TagResource` takes an image ARN
+//! (`smithy_query(query="operation", operation="TagResource")`) and nothing addresses a
+//! version's pairs, so the IMAGE's tag set — what `GetMicrovmImage` and `ListTags` report
+//! — moves on its own and never becomes a version's.
 //!
 //! Each test states that rule and exercises it over a SET of inputs; the values any one
 //! row happens to carry are examples, not the specification. The wire harness
@@ -88,8 +88,9 @@ async fn listed_rows(router: &MultiServiceRouter, case: &str, identifier: &str) 
 /// Assert that every projection of the version `image_version` of the image `identifier`
 /// — its own read and its row in the version listing — reports `expected` as its `tags`.
 ///
-/// `expected` is `Value::Null` for an image carrying no pairs at all, which is the member
-/// left out of a version projection rather than written as an empty map.
+/// `expected` is `Value::Null` for a version carrying no pairs at all, which is the member
+/// left OUT of the body rather than written as an empty map or a null, so that case is
+/// asserted on the keys of the body too.
 async fn assert_version_tags(
     router: &MultiServiceRouter,
     case: &str,
@@ -104,8 +105,8 @@ async fn assert_version_tags(
     );
     assert_eq!(
         read["tags"], *expected,
-        "case {case:?}: version {image_version}'s read reports its image's tag set \
-         ({expected}), got {:?}",
+        "case {case:?}: version {image_version}'s read reports the pairs recorded for that \
+         version ({expected}), got {:?}",
         read["tags"]
     );
 
@@ -122,6 +123,18 @@ async fn assert_version_tags(
          {:?}",
         row["tags"]
     );
+
+    if expected.is_null() {
+        assert!(
+            read.get("tags").is_none(),
+            "case {case:?}: a version carrying no pair leaves the member unwritten, got {read}"
+        );
+        assert!(
+            row.get("tags").is_none(),
+            "case {case:?}: the row for a version carrying no pair leaves the member unwritten, \
+             got {row}"
+        );
+    }
 }
 
 /// Assert that both IMAGE-addressed tag read paths report `expected` for `identifier`.
@@ -154,17 +167,17 @@ async fn assert_image_tags(
     );
 }
 
-/// RULE: every projection of a version reports the tag set of the image holding it, so the
-/// version a create mints reports exactly the pairs that create put on the image — the same
-/// set the image-addressed projections report.
+/// RULE: the version a create mints carries the pairs that create recorded for it, so
+/// every projection of that version reports exactly those pairs — and none at all when the
+/// create carried none.
 #[tokio::test]
-async fn a_created_version_reports_its_image_s_tag_set() {
+async fn a_created_version_reports_the_pairs_its_create_recorded() {
     let router = emulator();
 
-    // Rows differ in the tag set the create puts on the image, which is what the version it
-    // mints reports: none at all, the empty map, one pair, several pairs, and the most pairs
-    // one resource may carry (`state::MAX_TAGS_PER_RESOURCE`). An image carrying no pair
-    // leaves a version projection with nothing to report, which is the member left out.
+    // Rows differ in the tag set the create carries, which is what the version it mints
+    // records: none at all, the empty map, one pair, several pairs, and the most pairs one
+    // resource may carry (`state::MAX_TAGS_PER_RESOURCE`). A version with no pair leaves a
+    // version projection with nothing to report, which is the member left out.
     let rows: Vec<(&str, &str, Value, Value, Value)> = vec![
         (
             "no tags member at all",
@@ -216,24 +229,24 @@ async fn a_created_version_reports_its_image_s_tag_set() {
             } else {
                 image_tags.clone()
             },
-            "case {case:?}: the create echoes the pairs it put on the image, got {:?}",
+            "case {case:?}: the create echoes the pairs it recorded, got {:?}",
             created["tags"]
         );
 
-        // The image's own set, through both image-addressed read paths …
+        // The image resource's own set, through both image-addressed read paths …
         assert_image_tags(&router, case, name, &image_tags).await;
-        // … and the version that create minted reports that same set.
+        // … and the version that create minted reports the pairs recorded for it.
         assert_version_tags(&router, case, name, &version, &version_tags).await;
     }
 }
 
-/// RULE: a version's reported tag set is its image's AT THE MOMENT OF THE READ, not a copy
-/// taken when the version was minted — so a generation an update mints (the update carries
-/// no `tags` of its own) reports the image's set, a `TagResource` or `UntagResource` on the
-/// image moves every version projection with it, the answer to a status publication reports
-/// the same set the version's read does, and deleting a sibling version moves none of it.
+/// RULE: a version's reported pairs are the ones recorded for it at mint time and nothing
+/// else — a version an update mints records none (the update carries no `tags` at all), so
+/// it reports none even while the image holding it is tagged and while a sibling version
+/// reports its own pairs; editing the image's tag set moves the image-addressed read paths
+/// only; and deleting a sibling version moves none of it.
 #[tokio::test]
-async fn a_tag_edit_moves_every_version_projection_with_the_image() {
+async fn a_version_reports_only_the_pairs_recorded_for_it() {
     let router = emulator();
 
     let case = "two generations of a tagged image through a tag edit";
@@ -252,8 +265,8 @@ async fn a_tag_edit_moves_every_version_projection_with_the_image() {
         .to_string();
 
     // An update mints a FURTHER version, which is the second path a version record is
-    // written by; it takes no `tags` input at all, and the version it mints still belongs to
-    // the same image resource, so it reports that image's set.
+    // written by; it takes no `tags` input at all, so the version it mints has no pairs
+    // recorded for it and reports none, however the image it belongs to is tagged.
     poll_until_updatable(&router, name, case).await;
     let (status, updated) = update_image(&router, name, name, json!({})).await;
     assert_eq!(
@@ -271,12 +284,31 @@ async fn a_tag_edit_moves_every_version_projection_with_the_image() {
 
     assert_image_tags(&router, case, name, &created_tags).await;
     assert_version_tags(&router, case, name, &first, &created_tags).await;
-    assert_version_tags(&router, case, name, &second, &created_tags).await;
+    assert_version_tags(&router, case, name, &second, &Value::Null).await;
+
+    // Rows of ONE listing of ONE image therefore differ from one another: the generation
+    // the create minted carries pairs, the generation the update minted carries none.
+    let rows = listed_rows(&router, case, name).await;
+    let carrying: Vec<&Value> = rows
+        .iter()
+        .filter(|row| row.get("tags").is_some())
+        .collect();
+    assert_eq!(
+        carrying.len(),
+        1,
+        "case {case:?}: exactly the created generation's row carries pairs, got {rows:?}"
+    );
+    assert_eq!(
+        carrying[0]["imageVersion"],
+        json!(first),
+        "case {case:?}: the row carrying pairs is version {first}'s, got {:?}",
+        carrying[0]
+    );
 
     // Each step edits the IMAGE's tag set — the only resource this API's tagging operations
-    // can address — and every projection of every version moves with it: a merge that adds a
-    // pair, a removal of one key, and a removal of the rest, which leaves the image carrying
-    // nothing and the version projections with no member to write.
+    // can address — and no version's pairs move with it: a merge that adds a pair, a removal
+    // of one key, and a removal of the rest, which leaves the image carrying nothing while
+    // the generation the create minted still reports what was recorded for it.
     let added = tag_map(&[
         ("team", "platform"),
         ("tier", "gold"),
@@ -293,22 +325,22 @@ async fn a_tag_edit_moves_every_version_projection_with_the_image() {
         "case {case:?}: tagging the image expected 204, got {status} {tagged}"
     );
     assert_image_tags(&router, case, name, &added).await;
-    assert_version_tags(&router, case, name, &first, &added).await;
-    assert_version_tags(&router, case, name, &second, &added).await;
+    assert_version_tags(&router, case, name, &first, &created_tags).await;
+    assert_version_tags(&router, case, name, &second, &Value::Null).await;
 
-    // The publication that answers for a version projects the same set the version's read
-    // does, so a client that publishes a status and reads `tags` off the answer sees the
-    // tag set the image carries right then.
+    // The publication that answers for a version projects the same record, so it reports the
+    // pairs recorded for THAT version — none for the generation the update minted, even
+    // though the image is tagged.
     poll_until_updatable(&router, name, case).await;
     let (status, published) = update_version_status(&router, name, &second, "ACTIVE").await;
     assert_eq!(
         status, 200,
         "case {case:?}: publishing version {second} expected 200, got {status} {published}"
     );
-    assert_eq!(
-        published["tags"], added,
-        "case {case:?}: the publication reports the image's tag set ({added}), got {:?}",
-        published["tags"]
+    assert!(
+        published.get("tags").is_none(),
+        "case {case:?}: publishing a version that records no pair writes no member, got \
+         {published}"
     );
 
     let reduced = tag_map(&[("team", "platform"), ("owner", "payments")]);
@@ -318,25 +350,22 @@ async fn a_tag_edit_moves_every_version_projection_with_the_image() {
         "case {case:?}: removing one key expected 204, got {status} {untagged}"
     );
     assert_image_tags(&router, case, name, &reduced).await;
-    assert_version_tags(&router, case, name, &first, &reduced).await;
-    assert_version_tags(&router, case, name, &second, &reduced).await;
+    assert_version_tags(&router, case, name, &first, &created_tags).await;
+    assert_version_tags(&router, case, name, &second, &Value::Null).await;
 
-    let (status, cleared) = untag_resource(
-        &router,
-        &expected_image_arn(name),
-        &["team", "owner"],
-    )
-    .await;
+    let (status, cleared) =
+        untag_resource(&router, &expected_image_arn(name), &["team", "owner"]).await;
     assert_eq!(
         status, 204,
         "case {case:?}: removing the remaining keys expected 204, got {status} {cleared}"
     );
     assert_image_tags(&router, case, name, &json!({})).await;
-    assert_version_tags(&router, case, name, &first, &Value::Null).await;
+    assert_version_tags(&router, case, name, &first, &created_tags).await;
     assert_version_tags(&router, case, name, &second, &Value::Null).await;
 
-    // Deleting a version takes that version's record and nothing else: the image keeps the
-    // tag set it carries, and the surviving version reports it.
+    // Deleting a version takes that version's record and nothing else: the surviving
+    // generation keeps reporting what was recorded for it, which is nothing here, and the
+    // image keeps the tag set it carries.
     let (status, retagged) = tag_resource(
         &router,
         &expected_image_arn(name),
@@ -354,23 +383,22 @@ async fn a_tag_edit_moves_every_version_projection_with_the_image() {
     );
     poll_until_version_gone(&router, case, name, &first).await;
 
-    let survivor_tags = tag_map(&[("team", "platform")]);
-    assert_image_tags(&router, case, name, &survivor_tags).await;
-    assert_version_tags(&router, case, name, &second, &survivor_tags).await;
+    assert_image_tags(&router, case, name, &tag_map(&[("team", "platform")])).await;
+    assert_version_tags(&router, case, name, &second, &Value::Null).await;
 }
 
-/// RULE: the answer to a status publication is a projection of the same version record,
-/// so it reports the tag set the version's image carries at that moment — whatever pairs
-/// that set holds and whichever status the call publishes — and agrees with the version's
-/// own read and with the image-addressed read paths.
+/// RULE: the answer to a status publication is a projection of the same version record, so
+/// it reports the pairs recorded for that version — whatever pairs that set holds and
+/// whichever status the call publishes — and agrees with the version's own read and with
+/// its listing row.
 #[tokio::test]
-async fn a_status_publication_reports_the_image_s_tag_set() {
+async fn a_status_publication_reports_the_version_s_own_pairs() {
     let router = emulator();
 
-    // Rows differ in the SHAPE of the tag set the image carries and in the status the
-    // publication writes, which the reported set does not depend on: no pairs at all, a
-    // pair whose value is empty (`TagValue` is `@length(0..256)`, so the empty string is a
-    // value), a pair at both published length bounds (`TagKey` `@length(1..128)`,
+    // Rows differ in the SHAPE of the tag set the create records for the version and in the
+    // status the publication writes, which the reported set does not depend on: no pairs at
+    // all, a pair whose value is empty (`TagValue` is `@length(0..256)`, so the empty string
+    // is a value), a pair at both published length bounds (`TagKey` `@length(1..128)`,
     // `TagValue` `@length(0..256)`), keys drawn from the punctuation `TagKey`'s pattern
     // admits (`^([\p{L}\p{Z}\p{N}_.:/=+\-@]*)$`), and the most pairs one resource may
     // carry (`state::MAX_TAGS_PER_RESOURCE`). All four constraints are
@@ -378,7 +406,12 @@ async fn a_status_publication_reports_the_image_s_tag_set() {
     let longest_key = "k".repeat(MAX_TAG_KEY_LENGTH);
     let longest_value = "v".repeat(MAX_TAG_VALUE_LENGTH);
     let rows: Vec<(&str, &str, Value, &str)> = vec![
-        ("no pairs at all", "publish-untagged", json!({}), VERSION_STATUS_INACTIVE),
+        (
+            "no pairs at all",
+            "publish-untagged",
+            json!({}),
+            VERSION_STATUS_INACTIVE,
+        ),
         (
             "a pair whose value is empty",
             "publish-empty-value",
@@ -415,7 +448,7 @@ async fn a_status_publication_reports_the_image_s_tag_set() {
             .unwrap_or(FIRST_IMAGE_VERSION)
             .to_string();
 
-        // An image carrying no pair leaves a version projection nothing to report, which is
+        // A version carrying no pair leaves a version projection nothing to report, which is
         // the member left out rather than written as an empty map; the image-addressed read
         // paths answer with the map either way.
         let projected = if image_tags == json!({}) {
@@ -439,19 +472,21 @@ async fn a_status_publication_reports_the_image_s_tag_set() {
         );
         assert_eq!(
             published["tags"], projected,
-            "case {case:?}: the publication reports the image's tag set ({projected}), got {:?}",
+            "case {case:?}: the publication reports the version's own pairs ({projected}), got \
+             {:?}",
             published["tags"]
         );
         if projected.is_null() {
             // Left OUT of the body, which indexing alone cannot tell from a written null.
             assert!(
                 published.get("tags").is_none(),
-                "case {case:?}: an image carrying no pair leaves the member unwritten, got \
+                "case {case:?}: a version carrying no pair leaves the member unwritten, got \
                  {published}"
             );
         }
 
-        // The same set through every other path that projects it.
+        // The same set through every other path that projects the version, beside the
+        // image's own tag set, which this call does not touch.
         assert_image_tags(&router, case, name, &image_tags).await;
         assert_version_tags(&router, case, name, &version, &projected).await;
     }

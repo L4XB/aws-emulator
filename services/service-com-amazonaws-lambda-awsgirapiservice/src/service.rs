@@ -82,6 +82,16 @@
 //! operation declares, so the emulator still verifies every signature and this service checks
 //! none. See that module's own header.
 //!
+//! ## The Region a request is addressed to
+//!
+//! Lambda is reached through a REGIONAL endpoint, and a Region the account has not turned on
+//! serves it nothing at all: every request a client addresses there is refused ahead of
+//! dispatch rather than answered out of this account's store, because an answer served out of
+//! it would report one Region's functions at every Region's endpoint. [`region_admission`]
+//! takes that decision, in front of the audit record, the IAM decision and every handler, for
+//! every dispatch this file mounts for the modelled API; which Regions are on for the account
+//! is the ACCOUNT API's own state, read through [`crate::state::region_opt_in`].
+//!
 //! ## How a broken constraint is stated
 //!
 //! An AWS constraint message is built from the REQUEST — `1 validation error detected:
@@ -182,6 +192,10 @@ pub mod public_access;
 /// header.
 mod published_patterns;
 
+/// Whether the regional endpoint a request reached serves this account AT ALL, decided ahead of
+/// every operation this service's API front door serves; see the module's own header.
+pub mod region_admission;
+
 /// The size a request to one operation of this service may reach, and the `413` refusal for
 /// one that passes it; see the module's own header.
 pub(crate) mod request_quota;
@@ -243,19 +257,30 @@ pub(crate) const LARGEST_QUOTED_VALUE_BYTES: usize = 8 * 20_480;
 /// A row the catalog holds no class for is skipped rather than guessed at: those are the
 /// INVOCATIONS, which [`data_events`] files as data events of the function they run. So the
 /// list below and that catalog cannot disagree about which calls are management events.
+///
+/// Outside all of that sits the endpoint's own REGION ADMISSION
+/// ([`region_admission::RegionAdmitted`]): a request addressed to a Region this account has not
+/// turned on is refused before the record, the IAM decision and the handler, because it is a
+/// fact of the endpoint the request reached rather than of the operation it named.
 macro_rules! wrap_operations {
     ($table:expr, $engine:expr, $($module:ident :: $operation:ident),+ $(,)?) => {
         $(
             if let Some(kind) = management_events::recorded_class(
                 <crate::ops::$module::$operation<Eng> as Operation>::NAME,
             ) {
+                let admitting = ::std::sync::Arc::clone(&$engine);
                 $table.serve_behind(
                     control_plane_authorization::Authorized::new(
                         crate::ops::$module::$operation::new(::std::sync::Arc::clone(&$engine)),
                         ::std::sync::Arc::clone(&$engine),
                     ),
                     kind,
-                    |audited, _envelope| StatedPerOperation::new(audited),
+                    move |audited, _envelope| {
+                        region_admission::RegionAdmitted::new(
+                            admitting,
+                            StatedPerOperation::new(audited),
+                        )
+                    },
                 );
             }
         )+
@@ -490,9 +515,13 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     ///
     /// It is served NAMING its request, as every other answer of this service is: a
     /// response-streaming invocation is an invocation, so its answer carries the id of the
-    /// invocation it ran (see [`request_id_header`]).
-    response_stream: NamingItsRequest<
-        EventStreamRoute<crate::ops::invoke_with_response_stream::ResponseStreamEntry<Eng>>,
+    /// invocation it ran (see [`request_id_header`]) — and behind the same REGION ADMISSION
+    /// every other dispatch of this front door carries ([`region_admission`]).
+    response_stream: region_admission::RegionAdmitted<
+        Eng,
+        NamingItsRequest<
+            EventStreamRoute<crate::ops::invoke_with_response_stream::ResponseStreamEntry<Eng>>,
+        >,
     >,
     /// Serves the FUNCTION URL endpoints `CreateFunctionUrlConfig` hands out, from the same
     /// shared engine, for the same reason as [`Downloads`]: a request to one names no
@@ -510,7 +539,8 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     function_urls_aws_iam: function_url::FunctionUrlPlane<Eng>,
     /// The same modelled operations the generated table holds, each wrapped in
     /// [`StatedPerOperation`] so a refused request QUOTES the value it refused rather
-    /// than the framework's shortened rendering of it. Keyed by the routing key the
+    /// than the framework's shortened rendering of it, and each behind the endpoint's own
+    /// REGION ADMISSION ([`region_admission`]). Keyed by the routing key the
     /// protocol resolves — the key the generated table uses — and built from the SAME
     /// shared engine, so a wrapped operation reads and writes the one store.
     stated: OperationRoutingTable,
@@ -647,11 +677,14 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         data_events::serve_invocation_data_events(&mut stated, &engine);
         Self {
             entry: function_url_refusal::FunctionUrlRefusals::new(Arc::clone(&engine)),
-            response_stream: NamingItsRequest(EventStreamRoute(
-                crate::ops::invoke_with_response_stream::ResponseStreamEntry::new(Arc::clone(
-                    &engine,
+            response_stream: region_admission::RegionAdmitted::new(
+                Arc::clone(&engine),
+                NamingItsRequest(EventStreamRoute(
+                    crate::ops::invoke_with_response_stream::ResponseStreamEntry::new(Arc::clone(
+                        &engine,
+                    )),
                 )),
-            )),
+            ),
             downloads: Downloads {
                 engine: Arc::clone(&engine),
             },

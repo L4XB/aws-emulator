@@ -365,10 +365,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A new image holds no version yet, so this mints the FIRST one, in the
         // `major.minor` form every version-addressed call takes back.
         let image_version = crate::state::next_image_version([]);
-        // The tag set the request carried, held on the IMAGE resource this create mints —
-        // the one resource this API's tagging operations can address, and therefore the one
-        // every projection of this image and of any version it holds reports
-        // (`crate::state::MicrovmImage::reported_version_tags`).
+        // The tag set the request carried. It is held on the IMAGE resource this create
+        // mints — the one resource this API's tagging operations can address — and it is
+        // also what this call records for the FIRST version it mints, because these pairs
+        // are the ones the call carried for that version
+        // (`crate::state::MicrovmImageVersion::reported_tags`). The two sets are written
+        // once each here and move independently afterwards: a later tag edit addresses the
+        // image, and no call of this API addresses a version's pairs at all.
         let tags = crate::state::sorted_map(input.tags);
 
         // A member the request OMITS whose value the service supplies is resolved
@@ -427,6 +430,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // request spelled it; a create naming none rests on an AWS owned key and
             // records no identifier.
             kms_key_identifier: input.kms_key_identifier,
+            // The pairs this call carried, recorded for the version it mints.
+            tags: tags.clone(),
             created_at,
             // "The timestamp when the MicroVM image was last updated": the create IS
             // the record's first update, so the stamp is set here rather than left

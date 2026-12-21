@@ -10,11 +10,18 @@
 //! WHERE THE RESULTS GO is resolved here rather than echoed: the output configuration this
 //! job is started with is the one the request carried with the values the SERVICE decides
 //! filled in ([`crate::state::resolved_output_config`]), and a start that carried none at all
-//! still reports the destination this service chose for it.
+//! still reports the destination this service chose for it. A configuration the model
+//! documents a limit on — a result group under this service's own reserved namespace, a
+//! metrics namespace under the one AWS keeps for itself, a group named beside the destination
+//! it does not apply under — is REFUSED here rather than started, as is a data source that
+//! names its log groups both ways or neither.
 //!
 //! The response is 202 Accepted, so the job is `PENDING` and runs through the rest of
 //! its lifecycle on the clock ([`crate::state::BatchEvaluationRecord::status_as_of`]) —
-//! nothing is slept for here.
+//! nothing is slept for here. What the job DOES is carried out by the run this call sets
+//! going ([`crate::state::run_batch_evaluation`]): the agent sessions the data source holds
+//! are read out of the log groups it names and one result per session is written where the
+//! resolved output configuration says the results go.
 //!
 //! A start may also ask for a DATASET RUN (`datasetExecutionConfig`): the scenarios of a
 //! dataset version are sent to an agent runtime endpoint and the sessions they produce
@@ -213,6 +220,99 @@ fn refused(member: &str, message: String) -> StartBatchEvaluationErrorModeled {
     })
 }
 
+/// Where the results of a job may be written, as the model documents the three limits on an
+/// output configuration — each one a restriction this call is what enforces, since a request
+/// that breaks it is a configuration AWS starts no job for:
+///
+/// * `logGroupName` "can't be under the service-reserved `/aws/bedrock-agentcore/evaluations/`
+///   namespace, apart from the service-managed default group";
+/// * `metricsNamespace` "can't begin with `AWS/`";
+/// * under `SOURCE_LOG_GROUP` "don't specify `logGroupName`", which "doesn't apply when
+///   `resultDestination` is `SOURCE_LOG_GROUP`"
+///
+/// (source: smithy_query query="shape" shape="CloudWatchOutputConfig"). A start carrying no
+/// output configuration, or one that names none of those members, is held to none of it: the
+/// values the SERVICE fills in are its own to choose, which is why the default results group is
+/// the documented exception to the first.
+fn output_destination_limits(
+    input: &StartBatchEvaluationInput,
+) -> Result<(), StartBatchEvaluationErrorModeled> {
+    let Some(OutputConfig::cloudWatchConfig(asked_for)) = input.output_config.as_ref() else {
+        return Ok(());
+    };
+    let named_group = asked_for
+        .log_group_name
+        .as_deref()
+        .filter(|named| !named.is_empty());
+    if let Some(named) = named_group {
+        if crate::state::is_reserved_results_log_group(named) {
+            return Err(refused(
+                "logGroupName",
+                crate::state::reserved_results_log_group_message(),
+            ));
+        }
+        if asked_for.result_destination == crate::state::RESULT_DESTINATION_SOURCE_LOG_GROUP {
+            return Err(refused(
+                "logGroupName",
+                crate::state::log_group_name_with_source_destination_message(),
+            ));
+        }
+    }
+    if let Some(named) = asked_for
+        .metrics_namespace
+        .as_deref()
+        .filter(|named| !named.is_empty())
+    {
+        if crate::state::is_reserved_metrics_namespace(named) {
+            return Err(refused(
+                "metricsNamespace",
+                crate::state::reserved_metrics_namespace_message(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// How a `cloudWatchLogs` data source may name the log groups its traces are read from:
+/// "Specify either `logGroupNames` or `logGroupNamePrefixes`, not both. One of the two is
+/// required." (source: smithy_query query="shape" shape="CloudWatchLogsSource", member
+/// `logGroupNamePrefixes`).
+///
+/// Both members carry lists, so "specified" is a list with something in it: the empty
+/// `logGroupNames` the member's own default puts on the wire names no group, and a request
+/// carrying it beside prefixes has named one of the two.
+fn data_source_log_groups(
+    input: &StartBatchEvaluationInput,
+) -> Result<(), StartBatchEvaluationErrorModeled> {
+    let DataSourceConfig::cloudWatchLogs(source) = &input.data_source_config else {
+        return Ok(());
+    };
+    let named = source
+        .log_group_names
+        .as_ref()
+        .is_some_and(|asked_for| !asked_for.is_empty());
+    let prefixed = source
+        .log_group_name_prefixes
+        .as_ref()
+        .is_some_and(|asked_for| !asked_for.is_empty());
+    if named && prefixed {
+        return Err(refused(
+            "logGroupNamePrefixes",
+            "cloudWatchLogs must have exactly one of logGroupNames or logGroupNamePrefixes, \
+             not both"
+                .to_string(),
+        ));
+    }
+    if !named && !prefixed {
+        return Err(refused(
+            "logGroupNames",
+            "cloudWatchLogs must have exactly one of logGroupNames or logGroupNamePrefixes"
+                .to_string(),
+        ));
+    }
+    Ok(())
+}
+
 /// What a start that asks for a DATASET RUN has to carry beside the run itself: "You must
 /// also specify `evaluators` and a `dataSourceConfig` that uses `cloudWatchLogs` […] You
 /// can't specify `insights` or an `onlineEvaluationConfigSource` data source with this
@@ -291,14 +391,31 @@ fn started_output(
 /// concrete engine where it mounts the service, not here.
 pub struct StartBatchEvaluation<Eng> {
     engine: ::std::sync::Arc<Eng>,
+    /// The run slots [`MAX_CONCURRENT_BATCH_EVALUATION_RUNS`] declares, held by the service
+    /// rather than by a request, so they bound every caller of this endpoint together.
+    runs: ::std::sync::Arc<::tokio::sync::Semaphore>,
 }
+
+/// How many batch evaluation jobs this service RUNS at once.
+///
+/// An EMULATOR bound: a start answers 202 and the run it sets going reads the log groups the
+/// job was pointed at and writes its results, so the number of them bounds the work a caller
+/// looping on the start can have in flight at once, however many calls arrive together. A run
+/// that finds no slot WAITS for one rather than being dropped: the job it belongs to has been
+/// accepted, so its results are owed.
+const MAX_CONCURRENT_BATCH_EVALUATION_RUNS: usize = 4;
 
 impl<Eng> StartBatchEvaluation<Eng> {
     /// Construct the operation from the shared engine. INFALLIBLE — the engine is a
     /// construction-time dependency, so engine access is guaranteed by the time any
     /// request runs. Called by the generated `EmulatedService::new(engine)` constructor.
     pub fn new(engine: ::std::sync::Arc<Eng>) -> Self {
-        Self { engine }
+        Self {
+            engine,
+            runs: ::std::sync::Arc::new(::tokio::sync::Semaphore::new(
+                MAX_CONCURRENT_BATCH_EVALUATION_RUNS,
+            )),
+        }
     }
 }
 
@@ -344,6 +461,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // What a start that asks for a dataset run has to carry beside it.
         dataset_run_companions(&input)?;
+        // Where the data source reads the traces from, and where the results may be written:
+        // each a restriction the model documents on a member of the configuration this call
+        // accepts, so a request that breaks one is refused rather than started as a job whose
+        // configuration AWS would not take.
+        data_source_log_groups(&input)?;
+        output_destination_limits(&input)?;
 
         // The dataset run this job will carry out, SETTLED at the instant it starts: the
         // version of the dataset its scenarios come from, the agent runtime version they are
@@ -372,10 +495,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 })?,
             ),
         };
-        // The sessions this job has to evaluate: one per scenario of the dataset version a
-        // dataset run sends to the agent. A job whose traces come from CloudWatch Logs or
-        // from an online evaluation configuration evaluates the agent sessions held there,
-        // and this plane holds none of them, so it has none to get through.
+        // The sessions this job has to evaluate from its dataset run: one per scenario of the
+        // dataset version that run sends to the agent. The sessions its CloudWatch Logs source
+        // holds are the RUN's to find, below.
         let sessions_to_evaluate = dataset_run.as_ref().map_or(0, |run| run.sessions);
         let dataset_execution_details = dataset_run.map(|run| run.details);
 
@@ -401,7 +523,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Built from what is about to be stored, so the response and the store cannot
         // disagree.
         let output = started_output(&record, created_at);
+        let started_id = record.batch_evaluation_id.clone();
         store.insert_batch_evaluation(record, input.client_token);
+        drop(store);
+
+        // The job RUNS, and this call does not wait for it: the response is 202 Accepted and a
+        // client polls `GetBatchEvaluation` for where the run got to. So the run is a task of
+        // this process — it reads the agent sessions out of the log groups the data source
+        // names and writes one result per session where the output configuration says they
+        // go, over the in-process callback into this same emulator
+        // ([`crate::state::run_batch_evaluation`]).
+        if ::tokio::runtime::Handle::try_current().is_ok() {
+            let run = ::tokio::spawn(crate::state::run_batch_evaluation(
+                state.clone(),
+                ctx.callback().clone(),
+                region.clone(),
+                started_id.clone(),
+                ::std::sync::Arc::clone(&self.runs),
+            ));
+            // The task is held by the store, so the run it carries can be stopped: a delete of
+            // this job aborts it.
+            state
+                .lock()
+                .register_batch_evaluation_run(&started_id, run);
+        } else {
+            // There is no async runtime to carry the run out on, which only a host that drives
+            // this operation outside one can arrange. The job is accepted either way, so say
+            // that its results are not coming rather than leaving a client to wait for them.
+            ::tracing::warn!(
+                batch_evaluation_id = %started_id,
+                "this batch evaluation was accepted with no runtime to carry its run out on, so \
+                 no session will be evaluated and no result written",
+            );
+        }
 
         Ok(output)
     }

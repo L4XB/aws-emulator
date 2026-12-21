@@ -185,9 +185,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if appliance.is_leaving() {
             return Err(PutAgentUpgradeSettingsErrorModeled::ConflictException(
                 appliance_state_conflict(
+                    "put agent upgrade settings for",
                     &appliance.arn,
                     &appliance.management_status,
-                    "agent upgrade settings can be configured only before it is deleted",
+                    STATE_CONFLICT_REQUIRES_AVAILABLE,
                 ),
             )
             .into());

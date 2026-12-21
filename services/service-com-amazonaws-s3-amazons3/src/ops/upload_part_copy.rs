@@ -869,14 +869,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 checksum_xxhash3: reported.xxhash3,
                 checksum_xxhash128: reported.xxhash128,
             }),
-            // "The version of the source object that was copied, if you have enabled
-            // versioning on the source bucket" — read off the stored source version: the id
-            // the source bucket minted for it, and `null` for the version it stored while
-            // its status was not `Enabled`
-            // ([`crate::state::Bucket::reported_version_id`]).
+            // "The version of the source object that was copied" — read off the stored source
+            // version: the id the source bucket minted for it, and the literal `null` where it
+            // minted none, which is a bucket whose versioning status is not `Enabled` as well
+            // as one carrying no versioning configuration at all
+            // ([`crate::state::Bucket::copied_source_version_id`] holds that rule for both
+            // copies).
             copy_source_version_id: store
                 .bucket(&source.bucket)
-                .and_then(|bucket| bucket.reported_version_id(source_object.version_id.as_deref())),
+                .map(|bucket| bucket.copied_source_version_id(source_object.version_id.as_deref())),
             // The encryption the upload was initiated under, reported back the way
             // `UploadPart` reports it for a part of the same upload.
             server_side_encryption: encryption.sse_algorithm.clone(),

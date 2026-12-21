@@ -28,30 +28,29 @@
 //!   block is no longer routed, over a table of blocks of both address families;
 //! * `CreateLogSubscription` -> the unfiltered `ListLogSubscriptions` inventory ->
 //!   `DeleteLogSubscription`;
-//! * `CreateTrust` -> `DescribeTrusts` until the trust is created -> `VerifyTrust` -> until it
-//!   is verified -> `DeleteTrust` -> until the trust is no longer there;
+//! * `CreateTrust` -> `DescribeTrusts` until the trust is created -> `VerifyTrust` -> the
+//!   state it confirmed -> `DeleteTrust` -> the trust is no longer there;
 //! * the WHOLE life of a Managed Microsoft AD placed in a VPC as one walk — `CreateMicrosoftAD`
 //!   -> `DescribeDirectories` until the directory is in service -> the placement reconciled
-//!   against the services that OWN its network -> `DeleteDirectory` -> until the account holds
+//!   against the services that OWN its network -> `DeleteDirectory` -> the account holds
 //!   nothing for the id -> the two refusal classes a gone id and a never-issued one are told
 //!   apart by;
-//! * and, across the directory stage chain, the directory teardown and the trust state
-//!   machine, WHEN each of those transitions becomes observable: it falls due a fixed span
-//!   after the CALL that started it, from the instant that call stored, so a record nobody
-//!   read is as far along as one whose chain started earlier and was polled — a read neither
-//!   drives the chain nor postpones it.
+//! * and, across the directory stage chain and the trust state machine, WHEN each transition
+//!   becomes observable: one the clock owes falls due a fixed span after the CALL that started
+//!   it, from the instant that call stored, so a record nobody read is as far along as one
+//!   whose chain started earlier and was polled — a read neither drives the chain nor
+//!   postpones it — while a call that settles its own outcome (a delete, a verification) is
+//!   already reported settled by the FIRST read after it, over a table of such calls and of
+//!   the states their subject was in when they were made.
 //!
-//! Each poll also pins that the transient state is REACHABLE: the write answers while the
-//! state it starts is still the transient one, which is what a client polling immediately
-//! after the call observes.
+//! Each poll of a clock-owed chain also pins that its transient state is REACHABLE: the write
+//! answers while the state it starts is still the transient one, which is what a client polling
+//! immediately after the call observes.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use service_com_amazonaws_directoryservice_directoryservice_20150416::state::{
-    STAGE_DELETED, STAGE_DELETING,
-};
 use smithy_server_runtime::{EmbeddedEmulator, MultiServiceRouter};
 
 use crate::ad_connector::minimal_connect;
@@ -59,7 +58,7 @@ use crate::certificate_functions::listed;
 use crate::certificates::{certificate_pem, TYPE_CLIENT_LDAPS};
 use crate::directory_build_stages::{directory_unavailable, refused_with as refused_stating};
 use crate::directory_deletion::{
-    delete, does_not_exist, invalid_directory_ids, refused_with, stages_until_gone,
+    delete, does_not_exist, invalid_directory_ids, refused_with, stage_in_the_inventory,
 };
 use crate::directory_dns_addresses::{assert_address_in, ec2_client, network, AccountSubnet};
 use crate::directory_lifecycle::{
@@ -78,8 +77,7 @@ use crate::microsoft_ad::{
 };
 use crate::trust_flow_over_provisioned_dns::ENTITY_DOES_NOT_EXIST;
 use crate::trusts::{
-    TRUST_PASSWORD, TRUST_STATE_CREATED, TRUST_STATE_CREATING, TRUST_STATE_DELETING,
-    TRUST_STATE_VERIFIED, TRUST_STATE_VERIFYING,
+    TRUST_PASSWORD, TRUST_STATE_CREATED, TRUST_STATE_CREATING, TRUST_STATE_VERIFIED,
 };
 
 /// How long one polled state may take to advance before the case fails: far longer than
@@ -406,18 +404,13 @@ async fn the_trust_lifecycle_converges_through_describe_trusts() {
         case,
     )
     .await;
+    // The verification settled its own outcome, so the state it confirmed is what the first
+    // read after it reports.
     assert_eq!(
         held_trust_state(&router, &trust_id, case).await.as_deref(),
-        Some(TRUST_STATE_VERIFYING),
-        "case {case:?}: expected the verify to answer while the verification is running"
+        Some(TRUST_STATE_VERIFIED),
+        "case {case:?}: expected the verify to report the state it confirmed"
     );
-    poll_until!(case, "the trust to report itself verified", {
-        let state = held_trust_state(&router, &trust_id, case).await;
-        (
-            (state.as_deref() == Some(TRUST_STATE_VERIFIED)).then_some(()),
-            format!("state {state:?}"),
-        )
-    });
 
     ok(
         &router,
@@ -426,12 +419,13 @@ async fn the_trust_lifecycle_converges_through_describe_trusts() {
         case,
     )
     .await;
-    // The teardown is owed to the clock too: the trust is reported through it and then the
-    // relationship is gone, which is what the lifecycle client's last poll reads.
-    poll_until!(case, "the deleted trust to leave the service", {
-        let state = held_trust_state(&router, &trust_id, case).await;
-        (state.is_none().then_some(()), format!("state {state:?}"))
-    });
+    // The teardown is finished by the delete: the relationship is gone from this service on
+    // the lifecycle client's FIRST look after it.
+    let gone = held_trust_state(&router, &trust_id, case).await;
+    assert_eq!(
+        gone, None,
+        "case {case:?}: expected the deleted trust to have left the service, got {gone:?}"
+    );
 }
 
 /// The member of a description `path` names: a top-level member, or a member of one of its
@@ -629,11 +623,6 @@ const STAGE_CREATED: &str = "Created";
 /// `["Requested", "Creating", "Created", "Active", ...]`): the three stages a directory still
 /// being built may be reported in, then the stage one in service carries.
 const CREATE_CHAIN: [&str; 4] = [STAGE_REQUESTED, STAGE_CREATING, STAGE_CREATED, STAGE_ACTIVE];
-
-/// The modelled `DirectoryStage` values a teardown is reported in, in that same declared
-/// order: the stage the delete leaves the directory in, then the terminal stage the chain
-/// settles on before the record leaves the account's records.
-const TEARDOWN_CHAIN: [&str; 2] = [STAGE_DELETING, STAGE_DELETED];
 
 /// One row of the lifecycle table: the Managed Microsoft AD a row creates, and where.
 struct ChainRow {
@@ -1068,21 +1057,20 @@ async fn the_managed_microsoft_ad_chain_from_create_to_absence_is_one_walk() {
         }
     }
 
-    // The teardown is REPORTED too: the delete answers while the directory is still being torn
-    // down, and the chain ends with the record leaving the account's records.
+    // The teardown is finished by the delete: the account stops naming the directory with the
+    // call that ordered it, so the first look after the delete already reports it gone.
     for (row, (directory_id, _)) in rows.iter().zip(walked.iter()) {
         let case = row.case;
         delete(router, directory_id, case).await;
 
-        // The stages the account's own inventory reports for it on the way out, collected
-        // through the reader the teardown suite owns.
-        let teardown = stages_until_gone(router, directory_id, case).await;
-        assert_walk_of(&teardown, &TEARDOWN_CHAIN, case);
+        // The stage the account's own inventory reports for it on the first look after the
+        // delete, read through the reader the teardown suite owns: none, because the record
+        // went with the call.
+        let teardown = stage_in_the_inventory(router, directory_id, case).await;
         assert_eq!(
-            teardown.first().map(String::as_str),
-            Some(STAGE_DELETING),
-            "case {case:?}: expected the teardown to be reported from the stage the delete \
-             leaves the directory in, got {teardown:?}"
+            teardown, None,
+            "case {case:?}: expected the account's inventory to name no stage for the deleted \
+             directory, got {teardown:?}"
         );
 
         // What the account keeps is the one fact that it HAD the id: the reporting call
@@ -1536,12 +1524,13 @@ async fn a_directory_stage_chain_falls_due_from_the_call_and_not_from_a_read() {
     }
 }
 
-/// RULE: the same for the teardown a delete starts — it falls due from the DELETE, not from a
-/// read: the delete answers while the record is still being torn down, and of two teardowns
-/// started in order the first one has ended by the time the second has, leaving the account the
-/// one fact that it HELD the id (a reporting call filtered by it succeeds with an empty page).
+/// RULE: a teardown leaves the clock NOTHING to finish — the delete takes the record away
+/// inside the call that ordered it — so the first reporting call after a delete, for the
+/// directory just deleted and for one deleted earlier and not read since, already finds the
+/// account holding the one fact that it HELD the id (a reporting call filtered by it succeeds
+/// with an empty page).
 #[tokio::test]
-async fn a_directory_teardown_falls_due_from_the_call_and_not_from_a_read() {
+async fn a_directory_teardown_is_finished_by_the_call_that_ordered_it() {
     let router = service();
     let case = "a directory teardown";
     let earlier = directory_in_service(&router, "earlier.teardown.example.com", case).await;
@@ -1551,47 +1540,34 @@ async fn a_directory_teardown_falls_due_from_the_call_and_not_from_a_read() {
     delete(&router, &earlier, case).await;
     delete(&router, &later, case).await;
 
-    // The span is not zero here either: the delete answers while the record is still being torn
-    // down, so the stage a delete-and-wait client reads first is one of the teardown chain's,
-    // not the absence the chain ends in.
-    let accepted = directory_stage(&router, &later, case).await;
-    assert!(
-        TEARDOWN_CHAIN.contains(&accepted.as_str()),
-        "case {case:?}: expected the delete to answer while the directory was still being \
-         reported through {TEARDOWN_CHAIN:?}, got stage {accepted:?}"
-    );
-
     let filtered = |directory_id: &str| json!({ "DirectoryIds": [directory_id] });
-    poll_until!(case, "the later directory to leave the account's records", {
-        let page = ok(&router, "DescribeDirectories", filtered(&later), case).await;
-        let held = descriptions(&page, case);
-        (
-            held.is_empty().then_some(()),
-            format!("still reported: {held:?}"),
-        )
-    });
-
-    // ONE read of the earlier id, its first since the delete: that teardown fell due before the
-    // later one's, so the account already holds nothing under it.
-    let page = ok(&router, "DescribeDirectories", filtered(&earlier), case).await;
-    assert_eq!(
-        descriptions(&page, case),
-        Vec::<Value>::new(),
-        "case {case:?}: expected the directory deleted FIRST to have left the account's records \
-         by the time the one deleted after it has, with no read of its own, got {page}"
-    );
+    // The FIRST read of each, with nothing waited for and no earlier read of its own: neither
+    // id is one the account still holds a record under, because each delete finished its own
+    // teardown.
+    for (which, directory_id) in [("the later", &later), ("the earlier", &earlier)] {
+        let page = ok(&router, "DescribeDirectories", filtered(directory_id), case).await;
+        assert_eq!(
+            descriptions(&page, case),
+            Vec::<Value>::new(),
+            "case {case:?}: expected {which} directory to have left the account's records with \
+             the call that deleted it, got {page}"
+        );
+    }
 }
 
-/// RULE: the same across the trust state machine, over every transition of it the clock owes —
-/// the `Creating` a create answers in, the `Verifying` a verify answers in and the `Deleting` a
-/// delete answers in: each falls due a fixed span after ITS OWN call, so of two relationships
-/// written in order the first is settled by the time the second is, with no read of its own in
-/// between, and the state each write answers in is still readable straight after it.
+/// RULE: of the trust state machine, the clock owes the ONE transition whose outcome the call
+/// did not settle — the `Creating` a create answers in, which settles on `Created` once a peer
+/// is resolved for the remote domain — and it falls due a fixed span after ITS OWN call, so of
+/// two relationships created in order the first is settled by the time the second is, with no
+/// read of its own in between, and the state the create answers in is still readable straight
+/// after it. The calls that settle their own outcome leave nothing to fall due: a verification
+/// and a delete are already done when they answer, so the FIRST read after each reports what
+/// it settled.
 ///
 /// The legs differ along the call that starts the transition and the state it settles on; the
 /// two relationships of each leg differ along the remote domain they are established with.
 #[tokio::test]
-async fn the_trust_state_chain_falls_due_from_the_call_and_not_from_a_read() {
+async fn the_trust_state_chain_settles_from_the_call_and_not_from_a_read() {
     let router = service();
     let case = "the trust state machine";
     let directory_id = directory_in_service(&router, "trustclock.example.com", case).await;
@@ -1616,62 +1592,53 @@ async fn the_trust_state_chain_falls_due_from_the_call_and_not_from_a_read() {
     }
     let (earlier, later) = (created[0].clone(), created[1].clone());
 
-    // (the leg, the call that starts its transition — `None` for the creates already made above
-    // — the state that call answers in, and the state the clock settles it on, `None` meaning
-    // the relationship has left this service altogether)
-    let legs: [(&str, Option<&str>, &str, Option<&str>); 3] = [
+    // The create's own leg: the state it answers in is the transient one a client reading
+    // straight afterwards finds, and the clock settles it from the instant of the call.
+    let accepted = held_trust_state(&router, &later, case).await;
+    assert_eq!(
+        accepted.as_deref(),
+        Some(TRUST_STATE_CREATING),
+        "case {case:?}: expected the create to answer while the relationship was still in \
+         {TRUST_STATE_CREATING}, got {accepted:?}"
+    );
+    poll_until!(case, "the later relationship to settle", {
+        let state = held_trust_state(&router, &later, case).await;
         (
-            "the create",
-            None,
-            TRUST_STATE_CREATING,
-            Some(TRUST_STATE_CREATED),
-        ),
-        (
-            "the verify",
-            Some("VerifyTrust"),
-            TRUST_STATE_VERIFYING,
-            Some(TRUST_STATE_VERIFIED),
-        ),
-        ("the delete", Some("DeleteTrust"), TRUST_STATE_DELETING, None),
+            (state.as_deref() == Some(TRUST_STATE_CREATED)).then_some(()),
+            format!("state {state:?}"),
+        )
+    });
+    // ONE read of the earlier relationship, its first since its create: that transition fell
+    // due before the later one's, so it has already settled.
+    let unread = held_trust_state(&router, &earlier, case).await;
+    assert_eq!(
+        unread.as_deref(),
+        Some(TRUST_STATE_CREATED),
+        "case {case:?}: expected the relationship created FIRST to have settled by the time the \
+         one created after it has, with no read of its own, got {unread:?}"
+    );
+
+    // (the leg, the call that settles its own outcome, and the state the first read after it
+    // reports — `None` meaning the relationship has left this service altogether)
+    let legs: [(&str, &str, Option<&str>); 2] = [
+        ("the verify", "VerifyTrust", Some(TRUST_STATE_VERIFIED)),
+        ("the delete", "DeleteTrust", None),
     ];
 
-    for (leg, starts_with, transient, settled) in legs {
+    for (leg, operation, settled) in legs {
         let case = format!("{case}: {leg}");
-        // The creates above already started the first leg; every other leg starts its own
-        // transition for the EARLIER relationship first, and neither is read in between.
-        if let Some(operation) = starts_with {
-            for started in [&earlier, &later] {
-                ok(&router, operation, json!({ "TrustId": started }), &case).await;
-            }
+        for started in [&earlier, &later] {
+            ok(&router, operation, json!({ "TrustId": started }), &case).await;
+            // The FIRST read after the call, with nothing waited for: the call settled its own
+            // outcome, so there is no transient state between it and what it reports.
+            let observed = held_trust_state(&router, started, &case).await;
+            assert_eq!(
+                observed.as_deref(),
+                settled,
+                "case {case:?}: expected the first read after the call to report {settled:?}, \
+                 got {observed:?}"
+            );
         }
-
-        // The span is not zero: the state the write answers in is what a client reading straight
-        // after it finds.
-        let accepted = held_trust_state(&router, &later, &case).await;
-        assert_eq!(
-            accepted.as_deref(),
-            Some(transient),
-            "case {case:?}: expected the call to answer while the relationship was still in \
-             {transient}, got {accepted:?}"
-        );
-
-        poll_until!(&case, "the later relationship to settle", {
-            let state = held_trust_state(&router, &later, &case).await;
-            (
-                (state.as_deref() == settled).then_some(()),
-                format!("state {state:?}"),
-            )
-        });
-
-        // ONE read of the earlier relationship, its first since the call that started this leg:
-        // that transition fell due before the later one's, so it has already settled.
-        let unread = held_trust_state(&router, &earlier, &case).await;
-        assert_eq!(
-            unread.as_deref(),
-            settled,
-            "case {case:?}: expected the relationship written FIRST to have settled by the time \
-             the one written after it has, with no read of its own, got {unread:?}"
-        );
     }
 }
 
@@ -1829,6 +1796,247 @@ async fn a_polled_directory_serves_forwarders_that_keep_their_submitted_address_
                 .collect::<Vec<String>>(),
             "case {row_case:?}: expected the submitted addresses element for element in the \
              submitted order, got {answered:?}"
+        );
+    }
+}
+
+/// The `TrustState` of the modelled enum a relationship whose creation could not establish
+/// the Amazon Web Services side settles on
+/// (`smithy_query(query="shape", shape="TrustState")`).
+const TRUST_STATE_FAILED: &str = "Failed";
+
+/// What the subject of a settling call is — and so the state it was in when that call was
+/// made.
+#[derive(Clone, Copy, Debug)]
+enum SettlingSubject {
+    /// A relationship whose create resolved a peer for its remote domain, polled until it
+    /// reports the state that create settled on.
+    EstablishedTrust,
+    /// A relationship whose create could NOT resolve a peer, polled until it reports the
+    /// failure that create settled on.
+    FailedTrust,
+    /// A directory polled until it reports itself in service.
+    ServingDirectory,
+    /// A directory whose build chain has not run out: the call is made straight after the
+    /// create that started it.
+    BuildingDirectory,
+}
+
+/// What the FIRST reporting call after a settling call has to report.
+#[derive(Clone, Copy, Debug)]
+enum Settles {
+    /// This `TrustState`, for the relationship the call was made about.
+    TrustState(&'static str),
+    /// Nothing at all: the account holds no record under the id any more.
+    Gone,
+}
+
+/// One row of the settling table: the call under test, the subject it is made about, and what
+/// the first look after it reports.
+struct SettlingRow {
+    case: &'static str,
+    subject: SettlingSubject,
+    operation: &'static str,
+    settles: Settles,
+}
+
+/// The table: the rows differ along the call that settles its own outcome, the KIND of thing
+/// it settles (a relationship, a directory) and the state that subject was in when the call
+/// was made.
+fn settling_rows() -> [SettlingRow; 5] {
+    [
+        SettlingRow {
+            case: "a verification of an established relationship",
+            subject: SettlingSubject::EstablishedTrust,
+            operation: "VerifyTrust",
+            settles: Settles::TrustState(TRUST_STATE_VERIFIED),
+        },
+        SettlingRow {
+            case: "a delete of an established relationship",
+            subject: SettlingSubject::EstablishedTrust,
+            operation: "DeleteTrust",
+            settles: Settles::Gone,
+        },
+        SettlingRow {
+            case: "a delete of a relationship whose create established nothing",
+            subject: SettlingSubject::FailedTrust,
+            operation: "DeleteTrust",
+            settles: Settles::Gone,
+        },
+        SettlingRow {
+            case: "a delete of a directory in service",
+            subject: SettlingSubject::ServingDirectory,
+            operation: "DeleteDirectory",
+            settles: Settles::Gone,
+        },
+        SettlingRow {
+            case: "a delete of a directory that is still being built",
+            subject: SettlingSubject::BuildingDirectory,
+            operation: "DeleteDirectory",
+            settles: Settles::Gone,
+        },
+    ]
+}
+
+/// `CreateTrust` on `directory_id` for `remote_domain_name`, answering the minted `TrustId`.
+async fn trust_on(
+    router: &MultiServiceRouter,
+    directory_id: &str,
+    remote_domain_name: &str,
+    case: &str,
+) -> String {
+    let answer = ok(
+        router,
+        "CreateTrust",
+        json!({
+            "DirectoryId": directory_id,
+            "RemoteDomainName": remote_domain_name,
+            "TrustPassword": TRUST_PASSWORD,
+            "TrustDirection": "Two-Way",
+        }),
+        case,
+    )
+    .await;
+    string(&answer, "TrustId", case)
+}
+
+/// RULE: this service leaves a transition to the CLOCK only where it still has work
+/// outstanding whose outcome the call did not settle. A call that TAKES a resource or a
+/// relationship AWAY, or that CONFIRMS one this service already holds, settles its whole
+/// outcome inside the call — so the FIRST reporting call after it, with nothing waited for,
+/// already reports the settled result, and reading again neither moves it nor brings anything
+/// back.
+///
+/// The counterpart is pinned beside it, because the rule is a line and not a direction: a
+/// create whose outcome is still outstanding when it answers still hands a polling client the
+/// transient value its chain starts in
+/// ([`directory_in_service`] and
+/// [`the_trust_state_chain_settles_from_the_call_and_not_from_a_read`]).
+#[tokio::test]
+async fn a_call_that_settles_its_own_outcome_is_reported_settled_on_the_first_look() {
+    // ONE store for the table, with one directory in service to hold the relationships: every
+    // row names a subject of its own — its own remote domain, its own directory — so what a
+    // row asserts is that subject's outcome and not the state of the store.
+    let router = service();
+    let holder = directory_in_service(&router, "corp.example.com", "the holder").await;
+
+    for (index, row) in settling_rows().into_iter().enumerate() {
+        let case = row.case;
+
+        // The subject of the call, in the state the row is about.
+        let trust_id = match row.subject {
+            SettlingSubject::EstablishedTrust => {
+                let trust_id =
+                    trust_on(&router, &holder, &format!("peer{index}.example.com"), case).await;
+                poll_until!(case, "the relationship to report itself created", {
+                    let state = held_trust_state(&router, &trust_id, case).await;
+                    (
+                        (state.as_deref() == Some(TRUST_STATE_CREATED)).then_some(()),
+                        format!("state {state:?}"),
+                    )
+                });
+                Some(trust_id)
+            }
+            SettlingSubject::FailedTrust => {
+                // A name the IETF reserves as never installed in the global DNS, so no peer
+                // can answer for it and the create settles on the modelled failure.
+                let trust_id =
+                    trust_on(&router, &holder, &format!("nopeer{index}.invalid"), case).await;
+                poll_until!(case, "the relationship to report its failure", {
+                    let state = held_trust_state(&router, &trust_id, case).await;
+                    (
+                        (state.as_deref() == Some(TRUST_STATE_FAILED)).then_some(()),
+                        format!("state {state:?}"),
+                    )
+                });
+                Some(trust_id)
+            }
+            SettlingSubject::ServingDirectory | SettlingSubject::BuildingDirectory => None,
+        };
+        let subject_directory = match row.subject {
+            SettlingSubject::ServingDirectory => {
+                Some(directory_in_service(&router, &format!("serving{index}.example.com"), case).await)
+            }
+            // NOT waited for: the chain its create started is still running, which is the
+            // state this row makes the call from.
+            SettlingSubject::BuildingDirectory => {
+                let answer = ok(
+                    &router,
+                    "CreateMicrosoftAD",
+                    minimal_microsoft_ad(&format!("building{index}.example.com")),
+                    case,
+                )
+                .await;
+                Some(string(&answer, "DirectoryId", case))
+            }
+            SettlingSubject::EstablishedTrust | SettlingSubject::FailedTrust => None,
+        };
+
+        // The settling call the row names, on that subject.
+        let body = match (&trust_id, &subject_directory) {
+            (Some(trust_id), _) => json!({ "TrustId": trust_id }),
+            (_, Some(directory_id)) => json!({ "DirectoryId": directory_id }),
+            _ => unreachable!("every row names a subject"),
+        };
+        ok(&router, row.operation, body, case).await;
+
+        // The first look after it, and a second one: the settled result is there straight
+        // away, and reading again changes nothing.
+        for look in ["the first look", "a later look"] {
+            let case = format!("{case}: {look}");
+            match (row.settles, &trust_id, &subject_directory) {
+                (Settles::TrustState(expected), Some(trust_id), _) => {
+                    let observed = held_trust_state(&router, trust_id, &case).await;
+                    assert_eq!(
+                        observed.as_deref(),
+                        Some(expected),
+                        "case {case:?}: expected the state the call settled on, got {observed:?}"
+                    );
+                }
+                (Settles::Gone, Some(trust_id), _) => {
+                    let observed = held_trust_state(&router, trust_id, &case).await;
+                    assert_eq!(
+                        observed, None,
+                        "case {case:?}: expected the relationship to be gone, got {observed:?}"
+                    );
+                }
+                (Settles::Gone, None, Some(directory_id)) => {
+                    let named = stage_in_the_inventory(&router, directory_id, &case).await;
+                    assert_eq!(
+                        named, None,
+                        "case {case:?}: expected the account's inventory to name no stage for \
+                         the deleted directory, got {named:?}"
+                    );
+                    // ...and the id FILTERS the listing to an empty page rather than being
+                    // refused, which is what tells the client the account HAD it.
+                    let page = ok(
+                        &router,
+                        "DescribeDirectories",
+                        json!({ "DirectoryIds": [directory_id] }),
+                        &case,
+                    )
+                    .await;
+                    assert_eq!(
+                        descriptions(&page, &case),
+                        Vec::<Value>::new(),
+                        "case {case:?}: expected the deleted id to narrow the page to nothing, \
+                         got {page}"
+                    );
+                }
+                (settles, trust_id, directory_id) => panic!(
+                    "case {case:?}: expected {settles:?} to be about the row's subject, got \
+                     {trust_id:?} and {directory_id:?}"
+                ),
+            }
+        }
+
+        // The directory holding the relationships is untouched by any of it, so what each row
+        // asserts is the subject's own outcome rather than the store emptying.
+        let holder_stage = directory_stage(&router, &holder, case).await;
+        assert_eq!(
+            holder_stage, STAGE_ACTIVE,
+            "case {case:?}: expected the directory that held the subject to still be in \
+             service, got stage {holder_stage:?}"
         );
     }
 }

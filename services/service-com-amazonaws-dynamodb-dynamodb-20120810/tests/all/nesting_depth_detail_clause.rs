@@ -5,21 +5,21 @@
 //!
 //! The quota itself is documented ("DynamoDB supports nested attributes up to 32 levels
 //! deep" — "Service, Account, and Table Quotas"); the refusal is the service-common
-//! `ValidationException`, and its message is the quota lead-in followed by a `: ` separator and
-//! the detail clause that says WHAT about the request nested too deeply. The clause is what tells
-//! a caller which nested input to shrink, and every surface that holds a value to the quota
-//! states it.
+//! `ValidationException`, and its message opens with the quota lead-in. Every surface that
+//! refuses the quota about an ITEM's attributes follows the lead-in with a `: ` separator and the
+//! detail clause that says WHAT about the request nested too deeply, which is what tells a caller
+//! which nested input to shrink.
 //!
-//! What varies between surfaces is the ENVELOPE around that sentence: a single-item write
+//! Two things vary between surfaces. The ENVELOPE around the sentence: a single-item write
 //! states it as one counted member violation (`1 validation error detected: `) — for the item
 //! it stores, the value its expression binds and the legacy condition map it guards the write
 //! with alike, because all of them are members that write states its intent through — while
 //! the batched write, the transactional write and the transactional statement surface state it
 //! bare, as a top-level validation of the call. The PartiQL batch answers 200 instead and
 //! reports it
-//! per statement, as `Code: ValidationError` with that same `Message`, leaving its sibling slots
-//! served. The single-statement surface states it bare too, the way it states every refusal about
-//! a statement.
+//! per statement, as `Code: ValidationError` with that same `Message`. And the SENTENCE itself:
+//! the surface that runs ONE statement is refused with the quota lead-in alone, no separator and
+//! no detail clause after it.
 //!
 //! Three rules, each driven over a TABLE of inputs rather than one request:
 //!
@@ -58,6 +58,10 @@ const MAX_ATTRIBUTE_DEPTH: usize =
 /// the crate under test, so the WORDING is what these rows are held to.
 const NESTING_EXCEEDED: &str = "Nesting Levels have exceeded supported limits: Attributes in \
                                 the item have nested levels beyond supported limit";
+
+/// AWS's sentence on the surface that runs ONE statement: the quota lead-in, which is the
+/// whole message there.
+const NESTING_LEAD_IN: &str = "Nesting Levels have exceeded supported limits";
 
 /// The envelope AWS counts ONE violated member of an input in.
 const ONE_VIOLATION: &str = "1 validation error detected: ";
@@ -202,7 +206,7 @@ fn surfaces() -> Vec<Surface> {
                            "INSERT INTO \"{TABLE}\" VALUE {{'pk': 'deep', 'doc': ?}}"),
                        "Parameters": [deep]})
             },
-            expected: || NESTING_EXCEEDED.to_string(),
+            expected: || NESTING_LEAD_IN.to_string(),
         },
         Surface {
             case: "a parameter of ExecuteTransaction",

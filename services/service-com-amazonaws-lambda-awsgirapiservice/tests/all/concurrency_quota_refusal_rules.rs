@@ -771,8 +771,8 @@ fn manual_cases() -> Vec<ManualCase> {
             reference: |name| format!("arn:aws:lambda:{REGION}:{ACCOUNT}:function:{name}"),
         },
         ManualCase {
-            name: "the version an alias invokes, by the partial ARN",
-            qualifier: Some(ALIAS),
+            name: "a published version, by the partial ARN",
+            qualifier: Some(FIRST_VERSION),
             reference: |name| format!("{ACCOUNT}:function:{name}"),
         },
         ManualCase {

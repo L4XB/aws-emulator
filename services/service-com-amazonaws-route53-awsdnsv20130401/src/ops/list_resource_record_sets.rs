@@ -127,8 +127,8 @@
 use super::types::*;
 
 use crate::state::{
-    dns_sort_key, no_such_hosted_zone, normalize_zone_id, served_page_size, RecordKey,
-    DEFAULT_PAGE_SIZE,
+    dns_sort_key, invalid_domain_name_message, no_such_hosted_zone, normalize_zone_id,
+    served_page_size, RecordKey, DEFAULT_PAGE_SIZE,
 };
 
 /// The most record sets one response carries, whatever `maxitems` a request asks
@@ -232,6 +232,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if start_name.is_none() && input.start_record_type.is_some() {
             return Err(ListResourceRecordSetsErrorModeled::InvalidInput(InvalidInput {
                 message: None,
+            })
+            .into());
+        }
+
+        // The position the listing starts at is a DNS NAME, and the modelled `@length` on
+        // it bounds the request FIELD (up to 1024 characters) rather than the names DNS
+        // itself admits: a value inside that bound can still be no domain name at all, and
+        // such a value positions nothing — so it is refused naming the rule it broke and the
+        // name that broke it, rather than silently read as "start from the beginning".
+        if let Some(problem) = start_name.and_then(invalid_domain_name_message) {
+            return Err(ListResourceRecordSetsErrorModeled::InvalidInput(InvalidInput {
+                message: Some(problem),
             })
             .into());
         }

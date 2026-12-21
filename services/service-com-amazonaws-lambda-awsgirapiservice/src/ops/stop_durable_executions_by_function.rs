@@ -215,6 +215,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // (`crate::state::admitted_qualifier`).
         crate::state::admitted_qualifier(input.qualifier.as_deref())?;
 
+        // "Specify a version number or $LATEST. [...] You can't specify an alias" (the
+        // member's own documentation): the executions this job stops are those of a VERSION,
+        // and an alias is a pointer to a version rather than a version itself, so a qualifier
+        // naming one — in the `Qualifier` parameter or in the name itself — selects nothing
+        // here. It is a fact about the REQUEST (`crate::state::named_alias`), so it is settled
+        // before the pair is resolved and before any job is started, exactly as the listings
+        // over the same executions settle it
+        // (`crate::ops::list_durable_executions_by_function`).
+        if crate::state::named_alias(&input.function_name, input.qualifier.as_deref()).is_some() {
+            return Err(invalid_parameter(
+                crate::state::DURABLE_EXECUTION_ALIAS_QUALIFIER_MESSAGE.to_string(),
+            ));
+        }
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(
                 StopDurableExecutionsByFunctionErrorModeled::ServiceException(ServiceException {

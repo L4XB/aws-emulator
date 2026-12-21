@@ -195,9 +195,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // An update mints no ARN, so it reads nothing off the request's credential
-        // scope: the policy it edits is the one already stored.
-        let _ = ctx;
+        // An update mints no ARN; what it reads off the request's credential scope
+        // is the Region the peer service it asks is addressed in, below. The policy
+        // it edits is the one already stored.
 
         // The checks that read only the SUBMITTED DOCUMENT run first, before
         // the store is reached at all, so no caller-driven walk of the document
@@ -229,6 +229,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
         if let Some(breach) = crate::state::stateful_default_action_breach(&input.firewall_policy) {
+            return Err(UpdateFirewallPolicyErrorModeled::InvalidRequestException(
+                InvalidRequestException {
+                    message: Some(breach),
+                },
+            )
+            .into());
+        }
+
+        // The DNS Firewall rule group the document's resolved IP validation names
+        // is Route 53 Resolver's resource, and the id "must also exist and be
+        // accessible from your account. Network Firewall validates this when you
+        // create or update the policy"
+        // (`Route53ResolvedIPValidation$DNSFirewallRuleGroupId`) — so it is
+        // resolved against the service that OWNS it
+        // ([`crate::state::dns_firewall_rule_groups`]). The ask awaits, so it runs
+        // here, with the other document checks and before this service's store is
+        // reached, rather than under its guard; it runs for a dry run too, and a
+        // refusal leaves the stored policy's own rule group id and `UpdateToken`
+        // exactly as they were.
+        if let Some(breach) = crate::state::dns_firewall_rule_groups::validation_breach(
+            ctx,
+            &crate::state::request_region(ctx),
+            input.firewall_policy.route53_resolved_ip_validation.as_ref(),
+        )
+        .await
+        {
             return Err(UpdateFirewallPolicyErrorModeled::InvalidRequestException(
                 InvalidRequestException {
                     message: Some(breach),

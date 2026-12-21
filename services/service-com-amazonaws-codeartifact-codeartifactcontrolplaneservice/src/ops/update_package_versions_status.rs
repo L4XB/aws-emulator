@@ -138,7 +138,10 @@ use super::types::*;
 
 /// One entry of the `failedVersions` map: the modelled error code and why — the one entry
 /// builder every batch package-version operation of this service reports through.
-use crate::state::package_version_batch::version_error;
+use crate::state::package_version_batch::{
+    mismatched_revision, mismatched_status, not_found as version_not_found, skipped_version_write,
+    version_error,
+};
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -398,7 +401,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>
             if stopped {
                 failed.insert(
                     version.clone(),
-                    crate::state::package_version_batch::skipped(&version),
+                    skipped_version_write(&version),
                 );
                 continue;
             }
@@ -483,7 +486,7 @@ fn decide(
     version: &str,
 ) -> Result<(), PackageVersionError> {
     let Some(stored) = stored else {
-        return Err(crate::state::package_version_batch::not_found(version));
+        return Err(version_not_found(version));
     };
 
     // A DISPOSED version is terminal: "a disposed package version cannot be restored in
@@ -506,13 +509,7 @@ fn decide(
     // as the mismatch.
     if let Some(expected) = &input.expected_status {
         if &stored.status != expected {
-            return Err(version_error(
-                PACKAGE_VERSION_ERROR_MISMATCHED_STATUS,
-                format!(
-                    "Package version {} {} is {}, not the expected status {}.",
-                    input.package, version, stored.status, expected
-                ),
-            ));
+            return Err(mismatched_status(&stored.status, expected));
         }
     }
 
@@ -522,18 +519,12 @@ fn decide(
     if let Some(expected) = revisions.get(version) {
         let held = stored.revision();
         if &held != expected {
-            return Err(crate::state::package_version_batch::mismatched_revision(
-                &held, expected,
-            ));
+            return Err(mismatched_revision(&held, expected));
         }
     }
 
     Ok(())
 }
-
-/// `PackageVersionErrorCode$MISMATCHED_STATUS`: the version is not in the status the
-/// caller's `expectedStatus` pinned.
-const PACKAGE_VERSION_ERROR_MISMATCHED_STATUS: &str = "MISMATCHED_STATUS";
 
 /// `PackageVersionErrorCode$NOT_ALLOWED`: the move this call asks for is not one the
 /// version can make — a disposed version, whose assets are gone.

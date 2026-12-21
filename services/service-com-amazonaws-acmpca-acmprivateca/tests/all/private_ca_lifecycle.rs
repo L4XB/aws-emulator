@@ -389,6 +389,29 @@ pub(crate) fn certificate_over_carrying(
     certificate_body(subject, key, algorithm, &next_test_serial(), extensions)
 }
 
+/// The same certificate, whose validity window ends at `not_after`.
+///
+/// The window is the caller's to choose here, because a CA activated with the certificate
+/// reports that window as its own and bounds every certificate it issues by it
+/// (`IssueCertificateRequest$Validity`) — so a suite about what a CA takes a SECOND
+/// certificate for needs two certificates of one request that differ in exactly that.
+pub(crate) fn certificate_over_valid_until(
+    subject: &Name,
+    key: &x509_cert::spki::SubjectPublicKeyInfoOwned,
+    algorithm: &x509_cert::spki::AlgorithmIdentifierOwned,
+    not_after: SystemTime,
+) -> String {
+    certificate_body_valid(
+        subject,
+        key,
+        algorithm,
+        &next_test_serial(),
+        None,
+        SystemTime::now() - Duration::from_secs(3600),
+        not_after,
+    )
+}
+
 /// The certificate the two above frame: self-issued over `subject` and `key`, carrying
 /// `serial` and `extensions`.
 fn certificate_body(
@@ -400,6 +423,28 @@ fn certificate_body(
 ) -> String {
     let not_before = SystemTime::now() - Duration::from_secs(3600);
     let not_after = not_before + Duration::from_secs(100 * 365 * 24 * 3600);
+    certificate_body_valid(
+        subject,
+        key,
+        algorithm,
+        serial,
+        extensions,
+        not_before,
+        not_after,
+    )
+}
+
+/// That same certificate over the validity window `not_before`..`not_after`.
+#[allow(clippy::too_many_arguments)]
+fn certificate_body_valid(
+    subject: &Name,
+    key: &x509_cert::spki::SubjectPublicKeyInfoOwned,
+    algorithm: &x509_cert::spki::AlgorithmIdentifierOwned,
+    serial: &[u8],
+    extensions: Option<x509_cert::ext::Extensions>,
+    not_before: SystemTime,
+    not_after: SystemTime,
+) -> String {
     let tbs_certificate = x509_cert::TbsCertificate {
         version: x509_cert::Version::V3,
         serial_number: x509_cert::serial_number::SerialNumber::new(serial)
@@ -1748,7 +1793,9 @@ async fn a_ca_without_its_certificate_can_neither_issue_nor_serve_one() {
         )
         .await;
 
-    // And once it is ACTIVE it cannot take a second certificate.
+    // And once it is ACTIVE it takes a certificate REISSUED for the request it still
+    // publishes: the renewal path, which leaves it active and holding the new certificate
+    // (`crate::ca_certificate_reimport` tables that rule in full).
     let certificate = blob(&own_ca_certificate(&emulator, case, &arn).await);
     emulator
         .ok(
@@ -1757,14 +1804,34 @@ async fn a_ca_without_its_certificate_can_neither_issue_nor_serve_one() {
             &json!({"CertificateAuthorityArn": arn, "Certificate": certificate}),
         )
         .await;
+    let reissued = own_ca_certificate(&emulator, case, &arn).await;
     emulator
-        .refused(
+        .ok(
             case,
             "ImportCertificateAuthorityCertificate",
-            &json!({"CertificateAuthorityArn": arn, "Certificate": certificate}),
-            "InvalidStateException",
+            &json!({"CertificateAuthorityArn": arn, "Certificate": blob(&reissued)}),
         )
         .await;
+    let described = emulator
+        .ok(case, "DescribeCertificateAuthority", &json!({"CertificateAuthorityArn": arn}))
+        .await;
+    assert_eq!(
+        string(&described["CertificateAuthority"], "Status", case),
+        "ACTIVE",
+        "case {case:?}: a reimport leaves the CA active, got {described:?}"
+    );
+    let served = emulator
+        .ok(
+            case,
+            "GetCertificateAuthorityCertificate",
+            &json!({"CertificateAuthorityArn": arn}),
+        )
+        .await;
+    assert_eq!(
+        certificate_der(&string(&served, "Certificate", case), case),
+        certificate_der(&reissued, case),
+        "case {case:?}: the CA serves the certificate the reimport installed"
+    );
 }
 
 /// A CA whose UsageMode is SHORT_LIVED_CERTIFICATE issues only inside the seven days

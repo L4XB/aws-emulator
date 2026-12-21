@@ -69,6 +69,17 @@ const PAGE_LIMIT: usize = 4096;
 /// The largest page `ListTypes` admits: `MaxResults` is `@range(min: 1, max: 100)`.
 const MAX_RESULTS: usize = 100;
 
+/// The name prefix the small page sizes of the paging table narrow the PUBLIC listing by:
+/// one service's published resource types. The listing it selects is a few records long, so
+/// a walk of it at the smallest page the model admits is a handful of calls rather than one
+/// call per record of the whole public registry — the page size under test is what decides
+/// how long the walk is, not the size of the registry behind it.
+///
+/// Source: the records the registry holds under the prefix
+/// (`crate::state::registry::aws_published_resource_types`), resolved by
+/// [`published_catalog_under`] rather than written out here.
+const ONE_SERVICE_PREFIX: &str = "AWS::Logs";
+
 /// A router over the seeded registry, plus the publisher registration the seeded
 /// third-party record was published under — `PublisherIdentity` is "the type of account
 /// used as the identity provider when registering this publisher", which that registration
@@ -791,6 +802,67 @@ async fn an_activated_third_party_summary_reports_its_publisher_and_versions() {
     );
 }
 
+/// Walk one listing in pages of `max_results`, holding every page to what a page of a
+/// paginated listing must be: it carries at most the page size the request asked for, and a
+/// page followed by a `NextToken` is FULL — a token means more records remain, so a short
+/// page beside one would lose or repeat records.
+///
+/// Answers the names the pages carried, in the order they carried them, and how many pages
+/// the walk took.
+async fn walk_in_pages(
+    router: &MultiServiceRouter,
+    case: &str,
+    narrowing: &[(&str, &str)],
+    max_results: usize,
+) -> (Vec<String>, usize) {
+    let max = max_results.to_string();
+    let mut walked: Vec<String> = Vec::new();
+    let mut token: Option<String> = None;
+    let mut pages = 0usize;
+    loop {
+        let mut members: Vec<(&str, &str)> = narrowing.to_vec();
+        members.push(("MaxResults", max.as_str()));
+        if let Some(token) = token.as_deref() {
+            members.push(("NextToken", token));
+        }
+        let (status, body) = list_types(router, &members).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected HTTP 200 on page {pages}, got {status} with {body:?}"
+        );
+        let page = listed_names(&body);
+        assert!(
+            page.len() <= max_results,
+            "case {case:?}: a page carries at most {max_results} summaries, got {page:?}"
+        );
+        walked.extend(page.clone());
+        token = xml_text(&body, "NextToken");
+        pages += 1;
+        match &token {
+            Some(_) => assert_eq!(
+                page.len(),
+                max_results,
+                "case {case:?}: expected a full page before a NextToken, got {page:?}"
+            ),
+            None => return (walked, pages),
+        }
+        assert!(
+            pages < PAGE_LIMIT,
+            "case {case:?}: the listing did not end within {PAGE_LIMIT} pages"
+        );
+    }
+}
+
+/// One row of the paging table: a listing, and the page size a walk of it is taken at.
+struct PagingCase {
+    case: String,
+    /// What the request narrows the listing to, beside the page size.
+    narrowing: Vec<(&'static str, &'static str)>,
+    /// Exactly the names that listing holds, in the order it reports them.
+    listed: Vec<String>,
+    max_results: usize,
+}
+
 /// `MaxResults` bounds one page, and the `NextToken` resumes immediately past it: whatever
 /// page size a caller chooses, the pages partition the same listing in the same order.
 #[tokio::test]
@@ -798,67 +870,68 @@ async fn a_page_carries_at_most_max_results_and_the_token_resumes_after_it() {
     let (router, _engine) = router_with_registry_and_publisher();
     let whole = public_names();
     assert!(
-        whole.len() > 2,
-        "case \"paging\": the fixture must hold more records than a page size, got {whole:?}"
+        whole.len() > MAX_RESULTS,
+        "case \"paging\": the fixture must hold more records than the largest page the model \
+         admits, got {} records",
+        whole.len()
+    );
+    // The same public listing, narrowed by a name prefix to one service's published types:
+    // a listing of a few records, which is what the page sizes SMALLER than a page walk, so
+    // the walk's length follows the page size under test rather than the size of the
+    // registry behind it.
+    let narrowed = published_catalog_under(ONE_SERVICE_PREFIX);
+    assert!(
+        narrowed.len() > 2,
+        "case \"paging\": the narrowed fixture must hold more records than a page size, got \
+         {narrowed:?}"
     );
 
-    // The modelled `MaxResults` range is 1..100: both published bounds, and sizes between
-    // them that do and do not divide the listing. A listing LONGER than the largest page
-    // the model admits is paged by that bound rather than by its own length, which is what
-    // the `MAX_RESULTS` row below exercises.
-    let whole_page = whole.len().clamp(2, MAX_RESULTS);
-    for max_results in [1usize, 2, 7, whole_page - 1, whole_page, MAX_RESULTS] {
-        let max = max_results.to_string();
-        let mut walked: Vec<String> = Vec::new();
-        let mut token: Option<String> = None;
-        let mut pages = 0usize;
-        loop {
-            let mut members: Vec<(&str, &str)> =
-                vec![("Visibility", visibility::PUBLIC), ("MaxResults", &max)];
-            if let Some(token) = token.as_deref() {
-                members.push(("NextToken", token));
-            }
-            let (status, body) = list_types(&router, &members).await;
-            assert_eq!(
-                status, 200,
-                "case {max_results}: expected HTTP 200 on page {pages}, got {status} with \
-                 {body:?}"
-            );
-            let page = listed_names(&body);
-            assert!(
-                page.len() <= max_results,
-                "case {max_results}: a page carries at most {max_results} summaries, got \
-                 {page:?}"
-            );
-            walked.extend(page.clone());
-            token = xml_text(&body, "NextToken");
-            pages += 1;
-            match &token {
-                // Every page but the last is FULL: a token means more records remain, so a
-                // short page beside one would lose or repeat records.
-                Some(_) => assert_eq!(
-                    page.len(),
-                    max_results,
-                    "case {max_results}: expected a full page before a NextToken, got \
-                     {page:?}"
-                ),
-                None => break,
-            }
-            assert!(
-                pages < PAGE_LIMIT,
-                "case {max_results}: the listing did not end within {PAGE_LIMIT} pages"
-            );
-        }
+    // The modelled `MaxResults` range is 1..100: both published bounds, sizes between them
+    // that do and do not divide the listing, the size the listing exactly fills and one
+    // larger than the listing — each over the narrowed listing. The largest pages the model
+    // admits are walked over the WHOLE public listing too, which is longer than any page it
+    // admits, so what cuts those pages is the bound rather than the listing's own length.
+    let short = narrowed.len();
+    let mut narrow_sizes = vec![1usize, 2, 3, short - 1, short, short + 1, MAX_RESULTS];
+    narrow_sizes.sort_unstable();
+    narrow_sizes.dedup();
+    let mut cases: Vec<PagingCase> = narrow_sizes
+        .into_iter()
+        .map(|max_results| PagingCase {
+            case: format!("{ONE_SERVICE_PREFIX} at MaxResults={max_results}"),
+            narrowing: vec![
+                ("Visibility", visibility::PUBLIC),
+                ("Filters.TypeNamePrefix", ONE_SERVICE_PREFIX),
+            ],
+            listed: narrowed.clone(),
+            max_results,
+        })
+        .collect();
+    cases.extend([MAX_RESULTS - 1, MAX_RESULTS].map(|max_results| PagingCase {
+        case: format!("the whole public listing at MaxResults={max_results}"),
+        narrowing: vec![("Visibility", visibility::PUBLIC)],
+        listed: whole.clone(),
+        max_results,
+    }));
+
+    for PagingCase {
+        case,
+        narrowing,
+        listed,
+        max_results,
+    } in cases
+    {
+        let (walked, pages) = walk_in_pages(&router, &case, &narrowing, max_results).await;
         assert_eq!(
-            walked, whole,
-            "case {max_results}: expected the pages to partition the listing {whole:?}, got \
+            walked, listed,
+            "case {case:?}: expected the pages to partition the listing {listed:?}, got \
              {walked:?}"
         );
-        let expected_pages = whole.len().div_ceil(max_results);
+        let expected_pages = listed.len().div_ceil(max_results).max(1);
         assert_eq!(
             pages, expected_pages,
-            "case {max_results}: expected {expected_pages} pages over {} records, got {pages}",
-            whole.len()
+            "case {case:?}: expected {expected_pages} pages over {} records, got {pages}",
+            listed.len()
         );
     }
 }

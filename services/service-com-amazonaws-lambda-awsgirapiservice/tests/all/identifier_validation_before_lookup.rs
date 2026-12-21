@@ -14,8 +14,10 @@
 //! * a `DurableExecutionArn` is ONE composite identifier of this endpoint, so an ARN naming a
 //!   partition or a Region this endpoint does not serve is refused
 //!   `400 InvalidParameterValueException` / `Invalid Durable Execution ARN` before
-//!   any lookup, and so is one whose function NAME, execution NAME or execution ID is wider
-//!   than the model declares the thing that part names to be; a well-formed one whose
+//!   any lookup, while one that does not READ as the identifier at all — its function NAME or
+//!   execution ID wider than the model declares the thing that part names to be, or its version
+//!   no version this endpoint could have minted — is refused with that same status and code and
+//!   the sentence that QUOTES the value back; a well-formed one whose
 //!   FUNCTION this account does not hold at the version it names reports the missing function
 //!   with the whole sentence this API date gives it ([`FUNCTION_NOT_FOUND`]); and only a
 //!   handle whose function resolves reports the missing EXECUTION — whatever WIDTH within
@@ -99,9 +101,19 @@ const INVALID_CHECKPOINT_TOKEN: &str = "Invalid checkpoint token";
 /// account does not hold: it names the resource that is missing and nothing of the request.
 const EXECUTION_DOES_NOT_EXIST: &str = "Durable Execution does not exist";
 
-/// The whole sentence a value that is no durable-execution ARN of this endpoint is refused
-/// with: fixed text, which carries neither the value nor the form a usable one has.
+/// The whole sentence a handle that READS as a durable-execution ARN but names a partition or
+/// a Region this endpoint does not serve is refused with: fixed text, which carries neither the
+/// value nor the form a usable one has.
 const INVALID_DURABLE_EXECUTION_ARN: &str = "Invalid Durable Execution ARN";
+
+/// The fixed text the refusal of a value that does not READ as a durable-execution ARN opens
+/// with; the value the request sent follows it, single-quoted.
+const UNREADABLE_DURABLE_EXECUTION_ARN: &str = "Invalid durable execution arn: ";
+
+/// The whole refusal a value that does not read as a durable-execution ARN draws.
+fn unreadable_arn(arn: &str) -> String {
+    format!("{UNREADABLE_DURABLE_EXECUTION_ARN}'{arn}'")
+}
 
 /// AWS's restriction on deleting an alias through `DeleteFunction`.
 const ALIAS_DELETION_UNSUPPORTED: &str = "Deletion of aliases is not currently supported.";
@@ -178,8 +190,10 @@ async fn create_active(router: &MultiServiceRouter, engine: &Arc<engine::InMemor
 /// refusal the row owes.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Unresolvable {
-    /// The value addresses no execution of this endpoint at all.
-    Identifier,
+    /// The value does not READ as the identifier at all, so the refusal quotes it back.
+    Unreadable,
+    /// The value reads as the identifier and addresses another endpoint's partition or Region.
+    Foreign,
     /// The FUNCTION the identifier names, at the version it names.
     Function,
     /// The execution itself, under a function this emulator holds.
@@ -325,17 +339,17 @@ async fn a_durable_execution_identifier_is_classified_before_the_lookup() {
         IdentifierRow {
             case: "an ARN of another Region",
             arn: handle.replace(REGION, "us-west-2"),
-            unresolvable: Unresolvable::Identifier,
+            unresolvable: Unresolvable::Foreign,
         },
         IdentifierRow {
             case: "an ARN whose Region token names no Region",
             arn: handle.replace(REGION, "xx-fake-9"),
-            unresolvable: Unresolvable::Identifier,
+            unresolvable: Unresolvable::Foreign,
         },
         IdentifierRow {
             case: "an ARN whose Region is spelled in another case",
             arn: handle.replace(REGION, "US-EAST-1"),
-            unresolvable: Unresolvable::Identifier,
+            unresolvable: Unresolvable::Foreign,
         },
         IdentifierRow {
             case: "a function this emulator does not hold",
@@ -390,20 +404,21 @@ async fn a_durable_execution_identifier_is_classified_before_the_lookup() {
         IdentifierRow {
             case: "a function name wider than that limit",
             arn: handle.replace(function, &"f".repeat(65)),
-            unresolvable: Unresolvable::Identifier,
+            unresolvable: Unresolvable::Unreadable,
         },
         // A durable execution is a resource of the PARTITION its handle names as much as of
         // the Region: every ARN this endpoint mints carries the one partition it serves, so a
-        // handle naming another addresses a resource of another partition.
+        // handle naming another addresses a resource of another partition — one this endpoint
+        // could never resolve, which is the refusal that quotes nothing of the request.
         IdentifierRow {
             case: "an ARN of another partition",
             arn: handle.replace("arn:aws:", "arn:aws-us-gov:"),
-            unresolvable: Unresolvable::Identifier,
+            unresolvable: Unresolvable::Foreign,
         },
         IdentifierRow {
             case: "an ARN whose partition token names no partition",
             arn: handle.replace("arn:aws:", "arn:not-a-partition:"),
-            unresolvable: Unresolvable::Identifier,
+            unresolvable: Unresolvable::Foreign,
         },
         // The VERSION the function part is qualified by names a version this endpoint could
         // have MINTED: `$LATEST`, its published pointer, or a number this service counts its
@@ -419,12 +434,12 @@ async fn a_durable_execution_identifier_is_classified_before_the_lookup() {
         IdentifierRow {
             case: "a run of digits past every version number this service counts in",
             arn: handle.replace(":$LATEST/", ":18446744073709551616/"),
-            unresolvable: Unresolvable::Identifier,
+            unresolvable: Unresolvable::Unreadable,
         },
         IdentifierRow {
             case: "a run of digits far past any version number",
             arn: handle.replace(":$LATEST/", &format!(":{}/", "9".repeat(100))),
-            unresolvable: Unresolvable::Identifier,
+            unresolvable: Unresolvable::Unreadable,
         },
         IdentifierRow {
             case: "an execution id narrower than the form this service mints",
@@ -449,12 +464,12 @@ async fn a_durable_execution_identifier_is_classified_before_the_lookup() {
         IdentifierRow {
             case: "an execution id one character wider than that maximum",
             arn: under_id(&"a".repeat(65)),
-            unresolvable: Unresolvable::Identifier,
+            unresolvable: Unresolvable::Unreadable,
         },
         IdentifierRow {
             case: "an identifier at the member's own maximum width, padded in its id",
             arn: padded_to(DURABLE_EXECUTION_ARN_MAX),
-            unresolvable: Unresolvable::Identifier,
+            unresolvable: Unresolvable::Unreadable,
         },
     ];
 
@@ -468,7 +483,10 @@ async fn a_durable_execution_identifier_is_classified_before_the_lookup() {
             let case = format!("{operation} on {}", row.case);
             let answer = drive_durable(&router, operation, &row.arn, &token).await;
             let (expected_status, expected_code, expected_message) = match row.unresolvable {
-                Unresolvable::Identifier => (
+                Unresolvable::Unreadable => {
+                    (400, INVALID_PARAMETER, unreadable_arn(&row.arn))
+                }
+                Unresolvable::Foreign => (
                     400,
                     INVALID_PARAMETER,
                     INVALID_DURABLE_EXECUTION_ARN.to_string(),
@@ -508,14 +526,16 @@ async fn a_durable_execution_identifier_is_classified_before_the_lookup() {
                 reported, expected_message,
                 "case {case:?}: expected {expected_message:?}, got {reported:?}"
             );
-            // ... and the refusal carries NOTHING of the request: each of the three sentences
-            // is fixed text naming the parameter or the resource, so the handle the caller
-            // sent is not echoed back in it.
-            assert!(
-                !body_of(&answer).contains(&row.arn),
-                "case {case:?}: the refusal must not echo the handle the request sent, got {}",
-                body_of(&answer)
-            );
+            // …and a refusal that is not the one AWS quotes the value in carries NOTHING of
+            // the request: those sentences are fixed text naming the parameter or the resource,
+            // so the handle the caller sent is not echoed back in them.
+            if row.unresolvable != Unresolvable::Unreadable {
+                assert!(
+                    !body_of(&answer).contains(&row.arn),
+                    "case {case:?}: the refusal must not echo the handle the request sent, got {}",
+                    body_of(&answer)
+                );
+            }
         }
     }
 

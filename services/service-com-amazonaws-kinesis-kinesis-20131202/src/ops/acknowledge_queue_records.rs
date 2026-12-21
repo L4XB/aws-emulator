@@ -10,9 +10,9 @@
 //! request can result in a combination of successful and unsuccessful entries, check the
 //! Failed list even when the call returns an HTTP status code of 200": an entry whose receipt
 //! handle names no record this queue is tracking on the receive path is reported in `Failed`
-//! under the `ResourceNotFoundException` code its own member documents
-//! (`AcknowledgeQueueRecordsErrorEntry$ErrorCode`) — one handle is issued per delivery, so a
-//! handle from a delivery that is over, one of another queue, and one this service never
+//! under the one of the codes its own member documents that is about the VALUE the entry
+//! carried (`AcknowledgeQueueRecordsErrorEntry$ErrorCode`) — one handle is issued per delivery,
+//! so a handle from a delivery that is over, one of another queue, and one this service never
 //! issued all name no record.
 //!
 //! "Acknowledging a record does not affect the record in the data stream": the records are the
@@ -241,12 +241,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         receipt_handle: handle,
                     });
                 } else {
+                    // The sentence follows the PATH this operation addresses and how the value
+                    // the entry carried is written ([`crate::state::receipt_handle_entry_message`]),
+                    // so it is built while the handle is still borrowed and the entry then owns it.
+                    let error_message = crate::state::receipt_handle_entry_message(
+                        crate::state::QueueRecordPath::Queue,
+                        &handle,
+                    );
                     failed.push(AcknowledgeQueueRecordsErrorEntry {
                         receipt_handle: handle,
                         error_code: crate::state::ENTRY_ERROR_CODE_INVALID_ARGUMENT.to_string(),
-                        error_message: Some(
-                            crate::state::RECEIPT_HANDLE_NOT_VALID_MESSAGE.to_string(),
-                        ),
+                        error_message: Some(error_message),
                     });
                 }
             }

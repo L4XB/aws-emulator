@@ -3917,6 +3917,22 @@ pub fn deployment_group_arn(
     )
 }
 
+/// The ARN of EVERY deployment group of the account in `region`: the resource a
+/// call addresses when it names no deployment group at all.
+///
+/// A listing scoped to no group asks about the groups of the whole account, so the
+/// resource IAM decides it on is the deployment-group resource type with the
+/// identifier left open — the `*` an identity-based policy has to grant for an
+/// unscoped call, as against the one group a least-privilege policy names
+/// ([`deployment_group_arn`]).
+pub fn any_deployment_group_arn(region: &str) -> String {
+    ::engine::emulator_arn(
+        ARN_SERVICE,
+        region,
+        &format!("{ARN_TYPE_DEPLOYMENT_GROUP}:*"),
+    )
+}
+
 /// The ARN of a deployment configuration; see [`ARN_TYPE_DEPLOYMENT_CONFIG`].
 pub fn deployment_config_arn(region: &str, deployment_config_name: &str) -> String {
     ::engine::emulator_arn(
@@ -4449,7 +4465,12 @@ pub fn target_revision_keys(
 /// `s3Location.bundleType` is NOT part of the identity: it says how to unpack
 /// the object, not which object it is. The inline `string` and `appSpecContent`
 /// revisions are identified by the digest of their content, so two requests
-/// carrying the same AppSpec name the same revision however they were sent.
+/// carrying the same AppSpec name the same revision however they were sent — and
+/// a request that states the DIGEST rather than the document names that same
+/// revision, which is how the location a listing hands back
+/// ([`revision_digest::named_by_digest`]) resolves to the revision it was listed
+/// for. The two cannot disagree: a revision carrying both is refused unless its
+/// digest is its content's ([`revision_location::Refusal::ContentDigestMismatch`]).
 pub fn revision_key(revision: &RevisionLocation) -> Option<String> {
     if let Some(s3) = &revision.s3_location {
         let field = |value: &Option<String>| value.clone().unwrap_or_default();
@@ -4472,16 +4493,28 @@ pub fn revision_key(revision: &RevisionLocation) -> Option<String> {
     if let Some(raw) = &revision.string {
         return Some(format!(
             "String|{}",
-            content_digest(raw.content.as_deref().unwrap_or_default())
+            inline_digest(raw.content.as_deref(), raw.sha256.as_deref())
         ));
     }
     if let Some(app_spec) = &revision.app_spec_content {
         return Some(format!(
             "AppSpecContent|{}",
-            content_digest(app_spec.content.as_deref().unwrap_or_default())
+            inline_digest(app_spec.content.as_deref(), app_spec.sha256.as_deref())
         ));
     }
     None
+}
+
+/// The digest that identifies one inline revision: the digest of the document
+/// where the revision carries it, and otherwise the digest the revision STATES.
+///
+/// Lower-cased, because a hex digest names the same bytes in either case, so a
+/// client that spells its digest in capitals names the revision it registered.
+fn inline_digest(content: Option<&str>, sha256: Option<&str>) -> String {
+    match content {
+        Some(content) => content_digest(content),
+        None => sha256.unwrap_or_default().trim().to_ascii_lowercase(),
+    }
 }
 
 /// The hex SHA-256 of an inline revision's content, which is what identifies it.

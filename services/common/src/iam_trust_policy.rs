@@ -33,6 +33,13 @@
 //! a CALLER's behalf asks [`grants_any_principal`], which is that same reading over every
 //! spelling the identity it makes the call as can be named by.
 //!
+//! A service that validates the trust relationship for a session it will make AS ITSELF —
+//! one assumed with the source identity and the session tags that service always passes, and
+//! with no value a caller chooses — asks [`admits_service_principal_actions_for_session`]:
+//! the case-insensitive principal-and-action reading above, narrowed by each statement's
+//! `Condition` decided against that session, so a trust narrowed to a key the session states
+//! no value for is not a role that service can act as.
+//!
 //! The two readers this rule is built on — [`parse_policy`], which accepts a document in
 //! either of the forms a store hands one back in, and [`json_strings`], which reads an
 //! element that is one string or a list of them — are the SAME readers
@@ -78,14 +85,12 @@ pub fn admits_service_principal_actions(
     actions: &[&str],
 ) -> Option<bool> {
     let policy = parse_policy(document)?;
-    let statement = &policy["Statement"];
-    // A document that PARSED but carries no statement this can read is a policy that
-    // grants nothing, not an unreadable one: it withholds the grant rather than leaving
-    // the caller without evidence.
-    let statements: Vec<&::serde_json::Value> = match statement {
-        ::serde_json::Value::Array(entries) => entries.iter().collect(),
-        ::serde_json::Value::Object(_) => vec![statement],
-        _ => return Some(false),
+    let statements = match policy_statements(&policy) {
+        Some(statements) => statements,
+        // A document that PARSED but carries no statement this can read is a policy that
+        // grants nothing, not an unreadable one: it withholds the grant rather than leaving
+        // the caller without evidence.
+        None => return Some(false),
     };
     Some(
         actions
@@ -113,6 +118,99 @@ fn admits_action(statements: &[&::serde_json::Value], principal: &str, action: &
         }
     }
     admitted
+}
+
+/// Whether `document` lets the service principal `principal` perform every action in
+/// `actions` on the role `role_arn` it is attached to FOR THE SESSION that service would
+/// make — the request whose condition keys `context` states as `(key, value)` pairs and
+/// whose `published` names the keys it MODELS, whether or not it carries a value for each
+/// ([`super::iam_authorization::Request::published`]).
+///
+/// [`admits_service_principal_actions`] answers the same question with a statement's
+/// `Condition` left out, which is all a service needs that only asks whether the role trusts
+/// its principal at all. A service whose session is FIXED — it assumes the role as itself,
+/// with the source identity and the session tags it always passes and no value a caller
+/// chooses — knows that session in full, so the clauses a statement narrows its trust with
+/// are part of the answer: a grant written `StringEquals` over a key the session states no
+/// value for is no grant for that session, while the same grant written with IAM's
+/// `IfExists` suffix is.
+///
+/// The reading of `Principal.Service` and of `Action` is
+/// [`admits_service_principal_actions`]'s, case-insensitive and wildcard-aware, so the two
+/// differ in nothing but the `Condition`; each clause is decided by the tree's one clause
+/// reader, so an `IfExists` spelling, a set qualifier, a negated operator and a policy
+/// variable are each decided here exactly as they are for an access request. A clause that
+/// reader cannot decide leaves its statement undecided, which never grants and never weakens
+/// a deny — the same fail-closed reading in both directions.
+///
+/// `Some(true)`, `Some(false)` and `None` mean what they do for
+/// [`admits_service_principal_actions`]. An empty `actions` asks nothing of the document, so
+/// every policy admits it.
+pub fn admits_service_principal_actions_for_session(
+    document: &str,
+    principal: &str,
+    role_arn: &str,
+    actions: &[&str],
+    context: &[(String, String)],
+    published: &[&str],
+) -> Option<bool> {
+    let policy = parse_policy(document)?;
+    let statements = match policy_statements(&policy) {
+        Some(statements) => statements,
+        // A document that PARSED but carries no statement this can read is a policy that
+        // grants nothing, for the reason [`admits_service_principal_actions`] gives.
+        None => return Some(false),
+    };
+    Some(actions.iter().all(|action| {
+        let request = super::iam_authorization::Request::new(action, role_arn, &[])
+            .with_context(context)
+            .with_published_keys(published);
+        admits_action_for_session(&statements, principal, action, &request)
+    }))
+}
+
+/// [`admits_action`] for a session whose condition keys are known: a statement is about the
+/// call only when it covers the principal and the action AND its `Condition` is not
+/// decidably false for that session.
+fn admits_action_for_session(
+    statements: &[&::serde_json::Value],
+    principal: &str,
+    action: &str,
+    request: &super::iam_authorization::Request<'_>,
+) -> bool {
+    let mut admitted = false;
+    for entry in statements {
+        if !statement_covers(entry, principal, action) {
+            continue;
+        }
+        let held = super::iam_authorization::statement_conditions_hold(entry, request);
+        let effect = entry["Effect"].as_str().unwrap_or_default();
+        if effect.eq_ignore_ascii_case("Deny") {
+            // A `Deny` whose condition demonstrably does NOT hold refuses nothing; one this
+            // cannot decide is never weakened into permission, so it refuses.
+            if held != Some(false) {
+                return false;
+            }
+            continue;
+        }
+        // An `Allow` grants only where its condition holds: one that does not, and one that
+        // cannot be decided, is not a grant for this session.
+        if effect.eq_ignore_ascii_case("Allow") && held == Some(true) {
+            admitted = true;
+        }
+    }
+    admitted
+}
+
+/// The statements of a parsed policy — one object or a list of them — and `None` for a
+/// document carrying no statement this can read.
+fn policy_statements(policy: &::serde_json::Value) -> Option<Vec<&::serde_json::Value>> {
+    let statement = &policy["Statement"];
+    match statement {
+        ::serde_json::Value::Array(entries) => Some(entries.iter().collect()),
+        ::serde_json::Value::Object(_) => Some(vec![statement]),
+        _ => None,
+    }
 }
 
 /// Whether `document` grants the service principal `principal` the assume of the role
@@ -730,5 +828,137 @@ mod tests {
                 "case {case:?}: expected the grant to be read, got {granted:?}"
             );
         }
+    }
+
+    /// RULE: the reading a service asks for a session it makes AS ITSELF keeps the
+    /// case-insensitive principal-and-action reading of the context-free one and narrows it by
+    /// each statement's `Condition`, decided against the keys that session publishes: a clause
+    /// over a key it carries no value for does not hold, the same clause under IAM's
+    /// `IfExists` suffix does, and a clause over a key it does not publish at all leaves the
+    /// statement undecided — which never grants and never weakens a deny.
+    #[test]
+    fn a_session_assume_is_admitted_only_where_the_clauses_it_can_decide_hold() {
+        /// The keys the session publishes: it sets no source identity and attaches no
+        /// session tags, so it carries no value for either.
+        const PUBLISHED: &[&str] = &["sts:SourceIdentity", "aws:RequestTag/", "aws:TagKeys"];
+        let actions = [ASSUME_ROLE_ACTION, "sts:TagSession"];
+        let context: [(String, String); 0] = [];
+        /// One statement granting `actions` to this service under `condition`, with the
+        /// principal spelled as `service`.
+        fn granting(service: &str, action: &str, condition: &str) -> String {
+            let element = if condition.is_empty() {
+                String::new()
+            } else {
+                format!(",\"Condition\":{condition}")
+            };
+            format!(
+                "{{\"Version\":\"2012-10-17\",\"Statement\":[{{\"Effect\":\"Allow\",\
+                 \"Principal\":{{\"Service\":\"{service}\"}},\
+                 \"Action\":{action}{element}}}]}}"
+            )
+        }
+        let every_action = "[\"sts:AssumeRole\",\"sts:TagSession\"]";
+        // The rows differ along what the rule generalises over: the operator and the
+        // qualifier the clause is written with, whether the key is one the session publishes,
+        // the effect, and the casing the principal is named in.
+        let rows: [(&str, String, Option<bool>); 8] = [
+            (
+                "no clause at all",
+                granting("bedrock.amazonaws.com", every_action, ""),
+                Some(true),
+            ),
+            (
+                "a clause over a published key the session carries no value for",
+                granting(
+                    "bedrock.amazonaws.com",
+                    every_action,
+                    "{\"StringEquals\":{\"sts:SourceIdentity\":\"caller\"}}",
+                ),
+                Some(false),
+            ),
+            (
+                "the same clause under the IfExists suffix",
+                granting(
+                    "bedrock.amazonaws.com",
+                    every_action,
+                    "{\"StringEqualsIfExists\":{\"sts:SourceIdentity\":\"caller\"}}",
+                ),
+                Some(true),
+            ),
+            (
+                "a clause asserting the published key is absent",
+                granting(
+                    "bedrock.amazonaws.com",
+                    every_action,
+                    "{\"Null\":{\"sts:SourceIdentity\":\"true\"}}",
+                ),
+                Some(true),
+            ),
+            (
+                "a set qualifier over a published key, which IAM holds for the empty set",
+                granting(
+                    "bedrock.amazonaws.com",
+                    every_action,
+                    "{\"ForAllValues:StringEquals\":{\"aws:TagKeys\":[\"team\"]}}",
+                ),
+                Some(true),
+            ),
+            (
+                "a clause over a key the session does not publish",
+                granting(
+                    "bedrock.amazonaws.com",
+                    every_action,
+                    "{\"StringEquals\":{\"sts:RoleSessionName\":\"one\"}}",
+                ),
+                Some(false),
+            ),
+            (
+                // The principal and the action are read as the context-free reading reads
+                // them, which folds case.
+                "the principal named in another casing, with no clause",
+                granting("Bedrock.AmazonAWS.com", "\"STS:*\"", ""),
+                Some(true),
+            ),
+            ("not a policy at all", "this is not json".to_string(), None),
+        ];
+
+        for (case, document, expected) in rows {
+            let admitted = admits_service_principal_actions_for_session(
+                &document,
+                "bedrock.amazonaws.com",
+                ROLE_ARN,
+                &actions,
+                &context,
+                PUBLISHED,
+            );
+            assert_eq!(
+                admitted, expected,
+                "case {case:?}: expected {expected:?}, got {admitted:?} for {document}"
+            );
+        }
+
+        // An explicit `Deny` the session cannot rule out still refuses, whatever grant sits
+        // beside it: a deny whose condition may hold is never weakened into permission.
+        let denied = format!(
+            "{{\"Version\":\"2012-10-17\",\"Statement\":[\
+             {{\"Effect\":\"Allow\",\"Principal\":{{\"Service\":\"bedrock.amazonaws.com\"}},\
+             \"Action\":{every_action}}},\
+             {{\"Effect\":\"Deny\",\"Principal\":{{\"Service\":\"bedrock.amazonaws.com\"}},\
+             \"Action\":{every_action},\
+             \"Condition\":{{\"StringEquals\":{{\"sts:RoleSessionName\":\"one\"}}}}}}]}}"
+        );
+        let admitted = admits_service_principal_actions_for_session(
+            &denied,
+            "bedrock.amazonaws.com",
+            ROLE_ARN,
+            &actions,
+            &context,
+            PUBLISHED,
+        );
+        assert_eq!(
+            admitted,
+            Some(false),
+            "case \"a deny this reading cannot decide\": expected no grant, got {admitted:?}"
+        );
     }
 }

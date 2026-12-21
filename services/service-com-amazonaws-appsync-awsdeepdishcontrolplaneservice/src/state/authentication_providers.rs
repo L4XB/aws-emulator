@@ -71,7 +71,11 @@ pub fn duplicate_auth_provider_message(authentication_type: &str, position: usiz
 /// the authority behind the mode: an OIDC provider's `issuer` ("must exactly match the
 /// value of `iss` in the ID token"), a user-pool provider's `userPoolId` and a Lambda
 /// provider's `authorizerUri`. A type configured by nothing is identified by the type.
-fn auth_provider_identity(
+///
+/// The ONE reading of that question for either API family: an `Api`'s own
+/// `EventConfig$authProviders` are judged by it too ([`super::event_config_refusal`]), over the
+/// members an `AuthProvider` states the same configurations in.
+pub(crate) fn auth_provider_identity(
     authentication_type: &str,
     open_id_connect_issuer: Option<&str>,
     user_pool_id: Option<&str>,

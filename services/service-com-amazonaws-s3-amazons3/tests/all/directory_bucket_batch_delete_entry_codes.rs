@@ -6,13 +6,18 @@
 //! The rule under test: a `DeleteObjects` identifier whose conditional members do not hold
 //! for the object it addresses fails that key alone, and the entry reporting it carries the
 //! token the ADDRESSED BUCKET KIND publishes for a failed precondition — a directory bucket
-//! the HTTP status line of the refusal, a general purpose bucket the error code word a
-//! single-object conditional delete is refused with — beside the one sentence that refusal
-//! publishes, while the identifiers whose conditions hold are deleted in the same call.
-//! `Error$Code` is "a string that uniquely identifies an error condition … meant to be read
-//! and understood by programs that detect and handle errors by type"
-//! (`smithy_query(query="doc",shape="Error",member="Code")`), free-form, which is why the two
-//! bucket kinds can identify one condition by different tokens.
+//! the HTTP status line of the refusal — beside the one sentence that refusal publishes, while
+//! the identifiers whose conditions hold are deleted in the same call. `Error$Code` is "a
+//! string that uniquely identifies an error condition … meant to be read and understood by
+//! programs that detect and handle errors by type"
+//! (`smithy_query(query="doc",shape="Error",member="Code")`), free-form, which is why a bucket
+//! kind may identify one condition by a token of its own.
+//!
+//! Those conditional members are a DIRECTORY bucket's — `ObjectIdentifier$LastModifiedTime`
+//! and `$Size` state "this functionality is only supported for directory buckets", and
+//! `$ETag`'s own note is about S3 Express One Zone — so a GENERAL PURPOSE bucket serves none
+//! of them: every identifier that carries one is that key's `NotImplemented` failure there,
+//! which the rows below drive beside the directory-bucket ones.
 //!
 //! The rows differ along what the rule generalises over: the kind of bucket the batch
 //! addresses, WHICH conditional member fails (`ETag`, `LastModifiedTime` in either of the two
@@ -26,8 +31,8 @@
 //! what the guarded key holds afterwards.
 
 use service_com_amazonaws_s3_amazons3::state::{
-    PRECONDITION_FAILED_CODE, PRECONDITION_FAILED_MESSAGE, PRECONDITION_FAILED_STATUS,
-    PRECONDITION_FAILED_STATUS_LINE,
+    NOT_IMPLEMENTED_CODE, NOT_IMPLEMENTED_FORM_FIELD_MESSAGE, PRECONDITION_FAILED_MESSAGE,
+    PRECONDITION_FAILED_STATUS, PRECONDITION_FAILED_STATUS_LINE,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -257,17 +262,32 @@ async fn a_batch_entry_reports_a_failed_precondition_under_the_bucket_kinds_own_
             text(&answer)
         );
 
-        // The failing identifier is the only entry, under the token this bucket kind
-        // publishes for a failed precondition and the sentence that refusal publishes.
-        let expected_code = match kind {
-            Kind::GeneralPurpose => PRECONDITION_FAILED_CODE,
-            Kind::Directory => PRECONDITION_FAILED_STATUS_LINE,
+        // The identifiers that FAILED are the entries. On a DIRECTORY bucket, which judges all
+        // three conditional members, that is the guarded identifier alone, under the token that
+        // kind of bucket publishes for a failed precondition and the sentence that refusal
+        // publishes. On a GENERAL PURPOSE bucket the members themselves are not served, so every
+        // identifier that CARRIED one is its own `NotImplemented` entry — the guarded one and the
+        // one whose own tag would have held — in the order the request named them.
+        let mut named = [GUARDED, MATCHED, PLAIN];
+        named.rotate_right(index % positions);
+        let expected: Vec<(String, String, String)> = match kind {
+            Kind::Directory => vec![(
+                GUARDED.to_string(),
+                PRECONDITION_FAILED_STATUS_LINE.to_string(),
+                PRECONDITION_FAILED_MESSAGE.to_string(),
+            )],
+            Kind::GeneralPurpose => named
+                .iter()
+                .filter(|key| **key != PLAIN)
+                .map(|key| {
+                    (
+                        (*key).to_string(),
+                        NOT_IMPLEMENTED_CODE.to_string(),
+                        NOT_IMPLEMENTED_FORM_FIELD_MESSAGE.to_string(),
+                    )
+                })
+                .collect(),
         };
-        let expected = vec![(
-            GUARDED.to_string(),
-            expected_code.to_string(),
-            PRECONDITION_FAILED_MESSAGE.to_string(),
-        )];
         assert_eq!(
             entry_errors(&answer),
             expected,
@@ -276,11 +296,15 @@ async fn a_batch_entry_reports_a_failed_precondition_under_the_bucket_kinds_own_
             text(&answer)
         );
 
-        // The two identifiers whose conditions held were carried out in the same call, and
-        // the guarded key is still there with the bytes and the entity tag it was written
-        // under: a refused identifier takes nothing away.
+        // The identifiers that were carried out were carried out in the same call, and the
+        // guarded key is still there with the bytes and the entity tag it was written under: a
+        // refused identifier takes nothing away.
         let confirmed = deleted_keys(&answer);
-        for key in [MATCHED, PLAIN] {
+        let carried_out: &[&str] = match kind {
+            Kind::Directory => &[MATCHED, PLAIN],
+            Kind::GeneralPurpose => &[PLAIN],
+        };
+        for key in carried_out {
             assert!(
                 confirmed.contains(&key.to_string()),
                 "case {case:?}: {key:?} must be confirmed deleted, got {confirmed:?}"

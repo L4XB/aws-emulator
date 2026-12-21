@@ -149,9 +149,13 @@ fn an_exec_runs_the_command_it_names_in_place_of_the_session() {
         },
         Row {
             case: "a redirection of the session's own streams",
+            // POSIX's other `exec` form: the redirection takes effect in the session
+            // itself, so the command after it writes into that file and the caller's own
+            // stream carries nothing (the file's content is asserted beside this table, in
+            // `a_bare_exec_moves_the_sessions_own_streams`).
             program: "exec > kept.txt\necho after",
-            status: statuses.could_not_run,
-            written: &["after"],
+            status: statuses.success,
+            written: &[],
             ended: false,
         },
     ];

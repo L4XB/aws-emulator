@@ -50,14 +50,17 @@
 //! `DeleteQueue`, `DescribeQueue`, `UpdateQueue`, `ListQueues` — which models
 //! `ValidationException` itself) keeps the envelope that module words.
 //!
-//! ONE part of this surface's own input space is not stated here: a bound broken INSIDE a batch
-//! entry (an entry's `VisibilityTimeoutSeconds` or `ReceiptHandle`), whose violation names an
-//! ELEMENT rather than a member of the input. Such a request still answers the shared envelope,
-//! which names an error these operations do not declare — a gap this module does not close because
-//! AWS does not answer it as a refusal at all: an entry's own fault is reported per ENTRY inside a
-//! 200 (`AcknowledgeQueueRecordsErrorEntry$ErrorCode`, "One of ResourceNotFoundException,
-//! InvalidArgumentException, ThrottlingException, or InternalFailureException"), so the change that
-//! closes it is the one that reports those entries, not a second wording of a refusal here.
+//! * the RECEIPT HANDLE a batch entry carries: a request supplying NO value for it — the member
+//!   absent, or present and empty — is refused with the sentence naming the parameter the request
+//!   has to carry, and a value outside the member's own `@length` (1..1024 on every one of the five
+//!   request-entry shapes) with that length requirement and the value withheld, both naming the
+//!   member as the API reaches it through the batch — the one bound of this surface broken INSIDE
+//!   an entry that is stated here, because a value that long is no handle an entry can report a
+//!   fault for: the per-ENTRY report (`AcknowledgeQueueRecordsErrorEntry$ErrorCode`, "One of
+//!   ResourceNotFoundException, InvalidArgumentException, ThrottlingException, or
+//!   InternalFailureException") is about handles the request was ADMITTED to carry. Every other
+//!   bound broken inside an entry (an entry's `VisibilityTimeoutSeconds`) keeps the shared
+//!   constraint envelope.
 
 use ::aws_smithy_schema::Schema;
 use ::aws_smithy_schema_server::constraints::{path, Violation, ViolationKind};
@@ -74,6 +77,11 @@ const INVALID_ARGUMENT_EXCEPTION: &str = "InvalidArgumentException";
 /// The member a batch operation of this surface carries its entries in, as the model names it
 /// (`AcknowledgeQueueRecordsInput$Entries` and its four siblings, each `@length 1..10`).
 const ENTRIES: &str = "Entries";
+
+/// The member every request entry of this surface carries its handle in, as the model names it
+/// (`AcknowledgeQueueRecordsRequestEntry$ReceiptHandle` and its four siblings, each `@length
+/// 1..1024`).
+const RECEIPT_HANDLE: &str = "ReceiptHandle";
 
 /// What a batch of this surface should carry at least one of, as its empty-batch sentence names
 /// it: the bare noun, so one sentence serves every batch operation of the surface rather than
@@ -129,9 +137,64 @@ pub(super) fn refusal<O: Operation>(violations: &[Violation]) -> Option<Refused>
 /// none of the bounds stated here.
 fn stated(input: &Schema, violation: &Violation) -> Option<String> {
     batch_size(violation)
+        .or_else(|| entry_receipt_handle(violation))
         .or_else(|| parameter_range(input, violation))
         .or_else(|| queue_arn_length(violation))
         .or_else(|| queue_arn_resource(violation))
+}
+
+/// The sentence for a batch entry's `ReceiptHandle` the request supplies no usable value for: the
+/// one that says the request must carry the parameter, where it carried NO value for it — absent,
+/// or present and empty, which supplies none — and the length requirement the value had to
+/// satisfy, with the value withheld, where it carried one outside the member's own `@length`.
+///
+/// The member is named as the API reaches it — the batch member, then the entry member — because
+/// the position a violation carries names the ELEMENT the value sat in (`entries.1.member
+/// .receiptHandle`), which is a fact of one request rather than of the parameter the bound belongs
+/// to. The value is not echoed for the same reason the queue ARN's length refusal withholds its
+/// value ([`queue_arn_length`]): it is the one thing about the request already known to be outside
+/// the length it may be quoted at.
+///
+/// Holds for either end of that `@length` and for every batch operation of the surface, since all
+/// five declare the member the same way. `None` for every other member inside an entry.
+fn entry_receipt_handle(violation: &Violation) -> Option<String> {
+    let positioned_in_entry = violation
+        .path
+        .strip_prefix(&format!("{}.", path::member(ENTRIES)))?
+        .ends_with(&format!(".{}", path::member(RECEIPT_HANDLE)));
+    if !positioned_in_entry {
+        return None;
+    }
+    let parameter = format!("{ENTRIES}.{RECEIPT_HANDLE}");
+    // A REQUIRED member the request carried no value for is not a value outside a bound: a member
+    // that is absent, and one carrying the empty value, alike supply none, so both earn the
+    // sentence that names the parameter the request has to carry.
+    if supplies_no_value(violation) {
+        return Some(absent_parameter_refusal(&parameter));
+    }
+    let requirement = match &violation.kind {
+        ViolationKind::MaxLength(maximum) => {
+            format!("must have length less than or equal to {maximum}.")
+        }
+        ViolationKind::MinLength(minimum) => {
+            format!("must have length greater than or equal to {minimum}.")
+        }
+        _ => return None,
+    };
+    Some(withheld_parameter_value_refusal(&parameter, &requirement))
+}
+
+/// Whether `violation` is about a member the request supplied NO value for: one absent from the
+/// request, and one present with the empty value, which carries nothing to check a bound against.
+fn supplies_no_value(violation: &Violation) -> bool {
+    matches!(violation.kind, ViolationKind::MissingRequiredMember)
+        || violation.value.as_deref().is_none_or(str::is_empty)
+}
+
+/// How this surface states that the request has to carry a parameter it supplied no value for:
+/// the member as the API spells it, and nothing of the request.
+fn absent_parameter_refusal(parameter: &str) -> String {
+    format!("The request must contain the parameter {parameter}.")
 }
 
 /// The sentence for a `QueueARN` that is an ARN of this service naming a resource of another

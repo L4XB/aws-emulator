@@ -40,6 +40,25 @@ pub fn branch_name_too_long_message() -> String {
     format!("Branch name cannot exceed {PUBLISHED_BRANCH_NAME_LIMIT} characters.")
 }
 
+/// `MaximumRepositoryNamesExceededException`'s message: the member that carried too
+/// many names, then the maximum the operation it was sent to admits.
+///
+/// The three batch operations that take a `repositoryNames` list share this one class,
+/// so the template is worded here once for all of them; the MAXIMUM in its slot is the
+/// one the operation publishes for itself, which is not the same for all three (it is
+/// also not the figure the error shape's prose states for the class —
+/// `smithy_query(query="shape",shape="MaximumRepositoryNamesExceededException")` — which
+/// is documentation about the class rather than the sentence the service answers).
+/// Nothing else of the request reaches the text: not how many names it listed, and not
+/// the names themselves.
+///
+/// The TWO spaces between the sentences are the service's own, and are part of the fixed
+/// text: a client matching this refusal matches what the service sends.
+#[must_use]
+pub fn maximum_repository_names_exceeded_message(maximum: usize) -> String {
+    format!("repositoryNames has too many repository names.  Maximum allowed is {maximum}")
+}
+
 /// `InvalidRepositoryNameException`'s message for a repository name LONGER than
 /// `RepositoryName` admits: the sentence that names the LENGTH violation, and then the
 /// naming rule IN FULL — the same statement of the character set, the bounds and case

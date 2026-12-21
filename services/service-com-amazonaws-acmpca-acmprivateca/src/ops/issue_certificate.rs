@@ -587,12 +587,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> IssueCertificate<
         // (`IssueCertificateRequest$Validity` docs.) The limit a parent sets is the end of
         // its OWN certificate's validity window, so a request that would outlive the
         // issuing CA is refused here — before a serial is allocated, anything is signed or
-        // anything is written. A CA still waiting for its certificate holds no window to
-        // exceed, which is the root CA signing its own certificate: the one issuance that
-        // SETS such a window rather than being bounded by one.
-        if record
-            .own_certificate_not_after()
-            .is_some_and(|limit| not_after > limit)
+        // anything is written. The certificate a root CA signs for ITSELF has no parent in
+        // the hierarchy to set it a limit — the CA that signs it is the CA it is for — so
+        // that one issuance SETS such a window rather than being bounded by one: it is the
+        // certificate the CA's activation imports, and the next one it takes in its place
+        // once it already holds one.
+        if !record.signs_a_root_certificate_of_its_own(input.template_arn.as_deref(), &input.csr)
+            && record
+                .own_certificate_not_after()
+                .is_some_and(|limit| not_after > limit)
         {
             return Err(IssueCertificateError::validation(
                 crate::state::VALIDITY_EXCEEDS_CA_MESSAGE,

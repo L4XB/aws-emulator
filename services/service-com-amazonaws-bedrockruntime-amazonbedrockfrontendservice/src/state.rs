@@ -128,6 +128,10 @@ pub mod model_catalog;
 /// model it does not support.
 pub mod model_surface;
 
+/// The vector a text-embedding model answers, and the request and response envelope each
+/// provider publishes for it.
+pub mod embedding;
+
 /// The duplex session `InvokeModelWithBidirectionalStream` carries: the ordering its
 /// events arrive in, the turns it answers, and the refusal a session out of order ends
 /// with.
@@ -954,6 +958,9 @@ pub struct ModelEntry {
     /// no inference (see [`model_catalog`]). An invocation of one is refused, never
     /// answered with an invented payload.
     pub family: Option<ModelFamily>,
+    /// How the model answers a VECTOR, for a text-embedding model ([`embedding`]), and
+    /// `None` for every model that answers no embedding.
+    pub embedding: Option<embedding::EmbeddingSpec>,
     /// What the model takes and produces.
     pub modality: ModelModality,
     /// Whether the model still serves inference at all.

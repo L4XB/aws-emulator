@@ -383,10 +383,76 @@ fn a_queue_arn_outside_its_length_is_stated_with_that_length() {
     }
 }
 
+/// RULE: a batch entry's `ReceiptHandle` the request supplies no usable value for is stated as the
+/// modelled parameter error, naming the member as the API reaches it through the batch
+/// (`Entries.ReceiptHandle`): the sentence naming the parameter the request has to carry where it
+/// carried no value at all, and the length requirement, with the value withheld, where it carried
+/// one outside the member's own `@length` — over every position in the batch and every batch
+/// operation of the surface.
+///
+/// The bound is the model's
+/// (`smithy_query(query="shape",shape="AcknowledgeQueueRecordsRequestEntry")` -> `ReceiptHandle`
+/// required, len 1..1024), and the violation's own path names the ELEMENT the value sat in, which
+/// is why the sentence names the parameter instead.
+#[test]
+fn an_entry_receipt_handle_the_request_supplies_no_usable_value_for_is_stated_as_a_parameter() {
+    // Each row: the case, the position the walk reported the violation at, the violation, the value
+    // the request carried, and the sentence it earns.
+    let cases: &[(&str, &str, ViolationKind, Option<&str>, String)] = &[
+        (
+            "a handle one character past the maximum",
+            "entries.1.member.receiptHandle",
+            ViolationKind::MaxLength(1024),
+            Some("rr"),
+            "Value for parameter Entries.ReceiptHandle is invalid. Reason: must have length less \
+             than or equal to 1024."
+                .to_string(),
+        ),
+        (
+            "a handle past the maximum in a later entry of the batch",
+            "entries.7.member.receiptHandle",
+            ViolationKind::MaxLength(1024),
+            Some("rr"),
+            "Value for parameter Entries.ReceiptHandle is invalid. Reason: must have length less \
+             than or equal to 1024."
+                .to_string(),
+        ),
+        (
+            "an empty handle, which supplies no value at all",
+            "entries.1.member.receiptHandle",
+            ViolationKind::MinLength(1),
+            Some(""),
+            "The request must contain the parameter Entries.ReceiptHandle.".to_string(),
+        ),
+        (
+            "a handle absent from the entry, which supplies none either",
+            "entries.1.member.receiptHandle",
+            ViolationKind::MissingRequiredMember,
+            None,
+            "The request must contain the parameter Entries.ReceiptHandle.".to_string(),
+        ),
+    ];
+    for (operation, stated) in batch_operations() {
+        for (case, path, kind, value, message) in cases {
+            let violations = vec![violation(path, kind.clone(), *value)];
+            let actual = stated(&violations);
+            let expected = Refused {
+                code: INVALID_ARGUMENT_EXCEPTION.to_owned(),
+                message: message.clone(),
+            };
+            assert_eq!(
+                actual,
+                Some(expected.clone()),
+                "case {operation}/{case}: expected {expected:?}, got {actual:?}"
+            );
+        }
+    }
+}
+
 /// RULE, the other half: a refusal about anything else keeps the shared constraint envelope —
-/// a bound broken INSIDE an entry, a batch under a minimum this model declares nowhere, and
-/// every operation outside the surface, whose own model declares the validation error this one
-/// answers under.
+/// a RANGED bound broken inside an entry, a batch under a minimum this model declares nowhere,
+/// and every operation outside the surface, whose own model declares the validation error this
+/// one answers under.
 #[test]
 fn a_refusal_outside_the_surfaces_parameter_bounds_is_not_stated_here() {
     use crate::ops::{
@@ -396,6 +462,8 @@ fn a_refusal_outside_the_surfaces_parameter_bounds_is_not_stated_here() {
     // Each row: the case, the operation's own `refusal`, and the violations a request earned.
     let cases: Vec<(&str, Stated, Vec<Violation>)> = vec![
         (
+            // The one bound broken inside an entry that IS stated here is the entry's receipt
+            // handle length, the test above this one.
             "a visibility timeout inside one entry of a batch",
             refusal::<crate::ops::update_queue_records_visibility::UpdateQueueRecordsVisibility<Eng>>
                 as Stated,

@@ -1359,13 +1359,6 @@ async fn a_copy_of_an_object_onto_itself_is_refused_unless_it_changes_something(
             "an encryption attribute of its own",
             vec![("x-amz-server-side-encryption", "aws:kms")],
         ),
-        (
-            "tagging REPLACE",
-            vec![
-                ("x-amz-tagging-directive", "REPLACE"),
-                ("x-amz-tagging", "stage=curated"),
-            ],
-        ),
     ];
     for (case, headers) in &rows {
         let served = copy_object(
@@ -1483,6 +1476,20 @@ async fn the_illegal_self_copy_states_the_rule_it_was_refused_by() {
             written_with: &[("content-type", "application/xml")],
             leading_slash: false,
             headers: &[("x-amz-metadata-directive", "COPY")],
+        },
+        // The TAG SET is not one of the four attributes the refusal enumerates, so a
+        // self-copy that replaces only the tags still changes none of them and is refused
+        // the same way (recorded response) — `PutObjectTagging` is what replaces a tag set.
+        Row {
+            case: "a self-copy whose only directive REPLACES the tag set",
+            bucket: "copy-self-message-two",
+            key: "tagged.csv",
+            written_with: &[("x-amz-tagging", "stage=raw")],
+            leading_slash: true,
+            headers: &[
+                ("x-amz-tagging-directive", "REPLACE"),
+                ("x-amz-tagging", "stage=curated"),
+            ],
         },
     ];
 

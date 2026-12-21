@@ -110,6 +110,14 @@ pub struct UserPool {
     /// requirement and whether a passkey satisfies MFA
     /// (`WebAuthnConfigurationType`). `None` until a call configures it.
     pub web_authn_configuration: Option<WebAuthnConfigurationType>,
+    /// This pool's POOL-WIDE session configuration: whether it tracks its users'
+    /// token sessions and how many of them one user may hold at once
+    /// ([`PoolSessionConfiguration`]). `None` until a call configures it, which
+    /// is what makes a pool report the documented defaults — "If you have never
+    /// called SetUserPoolSessionConfiguration for the user pool, this operation
+    /// returns the default values" (`GetUserPoolSessionConfiguration`) — rather
+    /// than a configuration something stored.
+    pub session_configuration: Option<PoolSessionConfiguration>,
     /// This pool's threat-protection settings, once a call has set them:
     /// `RiskConfigurationType.ClientId` is "the app client where this
     /// configuration is applied. When this parameter isn't present, the risk
@@ -3022,6 +3030,10 @@ pub fn new_user_pool(
         software_token_mfa_configuration: None,
         email_mfa_configuration: None,
         web_authn_configuration: None,
+        // A pool nothing has configured session tracking on holds no session
+        // configuration at all and reports the documented defaults
+        // ([`UserPool::session_configuration`]).
+        session_configuration: None,
         log_configurations: Vec::new(),
         tags: HashMap::new(),
         domain: None,

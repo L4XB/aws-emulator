@@ -22,15 +22,14 @@
 //!   "create one multivalue answer record for each resource and specify `true`
 //!   for `MultiValueAnswer`" (`ResourceRecordSet$MultiValueAnswer`), so a record
 //!   set sending `false` marks nothing and names no routing policy at all;
-//! * a FAILOVER PAIR fails over on the primary's health: "to configure failover,
+//! * a FAILOVER PRIMARY carries a HEALTH SIGNAL: "to configure failover,
 //!   you add the `Failover` element to two resource record sets … In addition,
 //!   you include the `HealthCheckId` element and specify the health check that
 //!   you want Amazon Route 53 to perform for each resource record set"
-//!   (`ResourceRecordSet$Failover`), the SECONDARY's omission being the one case
-//!   that documentation notes;
-//! * a FAILOVER ALIAS evaluates its target's health: "for failover alias
-//!   resource record sets, you must also include the `EvaluateTargetHealth`
-//!   element and set the value to true" (`ResourceRecordSet$Failover`).
+//!   (`ResourceRecordSet$Failover`), and for an alias "you must also include the
+//!   `EvaluateTargetHealth` element and set the value to true" — so the primary
+//!   carries one or the other, the SECONDARY's omission being the one case that
+//!   documentation notes.
 //!
 //! The suite drives the service through the real router with the harness
 //! `hosted_zone_records` owns and writes its changes with the builder
@@ -351,8 +350,9 @@ async fn a_failover_pair_fails_over_on_the_primarys_health() {
     let zone_id = create_zone_ok(&router, ZONE, "group-failover-pair").await;
     let check = failover_health_check(&router, "group-failover").await;    let expected = |record: &Rrset, rr_type: &str| {
         format!(
-            "[RRSet with DNS name {}, type {rr_type}, SetIdentifier primary cannot be created \
-             because a failover PRIMARY RRSet must be associated with a health check.]",
+            "[RRSet with DNS name {}, type {rr_type}, SetIdentifier primary cannot be a primary \
+             without EvaluateTargetHealth set to true or an associated health check as a \
+             secondary would never be returned.]",
             record.canonical()
         )
     };
@@ -437,10 +437,12 @@ async fn a_failover_pair_fails_over_on_the_primarys_health() {
 
 #[tokio::test]
 async fn a_failover_alias_evaluates_the_health_of_its_target() {
-    // The rule: a failover alias record set answers for the resource it routes
-    // to, so it has to evaluate that target's health — an alias that does not
-    // is refused and nothing is written, while the same alias evaluating its
-    // target is accepted.
+    // The rule: the health signal is the PRIMARY's to carry, and for an alias
+    // primary the element that carries it is `EvaluateTargetHealth` — so an alias
+    // primary that does not evaluate its target is refused and nothing is
+    // written, while the same alias evaluating its target is accepted and an
+    // alias SECONDARY, whose omission the same documentation notes, is free of
+    // the rule.
     let router = router();
     let zone_id = create_zone_ok(&router, ZONE, "group-failover-alias").await;
     let target = Rrset::new(&format!("origin.{ZONE}"), "A")
@@ -453,56 +455,77 @@ async fn a_failover_alias_evaluates_the_health_of_its_target() {
         seeded.status, seeded.body
     );
 
-    for role in ["PRIMARY", "SECONDARY"] {
-        let name = format!("fo-{}.{ZONE}", role.to_lowercase());
-        let alias = Rrset::new(&name, "A")
-            .set_identifier("one")
-            .routing(&format!("<Failover>{role}</Failover>"))
-            .alias(&zone_id, &target.canonical());
-        let refused = submit(&router, &zone_id, &change("CREATE", &alias)).await;
-        assert_eq!(
-            refused.status, 400,
-            "case {role}: expected 400, got {} with body {}",
-            refused.status, refused.body
-        );
-        assert_eq!(
-            refused.error_code(),
-            "InvalidChangeBatch",
-            "case {role}: expected InvalidChangeBatch, got {}",
-            refused.body
-        );
-        let got = message(&refused);
-        let expected = format!(
-            "[RRSet with DNS name {}, type A, SetIdentifier one cannot be created because a \
-             failover alias RRSet must have EvaluateTargetHealth set to true.]",
-            alias.canonical()
-        );
-        assert_eq!(
-            got, expected,
-            "case {role}: expected the refusal {expected:?}, got {got:?}"
-        );
-        assert_eq!(
-            count_named(&router, &zone_id, &alias.canonical()).await,
-            0,
-            "case {role}: the refused batch must write nothing"
-        );
+    // The alias PRIMARY: refused while nothing decides its health.
+    let name = format!("fo-primary.{ZONE}");
+    let alias = Rrset::new(&name, "A")
+        .set_identifier("one")
+        .routing("<Failover>PRIMARY</Failover>")
+        .alias(&zone_id, &target.canonical());
+    let refused = submit(&router, &zone_id, &change("CREATE", &alias)).await;
+    assert_eq!(
+        refused.status, 400,
+        "case \"an alias primary\": expected 400, got {} with body {}",
+        refused.status, refused.body
+    );
+    assert_eq!(
+        refused.error_code(),
+        "InvalidChangeBatch",
+        "case \"an alias primary\": expected InvalidChangeBatch, got {}",
+        refused.body
+    );
+    let got = message(&refused);
+    let expected = format!(
+        "[RRSet with DNS name {}, type A, SetIdentifier one cannot be a primary without \
+         EvaluateTargetHealth set to true or an associated health check as a secondary would \
+         never be returned.]",
+        alias.canonical()
+    );
+    assert_eq!(
+        got, expected,
+        "case \"an alias primary\": expected the refusal {expected:?}, got {got:?}"
+    );
+    assert_eq!(
+        count_named(&router, &zone_id, &alias.canonical()).await,
+        0,
+        "case \"an alias primary\": the refused batch must write nothing"
+    );
 
-        // The control: the same alias evaluating its target's health is
-        // accepted, so what was refused is the missing evaluation.
-        let evaluating = change("CREATE", &alias).replace(
-            "<EvaluateTargetHealth>false</EvaluateTargetHealth>",
-            "<EvaluateTargetHealth>true</EvaluateTargetHealth>",
-        );
-        let accepted = submit(&router, &zone_id, &evaluating).await;
-        assert_eq!(
-            accepted.status, 200,
-            "case {role}: an alias evaluating its target must be accepted, got {} with body {}",
-            accepted.status, accepted.body
-        );
-        assert_eq!(
-            count_named(&router, &zone_id, &alias.canonical()).await,
-            1,
-            "case {role}: the accepted alias must be listed"
-        );
-    }
+    // The control: the same alias evaluating its target's health is accepted, so
+    // what was refused is the missing health signal.
+    let evaluating = change("CREATE", &alias).replace(
+        "<EvaluateTargetHealth>false</EvaluateTargetHealth>",
+        "<EvaluateTargetHealth>true</EvaluateTargetHealth>",
+    );
+    let accepted = submit(&router, &zone_id, &evaluating).await;
+    assert_eq!(
+        accepted.status, 200,
+        "case \"an alias primary that evaluates its target\": expected 200, got {} with body {}",
+        accepted.status, accepted.body
+    );
+    assert_eq!(
+        count_named(&router, &zone_id, &alias.canonical()).await,
+        1,
+        "case \"an alias primary that evaluates its target\": the accepted alias must be listed"
+    );
+
+    // The SECONDARY is free of the rule: "if you omit the HealthCheckId element
+    // for the secondary resource record set, and if the primary resource record
+    // set is unhealthy, Route 53 always responds to DNS queries with the
+    // applicable value from the secondary", so an alias secondary that evaluates
+    // nothing is stored.
+    let secondary = Rrset::new(&format!("fo-secondary.{ZONE}"), "A")
+        .set_identifier("one")
+        .routing("<Failover>SECONDARY</Failover>")
+        .alias(&zone_id, &target.canonical());
+    let stored = submit(&router, &zone_id, &change("CREATE", &secondary)).await;
+    assert_eq!(
+        stored.status, 200,
+        "case \"an alias secondary\": expected 200, got {} with body {}",
+        stored.status, stored.body
+    );
+    assert_eq!(
+        count_named(&router, &zone_id, &secondary.canonical()).await,
+        1,
+        "case \"an alias secondary\": the accepted alias must be listed"
+    );
 }

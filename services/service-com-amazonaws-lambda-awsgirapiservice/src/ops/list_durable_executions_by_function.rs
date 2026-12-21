@@ -7,7 +7,10 @@
 //! execution on lists nothing, and no execution is reported that nothing started.
 //!
 //! `FunctionName` (and the `Qualifier` it may be paired with) resolves the function
-//! exactly as every other operation on this service resolves one; each of
+//! exactly as every other operation on this service resolves one — a qualifier naming an
+//! ALIAS excepted, which selects no version to filter by and is refused
+//! `InvalidParameterValueException` before anything is looked up
+//! ([`crate::state::DURABLE_EXECUTION_ALIAS_QUALIFIER_MESSAGE`]); each of
 //! `DurableExecutionName`, `Statuses`, `StartedAfter` and `StartedBefore` narrows the
 //! set; `ReverseOrder` picks the direction of the start-time order the remainder is
 //! reported in; and `MaxItems`/`Marker` cut that order into pages whose marker is the ARN
@@ -186,6 +189,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // at all, so it is refused as the request violation it is, before anything is
         // looked up (`crate::state::admitted_qualifier`).
         crate::state::admitted_qualifier(input.qualifier.as_deref())?;
+
+        // "The function version to filter executions by": an execution is started against a
+        // VERSION and is selected by one, and an alias is a pointer to a version rather than
+        // a version itself — which is why the sibling selections state it outright ("You
+        // can't specify an alias", `smithy_query(query="doc",
+        // shape="ListDurableExecutionJobsRequest", member="Qualifier")`). So a qualifier
+        // naming an alias, in the `Qualifier` parameter or in the name itself, selects
+        // nothing here. It is a fact about the REQUEST
+        // (`crate::state::named_alias`), so it is settled before the pair is resolved: the
+        // function is present and only the filter is illegal, which is what the refusal has
+        // to say rather than reporting the function as missing.
+        if crate::state::named_alias(&input.function_name, input.qualifier.as_deref()).is_some() {
+            return Err(invalid_parameter(
+                crate::state::DURABLE_EXECUTION_ALIAS_QUALIFIER_MESSAGE.to_string(),
+            ));
+        }
 
         // "Filter executions by status": the filter selects ONE status, so a request naming
         // several asks for a selection this filter does not express, and it is refused

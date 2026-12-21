@@ -500,6 +500,19 @@ impl GuestObjectCli {
                 Ok(None)
             }
             (Location::Object(source), Location::Local(path)) => {
+                // The agent installers AWS publishes are objects of ITS OWN public
+                // buckets rather than of this account's store, so a fetch of one is
+                // answered by the artifact that address serves, whichever documented
+                // transfer program asked for it — the downloader its procedure names
+                // ([`super::super::guest_agents::downloaded`]) or this CLI, which the
+                // procedure names for the `s3://aws-codedeploy-<region>/latest/install`
+                // spelling of the very same address.
+                if let Some(artifact) = published_artifact(source) {
+                    if !files.write(path, artifact) {
+                        return Err(format!("The file {path} was not written."));
+                    }
+                    return Ok(None);
+                }
                 let read = self.get(source, None)?;
                 if !files.write_bytes(path, &read.contents) {
                     return Err(format!("The file {path} was not written."));
@@ -708,6 +721,21 @@ impl GuestObjectCli {
 /// ([`authorization::withheld_call_denial`]), so a guest reads the same words the object store
 /// answers a direct request with.
 const ACCESS_DENIED_CODE: &str = "AccessDenied";
+
+/// The artifact AWS itself publishes at `address`, where that address names one.
+///
+/// Such an object belongs to a PUBLIC bucket of AWS's own rather than to this account
+/// ([`super::super::guest_agents::is_agent_installer_address`], which reads the
+/// `s3://aws-codedeploy-<region>/latest/install` spelling of the CodeDeploy agent's
+/// installer as well as its HTTPS one), so there is no record of it in the account's
+/// store to read: what the transfer carries is the artifact that address serves, the
+/// same one the downloader of the agent's documented procedure fetches. Nothing else
+/// is published, so every other address is the account's own object.
+fn published_artifact(address: &ObjectAddress) -> Option<&'static str> {
+    let written = ::service_common::aws_s3_cli::object_shown(address);
+    super::super::guest_agents::is_agent_installer_address(&written)
+        .then_some(super::super::guest_agents::AGENT_INSTALLER_FILE)
+}
 
 /// What the CLI prints for one call: the members the service answered, as the document that
 /// group's member list builds ([`cli::printed_document`]).

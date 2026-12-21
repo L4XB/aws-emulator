@@ -109,7 +109,8 @@
 //! * [`RequestIdEnvelopeDefinition::header_only`], the definition wrapper
 //!   [`Service::definition`] hands back, which covers a response NO operation produced: a
 //!   routing failure, a transport failure detected up front, and a pre-dispatch
-//!   authentication refusal.
+//!   authentication refusal (whose CLASS, where the request presented no credential at all,
+//!   is [`unsigned_request`]'s).
 //!
 //! Nothing else about a response changes: the status, the other headers and every byte of
 //! the body stay as the renderer wrote them.
@@ -212,6 +213,10 @@ mod region_scope;
 /// every operation the model requires a SigV4 signature for
 /// ([`iam_authorization::IamAuthorized`]).
 pub mod iam_authorization;
+
+/// How this endpoint words the refusal of a request that presented NO credential at all to
+/// an operation the model requires one for ([`unsigned_request`]).
+pub mod unsigned_request;
 
 /// This front door's AUDIT leg: every call it serves is a management event of this service,
 /// recorded in the account's event history where CloudTrail's `LookupEvents` reads it. The
@@ -501,8 +506,12 @@ fn resolved_rather_than_refused(operation: &str, violation: &Violation) -> bool 
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// The generated entry, with its three framework-level error renderers wrapped so a
     /// response no operation produced still names the request it answers (see the module
-    /// docs). Identity, the protocol and the operations are the generated entry's untouched.
-    entry: RequestIdEnvelopeDefinition<crate::ServiceDefinition<Eng>>,
+    /// docs), and so that a request presenting NO credential at all is refused in the class
+    /// AWS names for that one failure ([`unsigned_request`]). Identity, the protocol and the
+    /// operations are the generated entry's untouched.
+    entry: RequestIdEnvelopeDefinition<
+        unsigned_request::MissingCredentialDefinition<crate::ServiceDefinition<Eng>>,
+    >,
     /// The shared engine, so the non-API routes a user-pool endpoint serves
     /// (the pool's JSON Web Key Set and a level's hosted logo image, see
     /// [`EmulatedService::override_routing_error`]) can be answered from this
@@ -545,9 +554,11 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         // read/write kind of each call are stated once, in [`management_events`].
         let audited = management_events::audited_table(&engine);
         Self {
-            entry: RequestIdEnvelopeDefinition::header_only(crate::ServiceDefinition::new(
-                Arc::clone(&engine),
-            )),
+            entry: RequestIdEnvelopeDefinition::header_only(
+                unsigned_request::MissingCredentialDefinition::new(crate::ServiceDefinition::new(
+                    Arc::clone(&engine),
+                )),
+            ),
             engine,
             audited,
             protocol: error_wire::ErrorWireProtocol::new(),
@@ -2286,8 +2297,10 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
                     message,
                 })
             }
-            // An unauthenticated caller is the emulator's own refusal, not this
-            // service's, so it keeps the framework's wording.
+            // An unauthenticated caller is refused by the emulator's own layer rather than
+            // by this service, and what this seam is handed cannot tell WHICH credential
+            // failure it was, so the class is named where both the layer's verdict and the
+            // request's presentation are in view ([`unsigned_request`]).
             _ => None,
         }
     }

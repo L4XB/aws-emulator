@@ -819,6 +819,12 @@ struct MfaUpdateRow {
     /// Whether the UPDATE carries `SmsConfiguration` and the auto-verified phone
     /// number — the delivery path a pool whose mode is on challenges over.
     carries_delivery: bool,
+    /// Whether the UPDATE CLEARS the delivery path, by naming an `SmsConfiguration`
+    /// that names no caller at all. An update that merely OMITS the member keeps the
+    /// path the pool holds — `SmsConfiguration` is the pool's one SMS delivery path
+    /// rather than configuration with a service default — so a row that leaves a pool
+    /// with no caller to publish through has to say so.
+    clears_delivery: bool,
     /// The refusal the update earns, or `None` where it is served.
     refusal: Option<&'static str>,
 }
@@ -840,6 +846,7 @@ async fn an_update_of_a_created_pool_cannot_turn_its_mfa_on() {
             created: None,
             requested: Some("OFF"),
             carries_delivery: false,
+            clears_delivery: false,
             refusal: None,
         },
         MfaUpdateRow {
@@ -847,6 +854,7 @@ async fn an_update_of_a_created_pool_cannot_turn_its_mfa_on() {
             created: None,
             requested: None,
             carries_delivery: false,
+            clears_delivery: false,
             refusal: None,
         },
         MfaUpdateRow {
@@ -854,6 +862,7 @@ async fn an_update_of_a_created_pool_cannot_turn_its_mfa_on() {
             created: None,
             requested: Some("ON"),
             carries_delivery: true,
+            clears_delivery: false,
             refusal: Some(MFA_NOT_TURNED_ON_BY_UPDATE),
         },
         MfaUpdateRow {
@@ -861,6 +870,7 @@ async fn an_update_of_a_created_pool_cannot_turn_its_mfa_on() {
             created: None,
             requested: Some("ON"),
             carries_delivery: false,
+            clears_delivery: false,
             refusal: Some(MFA_NOT_TURNED_ON_BY_UPDATE),
         },
         MfaUpdateRow {
@@ -868,6 +878,7 @@ async fn an_update_of_a_created_pool_cannot_turn_its_mfa_on() {
             created: None,
             requested: Some("OPTIONAL"),
             carries_delivery: true,
+            clears_delivery: false,
             refusal: Some(MFA_NOT_TURNED_ON_BY_UPDATE),
         },
         MfaUpdateRow {
@@ -875,6 +886,7 @@ async fn an_update_of_a_created_pool_cannot_turn_its_mfa_on() {
             created: None,
             requested: Some("OPTIONAL"),
             carries_delivery: false,
+            clears_delivery: false,
             refusal: Some(MFA_NOT_TURNED_ON_BY_UPDATE),
         },
         MfaUpdateRow {
@@ -882,6 +894,7 @@ async fn an_update_of_a_created_pool_cannot_turn_its_mfa_on() {
             created: Some("OPTIONAL"),
             requested: Some("OPTIONAL"),
             carries_delivery: true,
+            clears_delivery: false,
             refusal: None,
         },
         MfaUpdateRow {
@@ -889,6 +902,7 @@ async fn an_update_of_a_created_pool_cannot_turn_its_mfa_on() {
             created: Some("OPTIONAL"),
             requested: Some("ON"),
             carries_delivery: true,
+            clears_delivery: false,
             refusal: None,
         },
         MfaUpdateRow {
@@ -896,30 +910,55 @@ async fn an_update_of_a_created_pool_cannot_turn_its_mfa_on() {
             created: Some("ON"),
             requested: Some("ON"),
             carries_delivery: true,
+            clears_delivery: false,
             refusal: None,
         },
         // The transition is allowed here — the pool is already on — and the mode
         // the update leaves is one a pool write configures only the SMS factor
         // for, so an update that leaves it with no SMS configuration is refused.
+        // Leaving it with none takes a request that CLEARS the path, since an
+        // update that merely omits the member keeps the one the pool holds.
         MfaUpdateRow {
-            label: "a pool created ON, asked for ON with no delivery path",
+            label: "a pool created ON, asked for ON with the delivery path cleared",
             created: Some("ON"),
             requested: Some("ON"),
             carries_delivery: false,
+            clears_delivery: true,
             refusal: Some(MFA_SECOND_FACTOR_REQUIRED),
         },
         MfaUpdateRow {
-            label: "a pool created ON, asked for OPTIONAL with no delivery path",
+            label: "a pool created ON, asked for OPTIONAL with the delivery path cleared",
             created: Some("ON"),
             requested: Some("OPTIONAL"),
             carries_delivery: false,
+            clears_delivery: true,
             refusal: Some(MFA_SECOND_FACTOR_REQUIRED),
+        },
+        // The same two modes with the member left OUT: the pool keeps the delivery
+        // path it was created with, so the mode it is left on still has a factor to
+        // challenge over and the update is served.
+        MfaUpdateRow {
+            label: "a pool created ON, asked for ON without naming the delivery path",
+            created: Some("ON"),
+            requested: Some("ON"),
+            carries_delivery: false,
+            clears_delivery: false,
+            refusal: None,
+        },
+        MfaUpdateRow {
+            label: "a pool created ON, asked for OPTIONAL without naming the delivery path",
+            created: Some("ON"),
+            requested: Some("OPTIONAL"),
+            carries_delivery: false,
+            clears_delivery: false,
+            refusal: None,
         },
         MfaUpdateRow {
             label: "a pool created ON, asked to turn MFA off",
             created: Some("ON"),
             requested: Some("OFF"),
             carries_delivery: false,
+            clears_delivery: false,
             refusal: None,
         },
         MfaUpdateRow {
@@ -927,6 +966,7 @@ async fn an_update_of_a_created_pool_cannot_turn_its_mfa_on() {
             created: Some("ON"),
             requested: None,
             carries_delivery: false,
+            clears_delivery: false,
             refusal: None,
         },
     ];
@@ -955,6 +995,9 @@ async fn an_update_of_a_created_pool_cannot_turn_its_mfa_on() {
             for (member, value) in sms_delivery() {
                 members.insert(member, value);
             }
+        }
+        if row.clears_delivery {
+            members.insert("SmsConfiguration".to_string(), json!({}));
         }
         let (status, payload) = call(
             &router,

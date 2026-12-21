@@ -40,7 +40,10 @@ const REGION: &str = "us-east-1";
 /// own key policy decides a delivery into such a queue
 /// (`sqs_delivery_queue_encryption.rs`).
 pub(crate) struct Emulator {
-    router: MultiServiceRouter,
+    /// `pub(crate)` so a sibling suite dispatches a request of its own — one carrying a
+    /// tracing header, or stating the address it was forwarded for — on this same router
+    /// rather than mounting a second emulator.
+    pub(crate) router: MultiServiceRouter,
 }
 
 pub(crate) fn emulator() -> Emulator {

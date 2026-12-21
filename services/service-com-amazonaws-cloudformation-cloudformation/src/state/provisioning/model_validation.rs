@@ -342,6 +342,61 @@ pub(super) const REQUIRED_PROPERTIES: &[RequiredProperties] = &[
         resource_type: super::sagemaker_studio::SAGEMAKER_SPACE,
         required: &["DomainId", "SpaceName"],
     },
+    // The SageMaker AI entities beside that estate, each required of the TYPE exactly where its
+    // own create declares the member required beside the name CloudFormation decides
+    // (`smithy_query(query="operation",operation="CreateAction,CreateArtifact,CreateContext,\
+    // CreateAlgorithm,CreateHub,CreateModelCard,CreateStudioLifecycleConfig,\
+    // CreateCodeRepository,CreateFeatureGroup")`): a lineage entity IS what its source and its
+    // type say it is, an algorithm IS its training specification, a hub carries the description
+    // that service requires of one, a model card IS its content under a status, a Studio
+    // lifecycle configuration IS the script it runs and the app type it runs for, a code
+    // repository IS the Git configuration it clones, and a feature group IS its feature
+    // definitions under the record identifier and the event time that address a record. (An
+    // experiment, a trial component and an AI workload configuration each require nothing beyond
+    // the name, so neither has a row here.)
+    RequiredProperties {
+        resource_type: super::sagemaker_ai_entities::SAGEMAKER_ACTION,
+        required: &["ActionType", "Source"],
+    },
+    RequiredProperties {
+        resource_type: super::sagemaker_ai_entities::SAGEMAKER_ARTIFACT,
+        required: &["ArtifactType", "Source"],
+    },
+    RequiredProperties {
+        resource_type: super::sagemaker_ai_entities::SAGEMAKER_CONTEXT,
+        required: &["ContextType", "Source"],
+    },
+    RequiredProperties {
+        resource_type: super::sagemaker_ai_entities::SAGEMAKER_ALGORITHM,
+        required: &["TrainingSpecification"],
+    },
+    RequiredProperties {
+        resource_type: super::sagemaker_ai_entities::SAGEMAKER_HUB,
+        required: &["HubDescription"],
+    },
+    RequiredProperties {
+        resource_type: super::sagemaker_ai_entities::SAGEMAKER_MODEL_CARD,
+        required: &["Content", "ModelCardStatus"],
+    },
+    RequiredProperties {
+        resource_type: super::sagemaker_ai_entities::SAGEMAKER_STUDIO_LIFECYCLE_CONFIG,
+        required: &[
+            "StudioLifecycleConfigAppType",
+            "StudioLifecycleConfigContent",
+        ],
+    },
+    RequiredProperties {
+        resource_type: super::sagemaker_ai_entities::SAGEMAKER_CODE_REPOSITORY,
+        required: &["GitConfig"],
+    },
+    RequiredProperties {
+        resource_type: super::sagemaker_ai_entities::SAGEMAKER_FEATURE_GROUP,
+        required: &[
+            "EventTimeFeatureName",
+            "FeatureDefinitions",
+            "RecordIdentifierFeatureName",
+        ],
+    },
     // The custom IMAGE of that same control plane: `CreateImage` declares the image's name and
     // the role it is built under required, and the type publishes both "Required: Yes" — an
     // image is built AS a role, so a declaration naming none describes no image that service

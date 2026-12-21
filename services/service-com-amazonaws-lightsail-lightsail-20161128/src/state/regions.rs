@@ -533,13 +533,26 @@ pub(super) fn ipv4(base: u32, offset: u32) -> String {
     format!("{a}.{b}.{c}.{d}")
 }
 
-/// One address from `2001:DB8::/32`, the RFC 3849 documentation prefix, rendered
-/// as the eight uppercase hex groups the modelled `Ipv6Address` pattern
-/// `^([A-F0-9]{1,4}:){7}[A-F0-9]{1,4}$` requires.
+/// The first two groups of every address this service hands out: `2001:db8::/32`,
+/// the RFC 3849 documentation prefix. It is reserved, so an emulated instance
+/// never advertises an address that belongs to somebody else.
+pub(super) const IPV6_DOCUMENTATION_PREFIX: [u16; 2] = [0x2001, 0x0db8];
+
+/// One address from [`IPV6_DOCUMENTATION_PREFIX`], written the way an IPv6
+/// address is written: lower case, with its longest run of zero groups
+/// compressed to `::` — the canonical text form of RFC 5952, which is the form
+/// every recorded response of this service carries and the one a client
+/// comparing two addresses as text expects.
+///
+/// The modelled `Ipv6Address` pattern (`^([A-F0-9]{1,4}:){7}[A-F0-9]{1,4}$`)
+/// admits neither lower case nor the compressed form, so it describes no address
+/// the service actually answers with; what a caller reads is the value on the
+/// wire.
 pub(super) fn ipv6(offset: u32) -> String {
-    let high = (offset >> 16) & 0xFFFF;
-    let low = offset & 0xFFFF;
-    format!("2001:DB8:0:0:0:0:{high:X}:{low:X}")
+    let [a, b] = IPV6_DOCUMENTATION_PREFIX;
+    let high = ((offset >> 16) & 0xFFFF) as u16;
+    let low = (offset & 0xFFFF) as u16;
+    std::net::Ipv6Addr::new(a, b, 0, 0, 0, 0, high, low).to_string()
 }
 
 /// Whether `ip_address_type` gives the instance an IPv4 address, from the

@@ -356,6 +356,16 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for ErrorEnvelope<Eng> {
         req: &'r RtRequest,
         ctx: &'r OperationContext<'r>,
     ) -> BoxFuture<'r, RtResponse> {
+        // The admission decision has been taken by the time this runs: the framework read
+        // the verdict this service recorded about the request's own signature before it
+        // dispatched. So the verdict is FORGOTTEN HERE, in the body of `run` itself rather
+        // than inside the future it builds — a future that is dropped before its first poll
+        // (a cancelled request, a client disconnect, a timeout) would otherwise leave the
+        // note behind for the next request on this thread, which is exactly what the
+        // invariant above forbids. Nothing from now on may be decided on it, and the
+        // modelled operation below is read from the generated routing table rather than from
+        // the table that names none ([`Route53Definition::routing_table`]).
+        crate::service::sigv4_verification::forget();
         // Two facts about THIS request are put in scope around its whole dispatch, because
         // the seams that need them are handed no request: the ONE id every response names the
         // request it answers with — which the handler that records a change batch and
@@ -366,12 +376,9 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for ErrorEnvelope<Eng> {
             req,
             super::request_correlation::answered_under_one_request_id(
                 async move {
-            // The admission decision has been taken by the time an operation runs: the
-            // framework read it before it dispatched. So the verdict this service recorded
-            // about the request's own signature is FORGOTTEN here, at the far end of the one
-            // dispatch that recorded it — nothing from now on may be decided on it, and the
-            // modelled operation below is read from the generated routing table rather than
-            // from the table that names none ([`Route53Definition::routing_table`]).
+            // Cleared again at the far end of the one dispatch that recorded it, so a
+            // verdict recorded between building this future and polling it is not carried
+            // past this point either.
             crate::service::sigv4_verification::forget();
             // A request sent at an EARLIER published API version is dispatched at its
             // MODELLED path, so the one operation that serves it reads its path labels and

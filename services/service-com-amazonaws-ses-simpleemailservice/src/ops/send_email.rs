@@ -501,6 +501,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             composed.as_bytes(),
             now,
         );
+        let tags: Vec<(String, String)> = input
+            .tags
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .map(|tag| (tag.name.clone(), tag.value.clone()))
+            .collect();
+        // What the acceptance of this message PUBLISHES: the sending events it produces,
+        // and the destinations of this account that receive each of them — the event
+        // destinations of the configuration set it named, and the notification topics of
+        // the identity the send is attributed to
+        // ([`crate::state::sending_events`]). Read while the store is held, published
+        // below once it has been released.
+        let published = crate::state::sending_events::publications(
+            &state,
+            &region,
+            &crate::state::sending_events::AcceptedSend {
+                message_id: &message_id,
+                source: &source,
+                source_arn: input.source_arn.as_deref(),
+                destinations: &destinations,
+                raw: accepted.message(),
+                configuration_set: input.configuration_set_name.as_deref(),
+                tags: &tags,
+                accepted_at: now,
+            },
+        );
         state.log_sent_message(crate::state::SentMessage {
             message_id: message_id.clone(),
             source,
@@ -510,13 +537,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             subject: crate::state::logged_text(Some(input.message.subject.data.as_str())),
             body: crate::state::logged_text(body),
             configuration_set: input.configuration_set_name.clone(),
-            tags: input
-                .tags
-                .as_deref()
-                .unwrap_or_default()
-                .iter()
-                .map(|tag| (tag.name.clone(), tag.value.clone()))
-                .collect(),
+            tags,
             sent_at: now,
         });
 
@@ -524,6 +545,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // message is RECEIVED after it has been accepted, so nothing a caller is
         // told depends on it and nothing it does reaches this service's store.
         crate::state::inbound_delivery::deliver_accepted(ctx, &*self.engine, &region, &accepted);
+
+        // The events this acceptance owes are published behind it for the same
+        // reason, on a task of their own.
+        crate::state::sending_events::publish(ctx, &region, published);
 
         Ok(SendEmailOutput { message_id })
     }

@@ -20,7 +20,10 @@
 //! A destination whose destination IS Amazon S3 is reported through BOTH spellings the
 //! model gives it: the deprecated `DestinationDescription$S3DestinationDescription` mirror
 //! beside the variant-specific description, both rendered from the same effective
-//! configuration.
+//! configuration. A destination submitted at the deprecated `S3DestinationConfiguration`
+//! member is one of those: it configures the same Amazon S3 destination the extended member
+//! configures, whose shared members it is the subset of, so it is reported under the extended
+//! description and that mirror alike.
 //!
 //! ## Shape of an operation
 //!
@@ -585,10 +588,22 @@ fn destination_description(destination: &crate::state::Destination) -> Destinati
         ..DestinationDescription::default()
     };
     match &destination.config {
-        Kind::S3(config) => DestinationDescription {
-            s3_destination_description: Some(s3_description(config)),
-            ..rendered
-        },
+        Kind::S3(config) => {
+            // A destination submitted at the DEPRECATED member is the same Amazon S3
+            // destination the extended member configures — every member of the deprecated
+            // shape is a member of the extended one with the same meaning — so Firehose
+            // reports it under both spellings exactly as it reports one submitted at the
+            // extended member: the extended description, and the deprecated mirror of it
+            // ([`legacy_s3_mirror`]). The members only the extended shape declares are the
+            // ones such a configuration cannot carry, so the description reports none of
+            // them beyond the documented backup default.
+            let extended = promoted_extended_s3_description(config);
+            DestinationDescription {
+                s3_destination_description: Some(legacy_s3_mirror(&extended)),
+                extended_s3_destination_description: Some(extended),
+                ..rendered
+            }
+        }
         Kind::ExtendedS3(config) => {
             let extended = ExtendedS3DestinationDescription {
                 role_arn: config.role_arn.clone(),
@@ -849,6 +864,31 @@ fn legacy_s3_mirror(extended: &ExtendedS3DestinationDescription) -> S3Destinatio
         compression_format: extended.compression_format.clone(),
         encryption_configuration: extended.encryption_configuration.clone(),
         cloud_watch_logging_options: extended.cloud_watch_logging_options.clone(),
+    }
+}
+
+/// The extended description of a destination the DEPRECATED Amazon S3 member configured.
+///
+/// The deprecated configuration is the extended one's subset, so the destination it describes
+/// is an extended Amazon S3 destination carrying only the shared members — rendered from the
+/// same effective configuration the mirror is ([`s3_description`]), with the one extended-only
+/// member whose documentation gives a default materialised the way the extended arm
+/// materialises it, and the rest absent because such a configuration cannot carry them.
+fn promoted_extended_s3_description(
+    config: &S3DestinationConfiguration,
+) -> ExtendedS3DestinationDescription {
+    let described = s3_description(config);
+    ExtendedS3DestinationDescription {
+        role_arn: described.role_arn,
+        bucket_arn: described.bucket_arn,
+        prefix: described.prefix,
+        error_output_prefix: described.error_output_prefix,
+        buffering_hints: described.buffering_hints,
+        compression_format: described.compression_format,
+        encryption_configuration: described.encryption_configuration,
+        cloud_watch_logging_options: described.cloud_watch_logging_options,
+        s3_backup_mode: Some(s3_backup_mode(None, DEFAULT_S3_BACKUP_MODE)),
+        ..ExtendedS3DestinationDescription::default()
     }
 }
 

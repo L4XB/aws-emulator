@@ -703,8 +703,10 @@ async fn retrieved_value(
     // "You can also specify a specific JSON key within the secret": the value is read as the
     // key/value document a secret of that shape holds, and the key's own value is what the
     // container is given — a value that is no such document states no key, and a document
-    // that states no such key states no value for it.
-    let document: ::serde_json::Value = ::serde_json::from_str(held)
+    // that states no such key states no value for it. A value that is not a document of keys
+    // at all — text that is no JSON, or JSON that is not an object — is the FORMER: there is
+    // no key in it for any selector to name, whichever key the reference writes.
+    let document: ::serde_json::Map<String, ::serde_json::Value> = ::serde_json::from_str(held)
         .map_err(|_| invalid_json_message(&reference.secret_arn))?;
     let selected = document
         .get(json_key)
@@ -721,9 +723,10 @@ async fn retrieved_value(
 /// retrieve.
 const SECRET_HOLDS_NO_VALUE: &str = "there is no value to retrieve for this secret";
 
-/// The agent's account of a secret whose retrieved value is not the JSON document the
-/// reference reads a key out of, worded as the agent words it for the value it could not
-/// read a key from.
+/// The agent's account of a secret whose retrieved value is not the JSON document of keys the
+/// reference reads one out of — text that is no JSON at all, or JSON that states no keys
+/// because it is not an object — worded as the agent words it for the value it could not read a
+/// key from.
 fn invalid_json_message(secret_arn: &str) -> String {
     format!("Invalid JSON format for secret {secret_arn}")
 }

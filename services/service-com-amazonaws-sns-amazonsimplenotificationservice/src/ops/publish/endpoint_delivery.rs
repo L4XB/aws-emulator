@@ -171,6 +171,9 @@ pub(super) struct EndpointDelivery {
     message_group_id: Option<String>,
     message_deduplication_id: Option<String>,
     fifo_topic: bool,
+    /// The tracing context the published message travels with, carried only so a dead-letter
+    /// copy reaches a queue with it ([`super::QueueDelivery::trace_header`]).
+    trace_header: Option<String>,
     /// What the TOPIC asks to have logged about this delivery, and `None` when it asks for
     /// nothing ([`crate::state::delivery_status`]).
     logged: Option<state::delivery_status::Logged>,
@@ -183,7 +186,9 @@ impl EndpointDelivery {
     /// `policy` is the subscription's EFFECTIVE delivery policy — the account system defaults,
     /// the topic's defaults and the subscription's own policy laid over each other
     /// ([`crate::state::effective_subscription_delivery`]) — which is the budget the delivery
-    /// really runs under, and the request policy the POST is formed under.
+    /// really runs under, and the request policy the POST is formed under; `trace_header` is
+    /// the tracing context the publish travels with ([`super::delivered_trace_header`]), which
+    /// a dead-letter copy carries onto its queue.
     pub(super) fn of(
         subscription: &state::SubscriptionRecord,
         published: &PublishedMessage,
@@ -191,6 +196,7 @@ impl EndpointDelivery {
         logged: Option<state::delivery_status::Logged>,
         signer: &state::notification_signature::Signer,
         policy: &state::SubscriptionDeliveryPolicy,
+        trace_header: Option<&str>,
     ) -> Option<Self> {
         let endpoint = subscription.endpoint.as_deref()?;
         let target = EndpointLocation::of_url(&subscription.protocol, endpoint)?;
@@ -228,6 +234,7 @@ impl EndpointDelivery {
             message_group_id: published.message_group_id.clone(),
             message_deduplication_id: published.message_deduplication_id.clone(),
             fifo_topic: published.is_fifo_topic(),
+            trace_header: trace_header.map(str::to_string),
             logged,
         })
     }
@@ -289,6 +296,7 @@ impl EndpointDelivery {
             message_group_id: self.message_group_id.clone(),
             message_deduplication_id: self.message_deduplication_id.clone(),
             fifo_topic: self.fifo_topic,
+            trace_header: self.trace_header.clone(),
             dead_letter: None,
             // The delivery this copy stands in for has already been reported, so the copy
             // asks for no record of its own.

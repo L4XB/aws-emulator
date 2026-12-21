@@ -128,6 +128,11 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<Eng>) -> Self {
+        // The name every load balancer of this service publishes as its `DNSName` is answered
+        // by the resolvers of this emulator out of THIS service's own store and the account's
+        // EC2 inventory, so the reading is recorded on the shared engine as the service is
+        // mounted ([`crate::state::register_published_names`]).
+        crate::state::register_published_names(&*engine);
         Self {
             entry: RequestIdEnvelopeDefinition::new(crate::ServiceDefinition::new(Arc::clone(
                 &engine,

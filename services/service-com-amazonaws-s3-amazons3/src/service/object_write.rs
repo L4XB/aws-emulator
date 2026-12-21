@@ -326,6 +326,37 @@ pub fn kms_only_member_refusal<E>(
     ))
 }
 
+/// The refusal a request asking to BYPASS governance-mode retention on a bucket that has no
+/// Object Lock earns, or `None` for a request that asks for no bypass or addresses a bucket
+/// that does have Object Lock.
+///
+/// A bypass asks the service to lift "governance-mode retention settings" (Amazon S3 User
+/// Guide, *S3 Object Lock*) — a retention only a bucket with Object Lock enabled can hold —
+/// so on a bucket without it the field names behaviour that bucket has none of. S3 refuses
+/// such a request rather than carrying it out with the field ignored: `InvalidArgument` (400)
+/// with that condition's own fixed sentence
+/// ([`state::BYPASS_GOVERNANCE_RETENTION_WITHOUT_LOCK_MESSAGE`]) and the `<ArgumentName>`
+/// naming the field the caller has to drop (recorded response), taken before anything is
+/// removed so a refused call leaves every version it named exactly as it was.
+///
+/// Only a request that ASKS for the bypass is refused: the field "indicates whether S3 Object
+/// Lock should bypass Governance-mode restrictions" (`DeleteObjectRequest$
+/// BypassGovernanceRetention`), so a `false` asks for no bypass at all.
+///
+/// ONE place, so every call that binds the field refuses it alike.
+pub fn governance_bypass_refusal<E>(
+    bucket: &state::Bucket,
+    requested: Option<bool>,
+) -> Option<crate::scaffolded::Scaffolded<E>> {
+    (requested == Some(true) && !bucket.object_lock_enabled()).then(|| {
+        crate::scaffolded::Scaffolded::invalid_argument(
+            state::BYPASS_GOVERNANCE_RETENTION_HEADER,
+            None,
+            state::BYPASS_GOVERNANCE_RETENTION_WITHOUT_LOCK_MESSAGE,
+        )
+    })
+}
+
 /// The refusal a write naming a member that only QUALIFIES an SSE-KMS write — the encryption
 /// context or the S3 Bucket Key — without naming that encryption earns, or `None` when it names
 /// neither.

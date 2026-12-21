@@ -437,13 +437,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // template" (`PermissionArnAndTemplateParameters$permissionTemplateParameters`):
         // the value set bound to a permission is judged against the parameters the version
         // the share would attach declares, so no share is created binding a value set that
-        // permission cannot take.
-        for (permission_arn, supplied) in &supplied_template_parameters {
+        // permission cannot take — and none is created leaving a declared placeholder
+        // unbound, so every permission the share attaches is judged whether or not the
+        // request supplied a value set for it.
+        let judged_permissions: std::collections::BTreeSet<&String> = permission_arns
+            .iter()
+            .chain(supplied_template_parameters.keys())
+            .collect();
+        for permission_arn in judged_permissions {
             let declared = store
                 .permission(permission_arn)
                 .and_then(|permission| permission.version(None))
                 .map(|version| version.template_parameters.clone())
                 .unwrap_or_default();
+            let supplied = supplied_template_parameters
+                .get(permission_arn)
+                .map_or(&[][..], Vec::as_slice);
             if let Some(why) = crate::state::template_parameter_values_rejection(
                 permission_arn,
                 &declared,

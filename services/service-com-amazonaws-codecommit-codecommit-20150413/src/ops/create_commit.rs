@@ -390,10 +390,7 @@ fn normalized_entries(input: &CreateCommitInput) -> Result<Entries, CreateCommit
         if !seen.insert(path) {
             return Err(CreateCommitErrorModeled::SamePathRequestException(
                 SamePathRequestException {
-                    message: Some(format!(
-                        "the commit cannot be created because more than one change was \
-                         requested for the path {path}"
-                    )),
+                    message: Some(crate::state::same_path_request_message(path)),
                 },
             )
             .into());
@@ -689,10 +686,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     {
                         return Err(CreateCommitErrorModeled::RestrictedSourceFileException(
                             RestrictedSourceFileException {
-                                message: Some(format!(
-                                    "the commit cannot copy or move the {} file at {source_path}",
-                                    crate::state::KEEP_EMPTY_FOLDERS_PLACEHOLDER
-                                )),
+                                message: Some(
+                                    crate::state::RESTRICTED_SOURCE_FILE_MESSAGE.to_string(),
+                                ),
                             },
                         )
                         .into());
@@ -706,9 +702,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     let source_entry = base.get(&source_path).cloned().ok_or_else(|| {
                         CreateCommitErrorModeled::FileDoesNotExistException(
                             FileDoesNotExistException {
-                                message: Some(crate::state::file_does_not_exist_message(
-                                    &source_path,
-                                )),
+                                message: Some(crate::state::path_not_found_message(&source_path)),
                             },
                         )
                     })?;
@@ -804,7 +798,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         for path in &deletes {
             let removed = files.remove(path).ok_or_else(|| {
                 CreateCommitErrorModeled::FileDoesNotExistException(FileDoesNotExistException {
-                    message: Some(crate::state::file_does_not_exist_message(path)),
+                    message: Some(crate::state::path_not_found_message(path)),
                 })
             })?;
             deleted.push(file_metadata(path, &removed));
@@ -830,7 +824,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         for (path, file_mode) in &mode_changes {
             let entry = files.get_mut(path).ok_or_else(|| {
                 CreateCommitErrorModeled::FileDoesNotExistException(FileDoesNotExistException {
-                    message: Some(crate::state::file_does_not_exist_message(path)),
+                    message: Some(crate::state::path_not_found_message(path)),
                 })
             })?;
             entry.file_mode = file_mode.clone();

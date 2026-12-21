@@ -320,6 +320,25 @@ fn mfa_members(case: &MfaCase) -> Value {
     Value::Object(members)
 }
 
+/// The row's configuration as the members of an UPDATE of a pool that already holds the
+/// whole SMS delivery path.
+///
+/// An `UpdateUserPool` that does not name `SmsConfiguration` KEEPS the configuration the
+/// pool holds — it is the pool's one SMS delivery path rather than configuration with a
+/// service default — so a row that names no caller is sent as a configuration that names no
+/// caller, which is the request that really does leave the pool with nothing to publish
+/// through. Naming the member is what makes the row's own configuration the one the update
+/// leaves behind.
+fn mfa_members_for_update(case: &MfaCase) -> Value {
+    let mut members = mfa_members(case);
+    if case.caller.member().is_none() {
+        if let Some(target) = members.as_object_mut() {
+            target.insert("SmsConfiguration".to_string(), json!({}));
+        }
+    }
+    members
+}
+
 #[tokio::test]
 async fn a_pool_takes_an_mfa_mode_only_with_the_second_factor_the_write_configures() {
     let router = router();
@@ -424,7 +443,7 @@ async fn an_update_leaves_the_mode_it_names_only_with_that_mode_s_second_factor(
             &router,
             "UpdateUserPool",
             &body(
-                &mfa_members(case),
+                &mfa_members_for_update(case),
                 vec![("UserPoolId", json!(user_pool_id.clone()))],
             ),
         )

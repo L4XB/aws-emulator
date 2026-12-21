@@ -28,6 +28,7 @@ use service_com_amazonaws_route53_awsdnsv20130401::state::change_history::{
     CHANGE_HISTORY_DISABLED, CHANGE_HISTORY_ENABLED, OPERATION_CHANGE_RESOURCE_RECORD_SETS,
     OPERATION_CREATE_HOSTED_ZONE, SORT_ORDER_ASCENDING, SORT_ORDER_DESCENDING,
 };
+use service_com_amazonaws_route53_awsdnsv20130401::state::tier_features::already_on_tier_message;
 use service_com_amazonaws_route53_awsdnsv20130401::state::{
     HOSTED_ZONE_TIER_ADVANCED, HOSTED_ZONE_TIER_STANDARD,
 };
@@ -322,15 +323,23 @@ async fn a_zones_change_history_is_readable_only_in_a_tier_that_includes_it() {
     );
     let readable = listed_ids(&listed).len();
 
-    // Asking for the tier the zone is already in changes nothing — the retention start stays
-    // where it was, and so does the history.
-    update_tier_ok(
-        &router,
-        "the move to the tier the zone is already in",
-        &zone,
-        HOSTED_ZONE_TIER_ADVANCED,
-    )
-    .await;
+    // Asking for the tier the zone is already in asks for no MOVE at all, so it is refused —
+    // and the refusal changes nothing: the retention start stays where it was, and so does
+    // the history.
+    let refused = update_tier(&router, &zone, HOSTED_ZONE_TIER_ADVANCED, false).await;
+    assert_eq!(
+        (
+            refused.status,
+            refused.first("Error/Message").unwrap_or_default()
+        ),
+        (
+            400,
+            already_on_tier_message(&zone, HOSTED_ZONE_TIER_ADVANCED).as_str()
+        ),
+        "case \"the move to the tier the zone is already in\": expected the refusal naming \
+         the zone and the tier it is on; body {}",
+        refused.body
+    );
     let read = get_zone(&router, &zone).await;
     assert_eq!(
         read.first("ChangeHistory/RetentionStartsAt").map(str::to_string),

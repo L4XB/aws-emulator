@@ -31,6 +31,11 @@ const AUTHORIZATION: &str = "AWS4-HMAC-SHA256 \
 /// The Amazon SNS caller role an SMS MFA factor is delivered through.
 const SNS_CALLER_ARN: &str = "arn:aws:iam::000000000000:role/sms-caller";
 
+/// The Region every call of this suite is made in, which is the Region a stored SMS
+/// configuration naming an Amazon SNS caller carries where the request names none
+/// (`SmsConfigurationType.SnsRegion`).
+const REGION: &str = "us-east-1";
+
 /// The refusal a pool that REQUIRES MFA with no factor enabled answers.
 const MFA_METHOD_REQUIRED: &str =
     "Invalid MFA Configuration given. SMS MFA, Email MFA, or Software Token MFA must be enabled.";
@@ -200,7 +205,11 @@ fn rewrite_cases() -> Vec<RewriteCase> {
                 "MfaConfiguration": "OPTIONAL",
                 "SoftwareTokenMfaConfiguration": { "Enabled": false },
                 "SmsMfaConfiguration": {
-                    "SmsConfiguration": { "SnsCallerArn": SNS_CALLER_ARN }
+                    // The stored configuration carries the Region of its Amazon
+                    // SNS integration, which the service resolved to the pool's
+                    // own Region when the write named none
+                    // (`SmsConfigurationType.SnsRegion`).
+                    "SmsConfiguration": { "SnsCallerArn": SNS_CALLER_ARN, "SnsRegion": REGION }
                 }
             }),
         },

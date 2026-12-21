@@ -67,9 +67,10 @@ struct Row {
 
 /// The table: one row per value of `DeliveryStreamType`
 /// (`smithy_query(query="shape",shape="DeliveryStreamType")` -> ["DirectPut",
-/// "KinesisStreamAsSource", "MSKAsSource", "DatabaseAsSource"]), plus the member left out
-/// altogether for the documented default. The direct-put rows are the positive control; the
-/// rest name a source service and must take nothing.
+/// "KinesisStreamAsSource", "MSKAsSource", "DatabaseAsSource"]) whose stream can deliver to
+/// the Amazon S3 destination this suite reads, plus the member left out altogether for the
+/// documented default. The direct-put rows are the positive control; the rest name a source
+/// service and must take nothing.
 fn rows() -> Vec<Row> {
     vec![
         Row {
@@ -100,13 +101,10 @@ fn rows() -> Vec<Row> {
             prefix: "msk/",
             marker: "msk-backed-direct-put",
         },
-        Row {
-            stream: "gate-database-backed",
-            stream_type: Some("DatabaseAsSource"),
-            stored_type: "DatabaseAsSource",
-            prefix: "database/",
-            marker: "database-backed-direct-put",
-        },
+        // `DatabaseAsSource` is the one type with no row here: a stream fed by a database
+        // delivers to Apache Iceberg Tables and to nothing else, so it cannot carry the Amazon
+        // S3 destination whose listing this suite reads. The refusal of a direct put to such a
+        // stream is pinned by `direct_put_source_gate`, over every value of the member.
     ]
 }
 

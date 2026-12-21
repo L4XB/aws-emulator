@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListSourceUploads
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListSourceUploads`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListSourceUploads::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! A READ of every source upload this service holds, in the order they are addressed by
+//! ([`crate::state::source_uploads`]), one page at a time. Each summary is projected from
+//! the stored reservation, so what this listing reports and what `GetSourceUpload` reports
+//! for the same upload cannot disagree.
 //!
 //! ## Shape of an operation
 //!
@@ -148,18 +144,79 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListSourceUploads` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListSourceUploadsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListSourceUploads"))
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(internal_failure());
+        };
+
+        // A READ: it reports the reservations as they stand and writes nothing.
+        let store = state.lock();
+        let sequence = crate::state::source_uploads_sequence();
+        let key = store.page_token_key();
+
+        // A token this listing did not issue names no position in it, so it is refused
+        // rather than silently restarting the walk from the first source upload.
+        let resume_after = match input.next_token.as_deref() {
+            None => None,
+            Some(token) => Some(
+                crate::state::decode_next_token(&key, &sequence, token).ok_or_else(|| {
+                    invalid(crate::state::invalid_next_token_message(Self::NAME))
+                })?,
+            ),
+        };
+
+        // `source_uploads` is ordered by the id each upload is addressed by, so resuming
+        // is taking the ids strictly after the one the token carries — which also skips an
+        // upload deleted since the previous page without disturbing the rest of the walk.
+        let page_size = crate::state::page_size(input.max_results);
+        let mut remaining = match resume_after.as_deref() {
+            None => store.source_uploads.range::<str, _>(..),
+            Some(cursor) => store.source_uploads.range::<str, _>((
+                ::std::ops::Bound::Excluded(cursor),
+                ::std::ops::Bound::Unbounded,
+            )),
+        };
+
+        let mut source_uploads: Vec<SourceUploadSummary> = Vec::new();
+        for (_, upload) in remaining.by_ref().take(page_size) {
+            source_uploads.push(summarise(upload));
+        }
+        // A `NextToken` only when a source upload is left past this page; the last page
+        // carries none.
+        let next_token = remaining.next().and_then(|_| {
+            source_uploads.last().map(|last| {
+                crate::state::encode_next_token(&key, &sequence, &last.source_upload_id)
+            })
+        });
+
+        Ok(ListSourceUploadsOutput {
+            source_uploads,
+            next_token,
+        })
     }
+}
+
+/// A stored source upload as the listing's summary view reports it: the same id, instants
+/// and artifact size `GetSourceUpload` reports off that record.
+fn summarise(upload: &crate::state::SourceUpload) -> SourceUploadSummary {
+    SourceUploadSummary {
+        source_upload_id: upload.source_upload_id.clone(),
+        created_at: crate::state::wire_timestamp(upload.created_at),
+        upload_expires_at: crate::state::wire_timestamp(upload.upload_expires_at),
+        size_in_bytes: upload.size_in_bytes(),
+    }
+}
+
+/// A 400 `ValidationException` carrying `message`.
+fn invalid(message: String) -> ListSourceUploadsError {
+    ListSourceUploadsErrorModeled::ValidationException(ValidationException { message }).into()
+}
+
+/// The 500 for a service mounted on an engine that holds no state for it.
+fn internal_failure() -> ListSourceUploadsError {
+    ListSourceUploadsErrorModeled::InternalServerException(InternalServerException {
+        message: crate::state::state_unavailable_message(),
+        retry_after_seconds: None,
+    })
+    .into()
 }

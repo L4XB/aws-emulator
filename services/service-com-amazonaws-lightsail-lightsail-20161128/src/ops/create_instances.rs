@@ -350,6 +350,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     ipv6_addresses,
                     ip_address_type: ip_address_type.clone(),
                     bundle,
+                    // The system volume of a directly created instance is
+                    // provisioned new, as the current general purpose SSD
+                    // generation: a created instance is recorded reporting that
+                    // generation's flat baseline IOPS rather than the per-GB
+                    // figure its plan's SSD size would earn.
+                    root_volume_type: crate::state::VolumeType::Gp3,
                     ssh_key_name: input
                         .key_pair_name
                         .clone()

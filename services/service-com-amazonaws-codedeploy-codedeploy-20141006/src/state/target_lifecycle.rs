@@ -34,11 +34,12 @@ use crate::ops::types::LifecycleEvent;
 use super::lifecycle_hook::{self, HookExecution};
 use super::traffic_shift;
 use super::{
-    target_last_updated_at_ms, timestamp, Deployment, LifecycleEventHookExecution,
-    DEPLOYMENT_STATUS_FAILED, DEPLOYMENT_STATUS_STOPPED, DEPLOYMENT_STATUS_SUCCEEDED,
-    LIFECYCLE_EVENT_STATUS_FAILED, LIFECYCLE_EVENT_STATUS_IN_PROGRESS,
-    LIFECYCLE_EVENT_STATUS_PENDING, LIFECYCLE_EVENT_STATUS_SKIPPED,
-    LIFECYCLE_EVENT_STATUS_SUCCEEDED, LIFECYCLE_EVENT_STATUS_UNKNOWN,
+    deployment_is_terminal, target_last_updated_at_ms, timestamp, Deployment,
+    LifecycleEventHookExecution, DEPLOYMENT_STATUS_FAILED, DEPLOYMENT_STATUS_STOPPED,
+    DEPLOYMENT_STATUS_SUCCEEDED, LIFECYCLE_EVENT_STATUS_FAILED,
+    LIFECYCLE_EVENT_STATUS_IN_PROGRESS, LIFECYCLE_EVENT_STATUS_PENDING,
+    LIFECYCLE_EVENT_STATUS_SKIPPED, LIFECYCLE_EVENT_STATUS_SUCCEEDED,
+    LIFECYCLE_EVENT_STATUS_UNKNOWN,
 };
 
 /// The lifecycle events of `deployment`, as the modelled `LifecycleEvent` list
@@ -63,6 +64,43 @@ pub fn events_of(deployment: &Deployment) -> Option<Vec<LifecycleEvent>> {
     // that landed on an event already above is not reported twice.
     events.extend(reports_outside(deployment, sequence));
     super::non_empty(&events)
+}
+
+/// The lifecycle events a target NO AGENT has reported for carries: one per step
+/// of the sequence the CodeDeploy agent runs on an EC2/on-premises host
+/// ([`super::instance_lifecycle::SERVER_LIFECYCLE_EVENTS`]), none of which has
+/// run.
+///
+/// The events of such a target are the sequence it is WAITING ON — a client paces
+/// an EC2/on-premises deployment by reading which step each host is on, so a host
+/// whose agent has reported nothing has to report the steps rather than nothing at
+/// all. None of them has run: each is `Pending` while the deployment is still
+/// going, and `Skipped` once the deployment is over, because "if the deployment of
+/// a revision fails on an instance, the remaining deployment lifecycle events are
+/// skipped" and nothing will run them now — which is what a caller who STOPPED the
+/// deployment reads for every event of a host it never reached.
+///
+/// A host the agent DID run on reports what happened on it instead
+/// ([`super::instance_lifecycle`], through
+/// [`super::effective_target_events`]).
+pub fn awaited_instance_events(deployment: &Deployment) -> Vec<LifecycleEvent> {
+    let status = if deployment_is_terminal(&deployment.status) {
+        LIFECYCLE_EVENT_STATUS_SKIPPED
+    } else {
+        LIFECYCLE_EVENT_STATUS_PENDING
+    };
+    super::instance_lifecycle::SERVER_LIFECYCLE_EVENTS
+        .iter()
+        .map(|name| LifecycleEvent {
+            lifecycle_event_name: Some((*name).to_string()),
+            diagnostics: None,
+            // A step nothing ran has no window of its own: it neither began nor
+            // ended, which is what tells it from one the agent performed.
+            start_time: None,
+            end_time: None,
+            status: Some(status.to_string()),
+        })
+        .collect()
 }
 
 /// One step of the platform's lifecycle sequence, as the event a target reports

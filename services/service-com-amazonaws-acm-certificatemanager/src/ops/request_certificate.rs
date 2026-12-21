@@ -199,9 +199,17 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-acm-certificatemanager.
 // here — hence the `RequestCertificateError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.acm#RequestCertificate")]
+// `extra_errors` widens the accepted set with a shape the SERVICE models but this
+// operation does not list: `AccessDeniedException` (HTTP 403) is what AWS answers a request
+// IAM does not allow, and every operation of this service is judged by IAM before it reads
+// or writes anything (`crate::service::authorization`).
+#[smithy_macros::operation_error(
+    "com.amazonaws.acm#RequestCertificate",
+    extra_errors = ["AccessDeniedException"]
+)]
 #[derive(Debug)]
 pub enum RequestCertificateErrorModeled {
+    AccessDeniedException(AccessDeniedException),
     InvalidArnException(InvalidArnException),
     InvalidDomainValidationOptionsException(InvalidDomainValidationOptionsException),
     InvalidParameterException(InvalidParameterException),
@@ -262,6 +270,56 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // Authorization comes FIRST: AWS decides it at the IAM layer, ahead of the service
+        // acting, so a caller whose identity-based policies do not allow the action is
+        // refused and NO certificate is requested, minted or stored. The request names no
+        // resource of its own, so what IAM evaluates is the collection this create reaches
+        // — every certificate of this account in the Region the caller signed for — and
+        // what the request states about itself travels into the condition context: the tags
+        // it carries, and the key algorithm it asks for, which is the value of
+        // [`crate::service::authorization::KEY_ALGORITHM_KEY`]
+        // ([`crate::service::authorization`]).
+        //
+        // `Options.ValidationMethod` and the rest of the request are resolved below; the
+        // key algorithm is resolved HERE, to its documented default for a request naming
+        // none, because the decision is taken on the value the certificate would carry.
+        let key_algorithm = input
+            .key_algorithm
+            .clone()
+            .unwrap_or_else(|| crate::state::DEFAULT_KEY_ALGORITHM.to_string());
+        let collection = crate::service::authorization::collection_arn(
+            ctx,
+            crate::state::CERTIFICATE_RESOURCE_TYPE,
+        );
+        let requested_tags = input.tags.as_deref().unwrap_or_default();
+        let stated_keys = [(
+            crate::service::authorization::KEY_ALGORITHM_KEY,
+            key_algorithm.clone(),
+        )];
+        crate::service::authorization::authorize_request(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &collection,
+            crate::service::authorization::RequestContext {
+                applied_tags: requested_tags,
+                service_keys: &stated_keys,
+                ..Default::default()
+            },
+        )
+        .map_err(RequestCertificateErrorModeled::AccessDeniedException)?;
+        // Tags applied AT CREATION are the certificate-tagging action on the certificate
+        // being created, which AWS keeps separate from the permission to request one: a
+        // caller that may request a certificate but may not tag one is refused and nothing
+        // is created ([`crate::service::authorization::authorize_tag_on_create`]).
+        crate::service::authorization::authorize_tag_on_create(
+            &*self.engine,
+            ctx,
+            crate::service::authorization::CERTIFICATE_TAGGING_OPERATION,
+            &collection,
+            requested_tags,
+        )
+        .map_err(RequestCertificateErrorModeled::AccessDeniedException)?;
         // Unreachable in the assembled emulator (the engine is the shared store), and
         // this operation models no server fault, so the wrapper's refusal is the one
         // honest answer left.
@@ -366,11 +424,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .and_then(|options| options.validation_method.clone())
             })
             .unwrap_or_else(|| crate::state::DEFAULT_VALIDATION_METHOD.to_string());
-
-        let key_algorithm = input
-            .key_algorithm
-            .clone()
-            .unwrap_or_else(|| crate::state::DEFAULT_KEY_ALGORITHM.to_string());
 
         // The rules the Amazon N2 parameters of a request are documented under, read
         // against the values the request RESOLVED to above: which other members a root

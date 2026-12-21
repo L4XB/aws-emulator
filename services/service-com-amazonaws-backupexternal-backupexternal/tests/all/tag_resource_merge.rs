@@ -323,6 +323,16 @@ fn encoded(resource_arn: &str) -> String {
         .replace('/', "%2F")
 }
 
+/// The 36-character identifier an appliance's ARN ends with, as `ApplianceArn`'s modelled
+/// pattern publishes it (`:appliance:[a-zA-Z0-9-]{36}$`) — what a refusal names the
+/// appliance by.
+fn appliance_id(appliance_arn: &str) -> String {
+    appliance_arn
+        .rsplit_once(':')
+        .map(|(_, id)| id.to_string())
+        .unwrap_or_else(|| appliance_arn.to_string())
+}
+
 /// A tag map from pairs, so a case states its tags inline.
 fn tags(pairs: &[(&str, &str)]) -> TagSet {
     pairs
@@ -555,10 +565,11 @@ async fn a_resource_on_its_way_out_cannot_be_tagged() {
             "case {case:?}: got {}",
             answer.document
         );
-        // The refusal states the resource and the status it stands in, which is what tells a
-        // caller a retry cannot help.
+        // The refusal states the appliance's own identifier and the status it stands in,
+        // which is what tells a caller a retry cannot help. The whole ARN is NOT what names
+        // the appliance in it.
         let message = answer.message();
-        for named in [arn.as_str(), expected_status] {
+        for named in [appliance_id(&arn).as_str(), expected_status] {
             assert!(
                 message.contains(named),
                 "case {case:?}: expected the refusal to state {named:?}, got {message:?}"

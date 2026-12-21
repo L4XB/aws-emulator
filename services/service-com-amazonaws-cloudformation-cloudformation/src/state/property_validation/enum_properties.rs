@@ -163,6 +163,17 @@ pub const SAGEMAKER_HOME_EFS_FILE_SYSTEM_CREATION_VALUES: &[&str] = &["Enabled",
 /// shape="TagPropagation")` of the same model), the enum `CreateDomain$TagPropagation` targets.
 pub const SAGEMAKER_TAG_PROPAGATION_VALUES: &[&str] = &["ENABLED", "DISABLED"];
 
+/// The `enum` the registry schema of `AWS::SageMaker::ModelCard` states for the status a model
+/// card is in, in the order that schema states them.
+///
+/// These are the values of SageMaker's own `ModelCardStatus` (`smithy_query(query="shape",
+/// shape="ModelCardStatus")` of the same model), the enum `CreateModelCard$ModelCardStatus`
+/// targets: a card is a draft, is pending review, is approved, or is archived. The order is the
+/// one a refusal lists them back in, since what the author has to act on is the set as the schema
+/// publishes it.
+pub const SAGEMAKER_MODEL_CARD_STATUS_VALUES: &[&str] =
+    &["Draft", "PendingReview", "Approved", "Archived"];
+
 /// The `enum` the registry schema of `AWS::SageMaker::Domain` states for the member of its
 /// `DomainSettings` that attaches a user profile name to the execution role, in the order that
 /// schema states them.
@@ -483,6 +494,16 @@ pub const ENUM_PROPERTIES: &[EnumProperty] = &[
         resource_type: crate::state::provisioning::sagemaker_studio::SAGEMAKER_DOMAIN,
         property: &["DomainSettings", "ExecutionRoleIdentityConfig"],
         values: SAGEMAKER_EXECUTION_ROLE_IDENTITY_CONFIG_VALUES,
+    },
+    // The status an `AWS::SageMaker::ModelCard` is created in, which that type's schema states as
+    // an `enum` too: a value outside it is one no handler of the type could be given, so the
+    // schema validation refuses it before the card is created anywhere — which is what fails the
+    // RESOURCE and rolls the stack back rather than leaving a card the owning service would have
+    // refused.
+    EnumProperty {
+        resource_type: crate::state::provisioning::sagemaker_ai_entities::SAGEMAKER_MODEL_CARD,
+        property: &["ModelCardStatus"],
+        values: SAGEMAKER_MODEL_CARD_STATUS_VALUES,
     },
     // The FHIR release version an `AWS::HealthLake::FHIRDatastore` hosts, and the source data
     // format an `AWS::HealthLake::DataTransformationProfile` converts from: each is a value

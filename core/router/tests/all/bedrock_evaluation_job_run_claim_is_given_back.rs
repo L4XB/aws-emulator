@@ -37,8 +37,9 @@ use smithy_server_runtime::MultiServiceRouter;
 use service_com_amazonaws_bedrock_amazonbedrockcontrolplaneservice as bedrock;
 
 use crate::bedrock_evaluation_job_saves_its_results_in_s3::{
-    bedrock as call_bedrock, emulator_over, given_bucket, given_role, listed_keys, s3, BUCKET,
-    COMPLETE_AFTER, EVALUATED_MODEL, EVALUATED_MODEL_ARN, METRIC_ACCURACY, POLL_BUDGET, POLL_STEP,
+    bedrock as call_bedrock, emulator_over, given_bucket, given_role, listed_keys,
+    scored_records_key, s3, BUCKET, COMPLETE_AFTER, EVALUATED_MODEL, EVALUATED_MODEL_ARN,
+    METRIC_ACCURACY, POLL_BUDGET, POLL_STEP,
 };
 use crate::cloudfront_key_value_store_handshake::segment as form_encode;
 
@@ -137,10 +138,11 @@ fn rows() -> Vec<Row> {
 }
 
 impl Row {
-    /// The result object this row's run saves, in the layout a reader of the output walks.
-    fn expected_key(&self, job_id: &str) -> String {
+    /// The folder this row's run saves its result object in, in the layout a reader of the
+    /// output walks.
+    fn expected_folder(&self, job_id: &str) -> String {
         format!(
-            "eval-output/{}/{job_id}/models/{EVALUATED_MODEL}/taskTypes/{}/datasets/{}/output.jsonl",
+            "eval-output/{}/{job_id}/models/{EVALUATED_MODEL}/taskTypes/{}/datasets/{}/",
             self.name, self.task_type, self.dataset
         )
     }
@@ -166,21 +168,22 @@ impl Row {
 /// The prefix every row writes under, which is what a client lists.
 const OUTPUT_PREFIX: &str = "eval-output";
 
-/// List the output prefix until it reports `key`: the results of an accepted job are saved by
-/// the run its submission started, so the wait is for the CONDITION, bounded by a budget
-/// generous next to the span the completion is owed in.
-async fn key_appears(router: &MultiServiceRouter, case: &str, key: &str) {
+/// List the output prefix until it reports the scored records of `folder`: the results of an
+/// accepted job are saved by the run its submission started, so the wait is for the
+/// CONDITION, bounded by a budget generous next to the span the completion is owed in.
+/// Answers the key it found.
+async fn key_appears(router: &MultiServiceRouter, case: &str, folder: &str) -> String {
     let started = ::std::time::Instant::now();
     loop {
         let keys = listed_keys(router, case, OUTPUT_PREFIX).await;
-        if keys.iter().any(|listed| listed == key) {
-            return;
+        if let Some(key) = scored_records_key(&keys, folder) {
+            return key;
         }
         assert!(
             started.elapsed() < POLL_BUDGET,
             "case {case:?}: the results of an accepted job must appear under \
-             {OUTPUT_PREFIX:?} (the run span is {COMPLETE_AFTER:?}), expected {key:?}, listing \
-             reports {keys:?}"
+             {OUTPUT_PREFIX:?} (the run span is {COMPLETE_AFTER:?}), expected the scored \
+             records in {folder:?}, listing reports {keys:?}"
         );
         ::tokio::time::sleep(POLL_STEP).await;
     }
@@ -236,11 +239,11 @@ async fn a_run_claim_nothing_wrote_back_is_owed_again_to_the_next_read() {
             .unwrap_or_default()
             .to_string();
         let job_id = arn.rsplit('/').next().unwrap_or_default().to_string();
-        let key = row.expected_key(&job_id);
+        let folder = row.expected_folder(&job_id);
 
         // The run the submission started saves the results, which is what the sibling suites
         // pin; this row then takes them away again, so performing the run is observable.
-        key_appears(&router, case, &key).await;
+        let key = key_appears(&router, case, &folder).await;
         let (status, body) = s3(&router, "DELETE", &format!("/{BUCKET}/{key}"), &[]).await;
         assert_eq!(
             status, 204,

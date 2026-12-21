@@ -21,6 +21,11 @@
 //! Every value here is READ off the message, off the rule that matched it and off the checks
 //! made on it; nothing is asserted. So a destination reading one of these documents back reads
 //! what this account really received.
+//!
+//! The reading of a message's own HEADER BLOCK is the same reading an OUTBOUND event of this
+//! service reports ([`super::sending_events`]) — the fields in the order they are written,
+//! bounded at [`MAX_REPORTED_HEADER_BYTES`], and the handful of them a reader reaches by name —
+//! so it is shared from here rather than written out a second time for the sending half.
 
 use std::time::{Duration, SystemTime};
 
@@ -117,11 +122,11 @@ pub fn receipt(message: &ReceivedMessage<'_>, action: Value) -> Value {
 }
 
 /// The header block the `mail` object reports, and whether it is all of it.
-struct ReportedHeaders {
+pub(crate) struct ReportedHeaders {
     /// The fields reported, in the order the message writes them.
-    headers: Vec<(String, String)>,
+    pub(crate) headers: Vec<(String, String)>,
     /// Whether fields past [`MAX_REPORTED_HEADER_BYTES`] were left out.
-    truncated: bool,
+    pub(crate) truncated: bool,
 }
 
 /// The fields of `raw`'s own header block, in the order they are written, up to
@@ -131,7 +136,7 @@ struct ReportedHeaders {
 /// name keeps the case it was written in, a folded field is unfolded into the one field it is,
 /// and an encoded word is decoded the way a reader of the message decodes it. A message that
 /// does not open with a header block at all reports none.
-fn reported_headers(raw: &[u8]) -> ReportedHeaders {
+pub(crate) fn reported_headers(raw: &[u8]) -> ReportedHeaders {
     let Ok((headers, _body_at)) = ::mailparse::parse_headers(raw) else {
         return ReportedHeaders {
             headers: Vec::new(),
@@ -181,7 +186,7 @@ fn destination(headers: &[(String, String)]) -> Vec<String> {
 /// The `commonHeaders` object: the fields of [`COMMON_ADDRESS_HEADERS`] and
 /// [`COMMON_VALUE_HEADERS`] the message carries, each under the member name an event names it
 /// by, in that order. A field the message does not carry contributes no member at all.
-fn common_headers(headers: &[(String, String)]) -> Value {
+pub(crate) fn common_headers(headers: &[(String, String)]) -> Value {
     let mut common = Map::new();
     for (field, member) in COMMON_ADDRESS_HEADERS {
         let Some(value) = written(headers, field) else {
@@ -234,7 +239,7 @@ fn written(headers: &[(String, String)], field: &str) -> Option<String> {
 
 /// `instant` as these objects stamp one: RFC 3339, the format every timestamp of this
 /// emulator's documents is written in.
-fn stamp(instant: SystemTime) -> String {
+pub(crate) fn stamp(instant: SystemTime) -> String {
     ::aws_smithy_types::DateTime::from(instant)
         .fmt(::aws_smithy_types::date_time::Format::DateTime)
         .unwrap_or_default()

@@ -1950,6 +1950,25 @@ fn read_by_the_handler(name: &str) -> bool {
         .any(|judged| judged.eq_ignore_ascii_case(name))
 }
 
+/// The request headers that BOUND A PAGE of a collection: the value is the most the answer may
+/// carry, which is what makes a figure past the member's own type a bound the operation serves
+/// at its own ceiling rather than a value it refuses (see
+/// [`crate::state::states_a_page_bound_past_the_type`]).
+///
+/// One entry, the only page bound this service takes in a HEADER:
+/// `GetObjectAttributes` reads "the maximum number of parts to return"
+/// (`GetObjectAttributesRequest$MaxParts`) from `x-amz-max-parts`, where every other listing
+/// of this service takes its own bound as a query parameter and judges the text itself
+/// ([`QUERY_PARAMETERS_JUDGED_BY_THE_HANDLER`]).
+const PAGE_BOUND_HEADERS: [&str; 1] = ["x-amz-max-parts"];
+
+/// Whether `name` is one of [`PAGE_BOUND_HEADERS`].
+fn bounds_a_page(name: &str) -> bool {
+    PAGE_BOUND_HEADERS
+        .iter()
+        .any(|bound| bound.eq_ignore_ascii_case(name))
+}
+
 /// Whether the codec must not be handed the value `value` a request stated the header `name`
 /// with, `member` being the input member that header binds: a value the member's own TYPE
 /// cannot read at all.
@@ -1963,6 +1982,14 @@ fn unreadable_header_value(member: &Schema, name: &str, value: &str) -> bool {
     match member.shape_type() {
         ShapeType::Boolean => !crate::state::states_a_boolean(value),
         ShapeType::Long => read_by_the_handler(name) && !crate::state::states_an_object_size(value),
+        // A PAGE BOUND past what its member holds is not a value the request got wrong: it
+        // asks for more than the operation pages at, which is the ceiling it answers under
+        // ([`PAGE_BOUND_HEADERS`]), so the codec is not handed a figure it could only report
+        // as a number that does not fit a Rust type and the operation serves the request at
+        // that ceiling, exactly as it serves any larger bound.
+        ShapeType::Integer => {
+            bounds_a_page(name) && crate::state::states_a_page_bound_past_the_type(value)
+        }
         _ => false,
     }
 }
@@ -2629,6 +2656,20 @@ fn normalized_headers(request: &Request, input_schema: &Schema) -> Option<Vec<(S
         let Some(member) = header_member(input_schema, name) else {
             return true;
         };
+        if matches!(member.shape_type(), ShapeType::List) {
+            // A header bound to a LIST member carries its values comma-delimited, and HTTP
+            // says what an EMPTY element of such a list means: "a recipient MUST parse and
+            // ignore a reasonable number of empty list elements" (RFC 9110 §5.6.1) — so a
+            // value with a doubled or a trailing comma names exactly the entries it spelled,
+            // and the request is served rather than refused for an entry that is no value at
+            // all. Dropped here, where the codec is handed the request's headers, so the
+            // entries the boundary validates are the ones the caller named
+            // ([`without_empty_list_elements`] holds the reading).
+            if let Some(listed) = without_empty_list_elements(value) {
+                *value = listed;
+                changed = true;
+            }
+        }
         if name.eq_ignore_ascii_case(crate::state::COPY_SOURCE_ARGUMENT) {
             if let Some(canonical) = crate::state::canonical_copy_source(value) {
                 if canonical != *value {
@@ -2673,6 +2714,31 @@ fn normalized_headers(request: &Request, input_schema: &Schema) -> Option<Vec<(S
     changed.then_some(headers)
 }
 
+
+/// `value` with the EMPTY elements of its comma-delimited list dropped, or `None` when it
+/// carries none to drop — which is every value that spells each of its entries.
+///
+/// What such an element means is HTTP's own rule for a list-valued field: "a recipient MUST
+/// parse and ignore a reasonable number of empty list elements" (RFC 9110 §5.6.1), so a
+/// doubled comma, a leading one and a trailing one each name no value and leave the entries
+/// around them exactly as they were. The entries are rejoined in the one form the codec
+/// splits them back out of, each separated by a comma.
+///
+/// A value whose elements are ALL empty is left as it arrived: it names no entry at all,
+/// which is a different thing from naming entries with a stray comma among them, and is what
+/// the operation binding the header answers for itself (a request that sent the header empty
+/// is not one that sent no header — see [`object_attributes_header_as_sent`]).
+fn without_empty_list_elements(value: &str) -> Option<String> {
+    if !value.contains(',') {
+        return None;
+    }
+    let named: Vec<&str> = value
+        .split(',')
+        .map(str::trim)
+        .filter(|element| !element.is_empty())
+        .collect();
+    (named.len() != value.split(',').count() && !named.is_empty()).then(|| named.join(", "))
+}
 
 /// A request's headers as `(name, value)` pairs, original case preserved and every value
 /// of a repeated header kept, which is what the binding deserializer needs to bind a

@@ -10,7 +10,8 @@
 //! The rule under test is the one every batch read follows: for each name the request
 //! lists, the batch answers the SAME stored projection the single-resource read
 //! (`GetRepository`) answers, names it holds no repository for are reported in
-//! `repositoriesNotFound`, and the call changes nothing a later caller sees. The
+//! `repositoriesNotFound` AND, with the reason for each, in `errors`, and the call
+//! changes nothing a later caller sees. The
 //! `repositories` list is sequenced on the repositories themselves — most recently
 //! created first — so one set of names answers one sequence however the request ordered
 //! them. The tables below span what the rule generalises over — how many names a request
@@ -21,7 +22,7 @@
 use serde_json::{json, Value};
 
 use super::harness::metadata_of;
-use super::repository_lifecycle::{call, emulator, error, ok, string_at};
+use super::repository_lifecycle::{call, emulator, ok, string_at};
 
 /// The repositories the batch tests seed, spanning `RepositoryName`'s modeled bounds
 /// (`length` 1..100, pattern `^[\w\.-]+$`) and the description forms
@@ -145,6 +146,28 @@ fn list_at(payload: &Value, member: &str) -> Vec<Value> {
         .unwrap_or_default()
 }
 
+/// The `errors` entry the rule requires for each name the account holds no repository
+/// for, in the order the names were reported absent: the name, the `errorCode`
+/// `BatchGetRepositoriesErrorCodeEnum` declares for that cause
+/// (`smithy_query(query="shape",shape="BatchGetRepositoriesErrorCodeEnum")`) and the
+/// per-entry sentence a batch call states it with. No `repositoryId`: a name no
+/// repository is held for has none.
+fn errors_for(not_found: &[String]) -> Vec<Value> {
+    not_found
+        .iter()
+        .map(|name| {
+            json!({
+                "repositoryName": name,
+                "errorCode": "RepositoryDoesNotExistException",
+                "errorMessage": format!(
+                    "No repository with the name {name} was found. Please specify a valid \
+                     repository name"
+                ),
+            })
+        })
+        .collect()
+}
+
 fn names_of(entries: &[Value]) -> Vec<String> {
     entries
         .iter()
@@ -211,9 +234,10 @@ async fn a_batch_read_reports_the_same_stored_metadata_as_the_single_read() {
             case.not_found,
             "case {label:?}: repositoriesNotFound must be the absent names in request order, got {payload}"
         );
-        assert!(
-            list_at(&payload, "errors").is_empty(),
-            "case {label:?}: no repository is in an unreadable state, got {payload}"
+        assert_eq!(
+            list_at(&payload, "errors"),
+            errors_for(&case.not_found),
+            "case {label:?}: errors must carry one entry per absent name, got {payload}"
         );
 
         // The read changes nothing: the same request answers the same thing again, and
@@ -502,10 +526,18 @@ async fn the_list_is_sequenced_on_the_repositories_not_on_the_request() {
 #[tokio::test]
 async fn the_number_of_names_is_bounded_by_the_published_limit() {
     let router = emulator();
-    // "The maximum number of allowed repository names was exceeded. Currently, this
-    // number is 100." — `MaximumRepositoryNamesExceededException`'s own documentation
-    // (`smithy_query(query="shape",shape="MaximumRepositoryNamesExceededException")`).
-    const MAX_REPOSITORY_NAMES: usize = 100;
+    // The maximum this operation publishes for one call, which is smaller than the
+    // figure the shared error shape's prose states for the class ("The maximum number
+    // of allowed repository names was exceeded. Currently, this number is 100." —
+    // `smithy_query(query="shape",shape="MaximumRepositoryNamesExceededException")`):
+    // a call of this many names is served, and the first one past it is refused.
+    const MAX_REPOSITORY_NAMES: usize = 25;
+    // The one sentence the service answers that class with: the member that carried too
+    // many names, then the maximum THIS operation admits — two spaces between the
+    // sentences, as the service sends it.
+    let exceeded_message = format!(
+        "repositoryNames has too many repository names.  Maximum allowed is {MAX_REPOSITORY_NAMES}"
+    );
 
     let names = |count: usize| -> Vec<String> {
         (0..count).map(|index| format!("repo-{index}")).collect()
@@ -539,7 +571,7 @@ async fn the_number_of_names_is_bounded_by_the_published_limit() {
         );
     }
     for count in [MAX_REPOSITORY_NAMES + 1, 2 * MAX_REPOSITORY_NAMES] {
-        let code = error(
+        let (code, message) = crate::harness::error_with_message(
             &router,
             "BatchGetRepositories",
             &json!({ "repositoryNames": names(count) }),
@@ -548,7 +580,12 @@ async fn the_number_of_names_is_bounded_by_the_published_limit() {
         .await;
         assert_eq!(
             code, "MaximumRepositoryNamesExceededException",
-            "case {count} names: past the limit the call must be refused"
+            "case {count} names: past the limit the call must be refused, got {code} with \
+             {message:?}"
+        );
+        assert_eq!(
+            message, exceeded_message,
+            "case {count} names: the refusal's message is fixed for the class, got {message:?}"
         );
     }
 

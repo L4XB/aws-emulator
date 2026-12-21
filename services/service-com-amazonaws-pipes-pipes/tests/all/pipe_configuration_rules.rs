@@ -9,10 +9,10 @@
 //!
 //! * the batch size the SOURCE reads is bounded by what the TARGET takes in one delivery:
 //!   the source's own `@range` goes to 10,000, while a target whose batch API accepts
-//!   fewer entries per call caps it there (Amazon SQS `SendMessageBatch` and EventBridge
-//!   `PutEvents` 10, Kinesis `PutRecords` and Amazon Data Firehose `PutRecordBatch` 500,
-//!   CloudWatch Logs `PutLogEvents` 10,000), and a target that takes one call per batch
-//!   (Lambda, Step Functions, …) caps it not at all;
+//!   fewer entries per call caps it there (Amazon SQS `SendMessageBatch`, EventBridge
+//!   `PutEvents` and Amazon SNS `PublishBatch` 10, Kinesis `PutRecords` and Amazon Data
+//!   Firehose `PutRecordBatch` 500, CloudWatch Logs `PutLogEvents` 10,000), and a target
+//!   that takes one call per batch (Lambda, Step Functions, …) caps it not at all;
 //! * a filter pattern is an EventBridge event pattern, so text that is not a JSON object is
 //!   not a pattern at all and is refused with the parser's own diagnostic for why;
 //! * a `Target` has to name a kind of resource that IS a pipe target: an Amazon SNS FIFO
@@ -53,6 +53,10 @@ const TARGET_EVENT_BUS: &str = "arn:aws:events:us-west-2:000000000000:event-bus/
 const TARGET_KINESIS: &str = "arn:aws:kinesis:us-west-2:000000000000:stream/results";
 const TARGET_FIREHOSE: &str = "arn:aws:firehose:us-west-2:000000000000:deliverystream/records";
 const TARGET_LOG_GROUP: &str = "arn:aws:logs:us-west-2:000000000000:log-group:/aws/pipes/demo";
+/// A STANDARD Amazon SNS topic: a topic whose name does not end in `.fifo` is a pipe target,
+/// so what bounds a pipe publishing to it is the batch its target takes, not the rule that
+/// refuses a FIFO topic ([`TARGET_SNS_FIFO_TOPIC`] below).
+const TARGET_SNS_STANDARD_TOPIC: &str = "arn:aws:sns:us-west-2:000000000000:notifications";
 const SOURCE_DYNAMODB: &str =
     "arn:aws:dynamodb:us-west-2:000000000000:table/orders/stream/2026-01-01T00:00:00.000";
 
@@ -141,14 +145,15 @@ struct Batch {
 /// `BatchSize`, the configured size and the target's maximum, and stores nothing.
 ///
 /// The rows differ along what that rule generalises over: the target service and so the
-/// cap (10 for a queue and for an event bus, 500 for a stream and for a delivery stream,
-/// 10,000 for a log group, none for a function), where the batch size sits relative to it
-/// (at it, one past it, far past it), and which source's parameters carry the batch size.
+/// cap (10 for a queue, an event bus and a topic, 500 for a stream and for a delivery
+/// stream, 10,000 for a log group, none for a function), where the batch size sits relative
+/// to it (at it, one past it, far past it), and which source's parameters carry the batch
+/// size.
 ///
 /// The caps are the per-call entry limits of the target services' own batch APIs
-/// (`state::target_batch_size_cap`): Amazon SQS `SendMessageBatch` and EventBridge
-/// `PutEvents` 10 entries, Kinesis `PutRecords` and Amazon Data Firehose `PutRecordBatch`
-/// 500 records, CloudWatch Logs `PutLogEvents` 10,000 events.
+/// (`state::target_batch_size_cap`): Amazon SQS `SendMessageBatch`, EventBridge `PutEvents`
+/// and Amazon SNS `PublishBatch` 10 entries, Kinesis `PutRecords` and Amazon Data Firehose
+/// `PutRecordBatch` 500 records, CloudWatch Logs `PutLogEvents` 10,000 events.
 #[tokio::test]
 async fn a_batch_size_past_what_the_target_takes_is_refused() {
     let rows = vec![
@@ -284,6 +289,39 @@ async fn a_batch_size_past_what_the_target_takes_is_refused() {
             target_type: "logs",
         },
         Batch {
+            // An Amazon SNS topic target: `PublishBatch` takes ten messages per call, so a
+            // topic caps the batch exactly as a queue does, and the size AT the cap stands.
+            case: "topic-target-at-the-cap",
+            source: SOURCE_SQS,
+            source_parameters: json!({"SqsQueueParameters": {"BatchSize": 10}}),
+            target: TARGET_SNS_STANDARD_TOPIC,
+            batch_size: 10,
+            cap: None,
+            target_type: "sns",
+        },
+        Batch {
+            case: "topic-target-one-past-the-cap",
+            source: SOURCE_KINESIS,
+            source_parameters: json!({
+                "KinesisStreamParameters": {"StartingPosition": "TRIM_HORIZON", "BatchSize": 11},
+            }),
+            target: TARGET_SNS_STANDARD_TOPIC,
+            batch_size: 11,
+            cap: Some(10),
+            target_type: "sns",
+        },
+        Batch {
+            case: "topic-target-far-past-the-cap",
+            source: SOURCE_DYNAMODB,
+            source_parameters: json!({
+                "DynamoDBStreamParameters": {"StartingPosition": "LATEST", "BatchSize": 10_000},
+            }),
+            target: TARGET_SNS_STANDARD_TOPIC,
+            batch_size: 10_000,
+            cap: Some(10),
+            target_type: "sns",
+        },
+        Batch {
             // The batch size is the same member on every source's parameters, so the rule
             // does not care which source carries it.
             case: "stream-source-past-the-queue-targets-cap",
@@ -405,6 +443,29 @@ async fn an_update_into_a_batch_size_the_target_cannot_take_is_refused() {
             500,
             9_000,
             "firehose",
+        ),
+        (
+            // The same two shapes of update against an Amazon SNS topic target, whose own
+            // batch API takes ten messages per call.
+            "topicbatchupdate",
+            TARGET_SNS_STANDARD_TOPIC,
+            json!({"SqsQueueParameters": {"BatchSize": 10}}),
+            json!({
+                "RoleArn": ROLE,
+                "SourceParameters": {"SqsQueueParameters": {"BatchSize": 11}},
+            }),
+            10,
+            11,
+            "sns",
+        ),
+        (
+            "topictargetupdate",
+            TARGET_LAMBDA,
+            json!({"SqsQueueParameters": {"BatchSize": 25}}),
+            json!({"RoleArn": ROLE, "Target": TARGET_SNS_STANDARD_TOPIC}),
+            10,
+            25,
+            "sns",
         ),
     ];
 

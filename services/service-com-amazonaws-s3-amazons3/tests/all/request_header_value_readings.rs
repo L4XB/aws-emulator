@@ -158,14 +158,27 @@ async fn a_boolean_header_an_operation_acts_on_is_refused_for_a_value_naming_nei
 
     // The two forms the state a delete ACTS ON may be stated in ("indicates whether S3 Object
     // Lock should bypass Governance-mode restrictions",
-    // `DeleteObjectRequest$BypassGovernanceRetention`): each names a state, so each is served.
+    // `DeleteObjectRequest$BypassGovernanceRetention`): each names a state, so each is READ —
+    // against a bucket that has S3 Object Lock, since the bypass asks for a governance-mode
+    // retention to be lifted and only such a bucket holds one (a bucket without Object Lock
+    // refuses the field for what it asks, whatever boolean it carries, which is pinned in
+    // [`super::batch_delete_request_refusals`]).
+    let locked = "boolean-header-values-locked";
+    send(
+        &router,
+        "PUT",
+        &format!("/{locked}"),
+        &[("x-amz-bucket-object-lock-enabled", "true")],
+        "",
+    )
+    .await;
     for spelling in ["true", "false"] {
         let key = format!("objects/{spelling}.txt");
-        put_object(&router, name, &key, b"payload", &[]).await;
+        put_object(&router, locked, &key, b"payload", &[]).await;
         let deleted = send_bytes(
             &router,
             "DELETE",
-            &format!("/{name}/{key}"),
+            &format!("/{locked}/{key}"),
             &[("x-amz-bypass-governance-retention", spelling)],
             b"",
         )

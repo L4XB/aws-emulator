@@ -23,6 +23,10 @@
 //! * WHICH rule a refused value set breaks — a declared name left out, a name never
 //!   declared, an empty value, and a count other than one for a `STRING` — and WHICH
 //!   operation it was supplied to: the preview, the share create and the attach;
+//! * WHETHER a value set was supplied at all, across permissions declaring one, two and
+//!   three parameters: a permission that declares parameters cannot be attached without
+//!   one — by the share create, the attach or the replace — while one that declares none
+//!   needs none;
 //! * WHICH read reports the bound values — the share's own permission listing and the
 //!   permission's association listing — and whether a replace changes what both report.
 
@@ -820,4 +824,303 @@ async fn a_template_parameter_type_outside_the_value_set_is_refused_as_an_invali
             "case {case:?}: the accepted type reads back, got {read:?}"
         );
     }
+}
+
+async fn replace_permission_associations(router: &MultiServiceRouter, body: &Value) -> (u16, Value) {
+    call(router, "POST", "/replacepermissionassociations", Some(body)).await
+}
+
+/// One row of "a value set is required exactly when the permission declares parameters":
+/// how many parameters the permission being attached declares.
+struct RequiredCase {
+    case: &'static str,
+    /// The parameters the permission declares, as `(name, type)`.
+    declared: &'static [(&'static str, &'static str)],
+}
+
+/// The complete value set for `declared`: one value for a parameter declared `STRING` and
+/// two for one declared `STRING_LIST`, as `PermissionTemplateParameterInput$values` admits.
+fn complete_values(declared: &[(&str, &str)]) -> Vec<Value> {
+    declared
+        .iter()
+        .map(|(name, parameter_type)| {
+            let values = if *parameter_type == "STRING" {
+                vec![format!("{name}-only")]
+            } else {
+                vec![format!("{name}-one"), format!("{name}-two")]
+            };
+            json!({"name": name, "values": values})
+        })
+        .collect()
+}
+
+/// The policy template a permission declaring `declared` carries: one `@{placeholder}`
+/// condition per declared parameter, and no condition at all when it declares none.
+fn template_for(declared: &[(&str, &str)]) -> Value {
+    if declared.is_empty() {
+        return json!({"Effect": "ALLOW", "Action": [ACTION]});
+    }
+    let condition: serde_json::Map<String, Value> = declared
+        .iter()
+        .map(|(name, _)| {
+            (
+                format!("aws:PrincipalTag/{name}"),
+                Value::String(format!("@{{{name}}}")),
+            )
+        })
+        .collect();
+    template(json!({"StringEquals": condition}))
+}
+
+#[tokio::test]
+async fn attaching_a_declaring_permission_without_a_value_set_is_refused() {
+    let router = emulator();
+
+    // The rows vary along how many parameters the permission declares and of which
+    // types, including the row that declares none — where nothing is required, so the
+    // refusal is about the declarations and not about the member being absent.
+    let cases: &[RequiredCase] = &[
+        RequiredCase {
+            case: "a permission that declares nothing",
+            declared: &[],
+        },
+        RequiredCase {
+            case: "one declared parameter",
+            declared: &[("unit", "STRING")],
+        },
+        RequiredCase {
+            case: "two declared parameters, one of each type",
+            declared: &[("unit", "STRING"), ("tier", "STRING_LIST")],
+        },
+        RequiredCase {
+            case: "three declared parameters",
+            declared: &[
+                ("unit", "STRING"),
+                ("tier", "STRING_LIST"),
+                ("stage", "STRING"),
+            ],
+        },
+    ];
+
+    for (position, row) in cases.iter().enumerate() {
+        let case = row.case;
+        let required = !row.declared.is_empty();
+        let declarations: Vec<Value> = row
+            .declared
+            .iter()
+            .map(|(name, parameter_type)| declaration(name, parameter_type, None))
+            .collect();
+        let arn = mint(
+            &router,
+            case,
+            &format!("ValuesRequired{position}"),
+            &template_for(row.declared),
+            &declarations,
+        )
+        .await;
+        let expected = template_parameter_names_mismatch(&arn);
+
+        // The share create, with the permission named and no value set supplied for it.
+        let name = format!("no-values-share-{position}");
+        let (status, answered) = create(
+            &router,
+            &json!({"name": name, "permissionArns": [arn]}),
+        )
+        .await;
+        if required {
+            assert_eq!(
+                (status, error_code(&answered), error_message(&answered)),
+                (
+                    400,
+                    "InvalidParameterException".to_string(),
+                    expected.clone()
+                ),
+                "case {case:?}: the share create must refuse a missing value set, got {status} \
+                 with {answered:?}"
+            );
+            let (_, listed) = get_shares(
+                &router,
+                &json!({"resourceOwner": "SELF", "name": name.clone()}),
+            )
+            .await;
+            assert!(
+                shares_of(case, &listed).is_empty(),
+                "case {case:?}: a refused create leaves no share, got {listed:?}"
+            );
+        } else {
+            assert_eq!(
+                status, 200,
+                "case {case:?}: a permission declaring nothing needs no value set, got {status} \
+                 with {answered:?}"
+            );
+        }
+
+        // The same create with every declared value supplied is accepted, so the refusal
+        // is about the values that were missing and nothing else.
+        if required {
+            let share = create_ok(
+                &router,
+                case,
+                &json!({
+                    "name": format!("all-values-share-{position}"),
+                    "resourceArns": [PROJECT],
+                    "permissionArns": [arn],
+                    "permissionTemplateParameters": [{
+                        "permissionArn": arn,
+                        "permissionTemplateParameters": complete_values(row.declared),
+                    }],
+                }),
+            )
+            .await;
+            let share_arn = arn_of(case, &share);
+            let (_, listed) = list_share_permissions(
+                &router,
+                &json!({"resourceShareArn": share_arn, "permissionArn": arn}),
+            )
+            .await;
+            let names: Vec<String> = listed
+                .get("permissions")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default()
+                .iter()
+                .filter(|permission| member(permission, "arn") == arn)
+                .flat_map(|permission| {
+                    bound(permission)
+                        .into_iter()
+                        .map(|(name, _)| name)
+                        .collect::<Vec<_>>()
+                })
+                .collect();
+            assert_eq!(
+                names,
+                row.declared
+                    .iter()
+                    .map(|(name, _)| (*name).to_string())
+                    .collect::<Vec<_>>(),
+                "case {case:?}: the created share must bind every declared parameter, got \
+                 {listed:?}"
+            );
+        }
+
+        // The attach, onto a share holding no permission of this resource type.
+        let target = create_ok(
+            &router,
+            case,
+            &json!({"name": format!("attach-no-values-{position}")}),
+        )
+        .await;
+        let target_arn = arn_of(case, &target);
+        let (status, answered) = attach_permission(
+            &router,
+            &json!({"resourceShareArn": target_arn, "permissionArn": arn}),
+        )
+        .await;
+        if required {
+            assert_eq!(
+                (status, error_code(&answered), error_message(&answered)),
+                (
+                    400,
+                    "InvalidParameterException".to_string(),
+                    expected.clone()
+                ),
+                "case {case:?}: the attach must refuse a missing value set, got {status} with \
+                 {answered:?}"
+            );
+            // And the same attach with every declared value is accepted.
+            let (status, accepted) = attach_permission(
+                &router,
+                &json!({
+                    "resourceShareArn": target_arn,
+                    "permissionArn": arn,
+                    "permissionTemplateParameters": complete_values(row.declared),
+                }),
+            )
+            .await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: the attach with every declared value must be accepted, got \
+                 {status} with {accepted:?}"
+            );
+        } else {
+            assert_eq!(
+                status, 200,
+                "case {case:?}: a permission declaring nothing attaches without a value set, got \
+                 {status} with {answered:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn replacing_onto_a_declaring_permission_without_a_value_set_is_refused() {
+    let router = emulator();
+    let case = "a replacement onto a permission that declares parameters";
+    let from = mint(
+        &router,
+        case,
+        "ReplaceFrom",
+        &json!({"Effect": "ALLOW", "Action": [ACTION]}),
+        &[],
+    )
+    .await;
+    let to = mint(
+        &router,
+        case,
+        "ReplaceTo",
+        &template(json!({"StringEquals": {"aws:PrincipalTag/unit": "@{unit}"}})),
+        &[declaration("unit", "STRING", None)],
+    )
+    .await;
+
+    let (status, refused) = replace_permission_associations(
+        &router,
+        &json!({"fromPermissionArn": from, "toPermissionArn": to}),
+    )
+    .await;
+    assert_eq!(
+        (status, error_code(&refused), error_message(&refused)),
+        (
+            400,
+            "InvalidParameterException".to_string(),
+            template_parameter_names_mismatch(&to)
+        ),
+        "case {case:?}: the replace must refuse a missing value set, got {status} with {refused:?}"
+    );
+
+    let (status, accepted) = replace_permission_associations(
+        &router,
+        &json!({
+            "fromPermissionArn": from,
+            "toPermissionArn": to,
+            "permissionTemplateParameters": [{"name": "unit", "values": ["billing"]}],
+        }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: the replace with the declared value must be accepted, got {status} with \
+         {accepted:?}"
+    );
+
+    // The other direction needs nothing: the target declares no parameters.
+    let (status, accepted) = replace_permission_associations(
+        &router,
+        &json!({"fromPermissionArn": to, "toPermissionArn": from}),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: replacing onto a permission declaring nothing needs no value set, got \
+         {status} with {accepted:?}"
+    );
+}
+
+/// The sentence RAM words the refusal of a value set that does not name exactly the
+/// parameters `permission_arn` declares with.
+fn template_parameter_names_mismatch(permission_arn: &str) -> String {
+    format!(
+        "The specified managed permission template parameter names do not match for \
+         {permission_arn}"
+    )
 }

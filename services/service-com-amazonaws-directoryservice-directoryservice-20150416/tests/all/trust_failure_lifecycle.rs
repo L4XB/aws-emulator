@@ -23,9 +23,9 @@
 //! asserts the chain a client actually drives across them: create, the bounded poll that
 //! has to CONVERGE on the failure, the refused verification, the delete a failed
 //! relationship still accepts, and the not-found that follows it — and, in the last case,
-//! that what a teardown waits for is the Amazon Web Services side the create established,
-//! so a relationship that established nothing leaves the service with the call that deleted
-//! it while an established one is taken out of service over the modelled transient states.
+//! that a teardown is finished by the call that ordered it, whatever the create established,
+//! so the relationship leaves the service with the delete and a client's very next call about
+//! it is refused as the entity that is not there.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -45,8 +45,7 @@ const TRUST_PASSWORD: &str = "Tru5t-P@ssword 1";
 const TRUST_STATE_CREATING: &str = "Creating";
 const TRUST_STATE_CREATED: &str = "Created";
 const TRUST_STATE_FAILED: &str = "Failed";
-const TRUST_STATE_VERIFYING: &str = "Verifying";
-const TRUST_STATE_DELETING: &str = "Deleting";
+const TRUST_STATE_VERIFIED: &str = "Verified";
 
 /// The `TrustType` a request that names none gets, from `CreateTrustRequest$TrustType`'s own
 /// documentation — "The trust relationship type. `Forest` is the default."
@@ -368,11 +367,11 @@ async fn a_trust_that_did_not_establish_reports_its_failure_refuses_a_verify_and
                 "case {case:?}: expected the verification to name the trust it started on, \
                  got {answer}"
             );
-            let verifying = describe_scoped(&router, &directory_id, trust_id, case).await;
+            let verified = describe_scoped(&router, &directory_id, trust_id, case).await;
             assert_eq!(
-                verifying["TrustState"],
-                json!(TRUST_STATE_VERIFYING),
-                "case {case:?}: expected the verification to start, got {verifying}"
+                verified["TrustState"],
+                json!(TRUST_STATE_VERIFIED),
+                "case {case:?}: expected the verification to be recorded, got {verified}"
             );
             continue;
         }
@@ -410,11 +409,9 @@ async fn a_trust_that_did_not_establish_reports_its_failure_refuses_a_verify_and
     }
 
     // A relationship that did not establish is still one the caller can take away: the
-    // delete is accepted, and what follows it is what there was to tear down. An
-    // established relationship is taken out of service by the clock, so the delete answers
-    // while the teardown is under way; a relationship that established NOTHING has no side
-    // to take out of service, so the delete takes the record with it and the very next read
-    // of the id reports a relationship this service no longer holds.
+    // delete is accepted, and the record goes with it — whatever the create established, there
+    // is nothing left for a clock to finish, so the very next read of the id reports a
+    // relationship this service no longer holds.
     for (row, trust_id) in &created {
         let case = row.case;
         let answer = ok(&router, "DeleteTrust", json!({ "TrustId": trust_id }), case).await;
@@ -423,15 +420,6 @@ async fn a_trust_that_did_not_establish_reports_its_failure_refuses_a_verify_and
             json!(trust_id),
             "case {case:?}: expected the delete to name the trust it tore down, got {answer}"
         );
-        if row.has_a_peer {
-            let tearing_down = describe_scoped(&router, &directory_id, trust_id, case).await;
-            assert_eq!(
-                tearing_down["TrustState"],
-                json!(TRUST_STATE_DELETING),
-                "case {case:?}: expected the teardown to be under way, got {tearing_down}"
-            );
-            continue;
-        }
         let (status, parsed) = call(
             &router,
             "DescribeTrusts",
@@ -440,7 +428,7 @@ async fn a_trust_that_did_not_establish_reports_its_failure_refuses_a_verify_and
         .await;
         assert_eq!(
             status, 400,
-            "case {case:?}: expected the relationship that established nothing to be gone \
+            "case {case:?}: expected the deleted relationship to be gone \
              with the delete, got {status} with {parsed}"
         );
         assert_eq!(
@@ -451,7 +439,7 @@ async fn a_trust_that_did_not_establish_reports_its_failure_refuses_a_verify_and
         );
     }
 
-    // Once the teardown has run out the relationship is gone, so resolving it by id is
+    // ...and it stays gone, so resolving it by id is
     // reported as the entity that does not exist rather than served as an empty page.
     for (row, trust_id) in &created {
         let case = row.case;
@@ -474,19 +462,17 @@ async fn a_trust_that_did_not_establish_reports_its_failure_refuses_a_verify_and
     }
 }
 
-/// RULE: what a teardown has to finish is the Amazon Web Services side the create
-/// established — so a relationship that established NOTHING leaves the service with the call
-/// that deleted it, while one that WAS established is taken out of service over the modelled
-/// transient states — and a client's very next call about a relationship this service no
-/// longer holds is refused `EntityDoesNotExistException` naming the id it asked about.
+/// RULE: a teardown is finished by the call that ordered it — whatever the create
+/// established, the record leaves the service with the delete — so a client's very next call
+/// about the relationship is refused `EntityDoesNotExistException` naming the id it asked
+/// about, and so is a second delete of it.
 ///
 /// Asserted over the whole table above, whose rows differ in what the remote domain is (a
 /// name no peer can answer for, in four reserved top-level domains and two spellings, against
 /// ordinary names), in the trust's direction and type and in whether selective
-/// authentication was asked for — so the outcome follows from what the create established and
-/// from nothing else.
+/// authentication was asked for — so the outcome follows from the call and from nothing else.
 #[tokio::test]
-async fn a_teardown_is_owed_only_where_the_create_established_something() {
+async fn a_teardown_takes_the_relationship_away_with_the_call_that_ordered_it() {
     let router = service();
     let table = rows();
     let directory_id = holder(&router, "the teardown holder").await;
@@ -525,68 +511,52 @@ async fn a_teardown_is_owed_only_where_the_create_established_something() {
             "case {case:?}: expected the delete to name the trust it tore down, got {answer}"
         );
 
-        if row.has_a_peer {
-            // There was a side to take out of service, so the teardown is the clock's: the
-            // relationship is reported in the modelled transient state straight after the
-            // call, and a second delete during that window is not a refusal.
-            let tearing_down = describe_scoped(&router, &directory_id, trust_id, case).await;
-            assert_eq!(
-                tearing_down["TrustState"],
-                json!(TRUST_STATE_DELETING),
-                "case {case:?}: expected the teardown of an established relationship to be \
-                 under way, got {tearing_down}"
-            );
-        } else {
-            // Nothing was established, so there is nothing to wait for: the record went with
-            // the call, and the next read of the id reports the relationship as absent.
-            let (status, parsed) = call(
-                &router,
-                "DescribeTrusts",
-                json!({ "DirectoryId": &directory_id, "TrustIds": [trust_id] }),
-            )
-            .await;
-            assert_eq!(
-                status, 400,
-                "case {case:?}: expected the relationship that established nothing to be gone \
-                 with the delete, got {status} with {parsed}"
-            );
-            let wire_type = parsed["__type"].as_str().unwrap_or_default();
-            assert!(
-                wire_type.contains("EntityDoesNotExistException"),
-                "case {case:?}: expected EntityDoesNotExistException, got {parsed}"
-            );
-            assert_eq!(
-                refusal_text(&parsed, case),
-                format!("Trust: {trust_id} does not exist"),
-                "case {case:?}: expected the not-found sentence for the id the request named, \
-                 got {parsed}"
-            );
+        // Whatever the create established, the record went with the call: the first read
+        // after the delete already reports the relationship as absent.
+        let (status, parsed) = call(
+            &router,
+            "DescribeTrusts",
+            json!({ "DirectoryId": &directory_id, "TrustIds": [trust_id] }),
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected the relationship to be gone with the delete, got {status} \
+             with {parsed}"
+        );
+        let wire_type = parsed["__type"].as_str().unwrap_or_default();
+        assert!(
+            wire_type.contains("EntityDoesNotExistException"),
+            "case {case:?}: expected EntityDoesNotExistException, got {parsed}"
+        );
+        assert_eq!(
+            refusal_text(&parsed, case),
+            format!("Trust: {trust_id} does not exist"),
+            "case {case:?}: expected the not-found sentence for the id the request named, \
+             got {parsed}"
+        );
 
-            // And a second delete of it is refused the same way, by the same absence.
-            let (status, parsed) =
-                call(&router, "DeleteTrust", json!({ "TrustId": trust_id })).await;
-            assert_eq!(
-                status, 400,
-                "case {case:?}: expected a second delete to be refused, got {status} with \
-                 {parsed}"
-            );
-            let wire_type = parsed["__type"].as_str().unwrap_or_default();
-            assert!(
-                wire_type.contains("EntityDoesNotExistException"),
-                "case {case:?}: expected EntityDoesNotExistException from a second delete, got \
-                 {parsed}"
-            );
-            assert_eq!(
-                refusal_text(&parsed, case),
-                format!("Trust: {trust_id} does not exist"),
-                "case {case:?}: expected the not-found sentence from a second delete, got \
-                 {parsed}"
-            );
-        }
+        // And a second delete of it is refused the same way, by the same absence.
+        let (status, parsed) = call(&router, "DeleteTrust", json!({ "TrustId": trust_id })).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected a second delete to be refused, got {status} with {parsed}"
+        );
+        let wire_type = parsed["__type"].as_str().unwrap_or_default();
+        assert!(
+            wire_type.contains("EntityDoesNotExistException"),
+            "case {case:?}: expected EntityDoesNotExistException from a second delete, got \
+             {parsed}"
+        );
+        assert_eq!(
+            refusal_text(&parsed, case),
+            format!("Trust: {trust_id} does not exist"),
+            "case {case:?}: expected the not-found sentence from a second delete, got {parsed}"
+        );
     }
 
     // Whichever way the relationship went, the directory ends up holding none of them: the
-    // teardown the clock owed runs to its end, and what it ends in is the same absence.
+    // delete took each one away, and what it left is the same absence.
     for (row, trust_id) in &created {
         let case = row.case;
         let (status, parsed) = refused_once_gone(&router, &directory_id, trust_id, case).await;

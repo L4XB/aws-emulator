@@ -1570,6 +1570,20 @@ pub fn invalid_event_config_auth_message(call: &str) -> String {
     format!("Event API configuration {call} auth contains an invalid auth type.")
 }
 
+/// The text a `BadRequestException` (HTTP 400) carries for an `EventConfig` authorization
+/// provider that repeats a way of authorizing the API the configuration already carries.
+///
+/// The refusal names the provider by its 1-based POSITION in `authProviders`, the only way a
+/// caller can tell two entries apart, and by the type it set up. A GraphQL API's own providers
+/// state the same refusal in their own member's words
+/// ([`duplicate_auth_provider_message`]).
+pub fn duplicate_event_auth_provider_message(auth_type: &str, position: usize) -> String {
+    format!(
+        "Authentication type {auth_type} for authorization provider {position} already \
+         specified on the API. It can only be specified once."
+    )
+}
+
 /// Why the Event API configuration a request carries is not well formed, as the text a
 /// `BadRequestException` (HTTP 400) states it with, or `None` when it is well formed.
 ///
@@ -1580,7 +1594,12 @@ pub fn invalid_event_config_auth_message(call: &str) -> String {
 ///   ([`missing_auth_config`]) is not configured without that member — checked per
 ///   provider, which the refusal names by its 1-based position, the only way a caller
 ///   can tell two of them apart;
-/// * an authorization type identifies ONE provider, so the API cannot name it twice;
+/// * a provider is ONE way of authorizing the API, identified by the CONFIGURATION it names,
+///   so the API may set up several providers of one `authType` as long as each names a
+///   different pool, issuer or authorizer function, and only a provider repeating a
+///   configuration already carried is refused
+///   ([`duplicate_event_auth_provider_message`]) — the rule a GraphQL API's additional
+///   providers are judged by too ([`auth_provider_identity`]);
 /// * an OIDC provider is identified by its issuer, an absolute URL;
 /// * `connectionAuthModes`, `defaultPublishAuthModes` and `defaultSubscribeAuthModes`
 ///   are each "a list of VALID authorization modes", i.e. modes the API's own
@@ -1591,6 +1610,10 @@ pub fn invalid_event_config_auth_message(call: &str) -> String {
 ///   assume ([`cloud_watch_logs_role_refusal`]).
 pub fn event_config_refusal(event_config: &EventConfig) -> Option<String> {
     let mut configured: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    // One entry per way of authorizing the API the configuration sets up, which is what tells
+    // two providers of the same `authType` apart ([`auth_provider_identity`]).
+    let mut specified: std::collections::BTreeSet<(String, String)> =
+        std::collections::BTreeSet::new();
     for (position, provider) in event_config.auth_providers.iter().enumerate() {
         if let Some(config) = missing_auth_config(
             Some(&provider.auth_type),
@@ -1610,14 +1633,36 @@ pub fn event_config_refusal(event_config: &EventConfig) -> Option<String> {
         {
             return Some("Issuer is not a valid URL".to_string());
         }
-        if !configured.insert(provider.auth_type.clone()) {
-            return Some(format!(
-                "Authentication type {} for authorization provider {} already specified on the \
-                 API. It can only be specified once.",
-                provider.auth_type,
-                position + 1
+        // A provider is ONE way of authorizing the API, and what identifies that way is the
+        // provider's CONFIGURATION — the pool a Cognito provider admits tokens of, the issuer
+        // an OIDC provider's tokens must carry, the function a Lambda provider calls — so an
+        // API may set up several providers of one `authType` as long as each names a different
+        // configuration, and only a provider repeating one the configuration already carries is
+        // refused. The reading is the one a GraphQL API's additional providers are judged by
+        // ([`auth_provider_identity`]), over the members an `AuthProvider` states the same
+        // configurations in.
+        let identity = auth_provider_identity(
+            &provider.auth_type,
+            provider
+                .open_id_connect_config
+                .as_ref()
+                .map(|config| config.issuer.as_str()),
+            provider
+                .cognito_config
+                .as_ref()
+                .map(|config| config.user_pool_id.as_str()),
+            provider
+                .lambda_authorizer_config
+                .as_ref()
+                .map(|config| config.authorizer_uri.as_str()),
+        );
+        if !specified.insert(identity) {
+            return Some(duplicate_event_auth_provider_message(
+                &provider.auth_type,
+                position + 1,
             ));
         }
+        configured.insert(provider.auth_type.clone());
     }
 
     // One table of the three `EventConfig` mode lists, each beside the CALL it

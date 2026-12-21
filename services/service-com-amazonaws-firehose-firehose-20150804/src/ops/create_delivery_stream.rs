@@ -313,13 +313,37 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         crate::service::check_bucket_arns(bucket_arns(&input))
             .map_err(crate::scaffolded::Scaffolded::validation)?;
 
+        // `DeliveryStreamType` defaults to `DirectPut`: "Provider applications access the
+        // Firehose stream directly." It is read before the destination below, because the
+        // SOURCE a stream takes its records from decides which destinations can take them.
+        let stream_type = input
+            .delivery_stream_type
+            .clone()
+            .unwrap_or_else(|| DIRECT_PUT.to_string());
+        if !DELIVERY_STREAM_TYPE_VALUES.contains(&stream_type.as_str()) {
+            return Err(invalid_argument(format!(
+                "DeliveryStreamType '{stream_type}' is not valid; valid values are {}",
+                DELIVERY_STREAM_TYPE_VALUES.join(", ")
+            )));
+        }
+
+        // A stream whose records come from a DATABASE delivers them to Apache Iceberg Tables
+        // and to nothing else, so the sink such a stream requires is judged before the
+        // destination ARITY is: a create that configures a database source while naming no
+        // Iceberg destination is told which destination configuration that source needs,
+        // rather than being pointed at how many destinations it supplied.
+        if let Some(message) = database_source_without_iceberg_sink(&input, &stream_type) {
+            return Err(invalid_argument(message));
+        }
+
         // "You must specify only one of the following destination configuration
         // parameters" — the create carries exactly one destination.
         let mut destination = sole_destination(&input)?;
         // A processor of a type Firehose parameterizes by name carries the parameters that
-        // type cannot run without, whichever destination holds the configuration.
+        // type cannot run without, and a parameter Firehose bounds carries a value inside
+        // those bounds, whichever destination holds the configuration.
         let processing = destination.processing_configuration();
-        if let Some(message) = crate::state::incomplete_processor(processing) {
+        if let Some(message) = crate::state::unrunnable_processor(processing) {
             return Err(invalid_argument(message));
         }
         // A stored destination holds its data processing as Firehose runs it, not as it
@@ -351,18 +375,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(invalid_argument(message));
         }
 
-        // `DeliveryStreamType` defaults to `DirectPut`: "Provider applications access the
-        // Firehose stream directly."
-        let stream_type = input
-            .delivery_stream_type
-            .clone()
-            .unwrap_or_else(|| DIRECT_PUT.to_string());
-        if !DELIVERY_STREAM_TYPE_VALUES.contains(&stream_type.as_str()) {
-            return Err(invalid_argument(format!(
-                "DeliveryStreamType '{stream_type}' is not valid; valid values are {}",
-                DELIVERY_STREAM_TYPE_VALUES.join(", ")
-            )));
+        // And the members the configuration cannot be built WITHOUT once it turns a feature on
+        // — the log group and log stream an enabled CloudWatch logging block reports into, the
+        // schema and the two formats an in-force conversion is performed with — for the same
+        // reason and at the same point: the model states each requirement in prose, so the
+        // request boundary admits a half-configured block and this call is where Firehose
+        // decides it could not deliver from one
+        // (`crate::state::destination_requirements`).
+        if let Some(message) =
+            crate::state::destination_requirements::incomplete_destination(&destination)
+        {
+            return Err(invalid_argument(message));
         }
+
+        // `DeliveryStreamType` is read above, before the destination: the source a stream takes
+        // its records from decides which destination can take them.
         // The source configuration the declared type is fed by, which is the only one this
         // create reads: a source configuration of another type is no part of this stream.
         let configured = configured_source(&stream_type);
@@ -937,6 +964,28 @@ fn bucket_arns<'a>(input: &'a CreateDeliveryStreamInput) -> Vec<(String, &'a str
 /// (`smithy_query(query="operation", operation="CreateDeliveryStream")`).
 const S3_DESTINATION_MEMBER: &str = "S3DestinationConfiguration";
 const EXTENDED_S3_DESTINATION_MEMBER: &str = "ExtendedS3DestinationConfiguration";
+
+/// Why a create that configures a DATABASE source names no destination such a stream can
+/// deliver to, worded as the refusal states it; `None` for every create whose source is
+/// something else, and for one that names the Apache Iceberg destination.
+///
+/// A stream fed by a database delivers to Apache Iceberg Tables and to nothing else, so the
+/// destination configuration that names those tables is the one such a create has to carry:
+/// any other destination — and none at all — leaves the records the source would be read for
+/// with nowhere Firehose could write them.
+///
+/// Asked of the create that really configures that source: the declared type says where the
+/// stream's records come from, and a type whose own source configuration is absent has nothing
+/// to be fed by at all, which is the fault [`source_description`] words.
+fn database_source_without_iceberg_sink(
+    input: &CreateDeliveryStreamInput,
+    stream_type: &str,
+) -> Option<String> {
+    (stream_type == DATABASE_AS_SOURCE
+        && input.database_source_configuration.is_some()
+        && input.iceberg_destination_configuration.is_none())
+    .then(|| crate::service::DATABASE_SOURCE_REQUIRES_ICEBERG_MESSAGE.to_string())
+}
 
 /// The one destination configuration the request carries, refusing both none and more
 /// than one.

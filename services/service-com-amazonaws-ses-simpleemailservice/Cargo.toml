@@ -77,6 +77,11 @@ aws-sdk-s3 = { version = "1", default-features = false, features = ["rt-tokio", 
 aws-sdk-kms = { version = "1", default-features = false, features = ["rt-tokio", "behavior-version-latest"] }
 aws-sdk-lambda = { version = "1", default-features = false, features = ["rt-tokio", "behavior-version-latest"] }
 aws-sdk-sns = { version = "1", default-features = false, features = ["rt-tokio", "behavior-version-latest"] }
+# The same client the sending half PUBLISHES through: the record one email sending event is put
+# on the Amazon Data Firehose delivery stream a configuration set's event destination names
+# (`state::sending_events`), built by the shared in-process client of this workspace
+# (`service_common::firehose_client`). Already in this crate's test closure and in the lock file.
+aws-sdk-firehose = { version = "1", default-features = false, features = ["rt-tokio", "behavior-version-latest"] }
 # `ring`: the cryptography behind the two things Amazon SES's receiving half really performs —
 # the Ed25519 signature a message from an Easy DKIM identity carries and the key pair it is made
 # with (`state::dkim`), and the AES-256-GCM content encryption of the Amazon S3 encryption
@@ -107,10 +112,8 @@ service-com-amazonaws-sns-amazonsimplenotificationservice = { workspace = true }
 # The Firehose event-destination suite mounts Amazon Data Firehose beside this service too,
 # and creates the delivery stream a destination names through that service's OWN
 # `CreateDeliveryStream` over the in-process callback, so the pre-flight resolves the stream
-# Amazon Data Firehose really holds. `aws-sdk-firehose` is the generated client that create is
-# made with — the emulator supplies the transport.
+# Amazon Data Firehose really holds.
 service-com-amazonaws-firehose-firehose-20150804 = { workspace = true }
-aws-sdk-firehose = { version = "1", default-features = false, features = ["rt-tokio", "behavior-version-latest"] }
 # The `LambdaAction` suite deploys a REAL handler, so the deployment package it uploads is a
 # .zip archive it writes in memory — the form `FunctionCode$ZipFile` carries.
 zip = { version = "9", default-features = false, features = ["deflate"] }

@@ -192,7 +192,9 @@ async fn networking_ports(emulator: &Emulator, name: &str) -> Vec<Value> {
 }
 
 /// Assert that `name`'s firewall is exactly `want`, through BOTH reads, and that
-/// each read reports its rules in the store's one stable order.
+/// each read reports its rules in the order that read reports them in: the
+/// store's own ascending order through the firewall read, and the reverse of it
+/// through the instance read.
 async fn assert_firewall(emulator: &Emulator, case: &str, name: &str, want: &[Rule]) {
     let states = port_states(emulator, name).await;
     let reported: Vec<Rule> = states.iter().map(rule_of).collect();
@@ -206,26 +208,34 @@ async fn assert_firewall(emulator: &Emulator, case: &str, name: &str, want: &[Ru
             Some("open"),
             "case {case}: every rule a firewall holds is open, got {state:?}"
         );
+        // Every address list is served, EMPTY where the rule names no address of
+        // that kind, so a client iterating one reads a list rather than a null.
+        for member in ["cidrs", "ipv6Cidrs", "cidrListAliases"] {
+            assert!(
+                state[member].is_array(),
+                "case {case}: expected {member} to be served as a list, got {state:?}"
+            );
+        }
     }
 
     let ports = networking_ports(emulator, name).await;
     let through_instance: Vec<Rule> = ports.iter().map(rule_of).collect();
+    let want_through_instance: Vec<Rule> = want.iter().rev().cloned().collect();
     assert_eq!(
-        through_instance, want,
-        "case {case}: expected GetInstance's networking.ports to report the same rules \
-         {want:?}, got {through_instance:?}"
+        through_instance, want_through_instance,
+        "case {case}: expected GetInstance's networking.ports to report the same rules, \
+         highest port range first, {want_through_instance:?}, got {through_instance:?}"
     );
     for port in &ports {
         // The modelled `InstancePortInfo` members a rule's own addresses decide.
         let rule = rule_of(port);
         let anywhere_ipv4 = rule.cidrs.iter().any(|cidr| cidr == "0.0.0.0/0");
         let anywhere_ipv6 = rule.ipv6_cidrs.iter().any(|cidr| cidr == "::/0");
-        let want_access_from = if anywhere_ipv4 {
-            "Anywhere (0.0.0.0/0)"
-        } else if anywhere_ipv6 {
-            "Anywhere (::/0)"
-        } else {
-            "Custom"
+        let want_access_from = match (anywhere_ipv4, anywhere_ipv6) {
+            (true, true) => "Anywhere (0.0.0.0/0 and ::/0)",
+            (true, false) => "Anywhere (0.0.0.0/0)",
+            (false, true) => "Anywhere (::/0)",
+            (false, false) => "Custom",
         };
         assert_eq!(
             port["accessFrom"].as_str(),
@@ -234,14 +244,26 @@ async fn assert_firewall(emulator: &Emulator, case: &str, name: &str, want: &[Ru
         );
         assert_eq!(
             port["accessType"].as_str(),
-            Some("Public"),
-            "case {case}: the public ports are Public access, got {port:?}"
+            Some("public"),
+            "case {case}: the public ports are public access, got {port:?}"
+        );
+        assert_eq!(
+            port["commonName"].as_str(),
+            Some(""),
+            "case {case}: a rule this service holds no common name for reports an empty one, \
+             got {port:?}"
         );
         assert_eq!(
             port["accessDirection"].as_str(),
             Some("inbound"),
             "case {case}: Lightsail supports only inbound rules, got {port:?}"
         );
+        for member in ["cidrs", "ipv6Cidrs", "cidrListAliases"] {
+            assert!(
+                port[member].is_array(),
+                "case {case}: expected {member} to be served as a list, got {port:?}"
+            );
+        }
     }
 }
 
@@ -332,7 +354,7 @@ fn open_rows() -> Vec<OpenRow> {
             effective_ip_address_type: "dualstack",
             port_info: json!({"fromPort": 8080, "toPort": 8080, "protocol": "tcp"}),
             want: Rule::new(8080, 8080, "tcp", &["0.0.0.0/0"], &["::/0"]),
-            want_access_from: "Anywhere (0.0.0.0/0)",
+            want_access_from: "Anywhere (0.0.0.0/0 and ::/0)",
         },
         OpenRow {
             case: "one tcp port, no address named, ipv4-only instance",
@@ -356,7 +378,7 @@ fn open_rows() -> Vec<OpenRow> {
             effective_ip_address_type: "dualstack",
             port_info: json!({"fromPort": 9090, "toPort": 9090}),
             want: Rule::new(9090, 9090, "tcp", &["0.0.0.0/0"], &["::/0"]),
-            want_access_from: "Anywhere (0.0.0.0/0)",
+            want_access_from: "Anywhere (0.0.0.0/0 and ::/0)",
         },
         OpenRow {
             case: "a udp port range, one IPv4 block",
@@ -410,7 +432,7 @@ fn open_rows() -> Vec<OpenRow> {
             effective_ip_address_type: "dualstack",
             port_info: json!({"fromPort": 0, "toPort": 65535, "protocol": "all"}),
             want: Rule::new(0, 65535, "all", &["0.0.0.0/0"], &["::/0"]),
-            want_access_from: "Anywhere (0.0.0.0/0)",
+            want_access_from: "Anywhere (0.0.0.0/0 and ::/0)",
         },
         OpenRow {
             case: "ICMP ping: type 8, code -1, so fromPort is past toPort",

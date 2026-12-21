@@ -888,6 +888,10 @@ pub struct QueueDelivery {
     /// The token the published message is deduplicated under, passed on to a FIFO queue,
     /// which deduplicates on it in turn. A standard queue takes no such token.
     message_deduplication_id: Option<String>,
+    /// The tracing context this notification carries onto the queue, and `None` when the
+    /// publish named no chain and the topic records none
+    /// ([`delivered_trace_header`]).
+    trace_header: Option<String>,
     /// Where this message is parked when the delivery cannot be made: the dead-letter queue
     /// the subscription's own `RedrivePolicy` names, or `None` when it asks for no redrive.
     dead_letter: Option<QueueLocation>,
@@ -1045,6 +1049,40 @@ fn report_exhausted_budget(subscription_arn: &str) {
     );
 }
 
+/// The tracing context the notifications of ONE publish carry onto the queues subscribed to
+/// the topic, and `None` where the publish named no chain and the topic records none.
+///
+/// "By default `TracingConfig` is set to `PassThrough`, and the topic passes through the
+/// tracing header it receives from an Amazon SNS publisher to its subscriptions. If set to
+/// `Active`, Amazon SNS will vend X-Ray segment data"
+/// (`SetTopicAttributesInput$AttributeName` doc) — so the topic's mode decides which hop the
+/// delivered header describes, under the propagation every service of this tree performs
+/// ([`::service_common::xray_trace::onward_tracing_header`]): a topic that records nothing
+/// hands the publisher's own header on as written, while one that traces actively records work
+/// of its own and so names a span of ITS own as the parent the subscriber's work hangs from,
+/// keeping the chain and the sampling decision the publisher named.
+///
+/// One span for the whole fan-out, because one publish is one piece of work: every subscriber
+/// of that publish hangs off the same parent rather than off a span per delivery.
+fn delivered_trace_header(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    topic: Option<&state::TopicRecord>,
+) -> Option<String> {
+    let supplied = ctx
+        .parts()
+        .headers
+        .get(::service_common::xray_trace::TRACE_HEADER)
+        .and_then(|value| value.to_str().ok());
+    let span = topic
+        .is_some_and(state::TopicRecord::traces_actively)
+        .then(::service_common::xray_trace::mint_span_id);
+    ::service_common::xray_trace::onward_tracing_header(
+        supplied,
+        span.as_deref(),
+        ::std::time::SystemTime::now(),
+    )
+}
+
 /// The deliveries `published` owes to the endpoints of `subscriptions` — the subscriptions
 /// that RECEIVE this message, which its caller has already decided — within what `budget` has
 /// left.
@@ -1102,6 +1140,9 @@ pub(crate) fn subscription_deliveries(
     // The digest of the published body the delivery-status records report, taken at most once
     // for the whole fan-out rather than per subscriber.
     let digest = state::delivery_status::MessageDigest::of(published);
+    // The tracing context every notification of this message carries onto a subscribed queue,
+    // decided once for the whole fan-out ([`delivered_trace_header`]).
+    let trace_header = delivered_trace_header(ctx, topic);
     for subscription in subscriptions {
         // What the topic asks to have logged about a delivery over THIS subscription's
         // protocol, read once per subscription and carried with the delivery, so the write
@@ -1151,6 +1192,7 @@ pub(crate) fn subscription_deliveries(
                     // ([`crate::state::PublishedMessage::is_fifo_topic`]).
                     fifo_topic: published.is_fifo_topic(),
                     message_deduplication_id: published.message_deduplication_id.clone(),
+                    trace_header: trace_header.clone(),
                     dead_letter: target.dead_letter,
                     logged,
                 });
@@ -1164,6 +1206,7 @@ pub(crate) fn subscription_deliveries(
                     protocol_body,
                     logged,
                     &endpoint_signer,
+                    trace_header.as_deref(),
                 ) else {
                     continue;
                 };
@@ -1182,6 +1225,7 @@ pub(crate) fn subscription_deliveries(
                     protocol_body,
                     logged,
                     &signer,
+                    trace_header.as_deref(),
                 ) else {
                     continue;
                 };
@@ -1213,6 +1257,7 @@ pub(crate) fn subscription_deliveries(
                     logged,
                     &endpoint_signer,
                     &policy,
+                    trace_header.as_deref(),
                 ) else {
                     continue;
                 };
@@ -2078,6 +2123,31 @@ impl<'ctx, 'op> Queues<'ctx, 'op> {
                 ),
             }
         }
+        // The chain the publish belongs to travels ON the delivered message, in the one
+        // message system attribute Amazon SQS takes on a send ("Currently, the only supported
+        // message system attribute is AWSTraceHeader", `SendMessageRequest$MessageSystemAttributes`):
+        // that is where a consumer of the queue reads the parent its own work hangs from, so a
+        // trace spans the publish and the receive rather than starting afresh at the queue.
+        if let Some(header) = delivery.trace_header.as_deref() {
+            match ::aws_sdk_sqs::types::MessageSystemAttributeValue::builder()
+                .data_type(state::STRING_DATA_TYPE)
+                .string_value(header)
+                .build()
+            {
+                Ok(attribute) => {
+                    request = request.message_system_attributes(
+                        ::aws_sdk_sqs::types::MessageSystemAttributeNameForSends::AwsTraceHeader,
+                        attribute,
+                    );
+                }
+                Err(error) => ::tracing::warn!(
+                    subscription = %delivery.subscription_arn,
+                    error = %error,
+                    "the tracing context of this publish could not be carried to the \
+                     subscribed queue"
+                ),
+            }
+        }
         match request.send().await {
             Ok(answer) => Attempted::new(HandOver::Taken, send_was_taken(&answer)),
             Err(error) => {
@@ -2110,6 +2180,18 @@ const SOURCE_ARN_CONDITION_KEY: &str = "aws:SourceArn";
 
 /// The condition key naming the ACCOUNT that resource belongs to.
 const SOURCE_ACCOUNT_CONDITION_KEY: &str = "aws:SourceAccount";
+
+/// The condition key naming the ADDRESS a request was made from: "aws:SourceIp — the requester's
+/// IP address" (IAM's global condition keys).
+///
+/// A notification is handed over BY this service's own principal, acting for a topic, and not
+/// over a connection a requester opened: a request an AWS service makes on your behalf carries no
+/// address for this key, so the hand-over supplies NO value for it. It is still DECLARED
+/// ([`resource_policy_allows`]'s published keys), which is what decides a clause over it from
+/// that absence — a plain address comparison matches nothing, a negated one and an `IfExists`
+/// spelling hold — rather than leaving the statement undecided, which withholds a notification a
+/// policy denying the PUBLISHER's own address never refused.
+const SOURCE_IP_CONDITION_KEY: &str = "aws:SourceIp";
 
 /// The same account under the key SNS's own documented queue policy uses for it.
 const SOURCE_OWNER_CONDITION_KEY: &str = "aws:SourceOwner";
@@ -2156,9 +2238,11 @@ const CONDITION_FALSE: &str = "false";
 /// belongs to, and what KIND of principal is making the delivery
 /// ([`PRINCIPAL_IS_AWS_SERVICE_CONDITION_KEY`]) — so a policy conditioned on them is decided
 /// rather than left undecided, and a grant scoped to one topic admits that topic's
-/// notifications alone. Keys about the ENDPOINT's own owner are the owning service's to
-/// answer, and are: that service decides this same hand-over against its own resource policy
-/// when the call reaches it.
+/// notifications alone. The ADDRESS key is declared with NO value
+/// ([`SOURCE_IP_CONDITION_KEY`]): this hand-over is made by a service principal rather than over
+/// a requester's connection, so a clause over it is decided from that absence. Keys about the
+/// ENDPOINT's own owner are the owning service's to answer, and are: that service decides this
+/// same hand-over against its own resource policy when the call reaches it.
 fn resource_policy_allows(
     policy: Option<&str>,
     action: &str,
@@ -2198,6 +2282,7 @@ fn resource_policy_allows(
         SOURCE_ARN_CONDITION_KEY,
         SOURCE_ACCOUNT_CONDITION_KEY,
         SOURCE_OWNER_CONDITION_KEY,
+        SOURCE_IP_CONDITION_KEY,
         PRINCIPAL_IS_AWS_SERVICE_CONDITION_KEY,
         PRINCIPAL_SERVICE_NAME_CONDITION_KEY,
         VIA_AWS_SERVICE_CONDITION_KEY,

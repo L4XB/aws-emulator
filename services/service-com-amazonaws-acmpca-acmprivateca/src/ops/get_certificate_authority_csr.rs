@@ -189,15 +189,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
 
-        // The CSR is a product of CA creation, so it exists only once creation has
-        // settled; a CA still CREATING answers "already in progress", and any later
-        // status that cannot hand out a CSR is a state error.
+        // The CSR is a product of the CA's own key pair, derived once when creation settles
+        // and stable from then on, so every status in which the CA reaches what it holds
+        // answers it — the status it waits for its certificate in and every status it holds
+        // one in alike. A CA still CREATING has none yet and answers "already in progress",
+        // and a CA withdrawn from service by a deletion reaches nothing it holds until a
+        // restore puts it back ([`crate::state::STATUSES_SERVING_NO_CERTIFICATE`]), which is
+        // the restore sentence this service answers every such request with.
         match record.status.as_str() {
-            crate::state::STATUS_PENDING_CERTIFICATE | crate::state::STATUS_ACTIVE => {
-                Ok(GetCertificateAuthorityCsrOutput {
-                    csr: Some(record.csr_pem.clone()),
-                })
-            }
             crate::state::STATUS_CREATING => Err(
                 GetCertificateAuthorityCsrErrorModeled::RequestInProgressException(
                     RequestInProgressException {
@@ -206,15 +205,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into(),
             ),
-            status => Err(GetCertificateAuthorityCsrErrorModeled::InvalidStateException(
-                InvalidStateException {
-                    message: Some(format!(
-                        "the certificate authority {arn} is in state {status}, which cannot \
-                         return a certificate signing request"
-                    )),
-                },
-            )
-            .into()),
+            crate::state::STATUS_DELETED => Err(
+                GetCertificateAuthorityCsrErrorModeled::InvalidStateException(
+                    InvalidStateException {
+                        message: Some(
+                            crate::state::DELETED_INVALID_STATE_MESSAGE.to_string(),
+                        ),
+                    },
+                )
+                .into(),
+            ),
+            _ => Ok(GetCertificateAuthorityCsrOutput {
+                csr: Some(record.csr_pem.clone()),
+            }),
         }
     }
 }

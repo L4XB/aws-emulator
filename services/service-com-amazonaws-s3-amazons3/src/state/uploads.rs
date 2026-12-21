@@ -686,7 +686,7 @@ pub fn unmet_delete_precondition(
         let Some(object) = held else {
             return Some(UnmetWriteCondition::NoSuchKey);
         };
-        if !entity_tag_matches(expected, &object.etag) {
+        if !names_one_entity_tag(expected, &object.etag) {
             return Some(UnmetWriteCondition::Condition(IF_MATCH_CONDITION));
         }
     }
@@ -1083,6 +1083,21 @@ pub fn unmet_copy_source_precondition(
         }
     }
     None
+}
+
+/// Whether an entity-tag precondition value names `etag` as ONE tag: the two forms the
+/// member carrying it publishes, and no others.
+///
+/// "Deletes the object if the ETag (entity tag) value provided during the delete operation
+/// matches the ETag of the object in S3", and "`If-Match` does accept a string value of an
+/// '*' (asterisk) character to denote a match of any ETag" (`DeleteObjectRequest$IfMatch`) —
+/// so the value is either one tag or [`ANY_ENTITY_TAG`]. A client may send that one tag with
+/// or without the double quotes HTTP's quoted-string syntax wraps it in, which is what
+/// [`etag_value`] reads past; everything else — a comma-separated list of candidates, a tag
+/// marked weak — names no single tag the object could carry, so the condition does not hold.
+pub fn names_one_entity_tag(header: &str, etag: &str) -> bool {
+    let stated = header.trim();
+    stated == ANY_ENTITY_TAG || etag_value(stated) == etag_value(etag)
 }
 
 /// Whether an entity-tag precondition value names `etag`.

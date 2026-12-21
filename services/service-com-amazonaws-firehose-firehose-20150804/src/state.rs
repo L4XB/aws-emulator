@@ -25,6 +25,7 @@ pub mod cloudwatch_logs_pipeline;
 pub mod delivery;
 pub mod destination_change;
 pub mod destination_defaults;
+pub mod destination_requirements;
 pub mod destination_rules;
 pub mod iceberg_catalog;
 pub mod kinesis_source;
@@ -187,6 +188,17 @@ pub const ROLE_ARN_PARAMETER: &str = "RoleArn";
 /// following default values are supported: 3 for NumberOfRetries"
 /// (`ProcessorParameter$ParameterName`).
 pub const DEFAULT_NUMBER_OF_RETRIES: &str = "3";
+
+/// The fewest and the most times Firehose retries the invocation a `Lambda` processor's
+/// [`NUMBER_OF_RETRIES_PARAMETER`] asks for.
+///
+/// A bound of the SERVICE and not of the model — `ProcessorParameterValue` is a string, so no
+/// range trait can carry it — stated in the sentence
+/// `crate::service::lambda_retries_range_message` words, which is where these two values are
+/// read from.
+pub const LAMBDA_RETRY_FLOOR: i64 = 0;
+/// See [`LAMBDA_RETRY_FLOOR`].
+pub const LAMBDA_RETRY_CEILING: i64 = 300;
 
 /// The `DeliveryStreamEncryptionStatus` a started enable is in while it is in flight:
 /// "Firehose first sets the encryption status of the stream to ENABLING".
@@ -512,6 +524,60 @@ pub fn incomplete_processor(processing: Option<&ProcessingConfiguration>) -> Opt
             return Some(crate::service::mandatory_processor_parameter_message(
                 absent,
                 &processor.r#type,
+            ));
+        }
+    }
+    None
+}
+
+/// Why Firehose could not run the data processing `processing` describes, worded as the
+/// refusal states it; `None` for a configuration it runs (and for a destination that carries
+/// no data-processing configuration at all).
+///
+/// The two rules a submitted processor has to satisfy: it carries the parameters its type
+/// cannot run without ([`incomplete_processor`]), and every parameter it carries whose value
+/// Firehose bounds carries one inside those bounds
+/// ([`out_of_range_processor_parameter`]). Asked as ONE question by the two paths that WRITE a
+/// destination configuration (`CreateDeliveryStream`, `UpdateDestination`), so neither path
+/// can apply one rule and skip the other, and reported by both as the modelled
+/// `InvalidArgumentException`.
+pub fn unrunnable_processor(processing: Option<&ProcessingConfiguration>) -> Option<String> {
+    incomplete_processor(processing).or_else(|| out_of_range_processor_parameter(processing))
+}
+
+/// The refusal for the first `Lambda` processor of `processing` whose retry count lies outside
+/// the range Firehose bounds it by ([`LAMBDA_RETRY_FLOOR`]..[`LAMBDA_RETRY_CEILING`]); `None`
+/// when every one of them asks for a count inside it.
+///
+/// `Parameters` is one generic list of string values for every processor type, so WHAT a given
+/// value may be is a rule of the service rather than of the shape: a count outside the range —
+/// and a value that is no count at all — asks for a retry policy Firehose does not run, so it
+/// is a bad argument of the call that submitted it rather than a processor stored and silently
+/// re-interpreted.
+///
+/// Keyed to the parameter NAME on the processor type Firehose parameterizes by it
+/// ([`LAMBDA_PROCESSOR_TYPE`], whose invocation is the thing retried), so the rule holds for
+/// whichever destination kind holds the configuration and on both paths that write one. Asked
+/// of the configuration as SUBMITTED, exactly as [`incomplete_processor`] asks its own.
+pub fn out_of_range_processor_parameter(
+    processing: Option<&ProcessingConfiguration>,
+) -> Option<String> {
+    let retries = processing?
+        .processors
+        .iter()
+        .flatten()
+        .filter(|processor| processor.r#type == LAMBDA_PROCESSOR_TYPE)
+        .flat_map(|processor| processor.parameters.iter().flatten())
+        .filter(|parameter| parameter.parameter_name == NUMBER_OF_RETRIES_PARAMETER);
+    for parameter in retries {
+        let inside = parameter
+            .parameter_value
+            .parse::<i64>()
+            .is_ok_and(|count| (LAMBDA_RETRY_FLOOR..=LAMBDA_RETRY_CEILING).contains(&count));
+        if !inside {
+            return Some(crate::service::lambda_retries_range_message(
+                LAMBDA_RETRY_FLOOR,
+                LAMBDA_RETRY_CEILING,
             ));
         }
     }

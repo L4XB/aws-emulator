@@ -2485,7 +2485,12 @@ pub(super) fn epoch_seconds(declared: &str) -> Option<Value> {
 /// against the timestamp member it came from would read two instants a fraction of a
 /// microsecond apart. Microseconds is the precision a reader of such a number keeps, so the
 /// fraction is rounded to it, carrying a whole extra second where that rounds up.
-pub(super) fn instant_text(value: &Value) -> Option<String> {
+///
+/// Reached from the rest of this service's state because an arm of
+/// [`crate::state::provisioning`] reports the timestamps its owning service answers the same way
+/// ([`crate::state::provisioning::sagemaker_ai_entities`]): one reading of that direction, so two
+/// arms handed the same answer report the same text.
+pub(in crate::state) fn instant_text(value: &Value) -> Option<String> {
     if let Some(text) = value.as_str() {
         return (!text.is_empty()).then(|| text.to_string());
     }

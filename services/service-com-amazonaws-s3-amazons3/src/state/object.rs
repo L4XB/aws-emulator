@@ -736,6 +736,24 @@ pub const RETAIN_UNTIL_DATE_UNDER_EVENT_HOLD_FLOOR_MESSAGE: &str =
 /// do.
 pub const BYPASS_GOVERNANCE_RETENTION_ACTION: &str = "s3:BypassGovernanceRetention";
 
+/// The request field a call asks to lift a governance-mode retention through, as the API
+/// publishes it: the header `BypassGovernanceRetention` is bound to on every operation that
+/// takes it (`smithy_query(query="operation",operation="DeleteObject,DeleteObjects")` reports
+/// `BypassGovernanceRetention: {httpHeader: "x-amz-bypass-governance-retention"}`), which is
+/// what the refusal of such a request names the caller's field by.
+pub const BYPASS_GOVERNANCE_RETENTION_HEADER: &str = "x-amz-bypass-governance-retention";
+
+/// The `<Message>` S3 refuses a request asking to bypass governance-mode retention on a
+/// bucket that has no Object Lock with — fixed text naming the field, interpolating nothing
+/// of the request.
+///
+/// A bypass lifts "governance-mode retention settings" (Amazon S3 User Guide, *S3 Object
+/// Lock*), and a bucket with no Object Lock configuration holds no retention of any mode —
+/// "Object Lock works only in versioned buckets" and is enabled on the bucket — so the field
+/// asks for something that bucket has nothing to do.
+pub const BYPASS_GOVERNANCE_RETENTION_WITHOUT_LOCK_MESSAGE: &str =
+    "x-amz-bypass-governance-retention is only applicable to Object Lock enabled buckets.";
+
 /// How S3 words the 403 [`ACCESS_DENIED_CODE`] of a request a policy in force EXPLICITLY
 /// DENIES the caller: who was refused, which IAM `action` on which `resource`, and that it
 /// was an explicit deny in the resource's own policy that refused it.

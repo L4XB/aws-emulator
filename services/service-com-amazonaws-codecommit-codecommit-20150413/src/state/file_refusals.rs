@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! What a refusal of one FILE a write carries says: an entry that states its content
-//! twice, and a file name the repository already holds a directory under.
+//! twice, a path more than one change was requested for, a source file that is the
+//! placeholder of a kept empty folder, and a file name the repository already holds a
+//! directory under.
 //!
-//! Both refusals belong to the file rather than to the operation: `PutFile` writes one
+//! Each refusal belongs to the file rather than to the operation: `PutFile` writes one
 //! file and `CreateCommit` writes a list of them, and CodeCommit answers the same
 //! sentence for the same defect either way. Each message is worded here once, so the two
 //! operations cannot word one code differently.
@@ -36,6 +38,35 @@ pub fn file_content_and_source_file_message(file_path: &str) -> String {
          path to the file that contains the content you want to add. Path: {file_path}"
     )
 }
+
+/// `SamePathRequestException`'s message: the failure, then the two ways out of it —
+/// resolve the conflicts with a git client, or drop the duplicate requests — and then
+/// the path more than one change was requested for.
+///
+/// The fixed text ends in a full stop of its own before the ` Path: ` suffix every
+/// per-path refusal of a write carries, so a caller that splits the path off that suffix
+/// reads a sentence that is still terminated. Only the path comes from the request.
+#[must_use]
+pub fn same_path_request_message(file_path: &str) -> String {
+    format!(
+        "Cannot delete the file at the specified path because there are one or more conflicting \
+         file change requests for that file. Either resolve the conflicts locally, or remove the \
+         duplicate requests for the path, and then try again.. Path: {file_path}"
+    )
+}
+
+/// `RestrictedSourceFileException`'s message: the failure, then the two ways out of it —
+/// state empty content for the destination file, or move the placeholder with a git
+/// client. ENTIRELY fixed text, naming neither the path nor the repository.
+///
+/// The placeholder a kept empty folder holds
+/// (`crate::state::KEEP_EMPTY_FOLDERS_PLACEHOLDER`) is the one source file a commit may
+/// not copy or move, so the sentence states which file it is rather than reading one off
+/// the request.
+pub const RESTRICTED_SOURCE_FILE_MESSAGE: &str =
+    "The source file is a .gitkeep file, which cannot be copied or moved. Either specify empty \
+     content for the destination file, or move the .gitkeep file locally and push the change \
+     using a Git client.";
 
 /// `FileNameConflictsWithDirectoryNameException`'s message: the failure, then the two
 /// ways out of it — a different name for the file, or a directory that does not match

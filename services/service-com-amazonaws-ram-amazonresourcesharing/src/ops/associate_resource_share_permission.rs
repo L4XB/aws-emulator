@@ -386,11 +386,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        // "This must match a parameter name declared in the permission template"
-        // (`PermissionTemplateParameterInput$name`): the value set this attach binds is
-        // judged against the parameters the version it attaches declares, so no share is
-        // governed by a permission with a value set that permission cannot take.
-        if !supplied_template_parameters.is_empty() {
+        // "You must provide values for all parameters declared in the permission
+        // template. This parameter is required only if the specified permission has
+        // template parameters" (`permissionTemplateParameters`' own documentation): the
+        // value set this attach binds is judged against the parameters the version it
+        // attaches declares WHETHER OR NOT the request supplied one, so no share is
+        // governed by a permission whose placeholders nothing bound.
+        {
             let declared = permission
                 .version(None)
                 .map(|version| version.template_parameters.clone())

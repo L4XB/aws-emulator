@@ -161,26 +161,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // An update changes the Amazon Web Services side a create established, so it needs a
-        // relationship there is something to change about — and which answer a relationship
-        // that is not one gets depends on whether the account still HOLDS it
-        // (`crate::state::update_refusal`): a deleted relationship is an entity that is not
-        // there, whatever this service still reports while the clock works through the
-        // teardown, while one that is there and failed is refused by naming the state it was
-        // asked for from. Either way the refusal is answered BEFORE anything is written.
-        match crate::state::update_refusal(&trust.trust_state) {
-            Some(crate::state::UpdateRefusal::Gone) => {
-                return Err(UpdateTrustErrorModeled::EntityDoesNotExistException(
-                    crate::state::refusal(crate::state::no_such_trust(&input.trust_id)),
-                )
-                .into());
-            }
-            Some(crate::state::UpdateRefusal::NotInThatState) => {
-                return Err(UpdateTrustErrorModeled::InvalidParameterException(
-                    crate::state::refusal(crate::state::cannot_update_trust(&trust.trust_state)),
-                )
-                .into());
-            }
-            None => {}
+        // relationship there is something to change about: one that is there and failed is
+        // refused by naming the state it was asked for from
+        // (`crate::state::update_refusal`), BEFORE anything is written. A relationship the
+        // account no longer holds needs no answer of its own here — a delete takes the record
+        // away with the call that ordered it, so the lookup above has already refused the id.
+        if crate::state::update_refusal(&trust.trust_state).is_some() {
+            return Err(UpdateTrustErrorModeled::InvalidParameterException(
+                crate::state::refusal(crate::state::cannot_update_trust(&trust.trust_state)),
+            )
+            .into());
         }
 
         // `SelectiveAuth` "updates selective authentication for the trust", and it is the one

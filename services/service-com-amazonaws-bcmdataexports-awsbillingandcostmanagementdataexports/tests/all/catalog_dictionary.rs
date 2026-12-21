@@ -18,10 +18,14 @@
 //!    `TableName` the request names to THAT table — never to another entry of the
 //!    catalog — so each table's schema is its own.
 //! 3. A table property is reported as the dictionary publishes it: its name, the values
-//!    it accepts (and their order), its default, and a description. A property whose
-//!    value the caller writes rather than picks (a billing view ARN, a filter
-//!    expression) publishes no valid values and accepts any value; an enumerated one
-//!    refuses a value outside its list.
+//!    it accepts (and their order), its default — no `DefaultValue` member at all where
+//!    the dictionary publishes none — and the dictionary's own published `Description`
+//!    text for it. A property whose value the caller writes rather than picks (a billing
+//!    view ARN, a filter expression) publishes no valid values and accepts any value; an
+//!    enumerated one refuses a value outside its list. The property SET and its order are
+//!    the dictionary's too, so a property the dictionary publishes and the catalog omits
+//!    fails here and in `every_published_property_value_is_accepted_on_its_table`, which
+//!    is what ties discovery to acceptance.
 //!
 //! The expectations below are LITERAL and cite their source (the AWS Data Exports table
 //! dictionary, which `ListTables` mirrors), so they are not a restatement of the
@@ -181,13 +185,25 @@ const PUBLISHED_COLUMNS: &[(&str, &[(&str, &str)])] = &[
 const FOCUS_1_2_ONLY_COLUMN: &str = "ServiceSubcategory";
 
 /// One published table property: its name, the values it accepts (the wildcard `*`, or
-/// empty, for a free-form property) and the value it assumes when a request does not
-/// name it (`None` for a property the dictionary publishes no default for).
+/// empty, for a free-form property), the value it assumes when a request does not
+/// name it (`None` for a property the dictionary publishes no default for), and the
+/// `Description` the dictionary publishes for it.
 type PropertyRow = (
     &'static str,
     &'static [&'static str],
     Option<&'static str>,
+    &'static str,
 );
+
+/// The `Description` the dictionary publishes for `BILLING_VIEW_ARN`, the property every
+/// table scoped to a billing view publishes — one entry, reported the same way by each of
+/// those tables.
+const BILLING_VIEW_DESCRIPTION: &str =
+    "The arn of the billing conductor group that this CUR2.0/ FOCUS Data Export is for.";
+
+/// The `Description` the dictionary publishes for `TIME_GRANULARITY`, published by every
+/// table whose rows are aggregated over a period of time.
+const TIME_GRANULARITY_DESCRIPTION: &str = "The granularity of the line-items in the table.";
 
 /// The marker a [`PropertyRow`] names the ACCOUNT's primary billing view with.
 ///
@@ -208,13 +224,27 @@ fn published_default(row_default: Option<&'static str>) -> Option<String> {
 }
 
 /// The table properties the dictionary publishes for a table, in the order it publishes
-/// them, with the values each accepts and the value it assumes when a request does not
-/// name it. An empty value list, or the wildcard `*`, is a free-form property.
+/// them, with the values each accepts, the value it assumes when a request does not
+/// name it, and the text it publishes for it. An empty value list, or the wildcard `*`,
+/// is a free-form property.
 const PUBLISHED_PROPERTIES: &[(&str, &[PropertyRow])] = &[
-    ("CARBON_EMISSIONS", &[("BILLING_VIEW_ARN", &[], Some(PRIMARY_BILLING_VIEW))]),
+    (
+        "CARBON_EMISSIONS",
+        &[(
+            "BILLING_VIEW_ARN",
+            &[],
+            Some(PRIMARY_BILLING_VIEW),
+            BILLING_VIEW_DESCRIPTION,
+        )],
+    ),
     (
         "COST_AND_USAGE_DASHBOARD",
-        &[("BILLING_VIEW_ARN", &[], Some(PRIMARY_BILLING_VIEW))],
+        &[(
+            "BILLING_VIEW_ARN",
+            &[],
+            Some(PRIMARY_BILLING_VIEW),
+            BILLING_VIEW_DESCRIPTION,
+        )],
     ),
     (
         "COST_AND_USAGE_REPORT",
@@ -223,28 +253,52 @@ const PUBLISHED_PROPERTIES: &[(&str, &[PropertyRow])] = &[
                 "TIME_GRANULARITY",
                 &["DAILY", "MONTHLY", "HOURLY"],
                 Some("HOURLY"),
+                TIME_GRANULARITY_DESCRIPTION,
             ),
             (
                 "INCLUDE_CAPACITY_RESERVATION_DATA",
                 &["TRUE", "FALSE"],
                 Some("FALSE"),
+                "Whether to include capacity reservation data.",
             ),
-            ("BILLING_VIEW_ARN", &[], Some(PRIMARY_BILLING_VIEW)),
+            (
+                "BILLING_VIEW_ARN",
+                &[],
+                Some(PRIMARY_BILLING_VIEW),
+                BILLING_VIEW_DESCRIPTION,
+            ),
             // Published with no default: in force only for a request that names it.
-            ("INCLUDE_STANDARDIZED_COST_AND_RATE", &["TRUE", "FALSE"], None),
+            (
+                "INCLUDE_STANDARDIZED_COST_AND_RATE",
+                &["TRUE", "FALSE"],
+                None,
+                "Whether to include standardized cost and rate columns.",
+            ),
             (
                 "INCLUDE_MANUAL_DISCOUNT_COMPATIBILITY",
                 &["TRUE", "FALSE"],
                 Some("FALSE"),
+                "Whether to simulate manual discounts for automated discount data.",
             ),
             (
                 "INCLUDE_SPLIT_COST_ALLOCATION_DATA",
                 &["TRUE", "FALSE"],
                 Some("FALSE"),
+                "Whether to include fission columns.",
             ),
             // Published with no default: in force only for a request that names it.
-            ("INCLUDE_IAM_PRINCIPAL_DATA", &["TRUE", "FALSE"], None),
-            ("INCLUDE_RESOURCES", &["TRUE", "FALSE"], Some("FALSE")),
+            (
+                "INCLUDE_IAM_PRINCIPAL_DATA",
+                &["TRUE", "FALSE"],
+                None,
+                "Whether IAM principal columns should be included or not.",
+            ),
+            (
+                "INCLUDE_RESOURCES",
+                &["TRUE", "FALSE"],
+                Some("FALSE"),
+                "Whether to include resource IDs on line items.",
+            ),
         ],
     ),
     (
@@ -254,21 +308,37 @@ const PUBLISHED_PROPERTIES: &[(&str, &[PropertyRow])] = &[
                 "INCLUDE_ALL_RECOMMENDATIONS",
                 &["TRUE", "FALSE"],
                 Some("FALSE"),
+                "List of all recommendations for a resource, or a single recommendation if de-duped by resourceId.",
             ),
             // Free-form, and advertised as such by the wildcard: a client validating a
             // TableConfigurations value against this list has to see that any JSON
             // filter is legal.
-            ("FILTER", &["*"], Some("{}")),
+            (
+                "FILTER",
+                &["*"],
+                Some("{}"),
+                "The constraints that you want all returned recommendations to match. Expressed as a json of AWS Cost Optimization Hub's Filter SDK object. See COST_OPTIMIZATION_RECOMMENDATIONS table documentation for further details.",
+            ),
         ],
     ),
     (
         "FOCUS_1_0_AWS",
-        &[("BILLING_VIEW_ARN", &[], Some(PRIMARY_BILLING_VIEW))],
+        &[(
+            "BILLING_VIEW_ARN",
+            &[],
+            Some(PRIMARY_BILLING_VIEW),
+            BILLING_VIEW_DESCRIPTION,
+        )],
     ),
     (
         "FOCUS_1_0_AWS_PREVIEW",
         // The one thing the dictionary publishes about a superseded preview table.
-        &[("DEPRECATED", &["TRUE"], Some("TRUE"))],
+        &[(
+            "DEPRECATED",
+            &["TRUE"],
+            Some("TRUE"),
+            "This table has been deprecated. New exports for this table are no longer supported.",
+        )],
     ),
     (
         "FOCUS_1_2_AWS",
@@ -276,6 +346,7 @@ const PUBLISHED_PROPERTIES: &[(&str, &[PropertyRow])] = &[
             "TIME_GRANULARITY",
             &["DAILY", "MONTHLY", "HOURLY"],
             Some("HOURLY"),
+            TIME_GRANULARITY_DESCRIPTION,
         )],
     ),
 ];
@@ -306,8 +377,8 @@ fn every_included_column(table: &str) -> Option<Value> {
     let (_, properties) = PUBLISHED_PROPERTIES.iter().find(|(name, _)| *name == table)?;
     let configured: serde_json::Map<String, Value> = properties
         .iter()
-        .filter(|(_, valid_values, _)| valid_values.contains(&"TRUE"))
-        .map(|(name, _, _)| ((*name).to_string(), json!("TRUE")))
+        .filter(|(_, valid_values, _, _)| valid_values.contains(&"TRUE"))
+        .map(|(name, _, _, _)| ((*name).to_string(), json!("TRUE")))
         .collect();
     (!configured.is_empty()).then_some(Value::Object(configured))
 }
@@ -530,7 +601,9 @@ async fn every_table_property_is_reported_as_the_dictionary_publishes_it() {
             "case {table:?}: expected {} table propert(ies), got {reported:?}",
             properties.len()
         );
-        for (index, (name, valid_values, default_value)) in properties.iter().enumerate() {
+        for (index, (name, valid_values, default_value, published_description)) in
+            properties.iter().enumerate()
+        {
             let case = format!("{table}/{name}");
             let property = &reported[index];
             assert_eq!(
@@ -554,10 +627,28 @@ async fn every_table_property_is_reported_as_the_dictionary_publishes_it() {
                 published_default(*default_value).as_deref(),
                 "case {case:?}: expected the published default, got {property}"
             );
+            // A property the dictionary publishes NO default for reports no `DefaultValue`
+            // member at all, rather than an empty or invented one: it assumes nothing, so a
+            // client reads "in force only when you name it" off the absent member.
+            assert_eq!(
+                default_value.is_none(),
+                property.get("DefaultValue").is_none(),
+                "case {case:?}: a property published with{} a default must report DefaultValue \
+                 {}, got {property}",
+                if default_value.is_none() { "out" } else { "" },
+                if default_value.is_none() { "nowhere" } else { "once" }
+            );
             let description = property
                 .get("Description")
                 .and_then(Value::as_str)
                 .unwrap_or_else(|| panic!("case {case:?}: a property carries a Description, got {property}"));
+            // The dictionary's PUBLISHED text for the property, not a re-wording of it: a
+            // client reads it to decide what setting the property changes about the table.
+            assert_eq!(
+                description, *published_description,
+                "case {case:?}: expected the dictionary's published description \
+                 {published_description:?}, got {description:?}"
+            );
             assert!(
                 !description.is_empty() && description.len() <= GENERIC_STRING_MAX_LEN,
                 "case {case:?}: expected a Description within 1..={GENERIC_STRING_MAX_LEN} characters, got {} characters",
@@ -584,7 +675,7 @@ async fn every_table_property_is_reported_as_the_dictionary_publishes_it() {
             .unwrap_or_default();
         let expected: BTreeMap<String, String> = properties
             .iter()
-            .filter_map(|(name, _, default_value)| {
+            .filter_map(|(name, _, default_value, _)| {
                 published_default(*default_value).map(|default| ((*name).to_string(), default))
             })
             .collect();
@@ -676,7 +767,7 @@ async fn every_published_property_value_is_accepted_on_its_table() {
     let client = Client::new();
 
     for (table, properties) in PUBLISHED_PROPERTIES {
-        for (property, valid_values, _) in *properties {
+        for (property, valid_values, _, _) in *properties {
             for value in *valid_values {
                 // The wildcard stands for "any value"; it is not a value to send.
                 if *value == "*" {

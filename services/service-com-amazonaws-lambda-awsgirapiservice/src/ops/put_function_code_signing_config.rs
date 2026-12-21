@@ -195,17 +195,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // tries to deploy a code package to the function", and a package is deployed to
         // the function rather than to one of its published versions, so the association
         // belongs to the function as a whole and a qualified name names no resource that
-        // carries one.
-        if let Some(qualifier) = reference
-            .qualifier
-            .as_deref()
-            .filter(|qualifier| *qualifier != crate::state::VERSION_LATEST)
-        {
-            return Err(invalid_parameter(format!(
-                "The qualifier '{qualifier}' in 'functionName' names a version or alias, and \
-                 a code signing configuration applies to the function as a whole, which is \
-                 what a code package is deployed to"
-            )));
+        // carries one — the unpublished version included: what the sentence asks for is
+        // "either a function name or an UNQUALIFIED function ARN", so what is wrong is that
+        // the identifier carries a qualifier at all. The value is judged as a REQUEST,
+        // before anything is looked up or stored, so the refusal is the same whether or not
+        // the function exists (see [`crate::state::request_form`]).
+        if reference.qualifier.is_some() {
+            return Err(invalid_parameter(
+                crate::state::FUNCTION_ONLY_OPERATION_MESSAGE.to_string(),
+            ));
         }
 
         let now = ::std::time::SystemTime::now();

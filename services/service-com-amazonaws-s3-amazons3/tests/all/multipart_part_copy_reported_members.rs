@@ -169,13 +169,14 @@ async fn a_copied_part_reports_the_digest_of_the_bytes_it_took() {
             "case {case:?}: expected the tag of the copied bytes {etag:?}, got {:?}",
             copied.element("ETag")
         );
-        // The source bucket keeps no versions, so the copied-from version has no id to
-        // report: "the version of the source object that was copied, if you have enabled
-        // versioning on the source bucket".
+        // The source bucket keeps no versions, so the version the copy read is the `null`
+        // one — which is what the answer names it by: a copy always reports "the version of
+        // the source object that was copied", the literal `null` where the source bucket
+        // minted no id for it (recorded behaviour).
         assert_eq!(
-            copied.header("x-amz-copy-source-version-id"),
-            None,
-            "case {case:?}: an unversioned source has no version id to report, got {:?}",
+            copied.header("x-amz-copy-source-version-id").as_deref(),
+            Some("null"),
+            "case {case:?}: an unversioned source's version is named `null`, got {:?}",
             copied.header("x-amz-copy-source-version-id")
         );
 

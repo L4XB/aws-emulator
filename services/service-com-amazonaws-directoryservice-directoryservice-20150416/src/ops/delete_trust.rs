@@ -151,42 +151,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A trust id naming no stored relationship is refused with the modelled "specified
         // entity could not be found" and changes nothing.
-        let Some(trust) = store.trusts.get_mut(&input.trust_id) else {
+        let Some(trust) = store.trusts.get(&input.trust_id) else {
             return Err(DeleteTrustErrorModeled::EntityDoesNotExistException(
                 crate::state::refusal(crate::state::no_such_trust(&input.trust_id)),
             )
             .into());
         };
 
-        // What a teardown has to undo is the Amazon Web Services side the create
-        // established. Where there is one, the delete answers while it is still being taken
-        // out of service, so the relationship is recorded in the modelled transient
-        // `Deleting` state and the clock is what finishes the job: a caller reading straight
-        // afterwards still sees the teardown, then the settled `Deleted` state, and once
-        // that has been readable for a span the trust is gone from this service. A repeat of
-        // the delete is therefore not a refusal while the record is still there: it names a
-        // relationship that is already torn down, and reports the same id.
-        //
-        // Where the creation established nothing at all
-        // ([`crate::state::trust_teardown_is_owed`]) there is no such side and so nothing to
-        // wait for: the record leaves the store with this call, and the next read of the id
-        // — a describe, or another delete — reports the relationship this service no longer
-        // holds.
+        // The teardown is finished by this call: what it has to undo is the Amazon Web
+        // Services side the create established, and dissolving it settles the whole outcome
+        // here — there is nothing left for a clock to finish and nothing a later call does is
+        // gated on an intermediate state — so the relationship leaves the store with the call
+        // that deleted it. The next read of the id, a describe or another delete, already
+        // reports the relationship this service no longer holds, which is what a
+        // delete-and-wait client reads its own deletion off on its FIRST look.
         let trust_id = trust.trust_id.clone();
         let directory_id = trust.directory_id.clone();
         let remote_domain_name = trust.remote_domain_name.clone();
-        if !crate::state::trust_teardown_is_owed(&trust.trust_state) {
-            store.trusts.remove(&input.trust_id);
-        } else if !crate::state::TORN_DOWN_TRUST_STATES.contains(&trust.trust_state.as_str()) {
-            trust.trust_state = crate::state::TRUST_STATE_DELETING.to_string();
-            // The teardown is the state the relationship is in now, and nothing but this
-            // call put it there, so whatever explained the state before no longer
-            // describes it.
-            trust.trust_state_reason = None;
-            trust.trust_state_due_at = Some(now + crate::state::TRANSITION_SPAN);
-            trust.state_last_updated = now;
-            trust.last_updated = now;
-        }
+        store.trusts.remove(&input.trust_id);
 
         // `DeleteAssociatedConditionalForwarder` is what "deletes a conditional forwarder
         // as part of a DeleteTrustRequest": the forwarder it takes away is the directory's

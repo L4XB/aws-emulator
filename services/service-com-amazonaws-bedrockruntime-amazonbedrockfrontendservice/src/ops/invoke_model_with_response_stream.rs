@@ -183,6 +183,18 @@ impl<Eng: Send + Sync + 'static> InvokeModelWithResponseStream<Eng> {
             ));
         }
 
+        // A TEXT-EMBEDDING model, which this plane DOES serve — on the invoke action, in
+        // the provider's own embedding envelope ([`crate::state::embedding`]) — but not
+        // here: a vector is one value rather than a turn arriving in increments, so there
+        // is no stream of content to frame. The refusal is therefore about the ACTION the
+        // model was named on, in the invoke family's own words for that class, rather than
+        // the model-processing error a modality nothing is computed for earns.
+        if model.embedding.is_some() {
+            return Err(validation(
+                crate::state::model_surface::INVOKE_UNSUPPORTED_MODEL_MESSAGE.to_string(),
+            ));
+        }
+
         // A model whose modality this emulator computes nothing for — the same
         // refusal `InvokeModel` makes, for the same reason: nothing ran, so the
         // answer is the modelled model-processing error rather than a fabricated

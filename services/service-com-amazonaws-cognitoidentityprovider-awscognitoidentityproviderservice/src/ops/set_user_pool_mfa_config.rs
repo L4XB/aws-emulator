@@ -350,7 +350,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 pool.sms_authentication_message = sms.sms_authentication_message;
             }
             if sms.sms_configuration.is_some() {
-                pool.sms_configuration = sms.sms_configuration;
+                // The Region of the pool's Amazon SNS integration is resolved
+                // wherever that configuration is written, so the one stored copy
+                // reads back the same whichever operation wrote it
+                // ([`crate::state::effective_sms_configuration`]).
+                let pool_region = pool.region.clone();
+                pool.sms_configuration =
+                    crate::state::effective_sms_configuration(&pool_region, sms.sms_configuration);
             }
         }
 

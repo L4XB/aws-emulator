@@ -83,6 +83,10 @@ pub mod xml_schema;
 /// model does not record: a token past it is refused before the request is read.
 pub mod pagination_token_bound;
 
+/// The CHANGES one `ChangeCidrCollection` request may carry: the count this API accepts,
+/// and how a refusal states the submitted list back.
+pub mod submitted_change_list;
+
 /// The rule both of this service's composite-ADDRESS seams implement: the address is
 /// resolved before the request's own shape is enforced on its parts.
 pub mod resource_address;

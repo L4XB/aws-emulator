@@ -29,7 +29,7 @@ pub struct Harness {
 impl Harness {
     /// Stand up the router with this service mounted on a fresh engine.
     pub fn new() -> Self {
-        Self::mounting(false, false)
+        Self::mounting(false, false, false)
     }
 
     /// Stand up the router with this service AND Amazon S3 mounted on the SAME
@@ -40,7 +40,7 @@ impl Harness {
     /// those destinations needs one to reach; [`Harness::new`] deliberately
     /// leaves it unmounted, which is the "Amazon S3 said nothing" case.
     pub fn with_s3() -> Self {
-        Self::mounting(true, false)
+        Self::mounting(true, false, false)
     }
 
     /// Stand up the router with this service AND Amazon EC2 mounted on the SAME engine,
@@ -50,12 +50,23 @@ impl Harness {
     /// resource: a suite about the endpoints a firewall instantiates, and about routing to
     /// them, needs the service that owns them to reach.
     pub fn with_ec2() -> Self {
-        Self::mounting(false, true)
+        Self::mounting(false, true, false)
     }
 
-    /// Stand up the router, with Amazon S3 and Amazon EC2 beside this service when the
-    /// flags say so.
-    fn mounting(s3: bool, ec2: bool) -> Self {
+    /// Stand up the router with this service AND Amazon Route 53 Resolver mounted on the
+    /// SAME engine, exactly as the assembled emulator mounts them.
+    ///
+    /// The DNS Firewall rule group a policy's resolved IP validation names is a resource of
+    /// THAT service, so a suite about resolving that reference needs one to reach;
+    /// [`Harness::new`] deliberately leaves it unmounted, which is the "Route 53 Resolver
+    /// said nothing" case.
+    pub fn with_route53resolver() -> Self {
+        Self::mounting(false, false, true)
+    }
+
+    /// Stand up the router, with Amazon S3, Amazon EC2 and Amazon Route 53 Resolver beside
+    /// this service when the flags say so.
+    fn mounting(s3: bool, ec2: bool, route53resolver: bool) -> Self {
         let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
         let mut router = MultiServiceRouter::new();
         router.set_request_authentication(false);
@@ -68,6 +79,13 @@ impl Harness {
         if ec2 {
             router.register_service(
                 service_com_amazonaws_ec2_amazonec2::EmulatedService::new(Arc::clone(&engine)),
+            );
+        }
+        if route53resolver {
+            router.register_service(
+                service_com_amazonaws_route53resolver_route53resolver::EmulatedService::new(
+                    Arc::clone(&engine),
+                ),
             );
         }
         Self { router }
@@ -106,6 +124,29 @@ impl Harness {
             )
             .build();
         ::aws_sdk_ec2::Client::from_conf(config)
+    }
+
+    /// An Amazon Route 53 Resolver client for [`REGION`] over this emulator's own in-process
+    /// callback — the same seam, built the same way, the handlers resolve the DNS Firewall
+    /// rule group a policy's resolved IP validation names through.
+    pub fn route53resolver(&self) -> ::aws_sdk_route53resolver::Client {
+        let callback = self.callback();
+        let config = ::aws_sdk_route53resolver::Config::builder()
+            .behavior_version(::aws_sdk_route53resolver::config::BehaviorVersion::latest())
+            .region(::aws_sdk_route53resolver::config::Region::new(
+                REGION.to_string(),
+            ))
+            .endpoint_url(format!("https://route53resolver.{REGION}.amazonaws.com"))
+            .credentials_provider(callback.aws_credentials_provider())
+            .http_client(callback.http_client())
+            .retry_config(::aws_sdk_route53resolver::config::retry::RetryConfig::disabled())
+            .timeout_config(::aws_sdk_route53resolver::config::timeout::TimeoutConfig::disabled())
+            .identity_cache(::aws_sdk_route53resolver::config::IdentityCache::no_cache())
+            .stalled_stream_protection(
+                ::aws_sdk_route53resolver::config::StalledStreamProtectionConfig::disabled(),
+            )
+            .build();
+        ::aws_sdk_route53resolver::Client::from_conf(config)
     }
 
     /// Send one operation and return its HTTP status and parsed JSON body.

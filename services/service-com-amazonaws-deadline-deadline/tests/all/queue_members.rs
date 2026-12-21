@@ -5,6 +5,11 @@
 //!
 //! The rules under test:
 //!
+//! * a queue member is an IAM Identity Center user or group, so the association is served
+//!   only for a principal the identity store the request names actually HOLDS: a principal
+//!   no identity store of this emulator holds is refused with 404
+//!   `ResourceNotFoundException` naming the principal, and the queue keeps the members it
+//!   had — so the read path reports nothing for a refused association;
 //! * a queue holds at most one membership per principal, and the membership is the level
 //!   the association assigned to that principal: `ListQueueMembers` reports every
 //!   membership the queue holds and nothing else, each one carrying the ids of the path it
@@ -27,10 +32,19 @@
 //!
 //! The harness (`Emulator`) is the one `farm_queue_job` already drives the service with, so
 //! every call goes through routing, deserialization, constraint validation, the handler and
-//! serialization, exactly as the router does in production.
+//! serialization, exactly as the router does in production. The identities the associations
+//! are stated in terms of are created through the identity store's OWN
+//! `CreateUser`/`CreateGroup`, over the same router and the same shared engine
+//! (`Emulator::with_identity_store`), by the helpers `farm_members` already states the
+//! farm-level rule with — so nothing here asserts against a second copy of them kept by this
+//! service.
 
 use serde_json::{json, Value};
 
+use crate::farm_members::{
+    create_group, create_principal, create_user, unheld_principal_id, PRINCIPAL_NOT_FOUND_MESSAGE,
+    PRINCIPAL_TYPE_GROUP, PRINCIPAL_TYPE_USER, STORE, UNUSED_STORE,
+};
 use crate::farm_queue_job::{absent_id, error_code, string_at, Emulator};
 
 /// Modeled `@range` bounds of `MaxResults`, the target of `maxResults`
@@ -77,10 +91,11 @@ fn prefixed_principal_id(n: u32) -> String {
 }
 
 /// An identity store id in the directory form of the modeled
-/// `^d-[0-9a-f]{10}$|^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`.
+/// `^d-[0-9a-f]{10}$|^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`, which
+/// the identity store registers a record for on the first create addressed to it.
 const DIRECTORY_STORE_ID: &str = "d-0123456789";
 
-/// An identity store id in the other form the same pattern allows.
+/// An identity store id in the other form the same pattern allows, registered the same way.
 const UUID_STORE_ID: &str = "12345678-1234-1234-1234-123456789012";
 
 /// Assign `body`'s membership to `principal_id` on a queue, failing the test if the
@@ -213,7 +228,7 @@ impl Assigned {
 
 #[tokio::test]
 async fn a_queue_reports_the_membership_each_association_assigned() {
-    let emulator = Emulator::new();
+    let emulator = Emulator::with_identity_store();
     let farm_id = emulator.farm("Membership farm").await;
     let queue_id = emulator.queue(&farm_id, "Membership queue").await;
 
@@ -226,37 +241,54 @@ async fn a_queue_reports_the_membership_each_association_assigned() {
 
     // The rule: a read reports the membership its association stored. The rows span both
     // values of the modeled principal type, every value of the modeled membership level,
-    // both forms the identity store id's pattern allows, both forms the principal id's
-    // pattern allows, and the optional identity-center region present and absent.
+    // both forms the identity store id's pattern allows, both letter cases the principal
+    // id's pattern allows, and the optional identity-center region present and absent. Every
+    // principal is an identity the identity store itself minted, because that is the only
+    // kind an association is served for.
     let cases: Vec<Assigned> = vec![
         Assigned {
             case: "a viewer, in the directory store",
-            principal_id: principal_id(1),
-            principal_type: "USER",
+            principal_id: create_user(&emulator, "a viewer", DIRECTORY_STORE_ID, "ada.lovelace")
+                .await,
+            principal_type: PRINCIPAL_TYPE_USER,
             membership_level: "VIEWER",
             identity_store_id: DIRECTORY_STORE_ID,
             identity_center_region: None,
         },
         Assigned {
             case: "a contributor group, store id as a uuid",
-            principal_id: principal_id(2),
-            principal_type: "GROUP",
+            principal_id: create_group(
+                &emulator,
+                "a contributor group",
+                UUID_STORE_ID,
+                "compositors",
+            )
+            .await,
+            principal_type: PRINCIPAL_TYPE_GROUP,
             membership_level: "CONTRIBUTOR",
             identity_store_id: UUID_STORE_ID,
             identity_center_region: None,
         },
         Assigned {
             case: "an owner, with the identity center region named",
-            principal_id: principal_id(3),
-            principal_type: "USER",
+            principal_id: create_user(&emulator, "an owner", DIRECTORY_STORE_ID, "grace.hopper")
+                .await,
+            principal_type: PRINCIPAL_TYPE_USER,
             membership_level: "OWNER",
             identity_store_id: DIRECTORY_STORE_ID,
             identity_center_region: Some("us-west-2"),
         },
         Assigned {
-            case: "a manager group, principal id carrying the store prefix",
-            principal_id: prefixed_principal_id(4),
-            principal_type: "GROUP",
+            case: "a manager group, its principal id in upper case",
+            principal_id: create_group(
+                &emulator,
+                "a manager group",
+                UUID_STORE_ID,
+                "lighting-leads",
+            )
+            .await
+            .to_uppercase(),
+            principal_type: PRINCIPAL_TYPE_GROUP,
             membership_level: "MANAGER",
             identity_store_id: UUID_STORE_ID,
             identity_center_region: Some("eu-central-1"),
@@ -322,11 +354,11 @@ async fn a_queue_reports_the_membership_each_association_assigned() {
 
 #[tokio::test]
 async fn re_associating_a_principal_re_assigns_the_one_membership_it_holds() {
-    let emulator = Emulator::new();
+    let emulator = Emulator::with_identity_store();
     let farm_id = emulator.farm("Re-assigning farm").await;
     let queue_id = emulator.queue(&farm_id, "Re-assigning queue").await;
-    let principal = principal_id(7);
-    let untouched = principal_id(8);
+    let principal = create_user(&emulator, "re-assignment", STORE, "linus.torvalds").await;
+    let untouched = create_group(&emulator, "bystander", STORE, "render-wranglers").await;
     associate(
         &emulator,
         "the other principal",
@@ -334,38 +366,30 @@ async fn re_associating_a_principal_re_assigns_the_one_membership_it_holds() {
         &queue_id,
         &untouched,
         json!({
-            "principalType": "GROUP",
+            "principalType": PRINCIPAL_TYPE_GROUP,
             "membershipLevel": "VIEWER",
-            "identityStoreId": DIRECTORY_STORE_ID,
+            "identityStoreId": STORE,
         }),
     )
     .await;
 
     // The rule: the principal is the identity of the membership, so each association of the
     // same principal re-assigns that one membership. The rows walk every modeled level in
-    // turn — and the type and the store id change with them, so a re-assignment that kept a
-    // stale value fails here too.
+    // turn, and the optional identity-center region appears and disappears with them, so a
+    // re-assignment that kept a stale value fails here too.
     for (index, level) in MEMBERSHIP_LEVELS.iter().enumerate() {
         let case = format!("re-assigned to {level}");
-        let principal_type = PRINCIPAL_TYPES[index % PRINCIPAL_TYPES.len()];
-        let store_id = if index % 2 == 0 {
-            DIRECTORY_STORE_ID
-        } else {
-            UUID_STORE_ID
-        };
-        associate(
-            &emulator,
-            &case,
-            &farm_id,
-            &queue_id,
-            &principal,
-            json!({
-                "principalType": principal_type,
-                "membershipLevel": level,
-                "identityStoreId": store_id,
-            }),
-        )
-        .await;
+        let principal_type = PRINCIPAL_TYPE_USER;
+        let store_id = STORE;
+        let mut body = json!({
+            "principalType": principal_type,
+            "membershipLevel": level,
+            "identityStoreId": store_id,
+        });
+        if index % 2 == 0 {
+            body["identityCenterRegion"] = json!("us-west-2");
+        }
+        associate(&emulator, &case, &farm_id, &queue_id, &principal, body).await;
 
         let listed = members_of(&emulator, &case, &farm_id, &queue_id).await;
         assert_eq!(
@@ -405,25 +429,29 @@ async fn re_associating_a_principal_re_assigns_the_one_membership_it_holds() {
 
 #[tokio::test]
 async fn disassociating_takes_away_only_that_principals_membership() {
-    let emulator = Emulator::new();
+    let emulator = Emulator::with_identity_store();
     let farm_id = emulator.farm("Disassociating farm").await;
     let queue_id = emulator.queue(&farm_id, "Disassociating queue").await;
 
-    let associated: Vec<String> = (10..14).map(principal_id).collect();
-    for (index, principal) in associated.iter().enumerate() {
+    let mut associated: Vec<String> = Vec::new();
+    for index in 0..4usize {
+        let principal_type = PRINCIPAL_TYPES[index % PRINCIPAL_TYPES.len()];
+        let case = format!("the set to take from {index}");
+        let principal = create_principal(&emulator, &case, STORE, principal_type).await;
         associate(
             &emulator,
-            "the set to take from",
+            &case,
             &farm_id,
             &queue_id,
-            principal,
+            &principal,
             json!({
-                "principalType": PRINCIPAL_TYPES[index % PRINCIPAL_TYPES.len()],
+                "principalType": principal_type,
                 "membershipLevel": MEMBERSHIP_LEVELS[index % MEMBERSHIP_LEVELS.len()],
-                "identityStoreId": DIRECTORY_STORE_ID,
+                "identityStoreId": STORE,
             }),
         )
         .await;
+        associated.push(principal);
     }
 
     // The rule: the disassociation asks for a queue the principal is not a member of, so it
@@ -468,14 +496,14 @@ async fn disassociating_takes_away_only_that_principals_membership() {
 
 #[tokio::test]
 async fn a_membership_hangs_off_its_own_queue() {
-    let emulator = Emulator::new();
+    let emulator = Emulator::with_identity_store();
     let farm_id = emulator.farm("Scoping farm").await;
     let other_farm = emulator.farm("Other scoping farm").await;
     let queue_id = emulator.queue(&farm_id, "Scoping queue").await;
     let sibling = emulator.queue(&farm_id, "Sibling queue").await;
     let elsewhere = emulator.queue(&other_farm, "Queue of another farm").await;
 
-    let principal = principal_id(30);
+    let principal = create_user(&emulator, "the only association", STORE, "katherine.johnson").await;
     associate(
         &emulator,
         "the only association",
@@ -483,9 +511,9 @@ async fn a_membership_hangs_off_its_own_queue() {
         &queue_id,
         &principal,
         json!({
-            "principalType": "USER",
+            "principalType": PRINCIPAL_TYPE_USER,
             "membershipLevel": "OWNER",
-            "identityStoreId": DIRECTORY_STORE_ID,
+            "identityStoreId": STORE,
         }),
     )
     .await;
@@ -544,16 +572,16 @@ async fn a_membership_hangs_off_its_own_queue() {
 
 #[tokio::test]
 async fn an_unheld_level_of_the_path_is_refused_by_the_calls_that_name_a_resource() {
-    let emulator = Emulator::new();
+    let emulator = Emulator::with_identity_store();
     let farm_id = emulator.farm("Refusing farm").await;
-    let principal = principal_id(40);
+    let principal = create_user(&emulator, "the path's principal", STORE, "alan.turing").await;
 
     let absent_farm = absent_id("farm", "00000000000000000000000000000001");
     let absent_queue = absent_id("queue", "00000000000000000000000000000002");
     let body = json!({
-        "principalType": "USER",
+        "principalType": PRINCIPAL_TYPE_USER,
         "membershipLevel": "VIEWER",
-        "identityStoreId": DIRECTORY_STORE_ID,
+        "identityStoreId": STORE,
     });
 
     // The rule: a membership hangs off its queue and a queue off its farm, so the calls
@@ -669,27 +697,25 @@ async fn an_unheld_level_of_the_path_is_refused_by_the_calls_that_name_a_resourc
 
 #[tokio::test]
 async fn list_queue_members_pages_over_every_membership_exactly_once() {
-    let emulator = Emulator::new();
+    let emulator = Emulator::with_identity_store();
     let farm_id = emulator.farm("Paging farm").await;
     let queue_id = emulator.queue(&farm_id, "Paging queue").await;
 
     let mut want: Vec<String> = Vec::new();
-    for index in 0..7u32 {
-        let principal = if index % 2 == 0 {
-            principal_id(100 + index)
-        } else {
-            prefixed_principal_id(100 + index)
-        };
+    for index in 0..7usize {
+        let principal_type = PRINCIPAL_TYPES[index % PRINCIPAL_TYPES.len()];
+        let case = format!("the set to page over {index}");
+        let principal = create_principal(&emulator, &case, STORE, principal_type).await;
         associate(
             &emulator,
-            "the set to page over",
+            &case,
             &farm_id,
             &queue_id,
             &principal,
             json!({
-                "principalType": PRINCIPAL_TYPES[index as usize % PRINCIPAL_TYPES.len()],
-                "membershipLevel": MEMBERSHIP_LEVELS[index as usize % MEMBERSHIP_LEVELS.len()],
-                "identityStoreId": DIRECTORY_STORE_ID,
+                "principalType": principal_type,
+                "membershipLevel": MEMBERSHIP_LEVELS[index % MEMBERSHIP_LEVELS.len()],
+                "identityStoreId": STORE,
             }),
         )
         .await;
@@ -733,19 +759,20 @@ async fn list_queue_members_pages_over_every_membership_exactly_once() {
 
 #[tokio::test]
 async fn a_bad_paging_argument_is_refused() {
-    let emulator = Emulator::new();
+    let emulator = Emulator::with_identity_store();
     let farm_id = emulator.farm("Bounded paging farm").await;
     let queue_id = emulator.queue(&farm_id, "Bounded paging queue").await;
+    let principal = create_user(&emulator, "the one membership", STORE, "jean.bartik").await;
     associate(
         &emulator,
         "the one membership",
         &farm_id,
         &queue_id,
-        &principal_id(50),
+        &principal,
         json!({
-            "principalType": "USER",
+            "principalType": PRINCIPAL_TYPE_USER,
             "membershipLevel": "VIEWER",
-            "identityStoreId": DIRECTORY_STORE_ID,
+            "identityStoreId": STORE,
         }),
     )
     .await;
@@ -795,15 +822,17 @@ async fn a_bad_paging_argument_is_refused() {
 
 #[tokio::test]
 async fn list_queues_reports_the_queues_a_principal_holds_a_membership_on() {
-    let emulator = Emulator::new();
+    let emulator = Emulator::with_identity_store();
     let farm_id = emulator.farm("Principal-filtered farm").await;
     let first = emulator.queue(&farm_id, "First queue").await;
     let second = emulator.queue(&farm_id, "Second queue").await;
     let third = emulator.queue(&farm_id, "Third queue").await;
 
-    let both = principal_id(60);
-    let one = principal_id(61);
-    let none = principal_id(62);
+    let both = create_user(&emulator, "a member of two queues", STORE, "margaret.hamilton").await;
+    let one = create_user(&emulator, "a member of one queue", STORE, "annie.easley").await;
+    // A principal the identity store holds that no association ever named, so the filter
+    // answers about memberships rather than about identities.
+    let none = create_user(&emulator, "a member of no queue", STORE, "radia.perlman").await;
     for (queue_id, principal, level) in [
         (&first, &both, "OWNER"),
         (&second, &both, "VIEWER"),
@@ -816,9 +845,9 @@ async fn list_queues_reports_the_queues_a_principal_holds_a_membership_on() {
             queue_id,
             principal,
             json!({
-                "principalType": "USER",
+                "principalType": PRINCIPAL_TYPE_USER,
                 "membershipLevel": level,
-                "identityStoreId": DIRECTORY_STORE_ID,
+                "identityStoreId": STORE,
             }),
         )
         .await;
@@ -889,5 +918,137 @@ async fn list_queues_reports_the_queues_a_principal_holds_a_membership_on() {
     assert_eq!(
         listed, want,
         "unfiltered: expected every queue of the farm {want:?}, got {listed:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_principal_no_identity_store_holds_is_refused_on_a_queue() {
+    let emulator = Emulator::with_identity_store();
+    let farm_id = emulator.farm("Principal-checked farm").await;
+    let queue_id = emulator.queue(&farm_id, "Principal-checked queue").await;
+    let user_id = create_user(&emulator, "a held user", STORE, "edsger.dijkstra").await;
+    let group_id = create_group(&emulator, "a held group", STORE, "render-wranglers").await;
+    let other_store_user =
+        create_user(&emulator, "another store", DIRECTORY_STORE_ID, "betty.holberton").await;
+
+    // The rule: a queue membership is assigned only to a principal the named identity store
+    // holds, so every way of naming one it does not hold earns the same 404 and stores
+    // nothing. The rows span the kind of identity, an identity of the WRONG kind, an
+    // identity of another store, and two identity store ids — one of each form the modelled
+    // pattern accepts — that no record of this emulator answers for.
+    let rows: Vec<(&str, String, &str, &str)> = vec![
+        (
+            "a user id nothing created",
+            unheld_principal_id(21),
+            PRINCIPAL_TYPE_USER,
+            STORE,
+        ),
+        (
+            "a group id nothing created",
+            unheld_principal_id(22),
+            PRINCIPAL_TYPE_GROUP,
+            STORE,
+        ),
+        (
+            "a held group addressed as a user",
+            group_id.clone(),
+            PRINCIPAL_TYPE_USER,
+            STORE,
+        ),
+        (
+            "a held user addressed as a group",
+            user_id.clone(),
+            PRINCIPAL_TYPE_GROUP,
+            STORE,
+        ),
+        (
+            "a user of another identity store",
+            other_store_user.clone(),
+            PRINCIPAL_TYPE_USER,
+            STORE,
+        ),
+        (
+            "a held user named under a store with no records",
+            user_id.clone(),
+            PRINCIPAL_TYPE_USER,
+            UNUSED_STORE,
+        ),
+        (
+            "a held user named under a store id in the other form",
+            user_id.clone(),
+            PRINCIPAL_TYPE_USER,
+            UUID_STORE_ID,
+        ),
+    ];
+
+    for (case, principal, principal_type, store) in rows {
+        let (status, body) = emulator
+            .call(
+                "PUT",
+                &member_path(&farm_id, &queue_id, &principal),
+                Some(json!({
+                    "principalType": principal_type,
+                    "membershipLevel": MEMBERSHIP_LEVELS[0],
+                    "identityStoreId": store,
+                })),
+                None,
+            )
+            .await;
+        assert_eq!(
+            status, 404,
+            "case {case:?}: expected AssociateMemberToQueue to answer 404, got {status} with \
+             {body}"
+        );
+        assert_eq!(
+            (
+                error_code(&body),
+                string_at(&body, "message"),
+                string_at(&body, "resourceType"),
+                string_at(&body, "resourceId"),
+            ),
+            (
+                "ResourceNotFoundException".to_string(),
+                PRINCIPAL_NOT_FOUND_MESSAGE.to_string(),
+                principal_type.to_string(),
+                principal.clone(),
+            ),
+            "case {case:?}: expected the 404 to name the principal, got {body}"
+        );
+        // The read path is the consequence: a refused association left the queue's
+        // membership state untouched, so no member is reported for that principal.
+        assert!(
+            !listed_principals(&emulator, case, &farm_id, &queue_id)
+                .await
+                .contains(&principal),
+            "case {case:?}: a refused association stored a membership for {principal}"
+        );
+    }
+
+    // Nothing above was stored, so the queue still holds no member at all.
+    let held = members_of(&emulator, "after the refusals", &farm_id, &queue_id).await;
+    assert!(
+        held.is_empty(),
+        "expected a refused association to store nothing, got {held:?}"
+    );
+
+    // And the principal the store DOES hold is assigned its membership over the same path,
+    // so the refusals above are about the principal and not about the queue.
+    associate(
+        &emulator,
+        "a held user",
+        &farm_id,
+        &queue_id,
+        &user_id,
+        json!({
+            "principalType": PRINCIPAL_TYPE_USER,
+            "membershipLevel": MEMBERSHIP_LEVELS[0],
+            "identityStoreId": STORE,
+        }),
+    )
+    .await;
+    assert_eq!(
+        listed_principals(&emulator, "the held principal", &farm_id, &queue_id).await,
+        vec![user_id],
+        "expected the queue to report the one membership it was assigned"
     );
 }

@@ -578,18 +578,20 @@ async fn a_started_batch_evaluation_round_trips_through_get_batch_evaluation() {
 #[tokio::test]
 async fn a_batch_evaluation_s_status_follows_the_clock() {
     // How far past the start instant each row reads the job, and what the lifecycle says
-    // it is then: the span is 3 s per step, so the bounds of each step and one point past
-    // the last are all exercised.
+    // it is then. A job SETTLES one run span (3 s) after the start and passes through two
+    // statuses inside it, so one step is half of that run: the bounds of each step and one
+    // point far past the last are all exercised, in milliseconds because a step is half a
+    // second shy of a whole one.
     let cases: [(&str, u64, &str, u64); 6] = [
         ("just started", 0, "PENDING", 0),
-        ("one second in, still pending", 1, "PENDING", 0),
-        ("at the first span, running", 3, "IN_PROGRESS", 3),
-        ("inside the run", 5, "IN_PROGRESS", 3),
-        ("at the second span, finished", 6, "COMPLETED", 6),
-        ("long past the run", 600, "COMPLETED", 6),
+        ("one second in, still pending", 1_000, "PENDING", 0),
+        ("at the first span, running", 1_500, "IN_PROGRESS", 1_500),
+        ("inside the run", 2_000, "IN_PROGRESS", 1_500),
+        ("at the end of the run, finished", 3_000, "COMPLETED", 3_000),
+        ("long past the run", 600_000, "COMPLETED", 3_000),
     ];
 
-    for (case, aged_seconds, expected_status, expected_update_offset) in cases {
+    for (case, aged_millis, expected_status, expected_update_offset) in cases {
         let (router, engine) = emulator();
         let (status, started) =
             start_batch_evaluation(&router, minimal_request("clock_probe")).await;
@@ -600,7 +602,7 @@ async fn a_batch_evaluation_s_status_follows_the_clock() {
         let id = text(&started, "batchEvaluationId").to_string();
         let created_at = instant_of(case, "createdAt", &started);
 
-        age_batch_evaluation(&engine, &id, Duration::from_secs(aged_seconds));
+        age_batch_evaluation(&engine, &id, Duration::from_millis(aged_millis));
 
         for read_number in 1..=2 {
             let (status, read) = get_batch_evaluation(&router, &id).await;
@@ -611,18 +613,18 @@ async fn a_batch_evaluation_s_status_follows_the_clock() {
             assert_eq!(
                 text(&read, "status"),
                 expected_status,
-                "case {case:?}: expected status {expected_status} on read {read_number} at {aged_seconds}s past the start, got {read:?}"
+                "case {case:?}: expected status {expected_status} on read {read_number} at {aged_millis}ms past the start, got {read:?}"
             );
             // `createdAt` is the instant the job was started, whatever the clock has
             // since made due; the aged record's start instant is the reported one.
             let reported_created = instant_of(case, "createdAt", &read);
-            let expected_created = created_at - aged_seconds as f64;
+            let expected_created = created_at - aged_millis as f64 / 1_000.0;
             assert!(
                 (reported_created - expected_created).abs() < 1.0,
                 "case {case:?}: expected createdAt near {expected_created} on read {read_number}, got {reported_created}"
             );
             let reported_updated = instant_of(case, "updatedAt", &read);
-            let expected_updated = expected_created + expected_update_offset as f64;
+            let expected_updated = expected_created + expected_update_offset as f64 / 1_000.0;
             assert!(
                 (reported_updated - expected_updated).abs() < 1.0,
                 "case {case:?}: expected updatedAt near {expected_updated} (the last transition the clock made due) on read {read_number}, got {reported_updated}"

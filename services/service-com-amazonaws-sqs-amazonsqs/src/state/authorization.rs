@@ -192,8 +192,12 @@ const SECURE_TRANSPORT_KEY: &str = "aws:SecureTransport";
 /// against.
 ///
 /// A fact of the CONNECTION rather than of anything the request's parameters say, so this
-/// gate answers it for every call it decides ([`connection_context`]) — which is what makes a
-/// clause confining a grant to a set of addresses decided rather than left undecided.
+/// gate answers it for every call a CLIENT makes ([`connection_context`]) — which is what makes a
+/// clause confining a grant to a set of addresses decided rather than left undecided. A call
+/// another service of this emulator makes as its own service principal is made over no such
+/// connection, and AWS answers no address for a request a service makes on your behalf, so for
+/// such a call the key carries no value at all ([`made_by_a_service`]) and a clause over it is
+/// decided from that absence.
 const SOURCE_IP_KEY: &str = "aws:SourceIp";
 
 /// The header a proxy in front of this emulator states the address it forwarded a request
@@ -546,7 +550,17 @@ pub fn authorize_in_context<Eng: Send + Sync + 'static>(
     // What the credential answers for, and what the request itself does: one context, so a
     // statement scoped to the principal AND to the tags the call writes is decided whole.
     let mut context = caller.context.clone();
-    context.extend(principal_kind_context(engine, ctx));
+    let principal_kind = principal_kind_context(engine, ctx);
+    // "aws:SourceIp — the requester's IP address" is a fact about the CLIENT's own connection,
+    // and a request an AWS service principal makes on behalf of one of its resources is not made
+    // over one: AWS answers no address for such a request. So the key carries no value for it —
+    // it stays PUBLISHED ([`PUBLISHED_CONDITION_KEYS`]), which decides a clause over it from
+    // that absence rather than from the address the in-process hand-over arrived on, which is
+    // this host's and says nothing about the principal whose call produced the notification.
+    if made_by_a_service(&principal_kind) {
+        context.retain(|(key, _)| !key.eq_ignore_ascii_case(SOURCE_IP_KEY));
+    }
+    context.extend(principal_kind);
     context.extend(addressed_region_context(ctx));
     context.extend(organization_context(engine));
     context.extend(resource_owner_context(engine, resource));
@@ -655,6 +669,18 @@ fn principal_kind_context<Eng: Send + Sync + 'static>(
         context.push((SOURCE_ACCOUNT_KEY.to_string(), delivery.source_account));
     }
     context
+}
+
+/// Whether the values [`principal_kind_context`] published say an AWS SERVICE PRINCIPAL made
+/// this request directly, which is what [`PRINCIPAL_IS_AWS_SERVICE_KEY`] carries.
+///
+/// Read off that context rather than resolved a second time, so the keys a decision is taken
+/// under and the keys that decide WHICH of them the request can answer come from one reading of
+/// the credential it presented.
+fn made_by_a_service(principal_kind: &[(String, String)]) -> bool {
+    principal_kind.iter().any(|(key, value)| {
+        key == PRINCIPAL_IS_AWS_SERVICE_KEY && value == PRINCIPAL_IS_AWS_SERVICE_TRUE
+    })
 }
 
 /// The condition value [`REQUESTED_REGION_KEY`] carries: the region this call addressed, as

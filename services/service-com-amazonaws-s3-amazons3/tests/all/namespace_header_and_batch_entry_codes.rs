@@ -8,15 +8,16 @@
 //!    may ask for — and nothing is created. Every value the enum DOES publish is served, so
 //!    the refusal is about the value rather than about the header.
 //! 2. A per-identifier failure of a batch `DeleteObjects` addressed to a GENERAL PURPOSE
-//!    bucket is reported in an `<Error>` entry whose `<Code>` is the S3 error code of the
-//!    refusal the same failure earns a single-object delete — "a string that uniquely
-//!    identifies an error condition … meant to be read and understood by programs that detect
-//!    and handle errors by type"
+//!    bucket is reported in an `<Error>` entry whose `<Code>` is an S3 error code — "a string
+//!    that uniquely identifies an error condition … meant to be read and understood by
+//!    programs that detect and handle errors by type"
 //!    (`smithy_query(query="doc",shape="Error",member="Code")`) — and not the HTTP status line
-//!    of that refusal, which is what a DIRECTORY bucket writes there instead (pinned by the
-//!    `directory_bucket_batch_delete_entry_codes` suite). The identifiers whose conditions
-//!    hold are deleted in the same batch, and each identifier whose condition does not leaves
-//!    its object stored with its entity tag unchanged.
+//!    of a refusal, which is what a DIRECTORY bucket writes there instead (pinned by the
+//!    `directory_bucket_batch_delete_entry_codes` suite). The conditional members one
+//!    identifier may carry are a directory bucket's, so on a general purpose bucket each
+//!    identifier carrying one is that key's own `NotImplemented` failure and its object is
+//!    left exactly as it was, while the identifiers that carry none are deleted in the same
+//!    batch.
 //!
 //! Every assertion drives a real HTTP request through the router, so what is pinned is the
 //! wire behaviour: status, error code, error message, and what the addressed resource holds
@@ -24,7 +25,7 @@
 
 use service_com_amazonaws_s3_amazons3::state::{
     invalid_namespace_header_message, BUCKET_NAMESPACE_VALUES, INVALID_NAMESPACE_HEADER_CODE,
-    PRECONDITION_FAILED_CODE, PRECONDITION_FAILED_MESSAGE,
+    NOT_IMPLEMENTED_CODE, NOT_IMPLEMENTED_FORM_FIELD_MESSAGE,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -194,9 +195,10 @@ enum Condition {
 }
 
 impl Condition {
-    /// Whether the delete this condition guards goes through.
-    fn holds(self) -> bool {
-        matches!(self, Self::Unconditional | Self::OwnEtag)
+    /// Whether this identifier carries a CONDITION at all — which is what a general purpose
+    /// bucket answers `NotImplemented` for, whatever the tag would have compared to.
+    fn conditional(self) -> bool {
+        !matches!(self, Self::Unconditional)
     }
 }
 
@@ -213,12 +215,14 @@ fn payload_of(key: &str) -> Vec<u8> {
 const FOREIGN_ETAG: &str = "\"deadbeefdeadbeefdeadbeefdeadbeef\"";
 
 #[tokio::test]
-async fn a_batch_entry_reports_an_unmet_condition_under_the_s3_error_code() {
+async fn a_batch_entry_carrying_a_condition_is_not_implemented_on_a_general_purpose_bucket() {
     let router = router();
 
-    // The rows differ along WHICH identifier fails, how many of them do, where the failing
-    // one sits in the batch, and how the tag it carries misses the object's: a tag of the
-    // right shape that is nobody's, and the tag of another key of the same bucket.
+    // The rows differ along WHICH identifiers carry a condition, how many of them do, where
+    // they sit in the batch, and what the tag they carry would have compared to: the object's
+    // own tag, a tag of the right shape that is nobody's, and the tag of another key of the
+    // same bucket. None of that changes the answer — the FIELD is what this kind of bucket
+    // does not serve.
     let rows: [(&str, [Condition; 3]); 5] = [
         (
             "one mismatch after a match",
@@ -315,18 +319,19 @@ async fn a_batch_entry_reports_an_unmet_condition_under_the_s3_error_code() {
             text(&answer)
         );
 
-        // Each identifier whose condition did not hold is its own entry, under the S3 error
-        // code a single-object conditional delete is refused with and the sentence that code
-        // publishes.
+        // Each identifier that CARRIED a condition is its own entry, under the code S3 answers
+        // a field of a request document that implies functionality it does not implement for
+        // this kind of bucket with, and that code's own sentence; the identifiers that carried
+        // none are carried out in the same batch.
         let expected: Vec<(String, String, String)> = BATCH_KEYS
             .iter()
             .zip(conditions.iter())
-            .filter(|(_, condition)| !condition.holds())
+            .filter(|(_, condition)| condition.conditional())
             .map(|(key, _)| {
                 (
                     (*key).to_string(),
-                    PRECONDITION_FAILED_CODE.to_string(),
-                    PRECONDITION_FAILED_MESSAGE.to_string(),
+                    NOT_IMPLEMENTED_CODE.to_string(),
+                    NOT_IMPLEMENTED_FORM_FIELD_MESSAGE.to_string(),
                 )
             })
             .collect();
@@ -347,12 +352,13 @@ async fn a_batch_entry_reports_an_unmet_condition_under_the_s3_error_code() {
             );
         }
 
-        // The identifiers whose conditions held were carried out in the same batch, and every
-        // guarded object is still stored with the entity tag it was written under.
+        // The identifiers that carried no condition were carried out in the same batch, and
+        // every identifier that carried one left its object stored with the entity tag it was
+        // written under.
         let confirmed = deleted_keys(&answer);
         for (key, condition) in BATCH_KEYS.iter().zip(conditions.iter()) {
             let read = get_object(&router, &name, key, "", &[]).await;
-            if condition.holds() {
+            if !condition.conditional() {
                 assert!(
                     confirmed.contains(&(*key).to_string()),
                     "case {case:?}: {key:?} must be confirmed deleted, got {confirmed:?}"

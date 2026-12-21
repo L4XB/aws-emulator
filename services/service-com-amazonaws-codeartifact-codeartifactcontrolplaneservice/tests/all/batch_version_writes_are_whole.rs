@@ -42,7 +42,7 @@ use crate::package_version_publish::{
 use crate::update_operations_persist::{dispose_versions, update_versions_status};
 
 /// The second repository of the domain, which the copy rows copy INTO.
-const DESTINATION: &str = "batch-destination";
+pub(crate) const DESTINATION: &str = "batch-destination";
 
 /// The version that stops every call below.
 const STOPPING: &str = "1.0.0";
@@ -66,7 +66,7 @@ const UNLISTED: &str = "Unlisted";
 
 /// `DeletePackageVersions` for the package a [`Publish`] addresses: the coordinate is
 /// `httpQuery`-bound, the version list and the optional `expectedStatus` travel in the body.
-async fn delete_versions(
+pub(crate) async fn delete_versions(
     router: &MultiServiceRouter,
     request: &Publish,
     versions: &[&str],
@@ -89,7 +89,7 @@ async fn delete_versions(
 /// `CopyPackageVersions` from the repository a [`Publish`] addresses into [`DESTINATION`]:
 /// the coordinate and both repositories are `httpQuery`-bound, the version selector travels
 /// in the body.
-async fn copy_versions(router: &MultiServiceRouter, request: &Publish, body: Value) -> Answer {
+pub(crate) async fn copy_versions(router: &MultiServiceRouter, request: &Publish, body: Value) -> Answer {
     let mut uri = format!(
         "/v1/package/versions/copy?domain={}&source-repository={}&destination-repository={DESTINATION}&format={}&package={}",
         request.domain, request.repository, request.format, request.package

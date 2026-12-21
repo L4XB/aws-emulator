@@ -328,8 +328,27 @@ async fn either_form_of_a_boolean_header_is_served() {
     let router = router();
     let bucket_name = "readable-boolean-header";
     bucket(&router, bucket_name).await;
+    // The governance BYPASS asks for a governance-mode retention to be LIFTED, which only a
+    // bucket with S3 Object Lock can hold: on a bucket without it the field is refused for
+    // what it asks rather than for the boolean it carries, so the row that binds it is driven
+    // against a bucket that has Object Lock enabled — the header
+    // `CreateBucket` takes it at creation through ("specifies whether you want S3 Object Lock
+    // to be enabled for the new bucket", `CreateBucketRequest$ObjectLockEnabledForBucket`).
+    let locked = "readable-boolean-header-locked";
+    send(
+        &router,
+        "PUT",
+        &format!("/{locked}"),
+        &[("x-amz-bucket-object-lock-enabled", "true")],
+        "",
+    )
+    .await;
 
     for row in BOOLEAN_HEADER_CASES {
+        let bucket_name = match row.header == "x-amz-bypass-governance-retention" {
+            true => locked,
+            false => bucket_name,
+        };
         for value in A_BOOLEAN {
             // Each row writes its own key, so a served DELETE row cannot take another row's
             // subject away.

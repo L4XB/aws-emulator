@@ -423,7 +423,8 @@ async fn a_profile_is_reachable_only_through_a_queue_that_allows_it() {
 
     // A profile the FARM holds is a resource that exists, so a queue that does not allow it
     // answers for the request's own values rather than for something missing: the modelled 400
-    // naming the profile and the queue it was read under.
+    // naming the profile and the queue it was read under. The sentence ends in a space, which
+    // is part of the text the service answers with.
     let (status, body) = emulator
         .get(&queue_profile_path(
             &farm_id,
@@ -438,7 +439,7 @@ async fn a_profile_is_reachable_only_through_a_queue_that_allows_it() {
             "ValidationException".to_string(),
             format!(
                 "Storage profile {storage_profile_id} not in allowed list of storage profiles \
-                 for {strict_queue_id}"
+                 for {strict_queue_id} "
             ),
         ),
         "a profile the queue does not allow: expected the modelled 400, got {status} with {body}"

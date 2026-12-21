@@ -403,6 +403,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // request spelled it; an update naming none mints a version that rests on an
             // AWS owned key and records no identifier.
             kms_key_identifier: input.kms_key_identifier,
+            // This operation takes no `tags` input at all
+            // (`smithy_query(query="operation", operation="UpdateMicrovmImage")`), so the
+            // version it mints has no pairs recorded for it and reports none, whatever the
+            // image holding it carries (`crate::state::MicrovmImageVersion::reported_tags`).
+            tags: ::std::collections::BTreeMap::new(),
             // The version is minted by THIS call, so it is created now; minting it is
             // also its first write, so both stamps are this instant.
             created_at: updated_at,

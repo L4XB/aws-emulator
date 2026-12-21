@@ -141,24 +141,54 @@ fn taggable_resource_label(resource_type: &str) -> Option<&'static str> {
 /// The `ConflictException` an operation answers when the appliance it names cannot serve
 /// the request in the management status it stands in.
 ///
-/// The sentence opens with the model's own wording for the shape ("The request conflicts
-/// with the current state of the specified resource.") and then states the appliance, the
-/// status it is in and the rule that was broken, so the caller can tell a retry from a
-/// request it must change.
+/// Worded PER OPERATION, the way this service words one: the operation that could not be
+/// performed, the appliance's own identifier, the status the appliance stands in, and — for
+/// an operation that admits only particular statuses — the status it has to stand in
+/// instead. So a caller reading the refusal learns which call was refused, which appliance
+/// it named, why, and what would let it through, and can read the appliance's identifier
+/// back out of the text.
+///
+/// `action` is how the sentence names the operation: the words that come before `appliance`
+/// ("update", "tag", "get activation credentials for"). The appliance is named by the
+/// 36-character identifier its `ApplianceArn` ends with
+/// (`:appliance:[a-zA-Z0-9-]{36}$`), never by the whole ARN, exactly as
+/// [`appliance_not_found`] names it. `required` holds the statuses the operation admits, and
+/// an empty one leaves the requirement clause out — which is the wording of an operation
+/// whose refusal states no admissible status.
 #[must_use]
 pub fn appliance_state_conflict(
+    action: &str,
     appliance_arn: &str,
     management_status: &str,
-    rule: &str,
+    required: &[&str],
 ) -> ConflictException {
+    let appliance_id = ::service_common::arn::resource_id_of_type(
+        appliance_arn,
+        crate::state::APPLIANCE_RESOURCE_TYPE,
+    )
+    .unwrap_or(appliance_arn);
+    let requirement = if required.is_empty() {
+        String::new()
+    } else {
+        format!("; must be {}", required.join(" or "))
+    };
     ConflictException {
         message: format!(
-            "The request conflicts with the current state of the specified resource: \
-             appliance {appliance_arn} has an appliance management status of \
-             {management_status}, and {rule}."
+            "Cannot {action} appliance {appliance_id}: appliance is in state \
+             {management_status}{requirement}."
         ),
     }
 }
+
+/// The management status an operation that CHANGES a stored appliance states as the one it
+/// admits, in the refusal [`appliance_state_conflict`] words for an appliance that stands in
+/// another: an appliance serves a change to what it holds while it is up.
+pub const STATE_CONFLICT_REQUIRES_AVAILABLE: &[&str] = &[crate::state::STATUS_AVAILABLE];
+
+/// What an operation whose refusal states NO admissible status passes
+/// [`appliance_state_conflict`] as the statuses it admits: the sentence then names the
+/// operation, the appliance and where it stands, and stops there.
+pub const NO_REQUIRED_STATUS: &[&str] = &[];
 
 /// The `ValidationException` an operation answers for a value the model's own constraints
 /// cannot refuse — an upgrade window narrower than the rule its member publishes, say.

@@ -35,11 +35,13 @@
 //! with and the type pairs the list mixes, with a single-type list as the control that does
 //! reach the operator rule.
 //!
-//! RULE E — the documented nesting quota is stated as the fixed sentence that quota takes,
-//! whichever surface raises it, the per-statement `Error` of a PartiQL batch included: "Nesting
-//! Levels have exceeded supported limits: Attributes in the item have nested levels beyond
-//! supported limit", in the envelope that surface counts a violated member in. The rows span the
-//! surface (a batch slot, a single statement, an item write) and how the value reached it.
+//! RULE E — the documented nesting quota is stated as the fixed sentence that quota takes on the
+//! surface raising it: "Nesting Levels have exceeded supported limits" on a call running ONE
+//! statement, and that lead-in followed by ": Attributes in the item have nested levels beyond
+//! supported limit" wherever the quota is refused about an item's attributes — the per-statement
+//! `Error` of a PartiQL batch included — in the envelope that surface counts a violated member in.
+//! The rows span the surface (a batch slot, a single statement, an item write) and how the value
+//! reached it.
 //!
 //! Every call goes over the wire (`POST /` with
 //! `X-Amz-Target: DynamoDB_20120810.<Operation>`) through the same `MultiServiceRouter` the
@@ -516,6 +518,10 @@ const MAX_NESTING_LEVELS: usize = 32;
 const NESTING_EXCEEDED: &str = "Nesting Levels have exceeded supported limits: Attributes in \
                                the item have nested levels beyond supported limit";
 
+/// The lead-in of that sentence alone, which is the whole message on the surface that runs ONE
+/// statement.
+const NESTING_LEAD_IN: &str = "Nesting Levels have exceeded supported limits";
+
 /// A value nesting `levels` levels deep: `levels - 1` wrapping maps around one scalar leaf.
 fn nested(levels: usize) -> Value {
     let mut value = json!({"S": "leaf"});
@@ -555,7 +561,7 @@ async fn the_nesting_quota_states_the_sentence_each_surface_takes() {
         "case the slot at the quota: it is served beside the refused one, got {answered}"
     );
 
-    // The same quota on the single-statement surface, which states the sentence bare, and on
+    // The same quota on the single-statement surface, which states the lead-in alone, and on
     // the item API, inside the validation envelope.
     let rows: Vec<(&str, &str, Value, String)> = vec![
         (
@@ -564,7 +570,7 @@ async fn the_nesting_quota_states_the_sentence_each_surface_takes() {
             json!({"Statement": format!(
                        "INSERT INTO \"{TABLE}\" VALUE {{'pk': ?, 'sk': ?, 'v': ?}}"),
                    "Parameters": [{"S": "deep"}, {"N": "4"}, nested(past)]}),
-            NESTING_EXCEEDED.to_string(),
+            NESTING_LEAD_IN.to_string(),
         ),
         (
             "an item write past the quota",

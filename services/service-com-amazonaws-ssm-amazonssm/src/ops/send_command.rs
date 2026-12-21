@@ -1266,6 +1266,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             record.output_s3_key_prefix.as_deref(),
         );
         let command_id = record.command_id.clone();
+        // The instants the CLOCK owes this command and its invocations their moves at, read off
+        // the record before it goes into the store: what the status-change events and the
+        // notification configuration's own summaries are published at
+        // (`crate::state::command_events::arm_due_command_events`).
+        let status_moves_owed_at = record.status_moves_owed_at();
         store.insert_command(record);
         // The guard this block took ends here, and the command is in the store: the
         // deliveries armed above are waited for from a task of their own, which finds the
@@ -1308,6 +1313,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &self.engine,
             &region,
             &armed_writes,
+        );
+        // ... and so are the PUBLICATIONS this command's own moves owe: a client that drives its
+        // automation from Run Command's notifications reads Amazon SNS, and one that drives it
+        // from the status-change events reads EventBridge, so neither calls this service again
+        // after the send — and each move is published at the instant it was already owed at
+        // rather than waiting for a read that may never come.
+        crate::state::command_events::arm_due_command_events(
+            &self.engine,
+            ctx.callback(),
+            &region,
+            &status_moves_owed_at,
         );
 
         Ok(SendCommandOutput {

@@ -957,42 +957,50 @@ async fn an_off_enum_member_is_refused() {
 }
 
 /// RULE: an import is accepted only for a (`HubContentType`, `DocumentSchemaVersion`) pair
-/// this service has a document validator registered for; any other pair is refused with
-/// HTTP 400 `ValidationException` naming the content type and the schema version the
-/// request sent, and records nothing.
+/// this service has a document validator registered for — the schema versions registered for
+/// THAT content type, which differ per type; any other pair is refused with HTTP 400
+/// `ValidationException` naming the content type and the schema version the request sent, and
+/// records nothing.
 #[tokio::test]
 async fn a_schema_version_with_no_document_validator_is_refused() {
     let emulator = emulator_with_hub().await;
 
-    // Rows differ along the schema version the request names: every registered pair
-    // (`state::HUB_CONTENT_DOCUMENT_VALIDATORS`, one per member of the modelled
-    // `HubContentType` enum) is accepted, and a version below, just above, and far above
-    // the registered one is refused for every one of those content types.
+    // Rows differ along the content type and the schema version the request names: every
+    // version registered for a content type (`state::HUB_CONTENT_DOCUMENT_VALIDATORS`, one
+    // row per member of the modelled `HubContentType` enum) is accepted, and a version
+    // below, just above, far above, and the second major revision are refused for every
+    // content type whose own row does not register them.
     let unregistered = ["0.0.1", "1.0.1", "1.1.0", "2.0.0", "9999.9999.9999"];
-    for (index, (content_type, schema_version)) in
-        state::HUB_CONTENT_DOCUMENT_VALIDATORS.iter().enumerate()
-    {
-        let name = format!("validated-{index}");
-        let accepted = emulator
-            .ok(
-                "ImportHubContent",
-                &import_request(
-                    HUB,
-                    &name,
-                    content_type,
-                    "{}",
-                    json!({ "DocumentSchemaVersion": schema_version }),
-                ),
-            )
-            .await;
-        assert_eq!(
-            str_field(&accepted, "HubContentArn"),
-            content_arn(content_type, &name, "1.0.0"),
-            "case {content_type}/{schema_version}: a registered pair must be imported, \
-             got {accepted:?}"
-        );
+    let mut index = 0;
+    for (content_type, registered) in state::HUB_CONTENT_DOCUMENT_VALIDATORS {
+        for schema_version in *registered {
+            index += 1;
+            let name = format!("validated-{index}");
+            let accepted = emulator
+                .ok(
+                    "ImportHubContent",
+                    &import_request(
+                        HUB,
+                        &name,
+                        content_type,
+                        "{}",
+                        json!({ "DocumentSchemaVersion": schema_version }),
+                    ),
+                )
+                .await;
+            assert_eq!(
+                str_field(&accepted, "HubContentArn"),
+                content_arn(content_type, &name, "1.0.0"),
+                "case {content_type}/{schema_version}: a registered pair must be imported, \
+                 got {accepted:?}"
+            );
+        }
 
-        for (unregistered_index, version) in unregistered.iter().enumerate() {
+        for (unregistered_index, version) in unregistered
+            .iter()
+            .filter(|version| !registered.contains(version))
+            .enumerate()
+        {
             // `HubContentName`'s pattern admits no `.`, so the row's name is built from the
             // row's position rather than from the version it names.
             let refused_name = format!("unvalidated-{index}-{unregistered_index}");

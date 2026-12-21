@@ -22,6 +22,17 @@ use ::service_com_amazonaws_lambda_awsgirapiservice as lambda;
 /// What one write to an alias CHANGES about it.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct AliasMove {
+    /// The version the alias has to be invoking for this move to be the move that
+    /// was declared, or `None` for a write that is not conditional on one.
+    ///
+    /// A Lambda deployment's AppSpec states "CurrentVersion", the version its
+    /// shift starts FROM, beside the target version it moves to: it describes a
+    /// move of the alias OFF that version, so a client reads the deployment as a
+    /// move it declared in full. An alias that has since been moved elsewhere — by
+    /// another deployment, or by `UpdateAlias` — is no longer the alias that move
+    /// was declared for, which is what this is checked against before anything is
+    /// written ([`Unresolved::CurrentVersionOvertaken`]).
+    pub from_version: Option<String>,
     /// The version the alias invokes once the move is done, or `None` to leave it
     /// invoking whatever it invokes now — which is what an INTERMEDIATE traffic
     /// increment does: it puts a share of the traffic on the version being
@@ -40,7 +51,7 @@ pub struct AliasMove {
 /// What the deployment then FAILS for; the sentence each case carries is
 /// [`super::lambda_traffic_shift`]'s, which is where a deployment's error
 /// information is worded.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Unresolved {
     /// The function the AppSpec names is not one AWS Lambda holds — including the
     /// case of no Lambda service beside this one at all.
@@ -49,6 +60,11 @@ pub enum Unresolved {
     Alias,
     /// The function has no such version for traffic to sit on.
     Version,
+    /// The alias does not invoke the version the move was to start from
+    /// ([`AliasMove::from_version`]), so the move the deployment declared is not a
+    /// move this alias can take. The field is the version the alias invokes NOW,
+    /// which is what the deployment reports to a client triaging the conflict.
+    CurrentVersionOvertaken(String),
 }
 
 /// Move the alias `alias_name` of `function_name` as `move_to` asks.
@@ -59,12 +75,10 @@ pub enum Unresolved {
 /// update the alias" changed on this write.
 ///
 /// What is checked before the write is that the Lambda resources the move names
-/// EXIST: the function, the alias that moves, and every version traffic is put on.
-/// The AppSpec's `CurrentVersion` is NOT a precondition — an increment is applied
-/// to whatever version the alias invokes when it happens — because this emulator
-/// has no measurement of what the real service answers for a deployment whose
-/// `CurrentVersion` has been overtaken, and inventing a failure for it would
-/// report an outcome nothing established.
+/// EXIST — the function, the alias that moves, and every version traffic is put on
+/// — and that the alias is still invoking the version the move starts from, where
+/// the move states one ([`AliasMove::from_version`]): the write is the LAST thing
+/// that happens, so an alias a refused move names keeps everything it held.
 pub fn move_alias<Eng: Send + Sync + 'static>(
     engine: &Eng,
     function_name: &str,
@@ -96,6 +110,16 @@ pub fn move_alias<Eng: Send + Sync + 'static>(
     let Some(alias) = record.aliases.get_mut(alias_name) else {
         return Err(Unresolved::Alias);
     };
+    // The move is conditional on the version the alias invokes: one that has been
+    // moved on since the deployment declared its shift is not moved again, and the
+    // weighted routing it carries is left exactly as it is.
+    if let Some(from_version) = move_to.from_version.as_ref() {
+        if &alias.function_version != from_version {
+            return Err(Unresolved::CurrentVersionOvertaken(
+                alias.function_version.clone(),
+            ));
+        }
+    }
     if let Some(function_version) = move_to.function_version.as_ref() {
         alias.function_version = function_version.clone();
     }

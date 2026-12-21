@@ -57,13 +57,16 @@ pub fn profile_lacking_required_location<'a>(
 /// resource: what does not hold together is the request's own pair of values — the profile the
 /// path names and the queue it names it under. The sentence states that pair, with the storage
 /// profile id and the queue id both read from the request path; nothing else varies.
+///
+/// The sentence the service words this refusal with ENDS IN A SPACE, after the queue id: the
+/// trailing space is part of its fixed text, so it is written here rather than trimmed away.
 pub fn storage_profile_not_allowed_for_queue(
     storage_profile_id: &str,
     queue_id: &str,
 ) -> crate::ops::types::ValidationException {
     super::field_validation_failed_message(&format!(
         "Storage profile {storage_profile_id} not in allowed list of storage profiles for \
-         {queue_id}"
+         {queue_id} "
     ))
 }
 

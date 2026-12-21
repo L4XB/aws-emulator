@@ -649,14 +649,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> Subscribe<Eng> {
         // And the filter policy and its scope are judged against EACH OTHER on the map
         // the write would leave, below, which neither per-attribute rule above can do on
         // its own.
-        // An attribute the TOPIC gives nothing to govern is refused too — a replay of a
-        // topic that archives nothing, a dead-letter queue of the other kind — under the
-        // rule every write of a subscription attribute shares.
+        // An attribute the TOPIC or the SUBSCRIPTION gives nothing to govern is refused too —
+        // a replay of a topic that archives nothing, a dead-letter queue of a kind this
+        // subscription's endpoint does not take — under the rule every write of a
+        // subscription attribute shares.
         for (name, value) in &attributes {
             if let Some(message) = state::subscription_attribute_topic_refusal(
                 name,
                 value,
                 Some(&topic),
+                input.endpoint.as_deref(),
                 state::AttributeMember::Map,
             ) {
                 return Err(SubscribeErrorModeled::InvalidParameterException(

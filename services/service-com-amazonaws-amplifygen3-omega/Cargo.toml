@@ -37,14 +37,23 @@ bytes = { workspace = true }
 http = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
+# The digest functions a source upload's artifact is held to
+# (`state::source_uploads::digest_names_bytes`): the bytes PUT to a published upload
+# destination are hashed and compared against the digest the upload reserves, so this
+# crate hashes rather than compares text. `hex` is the hexadecimal a digest travels in.
+sha2 = { workspace = true }
+sha1 = "0.10"
+md-5 = "0.10"
+hex = { workspace = true }
+# The unpredictable `SourceUploadId` a source upload is addressed by, and the receipt its
+# published destination carries (`state::source_uploads::mint_source_upload_id`).
+uuid = { version = "1", features = ["v4"] }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
 
 [dev-dependencies]
 automod = { workspace = true }
-sha2 = { workspace = true }
-hex = { workspace = true }
 # RFC 3986 percent-encoding, which is what an AWS SDK applies to a `@httpQuery` member:
 # the base64 `nextToken` a listing hands out travels through it in the paging suite.
 percent-encoding = "2"

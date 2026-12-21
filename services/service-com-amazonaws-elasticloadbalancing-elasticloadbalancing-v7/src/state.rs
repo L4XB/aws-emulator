@@ -211,6 +211,19 @@ pub use vpc_placement::*;
 mod load_balancer_endpoint;
 pub use load_balancer_endpoint::*;
 
+/// The load balancer's OWN elastic network interfaces, in the inventory EC2 holds: one per
+/// subnet it is attached to, which is where a load balancer placed in a VPC is reached.
+pub mod service_interfaces;
+pub use service_interfaces::{
+    place_load_balancer_interfaces, reconcile_load_balancer_interfaces,
+    release_load_balancer_interfaces,
+};
+
+/// What the name a load balancer publishes resolves to, and whether anything behind it is
+/// serving — as every resolver of this emulator asks it.
+mod published_names;
+pub use published_names::register_published_names;
+
 /// Which Availability Zone EC2 reports each registered instance in, which is what decides
 /// who a load balancer node may send a request to while cross-zone load balancing is off.
 mod instance_zones;
@@ -833,6 +846,12 @@ pub struct LoadBalancer {
     /// Registered `InstanceId`s, deduplicated, in registration order, bounded by
     /// [`MAX_INSTANCES_PER_LOAD_BALANCER`].
     pub instances: InstanceSet,
+    /// The `NetworkInterfaceId` of each service-managed interface this load balancer holds in
+    /// the account's EC2 inventory, one per subnet it is attached to
+    /// ([`service_interfaces`]) — the NODES its published name resolves to
+    /// ([`published_names`]). Empty for a load balancer placed in no subnet at all, and for
+    /// one created where there was no inventory to put an interface in.
+    pub network_interface_ids: Vec<String>,
     pub health_check: HealthCheckConfig,
     /// Every policy created for this load balancer, keyed by `PolicyName` so one name
     /// holds one policy and a describe reports them in one stable order. Bounded by

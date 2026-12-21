@@ -207,6 +207,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(ca_not_found());
         };
 
+        // A deleted CA is waiting to be restored or permanently deleted, and the grants it
+        // carried are part of what the restoration window holds for
+        // `RestoreCertificateAuthority`: they are neither read nor written through the CA
+        // until it is back in the status it was deleted from, which is what the modelled
+        // `InvalidStateException` answers here exactly as it does for the grant itself
+        // (`CreatePermission`) and its revocation (`DeletePermission`). The sentence is the
+        // restore one, fixed text carrying no value of the request or the store.
+        if record.is_deleted() {
+            return Err(ListPermissionsErrorModeled::InvalidStateException(
+                InvalidStateException {
+                    message: Some(crate::state::DELETED_INVALID_STATE_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        }
+
         // The continuation token is judged only once the CA the listing is OF has resolved:
         // what a request naming an authority this service does not hold is refused for is
         // that authority's absence, whatever else the request also got wrong.

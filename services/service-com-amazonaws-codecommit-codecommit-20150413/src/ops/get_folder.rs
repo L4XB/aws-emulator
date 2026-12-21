@@ -234,7 +234,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // names the reference that was resolved rather than an empty specifier.
         // A content read words that refusal as the tree lookup's own miss
         // (`crate::state::commit_not_found_message`), the commit sibling of the
-        // path miss this same read answers with `file_does_not_exist_message`.
+        // path miss this same read answers with `path_not_found_message`.
         let specifier = input
             .commit_specifier
             .clone()
@@ -248,14 +248,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Everything at or under the folder, keyed relative to it. A folder exists
         // in a git tree exactly when some entry lives under it — except the root,
         // which is the tree itself and so exists in every commit.
+        //
+        // A folder no entry lives under is a path the service looked for and could
+        // not find, which it words the one way it words any such path
+        // (`crate::state::path_not_found_message`): the path asked for and nothing
+        // else, so the commit it was resolved against stays out of the refusal.
         let entries = crate::state::subtree(&commit.files, &folder);
         if entries.is_empty() && !folder.is_empty() {
             return Err(GetFolderErrorModeled::FolderDoesNotExistException(
                 FolderDoesNotExistException {
-                    message: Some(format!(
-                        "the folder {folder} does not exist in the commit {}",
-                        commit.commit_id
-                    )),
+                    message: Some(crate::state::path_not_found_message(&folder)),
                 },
             )
             .into());

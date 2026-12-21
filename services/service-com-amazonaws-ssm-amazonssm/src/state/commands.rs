@@ -1029,6 +1029,42 @@ impl CommandRecord {
         )
     }
 
+    /// The instants the CLOCK owes this command, or one of its invocations, a status move at.
+    ///
+    /// Read off the record the send left behind, so what is armed is what was ALREADY owed
+    /// ([`super::command_events::arm_due_command_events`] is the one caller): the span the
+    /// clock gives a move off `Pending` ([`INVOCATION_COMPLETES_AFTER`], measured from the
+    /// instant the agent took the command), the end of the run that move waits for
+    /// ([`InvocationOutcome::due_at`]), the instant an invocation stops waiting for a run
+    /// whose end never arrives ([`InvocationOutcome::running_until`]), the instant a cancel
+    /// settles at, the instant a node that has still to pick its script up is owed its
+    /// delivery at — and, for a command whose criteria selected NO node, the one span its own
+    /// move is owed after ([`Self::materialize_due`]). Nothing is invented: every instant here
+    /// is one this record already carries.
+    #[must_use]
+    pub fn status_moves_owed_at(&self) -> Vec<SystemTime> {
+        let mut owed: Vec<SystemTime> = Vec::new();
+        if self.invocations.is_empty() {
+            owed.push(self.requested_at + INVOCATION_COMPLETES_AFTER);
+        }
+        owed.extend(self.cancel_settles_at);
+        for invocation in self.invocations.values() {
+            owed.extend(invocation.cancel_settles_at);
+            if let Some(outcome) = invocation.outcome.as_ref() {
+                owed.extend(outcome.taken_at.checked_add(INVOCATION_COMPLETES_AFTER));
+                owed.push(outcome.due_at);
+                owed.extend(outcome.running_until);
+            }
+            owed.extend(
+                invocation
+                    .awaiting
+                    .as_ref()
+                    .map(|awaited| awaited.due_at),
+            );
+        }
+        owed
+    }
+
     /// "The number of targets for the command" (`Command$TargetCount`): the nodes the
     /// send resolved, which is what it created an invocation for.
     pub fn target_count(&self) -> i32 {

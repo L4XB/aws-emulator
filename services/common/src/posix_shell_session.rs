@@ -405,6 +405,17 @@ pub struct ShellSession {
     /// Set when a write to the file a redirection named did not happen, which is what makes
     /// the command carrying it answer as one that could not be run.
     redirect_failed: bool,
+    /// Where the SESSION's own standard output and standard error go, for a program that moved
+    /// them: "if `exec` is specified without command, any redirections shall take effect in the
+    /// current shell execution environment" (POSIX, *exec*), which is how a boot program sends
+    /// everything it and the commands after it write to a log of its own
+    /// ([`ShellSession::redirect_session_streams`]).
+    ///
+    /// Only the two output streams are held: a command that states a redirection of its own
+    /// keeps it, and every other command of the program writes where this says
+    /// ([`ShellSession::apply_session_streams`]). Default — the streams the caller reads — for
+    /// a program that moved neither.
+    session_redirections: Redirections,
     /// Set when a DIAGNOSTIC was written for the command being performed, so a command that
     /// could not be run and said nothing is still reported
     /// ([`ShellSession::run_simple_command`]). Snapshotted and restored around each command,
@@ -768,6 +779,7 @@ impl ShellSession {
             tree_bytes: 0,
             writable_only_under: Vec::new(),
             redirect_failed: false,
+            session_redirections: Redirections::default(),
             said_why: false,
             ran_a_program: false,
             piped_input: None,
@@ -2459,14 +2471,14 @@ impl ShellSession {
                             words.remove(0);
                         }
                     }
-                    // The form that names NO command changes the session's OWN streams, which
-                    // this session performs nothing of — and with no redirection either there
-                    // is nothing to perform at all.
+                    // The form that names NO command moves the session's OWN streams, which
+                    // every command after it then writes to — and with no redirection either
+                    // there is nothing to move at all.
                     if words.is_empty() {
                         return if redirects_nothing(&redirections) {
                             self.config.statuses.success
                         } else {
-                            self.not_performed(COMMAND_FORM_NOT_PERFORMED, &redirections)
+                            self.redirect_session_streams(&redirections)
                         };
                     }
                 }
@@ -2598,6 +2610,10 @@ impl ShellSession {
         // ran, is that command's own.
         let outer_said = ::std::mem::replace(&mut self.said_why, false);
         let outer_ran = ::std::mem::replace(&mut self.ran_a_program, false);
+        // Where the SESSION's own streams go, for a program that moved them: a command that
+        // states no redirection of a stream writes where the session's own goes
+        // ([`Self::apply_session_streams`]).
+        self.apply_session_streams(&mut redirections);
         // A redirection of standard ERROR is OPENED here, before the command is resolved at
         // all: `2> PATH` truncates the file it names and `2>> PATH` creates it, so the file is
         // there — empty — for a command that wrote no diagnostic, which is what a probe that
@@ -2981,6 +2997,72 @@ impl ShellSession {
             let _ = self.write_stderr(&format!("{SHELL_NAME}: {detail}\n"), redirections);
         }
         self.config.statuses.could_not_run
+    }
+
+    /// Move the SESSION's own output streams where `redirections` says, which is what a bare
+    /// `exec` carrying redirections asks for: "if `exec` is specified without command, any
+    /// redirections shall take effect in the current shell execution environment" (POSIX,
+    /// *exec*).
+    ///
+    /// The files are opened here, exactly as a command's own redirection opens one before the
+    /// command is resolved: `> PATH` truncates the file and `>> PATH` adds to what it holds, so
+    /// the file is there — empty — for a program that then writes nothing. From here on every
+    /// write ADDS to it, which is what makes the lines of the whole program one file's content
+    /// in the order they were written. A file the tree will not take is this command's own
+    /// failure, said in the words a shell says it in, and the session's streams stay where they
+    /// were.
+    ///
+    /// `2>&1` beside the move points the session's DIAGNOSTICS at wherever its output now goes,
+    /// which is the form a boot program sends both of its streams to one log with; the input
+    /// redirections a bare `exec` may also carry move no stream of this session, which has no
+    /// standard input of its own to move.
+    fn redirect_session_streams(&mut self, redirections: &Redirections) -> i32 {
+        let mut moved = Redirections {
+            out: self.session_redirections.out.clone(),
+            error: self.session_redirections.error.clone(),
+            ..Redirections::default()
+        };
+        for (stated, held) in [
+            (redirections.out.clone(), &mut moved.out),
+            (redirections.error.clone(), &mut moved.error),
+        ] {
+            let Some((path, append)) = stated else {
+                continue;
+            };
+            if !self.write_path(&path, "", append) {
+                self.cannot_create(&path);
+                return self.config.statuses.could_not_run;
+            }
+            *held = Some((path, true));
+        }
+        if redirections.error_to_out {
+            moved.error.clone_from(&moved.out);
+        }
+        if redirections.out_to_error {
+            moved.out.clone_from(&moved.error);
+        }
+        self.session_redirections = moved;
+        self.config.statuses.success
+    }
+
+    /// Point the streams `redirections` states NOTHING about at where the session's own go
+    /// ([`Self::redirect_session_streams`]).
+    ///
+    /// A command's own redirection wins, the way a redirection of a command replaces the
+    /// stream it inherited; a stream it duplicated onto the other follows that other one. And a
+    /// command whose output is being CAPTURED — a command substitution, a stage of a pipeline —
+    /// writes into that capture whatever the session's own streams point at, because what
+    /// captures it replaced the stream the command inherited.
+    fn apply_session_streams(&self, redirections: &mut Redirections) {
+        if !self.captures.is_empty() {
+            return;
+        }
+        if redirections.out.is_none() && !redirections.out_to_error {
+            redirections.out.clone_from(&self.session_redirections.out);
+        }
+        if redirections.error.is_none() && !redirections.error_to_out {
+            redirections.error.clone_from(&self.session_redirections.error);
+        }
     }
 
     /// The diagnostic for the FILE a redirection named and the tree would not take, written
@@ -3981,6 +4063,11 @@ mod writable_directories_tests;
 /// ([`ShellSession::run_trap`]) — their own file, for the reason the ones above have theirs.
 #[cfg(test)]
 mod trap_tests;
+
+/// The tests of the one rule about where the SESSION's OWN streams go
+/// ([`ShellSession::redirect_session_streams`]) — their own file, for the same reason.
+#[cfg(test)]
+mod session_stream_tests;
 
 /// The UTILITIES this session performs itself ([`BUILT_IN_COMMANDS`], [`VOLUME_COMMANDS`] and
 /// the text filters), each over this session's own streams and its own tree — moved out of

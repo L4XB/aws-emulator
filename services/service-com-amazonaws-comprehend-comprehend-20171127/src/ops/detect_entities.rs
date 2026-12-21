@@ -3172,33 +3172,50 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // Synchronous inference holds no state: the answer is a function of the
-        // submitted document alone, so repeating a call returns the same entities and
-        // calling it changes nothing a later caller reads.
-        let _ = (ctx, &self.engine);
-
-        // A custom entity recognizer is reached through an endpoint this service
-        // persists, and no operation in this crate persists one yet
-        // (`CreateEndpoint` is still a scaffold), so every endpoint a caller can name
-        // is a resource that does not exist. That is the modelled 404, not a 501:
-        // the operation is implemented, the resource is absent.
-        //
-        // PRECEDENCE: the endpoint is resolved FIRST, before the document and
-        // language preconditions below, because an endpoint names the model that
-        // would analyse the document — and it also supplies the language, so
-        // `LanguageCode` is only required once no endpoint was given. A request
-        // naming an absent endpoint is answered for the endpoint whatever else it
-        // carries.
+        // Resolve the custom model before checking text: an endpoint supplies
+        // its own language. Never silently fall back to the pre-trained reader.
         if let Some(endpoint_arn) = input.endpoint_arn.as_deref() {
-            return Err(DetectEntitiesErrorModeled::ResourceUnavailableException(
-                ResourceUnavailableException {
-                    message: Some(format!(
-                        "Endpoint {endpoint_arn} does not exist. Check the endpoint and try your \
-                         request again."
-                    )),
-                },
-            )
-            .into());
+            let unavailable = |message: String| {
+                DetectEntitiesErrorModeled::ResourceUnavailableException(
+                    ResourceUnavailableException { message: Some(message) },
+                )
+            };
+            let region = crate::state::request_region(ctx.parts());
+            let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+                DetectEntitiesErrorModeled::InternalServerException(InternalServerException {
+                    message: Some("The service store is unavailable.".to_string()),
+                })
+            })?;
+            let model = {
+                let now = std::time::SystemTime::now();
+                let mut store = state.lock();
+                store.settle_endpoints(now);
+                store.recognizers.settle(now);
+                let endpoint = store.endpoints.get(endpoint_arn).ok_or_else(|| {
+                    unavailable(format!(
+                        "Endpoint {endpoint_arn} does not exist. Check the endpoint and try your request again."
+                    ))
+                })?;
+                endpoint.model_arn.as_ref()
+                    .filter(|_| endpoint.status == "IN_SERVICE")
+                    .and_then(|arn| store.recognizers.models.get(arn))
+                    .filter(|m| m.region == region)
+                    .and_then(|m| m.trained())
+                    .ok_or_else(|| unavailable("The entity recognizer is not ready.".into()))?
+            };
+            if input.bytes.is_some() {
+                return Err(invalid_request("Entity-list models accept Text only.".into()));
+            }
+            let text = input.text.as_deref().ok_or_else(text_cannot_be_null)?;
+            if let Some(message) = crate::state::text_size_refusal(text, MAX_TEXT_BYTES) {
+                return Err(DetectEntitiesErrorModeled::TextSizeLimitExceededException(
+                    TextSizeLimitExceededException { message: Some(message) },
+                ).into());
+            }
+            return Ok(Self::Output {
+                entities: Some(model.detect(text)),
+                ..Default::default()
+            });
         }
 
         // The text the PRE-TRAINED recogniser analyses is the `Text` member and

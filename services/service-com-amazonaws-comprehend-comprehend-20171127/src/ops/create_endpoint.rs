@@ -291,27 +291,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // The model has to be one this account holds: the custom models this service
-        // persists are keyed by their own ARN, so an ARN naming none of them — a model
-        // never created, one already deleted, or a model type this emulator does not
-        // persist — is the not-found this operation models.
-        let model = store.document_classifiers.get(&model_arn).ok_or_else(|| {
-            CreateEndpointErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-                message: Some(crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string()),
-            })
-        })?;
-
-        // What the endpoint reports once the clock owes it its settled status: an
-        // endpoint is `IN_SERVICE` only with a trained model behind it, and this
-        // emulator fits no model (see `DocumentClassifier::settle`), so an endpoint on
-        // an untrained model settles into the modelled failure state with the reason.
-        let provisioning = if model.is_trained() {
+        // Provision only a concrete model in this region. Entity-list training
+        // is separate from the classifier lifecycle and never creates endpoints.
+        store.recognizers.settle(now);
+        let (trained, status) = if let Some(model) = store.document_classifiers.get(&model_arn) {
+            (model.is_trained(), model.status.as_str())
+        } else if let Some(model) = store.recognizers.models.get(&model_arn)
+            .filter(|model| model.region == region)
+        {
+            (model.trained().is_some(), model.status())
+        } else {
+            return Err(CreateEndpointErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: Some(crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string()),
+                },
+            ).into());
+        };
+        let provisioning = if trained {
             EndpointProvisioning::in_service()
         } else {
             EndpointProvisioning::failed(format!(
-                "The model {model_arn} is in status {}, so no trained model could be deployed \
-                 behind this endpoint and it can serve no inference request.",
-                model.status
+                "The model {model_arn} is in status {status}, so no trained model could be deployed \
+                 behind this endpoint and it can serve no inference request."
             ))
         };
 

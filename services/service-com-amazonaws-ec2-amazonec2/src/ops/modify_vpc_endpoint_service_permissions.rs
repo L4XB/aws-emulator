@@ -1,16 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ModifyVpcEndpointServicePermissions
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ModifyVpcEndpointServicePermissions`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ModifyVpcEndpointServicePermissions::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
-//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -91,19 +81,21 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-ec2-amazonec2.json");
 // to construct until the model says otherwise.
 #[smithy_macros::operation_error("com.amazonaws.ec2#ModifyVpcEndpointServicePermissions")]
 #[derive(Debug)]
-pub enum ModifyVpcEndpointServicePermissionsErrorModeled {
-}
+pub enum ModifyVpcEndpointServicePermissionsErrorModeled {}
 
 /// This operation's error channel, as the generated `impl Operation` names it
 /// (`crate::ops::modify_vpc_endpoint_service_permissions::ModifyVpcEndpointServicePermissionsError`). Wrapping the modeled enum is what
 /// lets a scaffolded operation answer 501 for one whose model declares no errors at all.
-pub type ModifyVpcEndpointServicePermissionsError = crate::scaffolded::Scaffolded<ModifyVpcEndpointServicePermissionsErrorModeled>;
+pub type ModifyVpcEndpointServicePermissionsError =
+    crate::scaffolded::Scaffolded<ModifyVpcEndpointServicePermissionsErrorModeled>;
 
 /// Lets `?` and `.into()` lift a modeled failure into the error channel, so an
 /// implemented handler writes `Err(SomeModeledError.into())` rather than naming the
 /// wrapper variant. See `crate::scaffolded` for how to drop the wrapper entirely once
 /// this operation is implemented.
-impl From<ModifyVpcEndpointServicePermissionsErrorModeled> for ModifyVpcEndpointServicePermissionsError {
+impl From<ModifyVpcEndpointServicePermissionsErrorModeled>
+    for ModifyVpcEndpointServicePermissionsError
+{
     fn from(modeled: ModifyVpcEndpointServicePermissionsErrorModeled) -> Self {
         crate::scaffolded::Scaffolded::Modeled(modeled)
     }
@@ -136,8 +128,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     type Error = ModifyVpcEndpointServicePermissionsError;
 
     const NAME: &'static str = "ModifyVpcEndpointServicePermissions";
-    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::MODIFY_VPC_ENDPOINT_SERVICE_PERMISSIONS_INPUT_SCHEMA;
-    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::MODIFY_VPC_ENDPOINT_SERVICE_PERMISSIONS_OUTPUT_SCHEMA;
+    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
+        super::types::MODIFY_VPC_ENDPOINT_SERVICE_PERMISSIONS_INPUT_SCHEMA;
+    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
+        super::types::MODIFY_VPC_ENDPOINT_SERVICE_PERMISSIONS_OUTPUT_SCHEMA;
     const SUCCESS_STATUS: u16 = 200u16;
 
     async fn handle(
@@ -145,18 +139,119 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ModifyVpcEndpointServicePermissions` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ModifyVpcEndpointServicePermissionsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ModifyVpcEndpointServicePermissions"))
+        use crate::state::{self, endpoint_grants as grants};
+        use std::collections::BTreeSet;
+
+        let sid = &input.service_id;
+        state::require_well_formed_id(
+            state::VPC_ENDPOINT_SERVICE_ID_PREFIX,
+            sid,
+            state::INVALID_VPC_ENDPOINT_SERVICE_ID_MALFORMED,
+        )?;
+        let permission = input
+            .permission_type
+            .as_deref()
+            .unwrap_or(grants::ENDPOINT_PERMISSION);
+        if !matches!(permission, "vpc-endpoint" | "transit-gateway-attachment") {
+            return Err(state::invalid_parameter_value("Invalid permission type"));
+        }
+        let add = input.add_allowed_principals.unwrap_or_default();
+        let remove = input.remove_allowed_principals.unwrap_or_default();
+        if add.is_empty() && remove.is_empty() {
+            return Err(state::invalid_parameter_value(
+                "Supply principals to add or remove",
+            ));
+        }
+        if add.len().saturating_add(remove.len()) > state::MAX_RESOURCE_IDS
+            || add
+                .iter()
+                .chain(&remove)
+                .any(|p| p.len() > 256 || grants::principal_type(p).is_none())
+        {
+            return Err(state::invalid_parameter_value(
+                "Invalid endpoint service principal list",
+            ));
+        }
+        let add: BTreeSet<_> = add.into_iter().collect();
+        let remove: BTreeSet<_> = remove.into_iter().collect();
+        if !add.is_disjoint(&remove) {
+            return Err(state::invalid_parameter_value(
+                "Cannot add and remove the same principal",
+            ));
+        }
+
+        let handle = state::require_service_state(&*self.engine)?;
+        let mut store = handle.lock();
+        if !store.vpc_endpoint_services.contains_key(sid)
+            || ctx
+                .parts()
+                .extensions
+                .get::<grants::PrivateLinkConsumer>()
+                .is_some()
+        {
+            return Err(state::invalid_vpc_endpoint_service_id_not_found(sid));
+        }
+        // Validate the final cardinality and both sets before changing state or minting IDs.
+        let key = |principal: &str| (permission.to_owned(), principal.to_owned());
+        let contains = |p: &str| {
+            store
+                .vpc_endpoint_permissions
+                .get(sid)
+                .is_some_and(|set| set.contains_key(&key(p)))
+        };
+        let count = store
+            .vpc_endpoint_permissions
+            .get(sid)
+            .map_or(0, |set| set.len())
+            - remove.iter().filter(|p| contains(p)).count()
+            + add.iter().filter(|p| !contains(p)).count();
+        if count > state::MAX_RESOURCE_IDS {
+            return Err(state::invalid_parameter_value(
+                "Too many grants on this endpoint service",
+            ));
+        }
+        if input.dry_run == Some(true) {
+            return Err(state::dry_run_operation());
+        }
+        if let Some(set) = store.vpc_endpoint_permissions.get_mut(sid) {
+            for p in &remove {
+                set.remove(&key(p));
+            }
+        }
+        let mut added = Vec::new();
+        for p in add {
+            let k = key(&p);
+            if store
+                .vpc_endpoint_permissions
+                .get(sid)
+                .is_some_and(|set| set.contains_key(&k))
+            {
+                continue;
+            }
+            let grant = AllowedPrincipal {
+                principal_type: grants::principal_type(&p).map(str::to_owned),
+                principal: Some(p),
+                service_permission_id: Some(store.next_id("vpce-svc-perm")),
+                service_id: Some(sid.clone()),
+                permission_type: Some(permission.to_owned()),
+                tags: None,
+            };
+            added.push(AddedPrincipal {
+                principal_type: grant.principal_type.clone(),
+                principal: grant.principal.clone(),
+                service_permission_id: grant.service_permission_id.clone(),
+                service_id: grant.service_id.clone(),
+                permission_type: grant.permission_type.clone(),
+            });
+            store
+                .vpc_endpoint_permissions
+                .entry(sid.clone())
+                .or_default()
+                .insert(k, grant);
+        }
+        Ok(ModifyVpcEndpointServicePermissionsOutput {
+            added_principals: Some(added),
+            return_value: Some(true),
+        })
     }
 }

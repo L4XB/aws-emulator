@@ -262,11 +262,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // tell a dangling endpoint reference from an endpoint it simply cannot see. The ids
         // are held as an ordered SET, so the per-endpoint selection below costs O(log R)
         // rather than a walk of the whole list per candidate.
+        let owner = ctx.parts().extensions.get::<state::endpoint_grants::PrivateLinkConsumer>()
+            .map_or(::engine::emulator_account_id(), |c| c.account());
+        let visible = |endpoint: &VpcEndpoint| {
+            endpoint.owner_id.as_deref().unwrap_or(::engine::emulator_account_id()) == owner
+        };
         let named_ids: ::std::collections::BTreeSet<&str> =
             requested.iter().map(String::as_str).collect();
         if let Some(unknown) = named_ids
             .iter()
-            .find(|endpoint_id| !store.vpc_endpoints.contains_key(**endpoint_id))
+            .find(|endpoint_id| !store.vpc_endpoints.get(**endpoint_id).is_some_and(visible))
         {
             // The sentence is this resource's own — "The Vpc Endpoint Id '…' does not exist",
             // the wording AWS answers a describe naming an endpoint that does not exist with
@@ -293,7 +298,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .vpc_endpoint_id
                     .as_deref()
                     .is_some_and(|id| named_ids.contains(id));
-            if named
+            if named && visible(endpoint)
                 && state::matches_every_filter(&compiled, &mut budget, &|name| {
                     filter_values(endpoint, name)
                 })

@@ -599,6 +599,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let account_service =
             state::account_endpoint_service_record_of(&store, &service_region, service_name);
 
+        // Embedded simulations can supply a distinct consumer for a provider-owned
+        // service. No network request can supply this typed extension.
+        let consumer = ctx.parts().extensions.get::<state::endpoint_grants::PrivateLinkConsumer>();
+        if let Some(caller) = consumer {
+            if !account_service.as_ref().is_some_and(|s| caller.allowed(&store, &s.service_id)) {
+                return Err(state::invalid_service_name(service_name));
+            }
+        }
+        let owner = consumer.map_or(::engine::emulator_account_id(), |c| c.account());
+
         // "The type of endpoint" (`VpcEndpointType`) has to be one the endpoint can REACH the
         // service through ("the type of service", `ServiceDetail$ServiceType`): a gateway
         // endpoint reaches a service only through that service's route-table prefix list and
@@ -813,6 +823,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .and_then(|endpoint_id| store.vpc_endpoints.get(endpoint_id))
             .cloned();
         if let Some(stored) = replayed {
+            if stored.owner_id.as_deref().unwrap_or(::engine::emulator_account_id()) != owner {
+                return Err(state::invalid_parameter_value("Client token belongs to another endpoint"));
+            }
             let stored_group_ids: Vec<Option<String>> = stored
                 .groups
                 .iter()
@@ -1196,7 +1209,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             dns_entries: Some(Vec::new()),
             creation_timestamp: Some(state::system_time_to_date_time(SystemTime::now())),
             tags: Some(tags.clone()),
-            owner_id: Some(::engine::emulator_account_id().to_string()),
+            owner_id: Some(owner.to_owned()),
             service_region: Some(service_region.clone()),
             ..Default::default()
         };
@@ -1334,10 +1347,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             store.insert_vpc_endpoint_connection(state::VpcEndpointConnectionSpec {
                 service_id: service.service_id.clone(),
                 vpc_endpoint_id: endpoint_id.clone(),
-                // "The ID of the Amazon Web Services account that owns the VPC endpoint"
-                // (`VpcEndpointConnection$VpcEndpointOwner`): the account this emulator
-                // serves, which is the account that just created it.
-                vpc_endpoint_owner: ::engine::emulator_account_id().to_string(),
+                // The connection must identify the same consumer as the endpoint.
+                vpc_endpoint_owner: owner.to_owned(),
                 vpc_endpoint_state: created_state.to_string(),
                 creation_timestamp: SystemTime::now(),
                 vpc_endpoint_region: region.clone(),

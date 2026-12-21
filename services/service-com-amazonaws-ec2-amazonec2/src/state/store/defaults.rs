@@ -338,6 +338,7 @@ impl Default for ComAmazonawsEc2Amazonec2State {
             capacity_reservation_billing_requests: BTreeMap::new(),
             vpc_endpoint_connection_moves: BTreeMap::new(),
             vpc_endpoint_services: BTreeMap::new(),
+            vpc_endpoint_permissions: BTreeMap::new(),
             vpc_endpoints: BTreeMap::new(),
             vpc_endpoint_moves: BTreeMap::new(),
             vpc_endpoint_client_tokens: HashMap::new(),

@@ -138,6 +138,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         use crate::state;
 
+        if ctx.parts().extensions.get::<state::endpoint_grants::PrivateLinkConsumer>().is_some() {
+            return Err(state::invalid_vpc_endpoint_service_id_not_found(&input.service_id));
+        }
+
         // "The IDs of the interface VPC endpoints" (`VpcEndpointIds`, `@required`): the
         // model refuses a request that omits the member, and a request carrying an EMPTY
         // list names no endpoint to accept, which is the same missing parameter.

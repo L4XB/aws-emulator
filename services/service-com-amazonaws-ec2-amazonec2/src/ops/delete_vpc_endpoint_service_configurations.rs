@@ -321,6 +321,7 @@ fn remove_endpoint_service(
     let Some(configuration) = store.vpc_endpoint_services.remove(service_id) else {
         return;
     };
+    store.vpc_endpoint_permissions.remove(service_id);
     for vpc_endpoint_id in attached
         .iter()
         .map(|connection| connection.vpc_endpoint_id.clone())

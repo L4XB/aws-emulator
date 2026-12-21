@@ -3708,6 +3708,7 @@ mod verified_access_endpoint_policy;
 /// the verification a start begins, and the state the clock owes that name once the
 /// verification has run. Everything it declares is re-exported below, so a handler reaches it
 /// as `crate::state::private_dns_name_not_configured` like any primitive of this module.
+pub mod endpoint_grants;
 mod vpc_endpoint_service_private_dns_verification;
 mod volumes;
 /// Whether the KMS key an encrypted volume is to be created under will produce that

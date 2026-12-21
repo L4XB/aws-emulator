@@ -1,16 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeVpcEndpointServicePermissions
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeVpcEndpointServicePermissions`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeVpcEndpointServicePermissions::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
-//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -90,19 +80,21 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-ec2-amazonec2.json");
 // to construct until the model says otherwise.
 #[smithy_macros::operation_error("com.amazonaws.ec2#DescribeVpcEndpointServicePermissions")]
 #[derive(Debug)]
-pub enum DescribeVpcEndpointServicePermissionsErrorModeled {
-}
+pub enum DescribeVpcEndpointServicePermissionsErrorModeled {}
 
 /// This operation's error channel, as the generated `impl Operation` names it
 /// (`crate::ops::describe_vpc_endpoint_service_permissions::DescribeVpcEndpointServicePermissionsError`). Wrapping the modeled enum is what
 /// lets a scaffolded operation answer 501 for one whose model declares no errors at all.
-pub type DescribeVpcEndpointServicePermissionsError = crate::scaffolded::Scaffolded<DescribeVpcEndpointServicePermissionsErrorModeled>;
+pub type DescribeVpcEndpointServicePermissionsError =
+    crate::scaffolded::Scaffolded<DescribeVpcEndpointServicePermissionsErrorModeled>;
 
 /// Lets `?` and `.into()` lift a modeled failure into the error channel, so an
 /// implemented handler writes `Err(SomeModeledError.into())` rather than naming the
 /// wrapper variant. See `crate::scaffolded` for how to drop the wrapper entirely once
 /// this operation is implemented.
-impl From<DescribeVpcEndpointServicePermissionsErrorModeled> for DescribeVpcEndpointServicePermissionsError {
+impl From<DescribeVpcEndpointServicePermissionsErrorModeled>
+    for DescribeVpcEndpointServicePermissionsError
+{
     fn from(modeled: DescribeVpcEndpointServicePermissionsErrorModeled) -> Self {
         crate::scaffolded::Scaffolded::Modeled(modeled)
     }
@@ -135,8 +127,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     type Error = DescribeVpcEndpointServicePermissionsError;
 
     const NAME: &'static str = "DescribeVpcEndpointServicePermissions";
-    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::DESCRIBE_VPC_ENDPOINT_SERVICE_PERMISSIONS_INPUT_SCHEMA;
-    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::DESCRIBE_VPC_ENDPOINT_SERVICE_PERMISSIONS_OUTPUT_SCHEMA;
+    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
+        super::types::DESCRIBE_VPC_ENDPOINT_SERVICE_PERMISSIONS_INPUT_SCHEMA;
+    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
+        super::types::DESCRIBE_VPC_ENDPOINT_SERVICE_PERMISSIONS_OUTPUT_SCHEMA;
     const SUCCESS_STATUS: u16 = 200u16;
 
     async fn handle(
@@ -144,18 +138,116 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeVpcEndpointServicePermissions` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeVpcEndpointServicePermissionsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeVpcEndpointServicePermissions"))
+        use crate::state::{self, endpoint_grants::PrivateLinkConsumer};
+        use std::borrow::Cow;
+
+        let sid = &input.service_id;
+        state::require_well_formed_id(
+            state::VPC_ENDPOINT_SERVICE_ID_PREFIX,
+            sid,
+            state::INVALID_VPC_ENDPOINT_SERVICE_ID_MALFORMED,
+        )?;
+        let size = input.max_results.unwrap_or(1000);
+        if size < 5 {
+            return Err(state::max_results_below_published_minimum(size, 5));
+        }
+        let limit = (size as usize).min(state::MAX_PAGE_SIZE);
+        let filters = input.filters.unwrap_or_default();
+        if filters.len() > state::MAX_FILTERS {
+            return Err(state::filter_limit_exceeded());
+        }
+        let mut selectors = Vec::new();
+        let mut scope = format!("endpoint-grants:{sid}");
+        for filter in filters {
+            let name = filter.name.unwrap_or_default();
+            if !matches!(
+                name.as_str(),
+                "principal" | "principal-type" | "permission-type"
+            ) {
+                return Err(state::invalid_parameter_value(
+                    "Unsupported endpoint permission filter",
+                ));
+            }
+            let values = filter.values.unwrap_or_default();
+            if values.len() > state::MAX_FILTER_VALUES
+                || values
+                    .iter()
+                    .any(|v| v.len() > state::MAX_FILTER_VALUE_BYTES)
+            {
+                return Err(state::filter_limit_exceeded());
+            }
+            scope.push_str(&format!("{name}:{values:?}"));
+            selectors.push(state::CompiledFilter::new(name, values));
+        }
+        let scope = state::encode_page_token(&scope);
+        let cursor = input
+            .next_token
+            .as_deref()
+            .map(|token| {
+                state::decode_scoped_page_token(token, &scope)
+                    .ok_or_else(|| state::invalid_pagination_token_for(token))
+            })
+            .transpose()?;
+        let handle = state::require_service_state(&*self.engine)?;
+        let store = handle.lock();
+        if !store.vpc_endpoint_services.contains_key(sid)
+            || ctx
+                .parts()
+                .extensions
+                .get::<PrivateLinkConsumer>()
+                .is_some()
+        {
+            return Err(state::invalid_vpc_endpoint_service_id_not_found(sid));
+        }
+        if input.dry_run == Some(true) {
+            return Err(state::dry_run_operation());
+        }
+        let mut budget = state::MatchBudget::new(state::MAX_FILTER_MATCH_STEPS);
+        let mut matches = Vec::new();
+        for grant in store
+            .vpc_endpoint_permissions
+            .get(sid)
+            .into_iter()
+            .flat_map(|g| g.values())
+        {
+            let selected = state::matches_every_filter(&selectors, &mut budget, &|name| {
+                let value = match name {
+                    "principal" => grant.principal.as_deref(),
+                    "principal-type" => grant.principal_type.as_deref(),
+                    "permission-type" => grant.permission_type.as_deref(),
+                    _ => None,
+                };
+                value.into_iter().map(Cow::Borrowed).collect()
+            });
+            if budget.exhausted() {
+                return Err(crate::scaffolded::Scaffolded::request_limit_exceeded(
+                    "Endpoint permission filters exceeded the matching budget".to_owned(),
+                ));
+            }
+            if selected {
+                matches.push(grant);
+            }
+        }
+        matches.sort_by(|a, b| a.service_permission_id.cmp(&b.service_permission_id));
+        let start = match cursor {
+            None => 0,
+            Some(id) => matches
+                .iter()
+                .position(|row| row.service_permission_id.as_deref() == Some(&id))
+                .ok_or_else(|| {
+                    state::invalid_pagination_token_for(
+                        input.next_token.as_deref().unwrap_or_default(),
+                    )
+                })?,
+        };
+        let page = &matches[start..];
+        let next_token = page
+            .get(limit)
+            .and_then(|row| row.service_permission_id.as_deref())
+            .map(|id| state::encode_scoped_page_token(&scope, id));
+        Ok(DescribeVpcEndpointServicePermissionsOutput {
+            allowed_principals: Some(page.iter().take(limit).map(|p| (*p).clone()).collect()),
+            next_token,
+        })
     }
 }

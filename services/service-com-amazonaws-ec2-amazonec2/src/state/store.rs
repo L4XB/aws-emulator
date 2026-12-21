@@ -3601,6 +3601,8 @@ pub struct ComAmazonawsEc2Amazonec2State {
     /// request names is resolved against, so an id naming no service of the account is
     /// refused rather than read as "no connections".
     pub vpc_endpoint_services: BTreeMap<String, ServiceConfiguration>,
+    /// Grants keyed first by service, then by permission type and principal ARN.
+    pub vpc_endpoint_permissions: BTreeMap<String, BTreeMap<(String, String), crate::ops::types::AllowedPrincipal>>,
     /// Every VPC endpoint the account holds, by `VpcEndpointId`, as the modelled
     /// [`VpcEndpoint`] shape itself. Ordered by id, which is the order
     /// `DescribeVpcEndpoints` reports and pages over.

@@ -367,6 +367,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::RuntimeManagementConfigRecord {
                 update_runtime_on: input.update_runtime_on.clone(),
                 runtime_version_arn: input.runtime_version_arn.clone(),
+                environment_revision: crate::state::mint_revision_id(),
             },
         );
         // Which runtime version the function runs on is part of the function's deployed

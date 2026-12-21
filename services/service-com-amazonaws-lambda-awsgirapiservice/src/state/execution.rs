@@ -879,6 +879,8 @@ pub struct Invocation {
     pub region: String,
     /// The `Runtime` of the resolved configuration.
     pub runtime: Option<String>,
+    /// Resolved once for this invocation, including eventual asynchronous delivery.
+    pub runtime_management: super::RuntimeManagementConfigRecord,
     /// The `Handler` of the resolved configuration.
     pub handler: Option<String>,
     /// The REVISION the resolved configuration is at (`FunctionConfig::revision_id`), which
@@ -1212,6 +1214,7 @@ pub async fn run_invocation(
         region: invocation.region.clone(),
         code_revision: invocation.code_revision.clone(),
         runtime: invocation.runtime.clone().unwrap_or_default(),
+        runtime_revision: invocation.runtime_management.environment_revision.clone(),
         handler: handler.clone(),
         memory_size: invocation.memory_size,
         architecture: invocation.architecture.clone(),
@@ -2612,15 +2615,20 @@ fn run_log(
     // to the cold start; an invocation a standing environment served pays no initialization
     // and writes neither.
     if finished.initialized {
-        // WHICH BUILD of the managed runtime the environment stands on, in the form AWS names
-        // a runtime version by (`crate::state::runtime_build`): the runtime identifier names
-        // the runtime, while a record of an environment names the build of it that
-        // initialised, which is what a client correlating a pinned runtime version with the
-        // build that ran reads. An identifier naming no version line at all is reported as
-        // itself, because there is no build of a line to name.
+        // Report the selected identity. An opaque manual digest has no local
+        // build-number mapping, so show the family without inventing a build.
         let runtime = invocation.runtime.as_deref().unwrap_or_default();
-        let runtime_build =
-            super::runtime_build(runtime).unwrap_or_else(|| runtime.to_string());
+        let default_arn = super::runtime_version_arn(&invocation.region, runtime);
+        let arn = invocation
+            .runtime_management
+            .runtime_version_arn
+            .as_deref()
+            .unwrap_or(&default_arn);
+        let runtime_build = if arn == default_arn {
+            super::runtime_build(runtime).unwrap_or_else(|| runtime.to_string())
+        } else {
+            runtime.to_string()
+        };
         records.push(framed(log_records::init_start(
             json,
             started,
@@ -2628,12 +2636,8 @@ fn run_log(
                 initialization_type: invocation.initialization_type,
                 function_name: &invocation.function_name,
                 function_version: version,
-                // The runtime version the environment was built on, and the ARN that version
-                // is addressed by — the same reading a read of the function reports as its
-                // `RuntimeVersionConfig` (`crate::state::runtime_version_arn`), derived from
-                // the same digest as the build above.
                 runtime_version: &runtime_build,
-                runtime_version_arn: &super::runtime_version_arn(&invocation.region, runtime),
+                runtime_version_arn: arn,
                 instance_id: log_stream,
                 // The memory an environment of this function may hold, in the bytes the
                 // record states it in: the function's own `MemorySize`, in MB.
@@ -3291,6 +3295,7 @@ mod tests {
                 .to_string(),
             region: "us-west-2".to_string(),
             runtime: Some("python3.12".to_string()),
+            runtime_management: Default::default(),
             handler: Some("lambda_function.lambda_handler".to_string()),
             code_revision: "11111111-1111-1111-1111-111111111111".to_string(),
             variables: BTreeMap::new(),

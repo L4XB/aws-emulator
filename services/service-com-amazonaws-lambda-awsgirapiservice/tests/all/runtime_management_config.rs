@@ -1366,3 +1366,36 @@ async fn an_alias_reads_the_configuration_of_the_version_it_invokes() {
         );
     }
 }
+
+#[tokio::test]
+async fn configuration_follows_two_pins_then_clear_without_moving_the_neighbor() {
+    let engine = Arc::new(engine::InMemoryEngine::new());
+    let router = router_on(&engine);
+    let name = "readback-runtime-selection";
+    create_function(&router, name).await;
+    let version = publish_version(&router, name).await;
+    create_alias(&router, name, "stable", &version).await;
+
+    async fn reported_arn(router: &MultiServiceRouter, name: &str, suffix: &str) -> String {
+        let uri = format!("{FUNCTIONS_URI}/{name}/configuration{suffix}");
+        let answer = call(router, "GET", &uri, &json!({})).await;
+        assert_eq!(answer.status, 200, "{}", answer.text());
+        answer.json()["RuntimeVersionConfig"]["RuntimeVersionArn"]
+            .as_str()
+            .expect("runtime identity")
+            .to_string()
+    }
+
+    let initial = reported_arn(&router, name, "").await;
+    let published = format!("?Qualifier={version}");
+    for pin in [Some(RUNTIME_VERSION_ARNS[0]), Some(RUNTIME_VERSION_ARNS[1]), None] {
+        let mode = if pin.is_some() { MANUAL } else { "FunctionUpdate" };
+        let answer = put_runtime_management_config(&router, name, Some(&version), mode, pin).await;
+        assert_eq!(answer.status, 200, "{}", answer.text());
+        make_update_settled(&engine);
+        for suffix in [published.as_str(), "?Qualifier=stable"] {
+            assert_eq!(reported_arn(&router, name, suffix).await, pin.unwrap_or(&initial));
+        }
+        assert_eq!(reported_arn(&router, name, "").await, initial);
+    }
+}

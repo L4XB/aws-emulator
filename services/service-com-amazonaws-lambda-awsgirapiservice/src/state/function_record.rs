@@ -1411,7 +1411,11 @@ impl FunctionRecord {
             // managed runtime, so there is no runtime version to report for one.
             runtime_version_config: config.runtime.as_deref().map(|runtime| {
                 RuntimeVersionConfig {
-                    runtime_version_arn: Some(runtime_version_arn(&self.region, runtime)),
+                    runtime_version_arn: Some(
+                        self.runtime_management_config(version)
+                            .runtime_version_arn
+                            .unwrap_or_else(|| runtime_version_arn(&self.region, runtime)),
+                    ),
                     error: None,
                 }
             }),

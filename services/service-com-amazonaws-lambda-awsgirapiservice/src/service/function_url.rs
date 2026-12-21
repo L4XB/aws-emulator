@@ -719,6 +719,7 @@ impl<Eng: Send + Sync + 'static> FunctionUrlPlane<Eng> {
             invoked_function_arn: record.versioned_arn(&version),
             region: record.region.clone(),
             runtime: resolved_config.runtime.clone(),
+            runtime_management: record.runtime_management_config(&executed_version),
             handler: resolved_config.handler.clone(),
             code_revision: record
                 .serving_revision_of(&executed_version, &resolved_config.revision_id),

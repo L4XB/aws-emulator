@@ -2212,6 +2212,9 @@ pub struct RuntimeManagementConfigRecord {
     /// otherwise null is returned" — and never invented here, because no mode but
     /// `Manual` names one.
     pub runtime_version_arn: Option<String>,
+    /// Private generation of the execution pool for this version. Rotated even on
+    /// return to an earlier pin so that superseded environments stay retired.
+    pub environment_revision: String,
 }
 
 impl Default for RuntimeManagementConfigRecord {
@@ -2220,6 +2223,7 @@ impl Default for RuntimeManagementConfigRecord {
     fn default() -> Self {
         Self {
             update_runtime_on: DEFAULT_UPDATE_RUNTIME_ON.to_string(),
+            environment_revision: String::new(),
             runtime_version_arn: None,
         }
     }

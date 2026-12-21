@@ -850,6 +850,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     invoked_function_arn: invoked_arn.clone(),
                     region: region.clone(),
                     runtime: resolved_config.runtime.clone(),
+                    runtime_management: record.runtime_management_config(&executed_version),
                     handler: resolved_config.handler.clone(),
                     code_revision: record
                         .serving_revision_of(&executed_version, &resolved_config.revision_id),
@@ -1051,6 +1052,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ... and the revision that deployment was made at, which is what says which
         // execution environments may serve this invocation
         // (`crate::state::FunctionRecord::serving_revision_of`).
+        let runtime_management = record.runtime_management_config(&executed_version);
         let code_revision =
             record.serving_revision_of(&executed_version, &resolved_config.revision_id);
         // The interfaces Lambda stood up for the function's `VpcConfig`, which ATTACH the run
@@ -1103,6 +1105,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             invoked_function_arn: invoked_arn.clone(),
             region: region.clone(),
             runtime: resolved_config.runtime.clone(),
+            runtime_management,
             handler: resolved_config.handler.clone(),
             code_revision,
             variables: resolved_config.environment.clone().unwrap_or_default(),

@@ -173,6 +173,8 @@ pub struct EnvironmentKey {
     pub code_revision: String,
     /// The runtime the environment's interpreter was built for.
     pub runtime: String,
+    /// Runtime management updates can change the environment of immutable code.
+    pub runtime_revision: String,
     /// The handler it imported.
     pub handler: String,
     /// The memory the function is configured for.
@@ -1311,6 +1313,7 @@ mod tests {
             region: "us-east-1".to_string(),
             code_revision: revision.to_string(),
             runtime: "python3.12".to_string(),
+            runtime_revision: String::new(),
             handler: "lambda_function.lambda_handler".to_string(),
             memory_size: 128,
             architecture: "x86_64".to_string(),
@@ -1333,6 +1336,13 @@ mod tests {
             ("another revision of the same function", key_for("two", Some("tenant-a"))),
             ("another tenant", key_for("one", Some("tenant-b"))),
             ("no tenant at all", key_for("one", None)),
+            (
+                "another runtime revision of the same version",
+                EnvironmentKey {
+                    runtime_revision: "after-update".to_string(),
+                    ..held.clone()
+                },
+            ),
             (
                 "another version",
                 EnvironmentKey {

@@ -4,14 +4,11 @@
 //! that ARN carries, the BUILD an execution environment reports initialising on, and the
 //! runtime an ARN names back.
 //!
-//! A runtime version is a BUILD of one managed runtime — "each runtime version is associated
-//! with a version number and an ARN" — so every reading of it here is derived from the
-//! runtime identifier the function is configured with and from nothing else: the ARN, the
-//! digest it carries and the build the environment's own record names are three statements of
-//! one version, and two reads of a function on one runtime report the same version while two
-//! runtimes report different ones. Nothing is taken from the clock or from a request.
+//! Default identities are derived from the runtime family. A manual selection on
+//! an individual function version supplies its own ARN for reads and initialization
+//! records. The interpreter is local and does not fetch a binary for that ARN.
 //!
-//! Because the version is derived, it can also be RESOLVED the other way
+//! Because the default version is derived, it can also be RESOLVED the other way
 //! ([`runtime_named_by_version_arn`]): the runtime an offered `RuntimeVersionArn` is a build
 //! of is what decides whether a function may be pinned to it at all, which is the one
 //! compatibility judgement `PutRuntimeManagementConfig` makes.

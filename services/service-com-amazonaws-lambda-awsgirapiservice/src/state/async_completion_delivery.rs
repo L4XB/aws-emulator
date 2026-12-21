@@ -903,6 +903,7 @@ mod tests {
                 .to_string(),
             region: "us-west-2".to_string(),
             runtime: Some("python3.12".to_string()),
+            runtime_management: Default::default(),
             handler: Some("app.handler".to_string()),
             code_revision: "11111111-aaaa-bbbb-cccc-222222222222".to_string(),
             variables: ::std::collections::BTreeMap::new(),

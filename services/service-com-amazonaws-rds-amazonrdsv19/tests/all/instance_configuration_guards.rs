@@ -1173,13 +1173,18 @@ async fn a_statement_is_not_logged_while_the_engine_logs_none() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn mysql_slow_query_file_observes_runtime_and_effective_parameters() {
     let case = "MySQL slow query file";
-    let router = emulator();
-    let statement = "SELECT SLEEP(0.25) /* monthly close */";
-    for (index, (enabled, output, threshold, expected)) in [
-        ("1", "FILE", "0.1", true),
-        ("0", "FILE", "0.1", false),
-        ("1", "FILE", "5", false),
-        ("1", "TABLE", "0", false),
+    let (mut router, engine) = crate::db_instances::emulator_with_engine();
+    router.register_service(
+        service_com_amazonaws_cloudwatchlogs_logs_20140328::EmulatedService::new(engine),
+    );
+    let local = smithy_server_runtime::EmbeddedEmulator::from_router(router.clone());
+    let statement = "SELECT SLEEP(2.5) /* monthly close */";
+    for (index, (enabled, output, threshold, expected, export)) in [
+        ("1", "FILE", "2", true, true),
+        ("1", "FILE", "2", true, false),
+        ("0", "FILE", "2", false, true),
+        ("1", "FILE", "5", false, true),
+        ("1", "TABLE", "0", false, true),
     ]
     .into_iter()
     .enumerate()
@@ -1218,13 +1223,14 @@ async fn mysql_slow_query_file_observes_runtime_and_effective_parameters() {
             )
             .await,
         );
-        let (address, port) = available_instance(
-            &router,
-            &name,
-            "mysql",
-            &params!["DBParameterGroupName" => &name],
-        )
-        .await;
+        let mut settings = params!["DBParameterGroupName" => &name,"EnableCloudwatchLogsExports.member.1" => "error"].to_vec();
+        if export {
+            settings.push((
+                "EnableCloudwatchLogsExports.member.2",
+                "slowquery".to_string(),
+            ));
+        }
+        let (address, port) = available_instance(&router, &name, "mysql", &settings).await;
         let mut client = crate::db_instance_engine_endpoint::mysql_login(
             &address,
             port,
@@ -1265,7 +1271,66 @@ async fn mysql_slow_query_file_observes_runtime_and_effective_parameters() {
             let log = text(&result, "LogFileData");
             assert!(log.contains("Query_time:"));
             assert_eq!(log.matches("monthly close").count(), 1);
-            assert!(log.contains("SLEEP(0.25)"));
+            assert!(log.contains("SLEEP(2.5)"));
+        }
+
+        // Read a fresh CloudWatch Logs response rather than trusting a delivery flag.
+        let region = crate::db_instances::REGION;
+        let host = format!("logs.{region}.amazonaws.com");
+        let mut body =
+            serde_json::json!({"logGroupName":format!("/aws/rds/instance/{name}/slowquery")});
+        let mut events = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        loop {
+            let mut query = http::Request::builder()
+                .method("POST")
+                .uri(format!("https://{host}/"))
+                .header("host", &host)
+                .header("content-type", "application/x-amz-json-1.1")
+                .header("x-amz-target", "Logs_20140328.FilterLogEvents")
+                .body(serde_json::to_vec(&body).unwrap())
+                .unwrap();
+            service_common::in_process_sigv4::sign_callback_request(
+                &mut query, "logs", region, &local,
+            )
+            .await
+            .unwrap();
+            let response = router.dispatch(query.map(bytes::Bytes::from)).await;
+            let result: serde_json::Value = serde_json::from_slice(response.body()).unwrap();
+            if !export {
+                assert_eq!(response.status().as_u16(), 400, "{result}");
+                assert!(
+                    result["__type"]
+                        .as_str()
+                        .is_some_and(|s| s.ends_with("ResourceNotFoundException")),
+                    "{result}"
+                );
+                break;
+            }
+            assert_eq!(response.status().as_u16(), 200, "{result}");
+            events.extend(
+                result["events"]
+                    .as_array()
+                    .expect("event page")
+                    .iter()
+                    .cloned(),
+            );
+            // A nonempty page may be followed by an empty final page.
+            let Some(token) = result.get("nextToken") else {
+                break;
+            };
+            let token = token.as_str().expect("next page token");
+            assert!(
+                !token.is_empty() && seen.len() < 8 && seen.insert(token.to_owned()),
+                "{name}: invalid pagination"
+            );
+            body["nextToken"] = token.into();
+        }
+        assert_eq!(events.len(), usize::from(expected && export), "{name}");
+        if expected && export {
+            assert_eq!(events[0]["logStreamName"], name);
+            let line = events[0]["message"].as_str().unwrap();
+            assert!(line.contains("monthly close") && line.contains("SLEEP(2.5)"));
         }
     }
 }

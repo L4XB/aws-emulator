@@ -22003,6 +22003,7 @@ dependencies = [
  "rustls",
  "serde_json",
  "service-com-amazonaws-cloudwatch-graniteserviceversion20100801",
+ "service-com-amazonaws-cloudwatchlogs-logs-20140328",
  "service-com-amazonaws-docdb-amazonrdsv19",
  "service-com-amazonaws-ec2-amazonec2",
  "service-com-amazonaws-eventbridge-awsevents",

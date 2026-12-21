@@ -227,6 +227,8 @@ aws-credential-types = { workspace = true }
 emulator-core-build-support = { workspace = true }
 
 [dev-dependencies]
+# Verify the actual destination of the managed MySQL slow log.
+service-com-amazonaws-cloudwatchlogs-logs-20140328 = { workspace = true }
 # `automod::dir!` is what declares this crate's integration-test suites: `tests/all/main.rs`
 # is the one target root, and every `tests/all/<name>.rs` beside it is a module of it, so a
 # suite is compiled by existing rather than by a hand-kept list.

@@ -135,9 +135,26 @@ async fn cron_and_absence_drive_creation_then_expiry_without_manual_backups() {
     let points = g.points().await;
     assert_eq!(points.len(), 1);
     assert_eq!(points[0]["CreatedBy"]["BackupRuleName"], "weekly");
+    // Job listing has a separate 30-day horizon. The two jobs leave it
+    // four hours apart, independently of the 14- and 42-day point lifetimes.
+    g.tick(30 * DAY + 2 * HOUR).await;
+    let history = g.jobs().await;
+    assert_eq!(history.len(), 2);
+    g.tick(30 * DAY + 2 * HOUR + 1).await;
+    let recent = g.jobs().await;
+    assert_eq!(recent.len(), 1);
+    assert_eq!(recent[0]["CreatedBy"]["BackupRuleName"], "weekly");
+    g.tick(30 * DAY + 6 * HOUR + 1).await;
+    assert!(g.jobs().await.is_empty());
+    assert_eq!(g.points().await.len(), 1);
     g.tick(42 * DAY + 6 * HOUR).await;
     assert!(g.points().await.is_empty());
-    assert_eq!(g.jobs().await.len(), 2);
+    for past in history {
+        let path = format!("/backup-jobs/{}", string_at(&past, "BackupJobId"));
+        let record = g.api("GET", &path, None).await;
+        assert_eq!(record["State"], "COMPLETED");
+        assert_eq!(record["CreatedBy"], past["CreatedBy"]);
+    }
     assert!(plan_clock::advance(
         &g.engine,
         &g.callback,

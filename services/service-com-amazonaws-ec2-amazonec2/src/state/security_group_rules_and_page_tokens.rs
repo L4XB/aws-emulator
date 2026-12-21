@@ -1170,6 +1170,18 @@ pub fn free_subnet_ipv6_prefixes(
     taken_prefixes: &[String],
     how_many: usize,
 ) -> Option<Vec<String>> {
+    free_subnet_ipv6_prefixes_in(block, taken_addresses, taken_prefixes, how_many, &[])
+}
+
+/// An automatic prefix must fit entirely inside a single reserved range when
+/// the subnet has prefix reservations. Never combine adjacent small ranges.
+pub(super) fn free_subnet_ipv6_prefixes_in(
+    block: &str,
+    taken_addresses: &[String],
+    taken_prefixes: &[String],
+    how_many: usize,
+    reservations: &[(u128, u128)],
+) -> Option<Vec<String>> {
     // The same ceiling, on the same terms as [`free_subnet_ipv6_addresses`]: the bound on
     // what one request can make this walk do holds in the walk, not only in its callers.
     if how_many > MAX_PRIVATE_IPS_PER_NETWORK_INTERFACE {
@@ -1190,8 +1202,21 @@ pub fn free_subnet_ipv6_prefixes(
     let mut start = base.checked_add(step)?;
     // Grown as each one is chosen, inside the ceiling above.
     let mut chosen: Vec<String> = Vec::new();
+    let mut windows = reservations.iter().peekable();
     while chosen.len() < how_many && start < last {
+        if !reservations.is_empty() {
+            // Skip exhausted windows without walking the address space between them.
+            let &&(first, limit) = windows.peek()?;
+            start = start.max(first);
+            if start % step != 0 || start.checked_add(step - 1)? > limit {
+                windows.next();
+                continue;
+            }
+        }
         let end = start.checked_add(step - 1)?;
+        if end > last {
+            break;
+        }
         let held = taken_ipv6_range_at(&taken, start).map(|(_, held_last)| held_last).or_else(|| {
             taken
                 .get(taken.partition_point(|(held_first, _)| *held_first <= start))

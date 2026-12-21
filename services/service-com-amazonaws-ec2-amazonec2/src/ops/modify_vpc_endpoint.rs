@@ -988,7 +988,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     wanted_addresses: 1,
                     ..Default::default()
                 };
-                match store.resolve_requested_ipv6(&placement.ipv6_cidr_block, &requested) {
+                match store.resolve_requested_ipv6(&placement.subnet_id, &placement.ipv6_cidr_block, &requested) {
                     Ok(assigned) => assigned.addresses,
                     Err(refusal) => {
                         if let Some(address) = address.as_deref() {

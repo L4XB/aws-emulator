@@ -610,3 +610,49 @@ async fn column_info_of(
         })
         .collect()
 }
+
+#[::tokio::test]
+async fn integer_folds_preserve_order_nulls_and_the_output_lambda() {
+    let router = emulator();
+    seed(&router).await;
+    let case = "array fold";
+    for (expression, expected) in [
+        ("reduce(ARRAY[2,3,7], BIGINT '1', (a,v) -> a*10+v, z -> z+1)", Some("1238")),
+        ("reduce(ARRAY[], BIGINT '7', (s,x) -> s+x, n -> n*3)", Some("21")),
+        ("reduce(ARRAY[2147483647,1], BIGINT '0', (s,x) -> s+x, z -> z)", Some("2147483648")),
+        ("reduce(ARRAY[1,NULL,9], 0, (a,v) -> a+v, z -> z)", None),
+        ("reduce(ARRAY[1,NULL,9], 0, (a,v) -> a+coalesce(v,0), z -> z)", Some("10")),
+        ("reduce(ARRAY[1,NULL,9], 0, (a,v) -> IF(v IS NULL,a,a+v), z -> z)", Some("10")),
+        ("reduce(NULL, 4, (a,v) -> a+v, z -> z)", None),
+    ] {
+        let sql = format!("SELECT {expression} AS folded");
+        let id = start_query(&router, case, &sql).await;
+        assert_eq!(rows_of(&router, case, &id).await, vec![vec![expected.map(str::to_string)]], "{sql}");
+        assert_eq!(column_info_of(&router, case, &id).await,
+                   vec![("folded".to_owned(), "bigint".to_owned())]);
+    }
+    let sql = format!(
+        "SELECT id, reduce(tags, BIGINT '4', (current_sum, tag) -> \
+         current_sum + IF(tag <> 'green', BIGINT '3', BIGINT '0'), amount -> amount) AS n \
+         FROM {TABLE} ORDER BY id"
+    );
+    let id = start_query(&router, case, &sql).await;
+    assert_eq!(rows_of(&router, case, &id).await,
+               vec![vec![Some("1".into()),Some("10".into())],vec![Some("2".into()),Some("7".into())]]);
+}
+
+#[::tokio::test]
+async fn integer_folds_reject_overflow_unbound_names_and_unknown_expressions() {
+    let router = emulator();
+    seed(&router).await;
+    for expression in [
+        "reduce(ARRAY[1], BIGINT '9223372036854775807', (a,b) -> a+b, x -> x)",
+        "reduce(ARRAY[5], 0, (a,b) -> a+other, x -> x)",
+        "reduce(ARRAY[5], 0, (a,b) -> a+b, x -> b)",
+        "reduce(ARRAY[], 0, (a,b) -> unknown_function(b), x -> x)",
+    ] {
+        let sql = format!("SELECT {expression} AS folded");
+        let status = settled_status_of(&router, "invalid fold", &sql).await;
+        assert_eq!(status["State"].as_str(), Some(QUERY_STATE_FAILED), "{sql}");
+    }
+}

@@ -1069,6 +1069,26 @@ pub fn parse_statements(sql: &str) -> Option<Vec<SqlStatement>> {
     })
 }
 
+/// Parse only statements using array folds with a lambda-aware grammar. The
+/// ordinary grammar reads an arrow as a JSON operator, losing its binding scope.
+/// Keep both existing parser bounds. No lambda is passed to the SQLite parser.
+pub(crate) fn reduced_statement(sql: &str) -> Option<SqlStatement> {
+    if !sql.contains("->") || !sql.to_ascii_lowercase().contains("reduce")
+        || token_count(sql)? > MAX_STATEMENT_TOKENS
+    {
+        return None;
+    }
+    let mut batch = Parser::new(&::sqlparser::dialect::DuckDbDialect {})
+        .with_recursion_limit(MAX_PARSER_RECURSION)
+        .try_with_sql(sql).ok()?.parse_statements().ok()?;
+    if batch.len() != 1 {
+        return None;
+    }
+    let mut statement = batch.pop()?;
+    replace_expressions(&mut statement, &mut crate::state::query_engine::array_reduce::lower)
+        .then_some(statement)
+}
+
 /// The statements `sql` parses as, read exactly as it was submitted; see
 /// [`parse_statements`], which is what a caller reading a SUBMITTED statement uses.
 pub(super) fn parse_as_written(sql: &str) -> Option<Vec<SqlStatement>> {
@@ -1088,6 +1108,9 @@ pub(super) fn parse_as_written(sql: &str) -> Option<Vec<SqlStatement>> {
     // the brackets they do read (see [`super::parameterized_types`]).
     let bracketed = super::parameterized_types::angle_bracketed(sql);
     let sql = bracketed.as_deref().unwrap_or(sql);
+    if let Some(reduced) = reduced_statement(sql) {
+        return Some(vec![reduced]);
+    }
     let generic = GenericDialect {};
     let hive = HiveDialect {};
     Parser::new(&generic)

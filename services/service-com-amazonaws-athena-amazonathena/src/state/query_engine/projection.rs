@@ -48,6 +48,7 @@ use crate::state::catalog_sql::statement::{parse_statements, unnamed_column};
 /// deliberately absent: its type is the argument's, which the values the engine produced
 /// already report.
 const FIXED_RESULT_FUNCTIONS: &[(&str, ColumnType)] = &[
+    (super::array_reduce::NAME, ColumnType::BigInt),
     ("count", ColumnType::BigInt),
     ("count_if", ColumnType::BigInt),
     // `approx_distinct(x)` is "the approximate number of distinct input values", which the

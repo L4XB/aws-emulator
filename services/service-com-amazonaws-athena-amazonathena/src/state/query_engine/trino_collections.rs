@@ -382,7 +382,7 @@ fn document(context: &Context<'_>, index: usize) -> ::rusqlite::Result<Option<Js
 }
 
 /// The ELEMENTS of the array one argument carries, or `None` for a NULL argument.
-fn elements(context: &Context<'_>, index: usize, named: &str) -> ::rusqlite::Result<Option<Vec<Json>>> {
+pub(super) fn elements(context: &Context<'_>, index: usize, named: &str) -> ::rusqlite::Result<Option<Vec<Json>>> {
     let Some(document) = document(context, index)? else {
         return Ok(None);
     };

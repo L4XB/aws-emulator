@@ -360,6 +360,8 @@ fn run_in_process(
         // The engine the platform starts the application on, and the serving layer
         // it is started through.
         runtime: PROCESS_RUNTIME.to_string(),
+        // Beanstalk uses a fixed interpreter. A deployment already changes executed_version.
+        runtime_revision: String::new(),
         handler: handler.to_string(),
         // What the process may hold, which is what the pool keeps a standing
         // interpreter against: the memory one run of a deployed application is

@@ -25,6 +25,8 @@ use crate::ops::types::{
 
 /// Where a subnet group places a cluster, read off the service that owns the subnets.
 pub mod subnet_placement;
+
+pub mod multi_region;
 pub use subnet_placement::{Placement, StoredSubnet, SubnetPlacement, SubnetRefusal};
 
 /// Which network types a subnet, and a group of subnets, supports.
@@ -1899,6 +1901,8 @@ pub struct ComAmazonawsMemorydbAmazonmemorydbState {
     /// Clusters by `ClusterName`. A `BTreeMap`, so every list is in name order and
     /// pagination over it is stable.
     pub clusters: BTreeMap<String, StoredCluster>,
+    /// Global configuration by service-generated name, shared across Regions.
+    pub multi_region_clusters: BTreeMap<String, multi_region::GlobalCluster>,
     /// ACLs by `ACLName`.
     pub acls: BTreeMap<String, StoredAcl>,
     /// Users by `UserName`, including the built-in `default` user
@@ -2286,10 +2290,8 @@ impl ComAmazonawsMemorydbAmazonmemorydbState {
                 .snapshots
                 .get(name)
                 .map(|snapshot| snapshot.arn.as_str()),
-            // The multi-Region resources have no store in this service yet (their creates
-            // are still scaffolded), so no ARN of those kinds can name a resource that
-            // exists — which is exactly what their not-found faults say.
-            ResourceKind::MultiRegionCluster | ResourceKind::MultiRegionParameterGroup => None,
+            ResourceKind::MultiRegionCluster => self.multi_region_clusters.get(name).map(|g| g.arn.as_str()),
+            ResourceKind::MultiRegionParameterGroup => None,
         };
         if stored == Some(resource_arn) {
             return Ok(resource_arn.to_string());

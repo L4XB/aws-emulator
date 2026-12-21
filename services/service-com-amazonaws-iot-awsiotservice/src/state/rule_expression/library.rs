@@ -96,6 +96,53 @@ pub(super) fn call(name: &str, arguments: &[Evaluated], message: Message<'_>) ->
         };
     }
 
+    // Unlike ordinary scalar functions, isUndefined inspects absence itself.
+    // An unsupported expression is not evidence that a field was missing.
+    // https://docs.aws.amazon.com/iot/latest/developerguide/iot-sql-functions.html
+    if name.eq_ignore_ascii_case("isUndefined") {
+        if !message.supports_is_undefined {
+            return Evaluated::Undecided;
+        }
+        return match arguments {
+            [Evaluated::Absent] => Evaluated::Known(Value::Bool(true)),
+            [Evaluated::Known(_)] => Evaluated::Known(Value::Bool(false)),
+            _ => Evaluated::Undecided,
+        };
+    }
+
+    // Resolve the function first. Missing arguments to an unknown function cannot
+    // be used to infer a known result from isUndefined(unsupported(missing)).
+    let scalar: fn(&[&Value]) -> Evaluated = match name.to_ascii_lowercase().as_str() {
+        PARSE_TIME => parse_time,
+        // Text.
+        "concat" => concat,
+        "length" => |values| match values {
+            [value] => text_of(value).map_or(Evaluated::Undecided, |text| {
+                number(text.chars().count() as f64, true)
+            }),
+            _ => Evaluated::Undecided,
+        },
+        "upper" => |values| mapped_text(values, |text| text.to_uppercase()),
+        "lower" => |values| mapped_text(values, |text| text.to_lowercase()),
+        "trim" => |values| mapped_text(values, |text| text.trim().to_string()),
+        "substring" => substring,
+        "replace" => replace,
+        "startswith" => |values| pair_of_text(values, |text, part| text.starts_with(part)),
+        "endswith" => |values| pair_of_text(values, |text, part| text.ends_with(part)),
+        "indexof" => index_of,
+        // Numbers.
+        "floor" => |values| mapped_number(values, f64::floor),
+        "ceil" => |values| mapped_number(values, f64::ceil),
+        "round" => |values| mapped_number(values, f64::round),
+        "abs" => |values| mapped_number(values, f64::abs),
+        "sqrt" => |values| mapped_number(values, f64::sqrt),
+        "sign" => |values| mapped_number(values, f64::signum),
+        "mod" => |values| pair_of_numbers(values, |left, right| left % right),
+        "power" => |values| pair_of_numbers(values, f64::powf),
+        // Collections.
+        "get" => get,
+        _ => return Evaluated::Undecided,
+    };
     // Everything below is a function OF its arguments, so an argument that is not a value
     // decides the call before the function is reached.
     if let Some(unknown) = propagated(arguments) {
@@ -111,39 +158,7 @@ pub(super) fn call(name: &str, arguments: &[Evaluated], message: Message<'_>) ->
     if values.len() != arguments.len() {
         return Evaluated::Undecided;
     }
-    if name.eq_ignore_ascii_case(PARSE_TIME) {
-        return parse_time(&values);
-    }
-    match name.to_ascii_lowercase().as_str() {
-        // Text.
-        "concat" => concat(&values),
-        "length" => match values.as_slice() {
-            [value] => text_of(value).map_or(Evaluated::Undecided, |text| {
-                number(text.chars().count() as f64, true)
-            }),
-            _ => Evaluated::Undecided,
-        },
-        "upper" => mapped_text(&values, |text| text.to_uppercase()),
-        "lower" => mapped_text(&values, |text| text.to_lowercase()),
-        "trim" => mapped_text(&values, |text| text.trim().to_string()),
-        "substring" => substring(&values),
-        "replace" => replace(&values),
-        "startswith" => pair_of_text(&values, |text, part| text.starts_with(part)),
-        "endswith" => pair_of_text(&values, |text, part| text.ends_with(part)),
-        "indexof" => index_of(&values),
-        // Numbers.
-        "floor" => mapped_number(&values, f64::floor),
-        "ceil" => mapped_number(&values, f64::ceil),
-        "round" => mapped_number(&values, f64::round),
-        "abs" => mapped_number(&values, f64::abs),
-        "sqrt" => mapped_number(&values, f64::sqrt),
-        "sign" => mapped_number(&values, f64::signum),
-        "mod" => pair_of_numbers(&values, |left, right| left % right),
-        "power" => pair_of_numbers(&values, f64::powf),
-        // Collections.
-        "get" => get(&values),
-        _ => Evaluated::Undecided,
-    }
+    scalar(&values)
 }
 
 /// What a call answers for an argument that is not a VALUE: undecided where one is undecided,
@@ -603,6 +618,7 @@ mod tests {
             Message {
                 topic: TOPIC_NAME,
                 document: &document,
+                supports_is_undefined: true,
             },
         )
     }

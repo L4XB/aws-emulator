@@ -67,6 +67,8 @@ pub struct Parameters {
     /// The payload as the document it is, or `Value::Null` for a payload that is no document —
     /// which carries no attribute, so a template naming one has no value for it.
     document: Value,
+    /// Use the same function set as the selecting statement.
+    pub(super) supports_is_undefined: bool,
 }
 
 impl Parameters {
@@ -75,6 +77,7 @@ impl Parameters {
     pub fn of(topic: &str, payload: &[u8]) -> Self {
         Self {
             topic: topic.to_string(),
+            supports_is_undefined: false,
             document: ::serde_json::from_slice::<Value>(payload).unwrap_or(Value::Null),
         }
     }
@@ -93,6 +96,7 @@ impl Parameters {
         let message = Message {
             topic: &self.topic,
             document: &self.document,
+            supports_is_undefined: self.supports_is_undefined,
         };
         let mut rendered = String::with_capacity(parameter.len());
         let mut rest = parameter;

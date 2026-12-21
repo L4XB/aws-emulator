@@ -43,6 +43,8 @@ pub struct Message<'a> {
     pub topic: &'a str,
     /// The message's payload as the document it is.
     pub document: &'a Value,
+    /// Whether this rule's SQL version can distinguish undefined arguments.
+    pub supports_is_undefined: bool,
 }
 
 /// What one expression of a statement has as its value for one message.

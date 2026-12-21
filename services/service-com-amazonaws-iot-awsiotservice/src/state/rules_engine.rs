@@ -91,7 +91,7 @@
 use ::std::collections::VecDeque;
 
 use super::rule_action_role::{role_bars_action, IamState};
-use super::rule_sql::{selected_message, Selected};
+use super::rule_sql::{select_with_version, Selected};
 use super::topic_rule_destinations::{http_action_is_allowed, http_action_unperformable};
 use crate::ops::types::{
     Action, DynamoDBAction, DynamoDBv2Action, FirehoseAction, HttpAction, KinesisAction,
@@ -265,6 +265,8 @@ struct Selecting {
     rule_arn: String,
     /// The statement that decides what the rule selects out of the message.
     sql: String,
+    /// Per-rule function support must not leak between rules matching the same publication.
+    supports_is_undefined: bool,
     /// The actions the rule performs for a message it selects.
     actions: Vec<Action>,
     /// The action the rule performs instead when one of those was refused.
@@ -413,6 +415,7 @@ async fn dispatch<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
                     rule_name: rule.rule_name.clone(),
                     rule_arn: rule.rule_arn.clone(),
                     sql: rule.sql.clone(),
+                    supports_is_undefined: matches!(rule.aws_iot_sql_version.as_str(), "2016-03-23" | "beta"),
                     actions: rule.actions.clone(),
                     error_action: rule.error_action.clone(),
                 })
@@ -427,13 +430,19 @@ async fn dispatch<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
         // read once here, because a template is evaluated over the message the broker took
         // and the topic it was published to rather than over what a rule's statement selected
         // ([`substitution_template`]).
-        let parameters = Parameters::of(&published.topic, &published.payload);
+        let mut parameters = Parameters::of(&published.topic, &published.payload);
         for rule in selecting {
             // Reading a statement and evaluating it is CPU work on this worker, and a message
             // may select many rules: yielding first gives a cancellation or shutdown signal
             // somewhere to land between rules.
             ::tokio::task::yield_now().await;
-            let message = match selected_message(&rule.sql, &published.topic, &published.payload) {
+            parameters.supports_is_undefined = rule.supports_is_undefined;
+            let message = match select_with_version(
+                &rule.sql,
+                &published.topic,
+                &published.payload,
+                rule.supports_is_undefined,
+            ) {
                 Selected::Message(message) => message,
                 Selected::NotSelected => continue,
                 Selected::Undecided => {

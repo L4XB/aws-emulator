@@ -376,6 +376,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(invalid_value(message));
         }
 
+        // A secondary inherits the global settings before the ordinary regional
+        // checks derive defaults, allocate nodes or open a data-plane listener.
+        let mut input = input;
+        let inherited = input.global_replication_group_id.as_deref().and_then(|id| {
+            GlobalDefaults::lookup(&state.lock(), &id.to_ascii_lowercase())
+        });
+        if let Some(settings) = &inherited {
+            settings.fill(&mut input)?;
+        }
+
         // The engine the request named, refused here when it is not one a
         // replication group can run. Omitted, it is resolved below from the
         // primary cluster, or from the service default.
@@ -910,6 +920,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         )
                         .into(),
                     );
+                }
+                // The store lock was released while validating the request. Do
+                // not attach a member to a datastore whose settings have changed.
+                if inherited != GlobalDefaults::lookup(&store, &key) {
+                    return Err(invalid_combination(
+                        "Global datastore changed while the secondary was being created.".into(),
+                    ));
                 }
                 Some(key)
             }
@@ -1553,6 +1570,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             restored,
         )
         .await;
+        if input.global_replication_group_id.is_some() {
+            crate::state::global_replication::schedule(&state, &replication_group_id);
+        }
         // Every member cluster's node holds a requester-managed network interface
         // in a subnet of the group's cache subnet group — the same presence a
         // standalone cluster's node has, placed by the same pass
@@ -1642,4 +1662,92 @@ fn member_zone(
         placement_zones,
         member_index,
     ))
+}
+
+/// Only settings shared across Regions belong here. The secondary keeps its own
+/// placement, security groups, replica count, windows, tags and description.
+#[derive(Debug, PartialEq, Eq)]
+struct GlobalDefaults {
+    engine: String,
+    version: String,
+    node: Option<String>,
+    transit: Option<bool>,
+    mode: Option<String>,
+    at_rest: Option<bool>,
+    multi_az: Option<bool>,
+    failover: Option<bool>,
+}
+
+impl GlobalDefaults {
+    fn lookup(
+        store: &crate::state::ComAmazonawsElasticacheAmazonelasticachev9State,
+        key: &str,
+    ) -> Option<Self> {
+        let global = store.global_replication_groups.get(key)?;
+        let primary = global
+            .primary()
+            .and_then(|member| store.replication_groups.get(&member.replication_group_id));
+        Some(Self {
+            engine: global.engine.clone(),
+            version: global.engine_version.clone(),
+            node: global.cache_node_type.clone(),
+            transit: global.transit_encryption_enabled,
+            mode: primary.and_then(|group| group.transit_encryption_mode.clone()),
+            at_rest: global.at_rest_encryption_enabled,
+            multi_az: primary.map(|group| group.multi_az == crate::state::SETTING_ENABLED),
+            failover: primary
+                .map(|group| group.automatic_failover == crate::state::SETTING_ENABLED),
+        })
+    }
+
+    fn fill(
+        &self,
+        input: &mut CreateReplicationGroupInput,
+    ) -> Result<(), CreateReplicationGroupError> {
+        if input
+            .engine
+            .as_deref()
+            .is_some_and(|e| !e.eq_ignore_ascii_case(&self.engine))
+            || input
+                .engine_version
+                .as_ref()
+                .is_some_and(|v| v != &self.version)
+            || input
+                .cache_node_type
+                .as_ref()
+                .zip(self.node.as_ref())
+                .is_some_and(|(x, y)| x != y)
+            || input
+                .transit_encryption_enabled
+                .zip(self.transit)
+                .is_some_and(|(x, y)| x != y)
+            || input
+                .at_rest_encryption_enabled
+                .zip(self.at_rest)
+                .is_some_and(|(x, y)| x != y)
+            || input
+                .transit_encryption_mode
+                .as_deref()
+                .zip(self.mode.as_deref())
+                .is_some_and(|(x, y)| !x.eq_ignore_ascii_case(y))
+        {
+            return Err(invalid_combination(
+                "Secondary engine, version, node type and encryption must match the global datastore.".into(),
+            ));
+        }
+        input.engine = Some(self.engine.clone());
+        input.engine_version = Some(self.version.clone());
+        input.cache_node_type = self.node.clone().or_else(|| input.cache_node_type.take());
+        input.transit_encryption_enabled = self.transit.or(input.transit_encryption_enabled);
+        input.transit_encryption_mode = self
+            .mode
+            .clone()
+            .or_else(|| input.transit_encryption_mode.take());
+        input.at_rest_encryption_enabled = self.at_rest.or(input.at_rest_encryption_enabled);
+        input.multi_az_enabled = input.multi_az_enabled.or(self.multi_az);
+        input.automatic_failover_enabled = input
+            .automatic_failover_enabled
+            .or(self.failover.filter(|v| *v));
+        Ok(())
+    }
 }

@@ -421,6 +421,17 @@ impl Session {
                 commands::execute(spec, arguments, &mut keyspace, &limits, now)
             }
         };
+        // EXEC runs the queued commands through this same path. A script can
+        // change keys even when a later instruction returns an error.
+        if facts.writable && (spec.write || matches!(spec.name, "eval" | "evalsha")) {
+            if let CacheIdentity::ReplicationGroupMember {
+                replication_group_id,
+                ..
+            } = &self.socket.identity
+            {
+                super::global_replication::schedule(&self.socket.state, replication_group_id);
+            }
+        }
         // What the engine's own slow log records: a command it EXECUTED, by the duration
         // executing it really took. The commands refused above — unknown, mis-arited, denied
         // by the user's access string, written to a replica — were never executed, and the
